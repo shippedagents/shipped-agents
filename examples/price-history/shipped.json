@@ -1,0 +1,19 @@
+{
+  // Calls only the Example Prices API, and pays it at most 0.05 USDG a request.
+  "schema": 2,
+  "name": "price-history",
+  "version": "1.0.0",
+  "hosts": ["prices.example.com"],
+  "spend": [
+    {
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "perCall": "50000",
+      "perJob": "500000",
+      "perDay": "2000000"
+    }
+  ],
+  "payees": ["0x8ba1f109551bD432803012645Ac136ddd64DBA72"],
+  "publisher": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+  "limits": { "requests": 40 }
+}

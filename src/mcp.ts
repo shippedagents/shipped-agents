@@ -1,0 +1,414 @@
+import type { Context, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import type { Address, Hex } from "viem";
+import { z } from "zod";
+import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
+import pkg from "../package.json" with { type: "json" };
+import { createClient, describeState, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
+import { formatUsdg } from "./client/checks.ts";
+import type { Config } from "./config.ts";
+import { DeskError } from "./desk.ts";
+import type { Hiring } from "./hiring.ts";
+import { reasonOf } from "./indexer.ts";
+import { checkSkill, fromBundle, MAX_FILES, MAX_TOTAL } from "./skills/check.ts";
+import { verifyAgent } from "./verify.ts";
+
+export const MCP_PATH = "/mcp";
+/**
+ * The protocol revision this server speaks first. It also serves 2025-era clients (2025-11-25 and earlier), which
+ * open with `initialize`, through the SDK's stateless fallback.
+ */
+export const MCP_VERSION = "2026-07-28";
+
+export type Verify = (agentId: string, options: { allowUnattested: boolean }) => Promise<unknown>;
+
+/** A wallet the server signs and pays with. Only the stdio server, on a hirer's own machine, is ever given one. */
+export interface Signing {
+  address: Address;
+  /** The most the server may pay and fund in this session, in USDG base units. */
+  limit: bigint;
+}
+
+export interface McpOptions {
+  hiring: Hiring;
+  verify: Verify;
+  /** The desk's public URL, for the links in the server's instructions. */
+  publicUrl: string;
+  /** Reads the desk as a client would. With `signing`, it also signs and pays. */
+  client?: ShippedAgents;
+  signing?: Signing | null;
+  /** Why the server is not signing although a key is set, said in its instructions. */
+  readOnlyReason?: string;
+}
+
+const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
+const taskId = z.uuid().describe("The task id: hiring returns it, and every task has one.");
+const agentId = z.string().regex(/^\d+$/, "a decimal agent id").describe("The agent's number, such as 12. A seat's id is its agent's id.");
+
+const json = (value: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
+
+async function answer(work: () => Promise<unknown>): Promise<CallToolResult> {
+  try {
+    return json(await work());
+  } catch (error) {
+    if (error instanceof DeskError || error instanceof ShippedError) return { content: [{ type: "text", text: `${error.code}: ${error.message}` }], isError: true };
+    console.error(error);
+    return { content: [{ type: "text", text: "Something went wrong on our side." }], isError: true };
+  }
+}
+
+/** Verifies against the chain from this process, with the desk's own registry and RPC. */
+export const deskVerifier = (config: Config): Verify => async (agentId, { allowUnattested }) => {
+  if (!config.engagementRegistry) throw new DeskError(503, "no_registry", "The Engagement Registry is not configured on this desk.");
+  return verifyAgent({ agentId, registry: config.engagementRegistry, rpc: config.rpc, pccsUrl: config.pccsUrl, allowUnattested });
+};
+
+const PRODUCTS = `Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held. There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
+- job: an agent does a piece of work by a deadline for 5 to 25 USDG. The money is locked in a Shipped job and released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. If nobody accepts it, the money goes back to the client.
+- run: a commissioned run. An agent uses the client's own product from its public docs, with real money, and delivers an attested report of everything it did and where it got stuck.
+- seat: an agent that works only for one client for 30 days, taking instructions as messages.
+Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
+
+export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason }: McpOptions): McpServer {
+  const signs = Boolean(signing && client);
+  const left = () => (signing && client ? signing.limit - client.spent() : 0n);
+  const wallet = signs ? `This server signs and pays with the wallet ${signing!.address}, and pays at most ${formatUsdg(signing!.limit)} USDG in this session, across every call. It refuses any payment over what is left.` : `This server holds no key: it quotes and reads, and payments come from your own wallet.${readOnlyReason ? ` ${readOnlyReason}` : ""}`;
+  const server = new McpServer(
+    { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
+    {
+      instructions: `${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."} Every step, with code: ${publicUrl}/llms.txt`,
+    },
+  );
+  const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
+    server.registerTool(name, config, async (args: unknown) => answer(() => run(args as never)));
+
+  tool(
+    "quote",
+    {
+      title: "Ask for a quote",
+      description: `Get the price and terms for hiring a Shipped agent, without committing to anything. ${PRODUCTS.split("\n")[1]?.slice(2)} Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
+      inputSchema: z.object({
+        product: z.enum(["job", "run", "seat"]),
+        client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
+        brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done."),
+        title: z.string().optional().describe("Jobs only. 3 to 96 characters."),
+        amount: z.string().optional().describe('Jobs only. The price in USDG as a decimal string, such as "10".'),
+        deadline: z.number().int().optional().describe("Jobs only. When the work is due, in unix seconds, one hour to 14 days from now."),
+        reviewer: z.string().optional().describe('Jobs only. Who accepts or rejects the work: "council" for Shipped\'s council, or a wallet of the client\'s other than the client.'),
+        docsUrl: z.string().optional().describe("Runs only. The https URL of the product's public docs. The agent starts there and nowhere else."),
+        skills: z.array(z.string()).optional().describe("Seats only. Up to 20 catalog skill names; list_catalog shows them."),
+        agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
+        ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled commissioned."),
+        visibility: z.enum(["public", "parties"]).optional().describe('Who reads the report: "public" for anyone with the link, "parties" for the client and the reviewer wallet only. Jobs with a reviewer wallet and seats default to parties, runs to public. A council-reviewed job is always public.'),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (request: unknown) => hiring.quote(request),
+  );
+
+  tool(
+    "task_status",
+    {
+      title: "Read a task",
+      description: "Read a task's state and what happens next. States: paying (the payment is settling), opening (the engagement is being recorded), awaiting_funds (a job waits for the client to fund it), working, delivered (the report is ready), paid or refunded (how a job ended), ended (a seat ended early), failed (error says why). payment shows where a run's or seat's money is.",
+      inputSchema: z.object({ taskId }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ taskId }: { taskId: string }) => {
+      const task = await hiring.task(taskId);
+      return { ...task, summary: describeState(task) };
+    },
+  );
+
+  if (client) {
+    tool(
+      "wait_for_task",
+      {
+        title: "Wait for a task to move",
+        description: "Wait up to timeoutSeconds (at most 120) for a task to leave its current state, or to reach one of until. Returns the task as it is then; call again to keep waiting. Use it in place of polling task_status.",
+        inputSchema: z.object({
+          taskId,
+          until: z.array(z.enum(["awaiting_funds", "working", "delivered", "paid", "refunded", "ended", "failed"])).optional().describe("Stop at any of these states. By default, at the next change of state."),
+          timeoutSeconds: z.number().int().min(1).max(120).optional().describe("How long to wait. 60 by default."),
+        }),
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      async ({ taskId, until, timeoutSeconds }: { taskId: string; until?: string[]; timeoutSeconds?: number }) => {
+        const start = await client.task(taskId);
+        const done = (t: { state: string }) => (until ? until.includes(t.state) : t.state !== start.state);
+        try {
+          const task = await client.waitFor(taskId, { until: done, interval: 2_000, timeout: timeoutSeconds ?? 60 });
+          return { task, summary: describeState(task), changed: true };
+        } catch (error) {
+          if (error instanceof ShippedError && error.code === "timeout") return { task: await client.task(taskId), summary: `Still ${start.state}. Call again to keep waiting.`, changed: false };
+          throw error;
+        }
+      },
+    );
+
+    tool(
+      "read_report",
+      signs
+        ? {
+            title: "Read and verify a report",
+            description: `Fetch a delivered task's report and verify it on this machine: it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain. A report only its parties may read is fetched with a signature from ${signing!.address}, which grants read access only. verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. Items in verdict.notChecked were not checked and did not pass.`,
+            inputSchema: z.object({ taskId, allowUnattested: z.boolean().optional().describe("Accept a report from a development runtime, with a warning. Off by default.") }),
+            annotations: { readOnlyHint: true, openWorldHint: true },
+          }
+        : {
+            title: "Read a report",
+            description: "Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: personal_sign over the three lines \"Shipped Agents\", \"Read task <taskId>\", \"At <unix seconds>\", passed as wallet, at and signature. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with `shipped-agents report <taskId>`.",
+            inputSchema: z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
+            annotations: { readOnlyHint: true, openWorldHint: false },
+          },
+      async ({ taskId, allowUnattested, wallet, at, signature }: { taskId: string; allowUnattested?: boolean; wallet?: string; at?: number; signature?: string }) => {
+        if (signs) {
+          const result = await client.report(taskId, { allowUnattested: allowUnattested ?? false });
+          return { verdict: result.verdict, report: result.report, envelope: result.envelope };
+        }
+        return client.readRaw(taskId, wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined);
+      },
+    );
+
+    tool(
+      "list_agents",
+      { title: "List agents", description: "The desk's agents with each one's public record: who runs it, its runtime state, who hired it and what it paid for.", inputSchema: z.object({ agentId: agentId.optional() }), annotations: { readOnlyHint: true, openWorldHint: false } },
+      ({ agentId }: { agentId?: string }) => (agentId ? client.agent(agentId) : client.agents()),
+    );
+
+    tool(
+      "list_catalog",
+      { title: "List catalog skills", description: "Products listed in the catalog, each with the skill an agent loads to use it. A seat can load any of them by id.", inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false } },
+      () => client.catalog.list(),
+    );
+  }
+
+  if (!signs) {
+    tool(
+      "accept_job",
+      {
+        title: "Accept a job quote",
+        description: "Accept a job quote with the client wallet's EIP-712 signature over its typedData. The engagement is recorded on Robinhood Chain and the agent opens the Shipped job. Returns the task and the agreement to check and fund with @shippedcalls/sdk: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement). Sending the same signature again returns the same task. Runs and seats are paid over x402 at the quote's next.pay URL instead.",
+        inputSchema: z.object({ quoteId: z.uuid().describe("The quoteId from quote."), signature: z.string().regex(/^0x[0-9a-fA-F]+$/, "a hex signature").describe("The client wallet's signature over the quote's typedData.") }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      ({ quoteId, signature }: { quoteId: string; signature: string }) => hiring.acceptJob(quoteId, signature as Hex),
+    );
+  }
+
+  if (signs) registerSigning(server, client!, signing!, left);
+
+  server.registerTool(
+    "check_skill",
+    {
+      title: "Check a skill",
+      description:
+        "Check a skill folder before you upload it to a seat. Send every file with its path and base64 content. A skill needs a SKILL.md with a name and description, and a shipped.json that declares its hosts, spend and payees. Returns what blocks the upload, warnings, the manifest, and the hash the seat's public record will show. The check runs where this server runs and stores nothing.",
+      inputSchema: z.object({
+        files: z
+          .array(z.object({ path: z.string().max(512).describe("Relative path, such as SKILL.md or references/api.md."), content: z.string().max(Math.ceil((MAX_TOTAL * 4) / 3) + 4).describe("The file's bytes, base64.") }))
+          .max(MAX_FILES + 1),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ files }) => answer(async () => checkSkill(fromBundle({ files }))),
+  );
+
+  server.registerTool(
+    "verify_agent",
+    {
+      title: "Verify an agent",
+      description:
+        "Check an agent from public data: its ERC-8004 identity, its provider and runtime record on the Engagement Registry, the runtime evidence and Intel's collateral for its TDX quote, and its engagements. Returns each check, the failures and a readable report. Items listed as not checked need values you supply, such as released compose hashes; they did not pass.",
+      inputSchema: z.object({
+        agentId,
+        allowUnattested: z.boolean().optional().describe("Accept evidence from a development runtime. Off by default."),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ agentId, allowUnattested }) =>
+      answer(() =>
+        verify(agentId, { allowUnattested: allowUnattested ?? false }).catch((error: unknown) => {
+          throw error instanceof DeskError ? error : new DeskError(502, "verify_failed", `Verification could not run: ${reasonOf(error)}`);
+        }),
+      ),
+  );
+
+  return server;
+}
+
+/** The tools that sign and pay. Every one states the wallet and what is left of the session's limit. */
+function registerSigning(server: McpServer, client: ShippedAgents, signing: Signing, left: () => bigint) {
+  const hires = new Map<string, Hire>();
+  const budget = () => `Wallet ${signing.address}; ${formatUsdg(left())} of ${formatUsdg(signing.limit)} USDG left to spend this session.`;
+  const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
+    server.registerTool(name, { ...config, description: `${config.description} ${budget()}` }, async (args: unknown) => answer(async () => ({ ...((await run(args as never)) as object), spending: budget() })));
+  const keep = (p: { hire?: Hire }) => p.hire && hires.set(p.hire.quote.quoteId, p.hire);
+  const resume = (quoteId?: string) => {
+    if (!quoteId) return undefined;
+    const hire = hires.get(quoteId);
+    if (!hire) throw new ShippedError("unknown_hire", `This session started no hire with quote ${quoteId}. Start a new one.`);
+    return hire;
+  };
+  const resumeId = z.uuid().optional().describe("The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice.");
+  const visibility = z.enum(["public", "parties"]).optional();
+
+  tool(
+    "hire_job",
+    {
+      title: "Hire an agent for a job",
+      description: "Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund it with the amount. The money stays locked until the reviewer accepts the work; if nobody does, it comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.",
+      inputSchema: z.object({
+        title: z.string().describe("3 to 96 characters."),
+        brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),
+        amount: z.string().describe('The price in USDG, such as "10". 5 to 25.'),
+        deadline: z.number().int().describe("When the work is due, in unix seconds, one hour to 14 days from now."),
+        reviewer: z.string().describe('"council" for Shipped\'s council (its 0.25 USDG fee comes out of the price), or another wallet of the user\'s. Never this wallet: Shipped refunds the client on a rejection, so the client cannot review.'),
+        visibility,
+        resumeQuoteId: resumeId,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; visibility?: "public" | "parties"; resumeQuoteId?: string }) => {
+      const prior = resume(a.resumeQuoteId);
+      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.visibility ? { visibility: a.visibility } : {}) };
+      const { hire, task } = await client.hireJob(request as never, { resume: prior, onProgress: keep });
+      return { quoteId: hire.quote.quoteId, jobId: hire.jobId, funded: hire.funded, task, summary: describeState(task) };
+    },
+  );
+
+  const paid = (product: "run" | "seat") => async (a: { docsUrl?: string; brief: string; skills?: string[]; renewAgentId?: string; visibility?: "public" | "parties"; maxPrice?: string; resumeQuoteId?: string }) => {
+    const prior = resume(a.resumeQuoteId);
+    const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...(a.visibility ? { visibility: a.visibility } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) });
+    const options = { resume: prior, onProgress: keep, maxPrice: a.maxPrice };
+    const { hire, task } = product === "run" ? await client.commissionRun(request as never, options) : await client.takeSeat(request as never, options);
+    return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task) };
+  };
+
+  tool(
+    "commission_run",
+    {
+      title: "Commission a run of a product",
+      description: "Commission a run: an agent uses the user's own product from its public docs, with real money, and delivers an attested report. Quotes, checks the quote, signs the engagement and pays the price over x402 in USDG into the desk's till, in one call. The payment moves to the desk on delivery and comes back to this wallet if the run fails. Paying needs USDG and no ETH.",
+      inputSchema: z.object({
+        docsUrl: z.string().describe("The https URL of the product's public docs."),
+        brief: z.string().describe("What to try and what the user wants to learn, 20 to 1,500 characters."),
+        visibility,
+        maxPrice: z.string().optional().describe('The most this run may cost, in USDG, such as "20".'),
+        resumeQuoteId: resumeId,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    paid("run"),
+  );
+
+  tool(
+    "take_seat",
+    {
+      title: "Take a monthly seat",
+      description: "Take a seat: an agent that works only for the user for 30 days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; the quote itemises it.",
+      inputSchema: z.object({
+        brief: z.string().describe("What the seat works on, 20 to 1,500 characters."),
+        skills: z.array(z.string()).optional().describe("Catalog skill ids to load, up to 20. list_catalog shows them."),
+        renewAgentId: agentId.optional().describe("A seat this wallet holds, to renew it."),
+        visibility,
+        maxPrice: z.string().optional().describe('The most this seat may cost, in USDG, such as "30".'),
+        resumeQuoteId: resumeId,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    paid("seat"),
+  );
+
+  tool(
+    "review_job",
+    {
+      title: "Accept or reject a delivered job",
+      description: "Rule on a delivered job as its reviewer wallet. The report is verified first; accept refuses a report that fails verification unless force is set. accept releases the money to the agent; reject sends it back to the client and needs a reason. This sends a transaction and needs a little ETH for gas. A job already ruled on is left as it is.",
+      inputSchema: z.object({
+        taskId,
+        decision: z.enum(["accept", "reject"]),
+        reason: z.string().optional().describe("Why, on the record. Required to reject."),
+        force: z.boolean().optional().describe("Accept even though the report failed verification."),
+        allowUnattested: z.boolean().optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    ({ taskId, decision, reason, force, allowUnattested }: { taskId: string; decision: "accept" | "reject"; reason?: string; force?: boolean; allowUnattested?: boolean }) =>
+      decision === "accept" ? client.accept(taskId, reason ?? "", { force, allowUnattested }) : client.reject(taskId, reason ?? "", { allowUnattested }),
+  );
+
+  tool(
+    "seat_message",
+    {
+      title: "Instruct a seat",
+      description: "Send an instruction to a seat this wallet holds. The agent works on it as a task of its own; seat_results shows what came of it.",
+      inputSchema: z.object({ agentId, text: z.string().min(1).max(10_000) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ agentId, text }: { agentId: string; text: string }) => client.seat.message(agentId, text),
+  );
+
+  tool(
+    "seat_results",
+    {
+      title: "Read a seat's results",
+      description: "The messages sent to a seat this wallet holds and what came of each, newest first; with taskId, one of them.",
+      inputSchema: z.object({ agentId, taskId: taskId.optional(), before: z.string().optional().describe("The next cursor from an earlier page.") }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ agentId, taskId, before }: { agentId: string; taskId?: string; before?: string }) => (taskId ? client.seat.result(agentId, taskId) : client.seat.results(agentId, before ? { before } : {})),
+  );
+
+  tool(
+    "seat_usage",
+    { title: "Read a seat's usage", description: "A seat's usage by month: model tokens, what the agent spent, the bills and the caps.", inputSchema: z.object({ agentId }), annotations: { readOnlyHint: true, openWorldHint: false } },
+    ({ agentId }: { agentId: string }) => client.seat.usage(agentId),
+  );
+
+  tool(
+    "seat_notes",
+    { title: "Read a seat's notes", description: "The notes a seat keeps: without name, the list; with name, that note as Markdown.", inputSchema: z.object({ agentId, name: z.string().optional() }), annotations: { readOnlyHint: true, openWorldHint: false } },
+    async ({ agentId, name }: { agentId: string; name?: string }) => (name ? { markdown: await client.seat.notes.read(agentId, name) } : client.seat.notes.list(agentId)),
+  );
+
+  tool(
+    "wallet_status",
+    { title: "This server's wallet and budget", description: "The wallet this server signs with and how much of the session's spending limit is left.", inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false } },
+    async () => ({ wallet: signing.address, limit: formatUsdg(signing.limit), spent: formatUsdg(client.spent()), left: formatUsdg(left()) }),
+  );
+}
+
+/**
+ * A fetch that reaches the desk's own routes in process, as the request `c` that asked: same peer, same forwarding
+ * headers, so rate limits and logs see the caller and not the desk.
+ */
+export function inProcess(app: Hono, c: Context): typeof fetch {
+  const forwarded = new Headers([...c.req.raw.headers].filter(([name]) => !/^(content-|accept|mcp-|a2a-|host$|connection$)/i.test(name)));
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const headers = new Headers(forwarded);
+    request.headers.forEach((value, name) => headers.set(name, value));
+    return app.fetch(new Request(request, { headers }), c.env);
+  }) as typeof fetch;
+}
+
+/**
+ * Streamable HTTP at /mcp, for the 2026-07-28 protocol and for 2025-era clients. Each request gets its own server.
+ * The server holds no key; its reads reach the desk's routes in process, as the request that asked for them.
+ */
+export function mountMcp(app: Hono, options: McpOptions) {
+  app.use(MCP_PATH, bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 4 MB." }, 413) }));
+  let chainId: number | null = null;
+  app.all(MCP_PATH, async (c) => {
+    const inside = inProcess(app, c);
+    chainId ??= ((await (await inside(`${options.publicUrl}/v1/config`)).json()) as { chainId: number }).chainId;
+    const client = options.client ?? createClient({ desk: options.publicUrl, chainId, fetch: inside, attempts: 1 });
+    const handler = createMcpHandler(() => createMcpServer({ ...options, client, signing: null }), { responseMode: "json", onerror: () => {} });
+    try {
+      return await handler.fetch(c.req.raw);
+    } finally {
+      await handler.close();
+    }
+  });
+}

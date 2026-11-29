@@ -1,0 +1,21 @@
+import "./zod.ts";
+import { render } from "preact";
+import { Offline, Root } from "./app.tsx";
+import { loadDesk } from "./desk.ts";
+import { createWallets } from "./wallet.ts";
+
+const mount = document.getElementById("app")!;
+const wallets = createWallets();
+
+async function boot() {
+  try {
+    const { config, settings } = await loadDesk(location.origin);
+    mount.textContent = "";
+    render(<Root origin={location.origin} config={config} settings={settings} wallets={wallets} />, mount);
+  } catch (error) {
+    mount.textContent = "";
+    render(<Offline error={error} retry={() => void boot()} />, mount);
+  }
+}
+
+void boot();

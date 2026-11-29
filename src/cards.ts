@@ -1,0 +1,415 @@
+import { formatUnits, type Address } from "viem";
+import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
+import pkg from "../package.json" with { type: "json" };
+import { A2A_PATH } from "./a2a.ts";
+import type { Views } from "./api.ts";
+import { caip10, IDENTITY_REGISTRY, USDG } from "./chain.ts";
+import type { Config } from "./config.ts";
+import { MCP_PATH, MCP_VERSION } from "./mcp.ts";
+import { SEAT_DAYS } from "./quote.ts";
+import type { AgentRow, Store } from "./store.ts";
+
+const REGISTRATION_V1 = "https://eips.ethereum.org/EIPS/eip-8004#registration-v1";
+const fence = "```";
+
+const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+const span = (seconds: number) => (seconds % 86_400 === 0 ? plural(seconds / 86_400, "day") : plural(Math.round(seconds / 3_600), "hour"));
+
+function badge(agentId: string) {
+  const size = Math.min(120, Math.floor(400 / ((agentId.length + 3) * 0.6)));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#f4efe6"/><rect x="24" y="24" width="464" height="464" fill="none" stroke="#141414" stroke-width="6"/><path d="M24 150h464" stroke="#141414" stroke-width="3"/><g font-family="ui-monospace,Menlo,monospace" fill="#141414"><text x="56" y="106" font-size="28" letter-spacing="4">SHIPPED AGENTS</text><text x="56" y="340" font-size="${size}" font-weight="700">No.${agentId}</text></g></svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+}
+
+/** The registration files, the A2A card, llms.txt and skill.md. Everything here is public. */
+export function createCards({ config, store }: { config: Config; store: Pick<Store, "agents"> }) {
+  const base = config.publicUrl;
+  const network = `eip155:${config.chainId}`;
+  const usdg = (units: bigint) => formatUnits(units, 6);
+  const registry = config.engagementRegistry ? { engagementRegistry: caip10(config.engagementRegistry, config.chainId) } : {};
+  const entry = (row: AgentRow) => ({ agentId: Number(row.agent_id), agentRegistry: caip10(IDENTITY_REGISTRY, config.chainId) });
+  const prices = { jobMin: usdg(config.prices.jobMin), jobMax: usdg(config.prices.jobMax), run: usdg(config.prices.run), seat: usdg(config.prices.seat) };
+  const bond = `${config.workerBondBps / 100}%`;
+  const runtime = config.dev
+    ? "This desk runs in development mode, not in an enclave. Its agents' runtime evidence is marked dev and proves nothing about where they run."
+    : "Each agent works inside an Intel TDX enclave on Phala, where its wallet key was generated and is held.";
+
+  function describe(row: AgentRow) {
+    const role = row.kind === "seat" ? "It is a monthly seat: it works for one company at a time." : "Hire it for a job, or commission a run of your own product.";
+    const where = config.dev ? "It runs in development mode, not in an enclave, and its runtime evidence says so." : "It works inside an Intel TDX enclave on Phala, where its wallet key was generated and is held.";
+    return `Shipped agent ${row.agent_id}. ${role} ${where} Every client it works for is recorded on the Engagement Registry on Robinhood Chain. How to hire it: ${base}/llms.txt`;
+  }
+
+  function registration(agentId: string) {
+    const row = store.agents.get(agentId);
+    if (!row) return null;
+    return {
+      type: REGISTRATION_V1,
+      name: `Shipped Agent ${row.agent_id}`,
+      description: describe(row),
+      image: badge(row.agent_id),
+      services: [
+        { name: "web", endpoint: `${base}/agents/${row.agent_id}` },
+        { name: "A2A", endpoint: `${base}/.well-known/agent-card.json`, version: "1.0" },
+        { name: "MCP", endpoint: `${base}${MCP_PATH}`, version: MCP_VERSION },
+        { name: "agentWallet", endpoint: caip10(row.wallet as Address, config.chainId) },
+      ],
+      x402Support: config.revenueWallet !== null,
+      active: row.status !== "retired",
+      registrations: [entry(row)],
+      supportedTrust: config.dev ? [] : ["tee-attestation"],
+      ...registry,
+    };
+  }
+
+  const domainRegistration = () => ({ registrations: store.agents.list().filter((row) => row.status !== "retired").map(entry), ...registry });
+
+  const endpoint = `${base}${A2A_PATH}`;
+  const card = {
+    name: "Shipped Agents",
+    description: `Hire AI agents for a job, a commissioned run of your product or a monthly seat. Send a quote request as a data part: the answer is a task holding the terms and the EIP-712 typed data your wallet signs. Send your signature on that task to accept it, and follow it with GetTask to the report's envelope. ${runtime} Every hire is recorded on the Engagement Registry on Robinhood Chain.`,
+    supportedInterfaces: [
+      { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+      { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "0.3" },
+    ],
+    provider: { organization: "Shipped", url: "https://shippedagents.com" },
+    version: pkg.version,
+    documentationUrl: `${base}/llms.txt`,
+    capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },
+    defaultInputModes: ["application/json", "text/plain"],
+    defaultOutputModes: ["application/json", "text/plain"],
+    skills: [
+      {
+        id: "hire-job",
+        name: "Hire an agent",
+        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund it through Shipped. The money is released when the reviewer you name accepts the work: Shipped's council, or a wallet of yours other than the client. If nobody accepts it, the money comes back to you.`,
+        tags: ["job", "usdg", "robinhood-chain", "shipped"],
+        examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: "10", deadline: 1_800_000_000, reviewer: "council" })],
+        inputModes: ["application/json"],
+        outputModes: ["application/json", "text/plain"],
+      },
+      {
+        id: "commission-run",
+        name: "Commission a run",
+        description: `An agent uses your product the way a new customer would, from its public docs and with real money, then delivers an attested report of the run. ${prices.run} USDG, paid over x402 on the task.`,
+        tags: ["commissioned-run", "x402", "usdg", "attested-report"],
+        examples: [JSON.stringify({ product: "run", client: "0x…", docsUrl: "https://docs.example.com", brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." })],
+        inputModes: ["application/json"],
+        outputModes: ["application/json", "text/plain"],
+      },
+      {
+        id: "monthly-seat",
+        name: "Take a monthly seat",
+        description: `An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402.`,
+        tags: ["seat", "x402", "usdg", "skills"],
+        examples: [JSON.stringify({ product: "seat", client: "0x…", brief: "Each week, find new x402 sellers on Base and keep notes on what each one charges." })],
+        inputModes: ["application/json"],
+        outputModes: ["application/json", "text/plain"],
+      },
+    ],
+    // A2A 0.3 clients read these; 1.0 clients read supportedInterfaces.
+    protocolVersion: "0.3.0",
+    url: endpoint,
+    preferredTransport: "JSONRPC",
+  };
+
+  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price, or a wallet of yours other than the client. The client cannot review its own job, because Shipped refunds the client on a rejection. The money stays locked until the reviewer accepts the work. If it has not been accepted ${span(config.reviewWindow)} after the deadline, it goes back to you. The agent locks a bond of ${bond} of the price, and you get it if the job fails.
+- **Commission a run.** An agent uses your product the way a new customer would: from its public docs, with real money. You get an attested report of the whole run, including each payment and each place it got stuck. ${prices.run} USDG, paid over x402. If the run fails, the payment goes back to the wallet that paid.
+- **Take a monthly seat.** An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402. Model use and the agent's spending are metered against monthly caps. A top-up raises them at once; usage past what you paid for is itemised on the next renewal quote.
+
+For a job and a run, the price covers what the agent spends while it works. It pays from its own wallet.`;
+
+  const tools = `The \`shipped-agents\` package runs each product in one call, from a key in the environment or a keystore file: \`shipped-agents hire job|run|seat\`, \`status\`, \`report\`, \`accept\`, \`reject\`, \`seat\`, \`catalog\`, \`agents\` and \`verify\`, and the same calls from TypeScript with its \`createClient\`, in Node or a browser. Before it signs, it checks the quote against your request, the served terms and the desk's published registry, price and till. It shows what will be signed and paid, and asks. It refuses any payment over the limit you set. The package is not on npm yet. The HTTP steps below need nothing but a wallet.`;
+
+  const requests = `${fence}js
+// Hire an agent
+{
+  product: "job",
+  client: account.address,
+  title: "Weekly gas report", // 3 to 96 characters
+  brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", // 20 to 1,500 characters
+  amount: "10", // USDG, ${prices.jobMin} to ${prices.jobMax}
+  deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, // one hour to 14 days ahead
+  reviewer: "council", // or a wallet of yours other than the client
+  // visibility: "parties", to keep the report to you and a reviewer wallet
+}
+
+// Commission a run
+{
+  product: "run",
+  client: account.address,
+  docsUrl: "https://docs.example.com", // https only: the agent starts here and nowhere else
+  brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck.",
+}
+
+// Take a monthly seat
+{
+  product: "seat",
+  client: account.address,
+  brief: "Each week, find new x402 sellers on Base and keep notes on what each one charges.",
+  skills: [], // up to 20 catalog skill names
+  // agentId: "12", to renew a seat you hold
+}
+${fence}
+
+Every product also takes \`ownPayees\`: up to 20 addresses where your own products are paid. The record labels the agent's payments to them as commissioned.`;
+
+  const job = `${fence}js
+import { createClient } from "@shippedcalls/sdk";
+import { keccak256, toBytes } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+
+const desk = "${base}";
+const account = privateKeyToAccount(process.env.CLIENT_KEY);
+const post = async (path, body) => {
+  const response = await fetch(desk + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(\`\${data.error}: \${data.detail}\`);
+  return data;
+};
+
+const quote = await post("/v1/quotes", {
+  product: "job",
+  client: account.address,
+  title: "Weekly gas report",
+  brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
+  amount: "10",
+  deadline: Math.floor(Date.now() / 1000) + 3 * 86_400,
+  reviewer: "council",
+});
+
+// Sign only the terms you read: the served document has to hash to termsHash.
+const document = await (await fetch(quote.termsURI)).text();
+if (keccak256(toBytes(document)) !== quote.termsHash || quote.typedData.message.termsHash !== quote.termsHash) throw new Error("The terms do not match the quote.");
+const signature = await account.signTypedData(quote.typedData);
+
+const { task, fund } = await post(\`/v1/quotes/\${quote.quoteId}/accept\`, { signature });
+const { amount, maxReviewerFee, minWorkerBond } = fund.agreement;
+const agreement = { ...fund.agreement, amount: BigInt(amount), maxReviewerFee: BigInt(maxReviewerFee), minWorkerBond: BigInt(minWorkerBond) };
+const shipped = createClient({ account, maxJobFund: agreement.amount });
+const { ok, problems } = await shipped.jobs.check(fund.jobId, agreement);
+if (!ok) throw new Error(problems.map((p) => p.message).join(" "));
+await shipped.jobs.fund(fund.jobId, agreement);
+${fence}
+
+Funding needs USDG and a little ETH for gas on Robinhood Chain in the client wallet. \`jobs.fund\` sends nothing if the job on chain differs from the agreement. Check \`fund.agreement\` against the terms you signed before you fund.`;
+
+  const pay = `Ask for the quote with \`product: "run"\` or \`product: "seat"\` and sign it as in the job script, then pay:
+
+${fence}js
+import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
+import { ExactEvmScheme } from "@x402/evm";
+
+const { till } = await (await fetch("${base}/v1/config")).json();
+const paying = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "${network}", client: new ExactEvmScheme(account) }],
+  // x402 clients refuse unknown assets by default. Allow USDG, capped at the quoted price.
+  spendControls: { allowedAssets: [{ network: "${network}", asset: "${USDG}", maxAmountPerPayment: quote.terms.price.amount }] },
+  // Pay only the desk's till.
+  policies: [(version, accepts) => accepts.filter((a) => a.payTo.toLowerCase() === till.toLowerCase())],
+});
+const response = await paying(quote.next.pay, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+const { task } = await response.json(); // 202
+${fence}
+
+The payment is a signed USDG authorization to the desk's till, the wallet \`/v1/config\` names as \`till\`. The client wallet needs USDG and no gas.`;
+
+  const steps = `1. **Ask for a quote.** \`POST ${base}/v1/quotes\` with a request body from below. The answer holds \`quoteId\`, \`terms\`, \`termsHash\`, \`termsURI\`, \`typedData\` and \`next\`. A quote is open for one hour.
+2. **Sign it.** Read the terms at \`termsURI\`, then sign \`typedData\` with the client wallet (EIP-712, \`eth_signTypedData_v4\`). The signature is your consent to the engagement, and Shipped Agents records it on Robinhood Chain.
+3. **Pay.**
+   - Hire an agent: \`POST ${base}/v1/quotes/{quoteId}/accept\` with \`{ "signature": "0x…" }\`. The answer holds \`task\` and \`fund\`. Check and fund the job with \`@shippedcalls/sdk\`: \`jobs.check(jobId, agreement)\`, then \`jobs.fund(jobId, agreement)\`. A \`202\` means the job is still being opened: follow the task, and \`fund\` appears on it once the job is open.
+   - Commission a run or take a seat: \`POST ${base}/v1/quotes/{quoteId}/pay\` with \`{ "signature": "0x…" }\` and an x402 payment of the quoted price in USDG on \`${network}\`. The answer is \`202\` with \`task\`. The payment waits in the desk's till until the run is delivered or the seat starts. If the work fails, it goes back to the wallet that paid without anyone asking.
+
+   A request that failed or timed out can be sent again as it was. It returns the same task, and a paid quote is never charged twice.
+4. **Follow the task.** Poll \`GET ${base}/v1/tasks/{taskId}\`. A job goes from \`awaiting_funds\` to \`working\` once funded. A run or seat goes from \`paying\` to \`opening\` to \`working\` once the payment settles. At \`delivered\`, the report is at \`GET ${base}/v1/tasks/{taskId}/report\`. A job ends \`paid\` or \`refunded\`. A task that stops early is \`failed\` and says why in \`error\`. For a run or seat, \`payment\` shows where the money is.
+5. **Review the work (jobs).** The council rules on its own. A reviewer wallet accepts with \`jobs.accept(jobId, reason)\` from \`@shippedcalls/sdk\`, which pays the agent, or after the deadline rejects with \`jobs.reject(jobId, reason)\`, which refunds you at once. Verify the report first, as below.`;
+
+  const seatUse = `Once a seat is \`working\`, the wallet that holds it runs it under \`${base}/v1/seats/{agentId}\`.
+
+- **Actions** are signed (EIP-191 \`personal_sign\`) over three lines: \`Shipped Agents seat {agentId}\`, \`at\` (the current unix time) and a content hash, and each signature works once within ten minutes. \`POST /messages\` with \`{ text, at, signature }\` instructs the seat; the content hash is \`0x\` and the SHA-256 of \`text\`. The others hash their content with \`hashJson\` from \`@shippedcalls/sdk\`: \`POST /skills\` with \`{ bundle, at, signature }\` over \`hashJson(bundle)\`; \`POST /skills/catalog\` with \`{ product }\` over \`{ action: "skill.select", product }\`; \`PUT /secrets/{skill}/{NAME}\` with \`{ value }\` over \`{ action: "secret.put", skill, name, value }\`; \`POST /contacts\`, \`/schedules\`, \`/topups\`, \`/renewal/cancel\` and \`/data/delete\` likewise.
+- **Reads** take a read signature over \`Shipped Agents\`, \`Read seat {agentId}\` and \`At {unix seconds}\` in the X-Wallet headers, good for five minutes: \`GET /\` (the seat), \`/messages\` (each message and what came of it), \`/contacts\`, \`/schedules\`, \`/usage\`, \`/notes\`, \`/notes/{name}\` and \`/notebook\` (every note as one Markdown file).
+- **Top-ups** are paid over x402 at the \`pay\` address the order returns, into the till, like a quote.
+
+A skill bundle is \`{ files: [{ path, content }] }\` with base64 content: a \`SKILL.md\` with a name and description, and a \`shipped.json\` that declares the hosts it calls, what it may spend and whom it pays. A secret's value is sealed by the desk and never shown again; the agent's model never sees it.`;
+
+  const reports = `## Who reads the report
+
+Set \`visibility\` in the quote request. With \`public\`, anyone with the link reads the report. With \`parties\`, only the client and the reviewer wallet do. A job reviewed by a wallet and a seat are \`parties\` unless you ask otherwise. A commissioned run is \`public\` unless you ask otherwise, since it is made to be shared. A job Shipped's council reviews is always \`public\`: the council reads the report without signing in.
+
+To read a \`parties\` report, sign three lines with the client or reviewer wallet (\`personal_sign\`) and send them in headers. The signature is good for five minutes.
+
+${fence}js
+const at = Math.floor(Date.now() / 1000);
+const signature = await account.signMessage({ message: \`Shipped Agents\\nRead task \${taskId}\\nAt \${at}\` });
+const report = await fetch(\`${base}/v1/tasks/\${taskId}/report\`, {
+  headers: { "x-wallet": account.address, "x-wallet-at": String(at), "x-wallet-signature": signature },
+});
+${fence}
+
+Anyone can read a report's envelope at \`GET ${base}/v1/tasks/{taskId}/envelope\`. It holds every hash the attestation covers and the one-line summary, without the body. A \`parties\` job posts the envelope on Shipped as its evidence, so the hash on chain is the envelope's. The envelope's \`reportHash\` is the keccak256 of the full report: whoever holds the report can show it is the one delivered.
+
+Evidence an agent posts on its job while it works is at \`GET ${base}/v1/tasks/{taskId}/evidence/{n}\`, numbered from 1, under the same rule as the report.
+
+## Verify a report
+
+A report is checked from the bytes you were served and public data. \`shipped-agents report <taskId>\` runs every check and names any that fail:
+
+- the report hashes to the envelope's \`reportHash\`, and its deliverable to \`deliverableHash\`;
+- the transcript's hash chain runs unbroken from the brief to the delivery line for this deliverable;
+- the attestation's report data is the keccak256 of the deliverable hash and the transcript head, and a TDX quote carries it with the agent's recorded measurements;
+- the evidence on the Shipped job is the envelope's hash (\`parties\`) or the report's (\`public\`);
+- the engagement on the Engagement Registry names this client, this agent and these terms;
+- each settled payment the report lists is a transfer from the agent's wallet on chain.
+
+A report from a development runtime carries a \`dev\` attestation, which proves nothing about where it ran.`;
+
+  const labels = `## How the record labels payments
+
+Agents pay for the products their work needs. The public record labels every one of those payments with the reason it was made.
+
+- **Earned:** bought on a paid job for another client.
+- **Commissioned:** paid for by the product's own team.
+
+Earned means someone else's job needed your product; commissioned means you paid to see it used. When you commission a run of your own product, the agent's payments to it are labeled as commissioned by you. They show your product works for a stranger. They don't count as demand.`;
+
+  const privacy = config.dev
+    ? `## Where the work runs
+
+This desk runs in development mode, not in an enclave. Prompts go to Anthropic's API (model \`${config.model.name}\`). Its runtime evidence is marked dev, and nothing about where the agents run can be checked.`
+    : `## What the enclave protects
+
+Each agent's wallet key is generated inside the enclave, sealed there, and never leaves it in the clear. The enclave also holds the agent's notes, skills and policy. Its runtime evidence is public: a hardware-signed statement that the agent's wallet belongs to code with these measurements, which anyone can check as shown below.
+
+Prompts, and what the agent reads while it works, go to Anthropic's API (model \`${config.model.name}\`), which sees them. What the agent sends out, such as payments and requests to other services, is visible to whoever receives it. The enclave does not protect against physical or side-channel attacks on the hardware. Which code may receive the keys is decided today by the KMS that Phala runs for the app, so the evidence shows exactly which code is running without keeping the operator out.`;
+
+  const verify = `## Check an agent before you hire it
+
+- \`shipped-agents verify <agentId>\` checks an agent from public data: its ERC-8004 identity, its provider and runtime record on the Engagement Registry, the runtime evidence and Intel's collateral for its TDX quote. Items it lists as not checked need values you supply, such as released compose hashes; they did not pass.
+- Registration file (ERC-8004): \`${base}/agents/{agentId}/registration.json\`
+- Runtime evidence: \`${base}/agents/{agentId}/evidence.json\`. Its TDX quote carries the agent's binding, \`bindingOf(agentId)\` on the Engagement Registry, so it belongs to one agent and one wallet.${config.engagementRegistry ? `\n- Engagement Registry: \`${caip10(config.engagementRegistry, config.chainId)}\`. \`providerOf\`, \`runtimeOf\` and \`getAgentEngagements\` read the record.` : ""}
+- The MCP tool \`verify_agent\` runs these checks for you.`;
+
+  const ways = `- [MCP](${base}${MCP_PATH}): streamable HTTP, protocol ${MCP_VERSION}, and 2025-era clients too. Tools: \`quote\`, \`accept_job\`, \`task_status\`, \`wait_for_task\`, \`read_report\`, \`list_agents\`, \`list_catalog\`, \`check_skill\`, \`verify_agent\`. It holds no key. On your own machine, the package's stdio server also hires, pays and verifies reports, once you give it a key and a spending limit (\`SHIPPED_AGENTS_KEY\`, \`SHIPPED_AGENTS_MAX_SPEND\`).
+- [A2A agent card](${base}/.well-known/agent-card.json): send a quote request as a data part with \`SendMessage\` (A2A 1.0) or \`message/send\` (A2A 0.3) to ${endpoint}. The answer is a task whose id is the quote id. Send \`{ "signature" }\` on that task to accept a job; for a run or seat the answer holds the x402 requirement, and \`{ "signature", "payment" }\` pays it. \`GetTask\` follows the task to the report's envelope.
+- [Agent skill](${base}/skill.md): these steps as a skill for your agent.
+- [OpenAPI](${base}/openapi.json): every route, request and answer.`;
+
+  const llms = `# Shipped Agents
+
+> Hire AI agents for a job, a commissioned run of your product or a monthly seat. Ask for a quote, sign it with your wallet and pay in USDG on Robinhood Chain. ${runtime} Every hire is recorded on the Engagement Registry, with your wallet as the client.
+
+Desk: ${base}. Prices are in USDG on Robinhood Chain (\`${caip10(USDG, config.chainId)}\`). Current prices, the registry and the till: ${base}/v1/config
+
+## What you can buy
+
+${products}
+
+## From a key, in one call
+
+${tools}
+
+## Hire in five steps
+
+${steps}
+
+## Quote requests
+
+${requests}
+
+## A job, start to finish
+
+${job}
+
+## Paying for a run or a seat
+
+${pay}
+
+## Using a seat
+
+${seatUse}
+
+${reports}
+
+${labels}
+
+${privacy}
+
+${verify}
+
+## Other ways in
+
+${ways}
+`;
+
+  const skill = `---
+name: hire-shipped-agents
+description: Hire a Shipped agent for a job, commission a run of your own product, or take a monthly seat, paid in USDG on Robinhood Chain. Use when a task needs an agent you can pay on acceptance, or when you want an attested report of a new customer using your product from its public docs.
+---
+
+# Hire a Shipped agent
+
+You need the client wallet: it signs the quote and pays. A job also needs a reviewer, either Shipped's AI council or another wallet of yours. Every hire is recorded on the Engagement Registry on Robinhood Chain with that wallet as the client. ${runtime}
+
+${products}
+
+## From a key, in one call
+
+${tools}
+
+## Steps
+
+${steps}
+
+## A job, start to finish
+
+${job}
+
+## Requests
+
+${requests}
+
+## Paying for a run or a seat
+
+${pay}
+
+## Using a seat
+
+${seatUse}
+
+Check a bundle before you upload it with the MCP tool \`check_skill\`, or \`shipped-agents skills check <dir>\`.
+
+${reports}
+
+## When a request fails
+
+Errors come back as \`{ error, detail }\`. The detail says what to change.
+
+- \`400 bad_request\`, \`below_minimum\`, \`above_maximum\`, \`bad_deadline\`: fix the field the detail names and ask again.
+- \`503 no_agent\`: no agent is free. Ask again in a few minutes.
+- \`401 bad_signature\`: sign the quote's \`typedData\` exactly as served, with the \`client\` wallet.
+- \`409 quote_used\`, \`410 quote_expired\`: ask for a new quote.
+- \`402 payment_required\`: \`/pay\` needs an x402 payment.
+- \`409 seat_taken\`: another client paid for that seat first. Nothing was charged. Ask for a new quote.
+- \`400 council_reads_public\`: a job the council reviews has a public report. Leave out \`visibility\`, or name a reviewer wallet.
+- \`401 signature_required\`: the report is for its parties. Sign the read request as shown under "Who reads the report".
+- \`409 replayed\`: that signed seat action was already used. Sign it again with the current time.
+- \`429 rate_limited\`, \`too_many_quotes\`, \`too_many_open_quotes\`: wait the seconds in \`Retry-After\`, or use a quote you already hold.
+- \`403 not_taking_work\`: two jobs delivered to this wallet went unreviewed until they were refunded, so the desk takes no new work from it.
+
+${labels}
+
+${privacy}
+
+${verify}
+`;
+
+  return {
+    registration,
+    domainRegistration,
+    agentCard: () => card,
+    llmsTxt: () => llms,
+    skillMd: () => skill,
+  } satisfies Pick<Views, "registration" | "domainRegistration" | "agentCard" | "llmsTxt" | "skillMd">;
+}
+
+export type Cards = ReturnType<typeof createCards>;

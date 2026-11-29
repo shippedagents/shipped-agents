@@ -1,0 +1,552 @@
+import { createHash, randomUUID } from "node:crypto";
+import { Hono, type Context } from "hono";
+import { getAddress, keccak256, stringToBytes, type Address, type PublicClient } from "viem";
+import { z } from "zod";
+import { hashJson } from "@shippedcalls/sdk";
+import { holderOf, verifier } from "./access.ts";
+import type { Config } from "./config.ts";
+import { wakeBrief, type Mail, type Wake } from "./email.ts";
+import { DeskError } from "./errors.ts";
+import type { Holdings, Wiper } from "./lifecycle.ts";
+import { silent, type Logger } from "./log.ts";
+import type { Notebook } from "./notes.ts";
+import type { Holding } from "./runs.ts";
+import { HttpError, signatures } from "./skills/signed.ts";
+import { seatMessage } from "./signing.ts";
+import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
+import type { Bill } from "./shapes.ts";
+import type { SeatUsage } from "./usage.ts";
+
+const FRESH = 600;
+
+export { seatMessage };
+
+/** The hash a message is signed over: sha256 of its text, as 0x and 64 hex characters. */
+export const messageHash = (text: string) => `0x${createHash("sha256").update(text).digest("hex")}`;
+
+const signature = z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Expected a hex signature.");
+const at = z.number().int("Give at as whole unix seconds.");
+const unitsField = z.string().regex(/^\d{1,18}$/, "Give an amount in USDG units, as a string of digits: 1 USDG is \"1000000\".");
+export const seatMessageBody = z.strictObject({ text: z.string().min(1).max(10_000, "A message is at most 10,000 characters."), at, signature });
+export const signedOnly = z.strictObject({ at, signature });
+export const contactsBody = z.strictObject({
+  addresses: z.array(z.string().max(254).regex(/^[^\s@<>]+@[a-z0-9.-]+\.[a-z]{2,}$/i, "Give each as an email address.")).min(1).max(50, "Add at most 50 contacts at a time."),
+  at,
+  signature,
+});
+export const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+export const scheduleBody = z.strictObject({
+  text: z.string().min(20, "Write the instruction in 20 to 2,000 characters.").max(2_000, "Write the instruction in 20 to 2,000 characters."),
+  days: z.array(z.enum(DAYS)).min(1).max(7).default([...DAYS]),
+  times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Give times as "HH:MM", such as "08:30".')).min(1).max(4, "A schedule runs at most four times a day."),
+  timeZone: z.string().min(1).max(64).default("UTC"),
+  at,
+  signature,
+});
+export const topupBody = z.strictObject({ model: unitsField.default("0"), spend: unitsField.default("0"), at, signature });
+export const pageQuery = z.strictObject({ before: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).optional(), wallet: z.string().optional(), at: z.string().optional(), signature: z.string().optional() });
+
+
+/**
+ * A seat's inbox address belongs to one client's holding of the seat, not to the agent: when the seat passes to a new
+ * client, the address changes, and mail to the old one is dropped. A renewal by the same client keeps it.
+ */
+export const inboxTag = (agentId: string, client: string) => keccak256(stringToBytes(`shipped-agents/inbox/v1:${agentId}:${client.toLowerCase()}`)).slice(2, 12);
+export const inboxAddress = (domain: string, agentId: string, client: string) => `seat-${agentId}-${inboxTag(agentId, client)}@${domain.toLowerCase()}`;
+
+interface ScheduleRow {
+  id: string;
+  holding_id: string;
+  agent_id: string;
+  text: string;
+  days: string;
+  times: string;
+  time_zone: string;
+  created_at: number;
+  next_at: number;
+  last_task: string | null;
+  fired: number;
+  missed: number;
+}
+
+interface FiringRow {
+  schedule_id: string;
+  due_at: number;
+  at: number;
+  outcome: "fired" | "missed" | "busy" | "cap" | "paused";
+  task_id: string | null;
+}
+
+const issues = (error: z.ZodError) => error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; ");
+const dateOf = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 16).replace("T", " ");
+
+const cursor = {
+  of: (at: number, id: string) => Buffer.from(`${at}:${id}`).toString("base64url"),
+  parse(value: string | undefined) {
+    if (!value) return undefined;
+    const [a, id] = Buffer.from(value, "base64url").toString("utf8").split(":");
+    if (!a || !id || !/^\d+$/.test(a)) throw new DeskError(400, "bad_cursor", "That page cursor is not one this desk gave out. Start from the first page.");
+    return { at: Number(a), id };
+  },
+};
+
+/** Where an instruction came from, from the key it was stored under. */
+export const sourceOf = (task: Pick<TaskRow, "quote_id">) => (task.quote_id.startsWith("sched:") ? "schedule" : task.quote_id.startsWith("mail:") ? "mail" : "client");
+
+/** The UTC offset of `timeZone` at `at` (unix ms), in ms: local time minus UTC. */
+function offsetOf(timeZone: string, at: number) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(at)).map((p) => [p.type, p.value]));
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second)) - Math.floor(at / 1000) * 1000;
+}
+
+/** The unix time of a wall-clock time in `timeZone`. A time a clock change skips runs an hour later. */
+function zoned(year: number, month: number, day: number, hour: number, minute: number, timeZone: string) {
+  const guess = Date.UTC(year, month, day, hour, minute);
+  const first = guess - offsetOf(timeZone, guess);
+  const second = guess - offsetOf(timeZone, first);
+  return Math.floor((first === second ? first : Math.max(first, second)) / 1000);
+}
+
+/** The first time after `after` (unix seconds) the schedule is due. */
+export function nextDue(schedule: { days: readonly string[]; times: readonly string[]; timeZone: string }, after: number): number {
+  const local = new Date(after * 1000 + offsetOf(schedule.timeZone, after * 1000));
+  let best = Infinity;
+  for (let i = -1; i <= 8; i++) {
+    const date = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + i));
+    if (!schedule.days.includes(DAYS[date.getUTCDay()]!)) continue;
+    for (const time of schedule.times) {
+      const [h, m] = time.split(":").map(Number) as [number, number];
+      const due = zoned(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), h, m, schedule.timeZone);
+      if (due > after && due < best) best = due;
+    }
+  }
+  return best;
+}
+
+export interface SeatsDeps {
+  config: Config;
+  store: Store;
+  reads: Pick<PublicClient, "verifyMessage">;
+  holdings: Holdings;
+  usage: SeatUsage;
+  /** The seat's sealed notebook, for export. */
+  notebook: (agentId: string) => Notebook;
+  /** The seats' mail: addresses, contacts, and the mail that wakes a seat. */
+  mail?: Pick<Mail, "enabled" | "address" | "allow" | "contacts"> | null;
+  log?: Logger;
+  now?: () => number;
+}
+
+export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
+  const { db } = store;
+  db.exec(`
+    create table if not exists seat_schedules (
+      id text primary key, holding_id text not null, agent_id text not null, text text not null, days text not null,
+      times text not null, time_zone text not null, created_at integer not null, next_at integer not null,
+      last_task text, fired integer not null default 0, missed integer not null default 0
+    );
+    create index if not exists seat_schedules_holding on seat_schedules(holding_id);
+    create table if not exists seat_firings (
+      schedule_id text not null, due_at integer not null, at integer not null, outcome text not null, task_id text,
+      primary key (schedule_id, due_at)
+    );
+  `);
+  const all = <T>(sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as T[];
+  const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
+  const signed = signatures(db, { verify: verifier(reads), now });
+  const SCHEDULES = config.seats.schedules;
+
+  /** The client who may act on the seat: its holder, while it is active or in grace. */
+  function holding(agentId: string): HoldingRow {
+    if (!/^\d{1,20}$/.test(agentId)) throw new DeskError(404, "no_seat", "No seat has that id.");
+    const h = holdings.live(agentId);
+    if (!h || h.state === "releasing" || h.state === "released") throw new DeskError(404, "no_seat", "No client holds that seat.");
+    return h;
+  }
+
+  /** The holding and month new work goes to: the seat has to be active now. */
+  function current(agentId: string) {
+    if (!/^\d{1,20}$/.test(agentId)) throw new DeskError(404, "no_seat", "No seat has that id.");
+    return holdings.current(agentId);
+  }
+
+  async function act(agentId: string, h: HoldingRow, body: { at: number; signature: string }, contentHash: string) {
+    try {
+      await signed.check(getAddress(h.client as Address), seatMessage(agentId, body.at, contentHash), body.at, body.signature);
+    } catch (error) {
+      if (error instanceof HttpError) throw new DeskError(error.status, error.code, error.message);
+      throw error;
+    }
+  }
+
+  /** Refuses new work at a usage cap, with what to do about it; otherwise returns the warnings to pass on. */
+  function admit(h: HoldingRow, period: PeriodRow): string[] {
+    const caps = usage.caps(h, period);
+    if (caps.reached) throw new DeskError(409, "usage_cap", `${caps.warnings[0] ?? "This seat reached its allowance for the month."} Top up with POST ${config.publicUrl}/v1/seats/${h.agent_id}/topups.`);
+    return caps.warnings;
+  }
+
+  /** Queues an instruction for the seat as a task the worker runs. `key` makes it idempotent. */
+  function enqueue(h: HoldingRow, period: PeriodRow, key: string, text: string): { taskId: string; created: boolean } {
+    const prior = store.tasks.forQuote(key);
+    if (prior) return { taskId: prior.id, created: false };
+    const id = randomUUID();
+    try {
+      store.tasks.add({ id, product: "seat", quote_id: key, engagement_id: store.tasks.get(period.task_id)!.engagement_id, agent_id: h.agent_id, client: getAddress(h.client as Address), job_id: null, payment_key: null, signature: null, parent: period.task_id, brief: text, state: "working" });
+    } catch (error) {
+      if (/UNIQUE/.test((error as Error).message)) return { taskId: store.tasks.forQuote(key)!.id, created: false };
+      throw error;
+    }
+    return { taskId: id, created: true };
+  }
+
+  const schedules = (holdingId: string) => all<ScheduleRow>("select * from seat_schedules where holding_id = ? order by created_at, id", holdingId);
+  const scheduleView = (s: ScheduleRow) => ({
+    id: s.id,
+    text: s.text,
+    days: JSON.parse(s.days) as string[],
+    times: JSON.parse(s.times) as string[],
+    timeZone: s.time_zone,
+    nextAt: Number.isFinite(s.next_at) ? s.next_at : null,
+    fired: s.fired,
+    missed: s.missed,
+    recent: all<FiringRow>("select * from seat_firings where schedule_id = ? order by due_at desc limit 10", s.id).map((f) => ({ dueAt: f.due_at, at: f.at, outcome: f.outcome, taskId: f.task_id })),
+  });
+
+  function messageView(task: TaskRow) {
+    const deliverable = task.deliverable ? (JSON.parse(task.deliverable) as { summary: string; body: string; stuck: string[]; payments: unknown[] }) : null;
+    return {
+      id: task.id,
+      state: task.state,
+      source: sourceOf(task),
+      text: task.brief,
+      createdAt: task.created_at,
+      updatedAt: task.updated_at,
+      error: task.error,
+      result: deliverable ? { summary: deliverable.summary, body: deliverable.body, stuck: deliverable.stuck, payments: deliverable.payments } : null,
+      report: task.report ? `${config.publicUrl}/v1/tasks/${task.id}/report` : null,
+    };
+  }
+
+  const parentsOf = (h: HoldingRow) => store.seats.periods(h.id).map((p) => p.task_id);
+
+  /** Each due schedule runs once; one missed by downtime is skipped, and the next one is due as usual. */
+  function fire() {
+    const at = now();
+    for (const h of store.seats.inState("active")) {
+      for (const s of schedules(h.id).filter((s) => s.next_at <= at)) {
+        const plan = { days: JSON.parse(s.days) as string[], times: JSON.parse(s.times) as string[], timeZone: s.time_zone };
+        const due = s.next_at;
+        const record = (outcome: FiringRow["outcome"], taskId: string | null = null) => run("insert or ignore into seat_firings (schedule_id, due_at, at, outcome, task_id) values (?, ?, ?, ?, ?)", s.id, due, at, outcome, taskId);
+        if (at - due > SCHEDULES.late) {
+          store.tx(() => {
+            record("missed");
+            run("update seat_schedules set next_at = ?, missed = missed + 1 where id = ?", nextDue(plan, at), s.id);
+          });
+          continue;
+        }
+        const period = holdings.covering(h, at);
+        const previous = s.last_task ? store.tasks.get(s.last_task) : undefined;
+        let outcome: FiringRow["outcome"] = "fired";
+        let taskId: string | null = null;
+        if (!period) outcome = "paused";
+        else if (previous?.state === "working") outcome = "busy";
+        else if (usage.caps(h, period, at).reached) outcome = "cap";
+        else taskId = enqueue(h, period, `sched:${s.id}:${due}`, `Scheduled instruction, due ${dateOf(due)} UTC:\n\n${s.text}`).taskId;
+        store.tx(() => {
+          record(outcome, taskId);
+          run("update seat_schedules set next_at = ?, last_task = coalesce(?, last_task), fired = fired + ? where id = ?", nextDue(plan, Math.max(due, at)), taskId, taskId ? 1 : 0, s.id);
+        });
+        if (outcome !== "fired") log.info("seats: a scheduled instruction did not run", { seat: h.agent_id, schedule: s.id, outcome });
+      }
+    }
+  }
+
+  /** Whether a new schedule fits the limits beside the seat's others. */
+  function fits(h: HoldingRow, plan: { days: readonly string[]; times: readonly string[]; timeZone: string }) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: plan.timeZone });
+    } catch {
+      throw new DeskError(400, "bad_time_zone", `${plan.timeZone} is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York.`);
+    }
+    const minutes = [...new Set(plan.times)].map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))).sort((a, b) => a - b);
+    if (minutes.length !== plan.times.length) throw new DeskError(400, "bad_schedule", "List each time once.");
+    for (let i = 0; i < minutes.length; i++) {
+      const gap = i === 0 ? minutes[0]! + 1_440 - minutes.at(-1)! : minutes[i]! - minutes[i - 1]!;
+      if (minutes.length > 1 && gap * 60 < SCHEDULES.gap) throw new DeskError(400, "too_often", "Times in a schedule are at least an hour apart.");
+    }
+    const existing = schedules(h.id);
+    if (existing.length >= SCHEDULES.max) throw new DeskError(409, "too_many_schedules", `A seat keeps at most ${SCHEDULES.max} schedules. Delete one first.`);
+    for (const d of plan.days) {
+      const that = existing.filter((s) => (JSON.parse(s.days) as string[]).includes(d)).reduce((n, s) => n + (JSON.parse(s.times) as string[]).length, 0);
+      if (that + plan.times.length > SCHEDULES.perDay) throw new DeskError(409, "too_often", `A seat runs at most ${SCHEDULES.perDay} scheduled instructions a day, and this would make ${that + plan.times.length} on ${d}.`);
+    }
+  }
+
+  const wiper: Wiper = {
+    name: "schedules",
+    wipe: ({ holding: h }) =>
+      store.tx(() => {
+        run("delete from seat_firings where schedule_id in (select id from seat_schedules where holding_id = ?)", h.id);
+        run("delete from seat_schedules where holding_id = ?", h.id);
+      }),
+    left: ({ holding: h }) => {
+      const n = schedules(h.id).length;
+      return n ? [`${n} schedules`] : [];
+    },
+  };
+
+  /** The holder's read proof, from headers or from the query of a page opened in a browser. */
+  const reader = async (c: Context, agentId: string) => {
+    const h = holding(agentId);
+    await holderOf(reads, { agentId, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: c.req.query(), now: now() });
+    return h;
+  };
+  const parse = <T>(schema: z.ZodType<T>, value: unknown, shape: string): T => {
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw new DeskError(400, "bad_request", `Send ${shape}. ${issues(parsed.error)}`);
+    return parsed.data;
+  };
+  const bodyOf = (c: Context) => c.req.json().catch(() => null);
+  const holdingOf = (h: HoldingRow): Holding => ({ agentId: h.agent_id, client: h.client });
+  const inboxOf = (h: HoldingRow) => (mail?.enabled ? mail.address(holdingOf(h)) : null);
+
+  /** Every route of a seat's client surface. Reads take the holder's read proof; actions are signed over their content. */
+  function routes() {
+    const app = new Hono();
+
+    app.get("/:agentId", async (c) => {
+      const h = await reader(c, c.req.param("agentId"));
+      return c.json(holdings.view(h, inboxOf(h)));
+    });
+
+    app.post("/:agentId/messages", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(seatMessageBody, await bodyOf(c), "{ text, at, signature }");
+      const { holding: h, period } = current(agentId);
+      if (Math.abs(now() - body.at) > FRESH) throw new DeskError(401, "stale", "The signed time is more than ten minutes off. Sign again with the current time.");
+      if (!(await verifier(reads)({ address: getAddress(h.client as Address), message: seatMessage(agentId, body.at, messageHash(body.text)), signature: body.signature as `0x${string}` }))) {
+        throw new DeskError(401, "bad_signature", "The signature is not the seat client's over this message and time.");
+      }
+      // The signature is the message's id, so a replayed message is refused by the unique key, and answered with the task.
+      const key = `msg:${hashJson(body.signature)}`;
+      const sent = store.tasks.forQuote(key);
+      if (sent) return c.json({ error: "replayed", detail: `That message was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
+      const warnings = admit(h, period);
+      const { taskId } = enqueue(h, period, key, body.text);
+      return c.json({ taskId, status: `${config.publicUrl}/v1/seats/${agentId}/messages/${taskId}`, warnings }, 202);
+    });
+
+    app.get("/:agentId/messages", async (c) => {
+      const agentId = c.req.param("agentId");
+      const q = parse(pageQuery, c.req.query(), "?before and ?limit");
+      const h = await reader(c, agentId);
+      const limit = q.limit ?? 20;
+      const rows = store.tasks.page({ parents: parentsOf(h), before: cursor.parse(q.before), limit });
+      return c.json({ messages: rows.map(messageView), next: rows.length === limit ? cursor.of(rows.at(-1)!.created_at, rows.at(-1)!.id) : null });
+    });
+
+    app.get("/:agentId/messages/:taskId", async (c) => {
+      const agentId = c.req.param("agentId");
+      const h = await reader(c, agentId);
+      const task = store.tasks.get(c.req.param("taskId"));
+      if (!task || !task.parent || !parentsOf(h).includes(task.parent)) throw new DeskError(404, "not_found", "This seat has no message with that id.");
+      return c.json(messageView(task));
+    });
+
+    app.get("/:agentId/contacts", async (c) => {
+      const h = await reader(c, c.req.param("agentId"));
+      return c.json({ contacts: mail ? mail.contacts(holdingOf(h)) : [] });
+    });
+
+    app.post("/:agentId/contacts", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(contactsBody, await bodyOf(c), "{ addresses, at, signature }");
+      const h = current(agentId).holding;
+      if (!mail?.enabled) throw new DeskError(503, "mail_off", "This desk does not send or receive mail yet, so a seat keeps no contacts.");
+      await act(agentId, h, body, hashJson({ action: "contacts.allow", addresses: body.addresses }));
+      const added = mail.allow(holdingOf(h), body.addresses);
+      return c.json({ added, contacts: mail.contacts(holdingOf(h)) });
+    });
+
+    app.get("/:agentId/schedules", async (c) => {
+      const h = await reader(c, c.req.param("agentId"));
+      return c.json({ schedules: schedules(h.id).map(scheduleView), limits: SCHEDULES });
+    });
+
+    app.post("/:agentId/schedules", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(scheduleBody, await bodyOf(c), "{ text, days, times, timeZone, at, signature }");
+      const h = current(agentId).holding;
+      const plan = { days: [...new Set(body.days)], times: [...body.times].sort(), timeZone: body.timeZone };
+      fits(h, plan);
+      await act(agentId, h, body, hashJson({ action: "schedule.add", text: body.text, days: body.days, times: body.times, timeZone: body.timeZone }));
+      const id = randomUUID();
+      run("insert into seat_schedules (id, holding_id, agent_id, text, days, times, time_zone, created_at, next_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, h.id, agentId, body.text, JSON.stringify(plan.days), JSON.stringify(plan.times), plan.timeZone, now(), nextDue(plan, now()));
+      return c.json({ schedule: scheduleView(schedules(h.id).find((s) => s.id === id)!) }, 201);
+    });
+
+    app.post("/:agentId/schedules/:id/delete", async (c) => {
+      const agentId = c.req.param("agentId");
+      const id = c.req.param("id");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      if (!schedules(h.id).some((s) => s.id === id)) throw new DeskError(404, "not_found", "This seat has no schedule with that id.");
+      await act(agentId, h, body, hashJson({ action: "schedule.delete", id }));
+      store.tx(() => {
+        run("delete from seat_firings where schedule_id = ?", id);
+        run("delete from seat_schedules where id = ?", id);
+      });
+      return c.json({ deleted: id });
+    });
+
+    app.get("/:agentId/usage", async (c) => {
+      const h = await reader(c, c.req.param("agentId"));
+      return c.json(statement(h));
+    });
+
+    app.post("/:agentId/topups", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(topupBody, await bodyOf(c), "{ model, spend, at, signature } with amounts in USDG units");
+      const h = current(agentId).holding;
+      const request = { model: BigInt(body.model), spend: BigInt(body.spend) };
+      usage.check(h, request);
+      await act(agentId, h, body, hashJson({ action: "usage.topup", model: body.model, spend: body.spend }));
+      const order = usage.order(h, request);
+      return c.json({ topup: usage.topupView(order, config.publicUrl) }, 201);
+    });
+
+    app.post("/:agentId/renewal/cancel", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      await act(agentId, h, body, hashJson({ action: "renewal.cancel" }));
+      const { holding: after, refunded } = await holdings.cancelRenewal(agentId);
+      return c.json({ seat: holdings.view(after, inboxOf(after)), refunded });
+    });
+
+    app.post("/:agentId/data/delete", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      holdings.wipeable(agentId);
+      await act(agentId, h, body, hashJson({ action: "data.delete" }));
+      const report = await holdings.wipeNow(agentId);
+      if (!report.clean) log.error("seats: a client's delete left data behind", { seat: agentId, parts: report.parts.filter((p) => p.left.length).map((p) => p.name) });
+      return c.json({ deleted: report.clean, parts: report.parts.map((p) => ({ name: p.name, clean: p.left.length === 0 })), at: report.at }, report.clean ? 200 : 500);
+    });
+
+    app.get("/:agentId/notes", async (c) => {
+      const agentId = c.req.param("agentId");
+      await reader(c, agentId);
+      const book = notebook(agentId);
+      return c.json({ notes: book.list().map((name) => ({ name, bytes: Buffer.byteLength(book.read(name) ?? ""), markdown: `${config.publicUrl}/v1/seats/${agentId}/notes/${name}` })), notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
+    });
+
+    app.get("/:agentId/notes/:name", async (c) => {
+      const agentId = c.req.param("agentId");
+      await reader(c, agentId);
+      const name = c.req.param("name").replace(/\.md$/, "");
+      const book = notebook(agentId);
+      const text = book.list().includes(name) ? book.read(name) : null;
+      if (text === null) throw new DeskError(404, "not_found", "The notebook has no note with that name.");
+      return c.body(noteMarkdown(name, text), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="${name}.md"`, "cache-control": "private, no-store" });
+    });
+
+    app.get("/:agentId/notebook", async (c) => {
+      const agentId = c.req.param("agentId");
+      const h = await reader(c, agentId);
+      const book = notebook(agentId);
+      const notes = book.list().map((name) => ({ name, text: book.read(name) ?? "" }));
+      return c.body(notebookMarkdown(agentId, getAddress(h.client as Address), notes, now()), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="seat-${agentId}-notebook.md"`, "cache-control": "private, no-store" });
+    });
+
+    return app;
+  }
+
+  /** The seat's usage by month, its bills, what is not billed yet, and its credit. */
+  function statement(h: HoldingRow) {
+    const at = now();
+    const periods = store.seats.periods(h.id);
+    const months = periods.map((p) => {
+      const to = Math.min(at + 1, p.ended_at ?? p.end_at, p.end_at);
+      const used = usage.meter(h.agent_id, p.start_at, Math.max(p.start_at, to));
+      const caps = usage.caps(h, p, Math.max(p.start_at, Math.min(at, p.end_at - 1)));
+      return {
+        taskId: p.task_id,
+        start: p.start_at,
+        end: p.end_at,
+        endedAt: p.ended_at,
+        model: { turns: used.model.turns, inputTokens: used.model.input + used.model.cacheRead + used.model.cacheWrite, outputTokens: used.model.output, cost: used.cost.model.toString(), charge: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent },
+        spend: { items: used.spend.map((s) => ({ ...s, amount: s.amount.toString(), cost: s.cost === null ? null : s.cost.toString() })), cost: used.cost.spend.toString(), charge: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent },
+      };
+    });
+    const bills = periods.flatMap((p) => {
+      const terms = JSON.parse(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!.terms) as { bill?: Bill };
+      return terms.bill ? [{ taskId: p.task_id, fee: terms.bill.fee, usage: terms.bill.usage, total: terms.bill.total }] : [];
+    });
+    const unbilled = usage.meter(h.agent_id, h.billed_through, at + 1);
+    return {
+      agentId: h.agent_id,
+      client: getAddress(h.client as Address),
+      asOf: at,
+      markupBps: config.seats.markupBps,
+      months,
+      bills,
+      unbilled: { from: h.billed_through, to: at, cost: (unbilled.cost.model + unbilled.cost.spend).toString(), charge: usage.charge(unbilled.cost.model + unbilled.cost.spend).toString() },
+      credit: usage.credit(h.id).toString(),
+      topups: usage.topups(h.id).map((t) => usage.topupView(t, config.publicUrl)),
+      notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
+    };
+  }
+
+  return {
+    routes,
+    statement,
+    reader,
+    fire,
+    wiper,
+
+    /**
+     * Mail woke the seat: a run of it starts, once per message, while the seat is active and under its caps, for the
+     * holding the mail was addressed to. Returns the task, or why it did not run.
+     */
+    wake(holding: Holding, wake: Wake): { taskId: string } | { refused: string } {
+      let h: HoldingRow;
+      let period: PeriodRow;
+      try {
+        ({ holding: h, period } = current(holding.agentId));
+        if (h.client !== holding.client.toLowerCase()) return { refused: "The seat changed hands since the mail arrived." };
+        admit(h, period);
+      } catch (error) {
+        if (error instanceof DeskError) {
+          log.info("seats: mail did not wake the seat", { seat: holding.agentId, why: error.code });
+          return { refused: error.message };
+        }
+        throw error;
+      }
+      return { taskId: enqueue(h, period, `mail:${wake.message}`, wakeBrief(wake)).taskId };
+    },
+
+    /** The wallet that holds the seat now, for the skill and secret routes: 404 when nobody does, 410 in grace. */
+    async seatClient(agentId: string): Promise<Address> {
+      return getAddress(current(agentId).holding.client as Address);
+    },
+  };
+}
+
+export type Seats = ReturnType<typeof createSeats>;
+
+const fence = (text: string) => (text.includes("```") ? text.replace(/^```/gm, "\\`\\`\\`") : text);
+
+export function noteMarkdown(name: string, text: string) {
+  return `# ${name}\n\n${fence(text).trimEnd()}\n`;
+}
+
+export function notebookMarkdown(agentId: string, client: string, notes: readonly { name: string; text: string }[], at: number) {
+  const head = [`# Notebook of seat ${agentId}`, "", `Exported for ${client} on ${new Date(at * 1000).toISOString().slice(0, 10)}. ${notes.length} ${notes.length === 1 ? "note" : "notes"}.`, ""];
+  if (notes.length === 0) return `${[...head, "The notebook is empty."].join("\n")}\n`;
+  const contents = notes.map((n) => `- [${n.name}](#${n.name.replace(/[^a-z0-9-]/g, "-")})`);
+  const bodies = notes.map((n) => `## ${n.name}\n\n${fence(n.text).trimEnd()}\n`);
+  return `${[...head, ...contents, "", ...bodies].join("\n")}`;
+}

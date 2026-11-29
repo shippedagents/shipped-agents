@@ -1,0 +1,348 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { Hono } from "hono";
+import type { Address, Hex } from "viem";
+import { z } from "zod";
+import { hashJson } from "@shippedcalls/sdk";
+import { blocks, type Policy } from "../policy.ts";
+import type { Sealer } from "../seal.ts";
+import type { Terms } from "../quote.ts";
+import type { Vault } from "../secrets.ts";
+import type { TaskRow } from "../store.ts";
+import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
+import { BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
+import { answer, bodyOf, HttpError, seatMessage, signatures, signedBody, type Verify } from "./signed.ts";
+import { existsSync, readdirSync } from "node:fs";
+
+const SCHEMA = `
+create table if not exists seat_catalog (
+  agent_id text not null, product text not null, version integer not null, selected_at integer not null,
+  primary key (agent_id, product)
+);
+create table if not exists seat_adopted (agent_id text primary key, at integer not null);
+create table if not exists skill_record (
+  id integer primary key autoincrement, agent_id text not null, at integer not null, action text not null,
+  source text not null, name text not null, version text not null, hash text not null, product_version integer
+);
+create index if not exists skill_record_agent on skill_record(agent_id, id);
+`;
+
+/** What happened to a skill on an agent: put there by the client, picked from the catalog, or read from it on a job. */
+export type RecordAction = "installed" | "updated" | "selected" | "loaded" | "used" | "removed" | "released";
+
+export interface RecordEntry {
+  at: number;
+  action: RecordAction;
+  source: Source;
+  name: string;
+  version: string;
+  hash: Hex;
+  /** The catalog version, for catalog skills. */
+  productVersion: number | null;
+}
+
+export interface SkillRecord {
+  /** The skills the agent loads now, each with its hash. */
+  current: Omit<RecordEntry, "action">[];
+  /** Every change, newest first. */
+  history: RecordEntry[];
+}
+
+/** The parts of the catalog the seat needs. `openCatalog` provides them. */
+export interface CatalogSource {
+  live(): CatalogSkill[];
+  skillAt(id: string, version: number): CatalogSkill | null;
+}
+
+export interface SeatSkillsOptions {
+  db: DatabaseSync;
+  dataDir: string;
+  catalog: CatalogSource;
+  /** For the names of a seat's stored secrets, shown to the model per skill. */
+  vault?: Vault;
+  /** Seals the seat's uploads at rest and opens them to load. */
+  sealer: Sealer;
+  policy?: Policy;
+  builtinDir?: string;
+  now?: () => number;
+}
+
+interface RecordRow {
+  at: number;
+  action: RecordAction;
+  source: Source;
+  name: string;
+  version: string;
+  hash: Hex;
+  product_version: number | null;
+}
+
+export class SeatSkillError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly problems: Problem[];
+  constructor(status: number, code: string, message: string, problems: Problem[] = []) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.problems = problems;
+  }
+}
+
+type TaskLike = Pick<TaskRow, "product" | "agent_id">;
+type TermsLike = Pick<Terms, "skills">;
+
+/**
+ * A seat's skills: its client's uploads, the catalog skills its client picked (pinned to the version picked until the
+ * client moves it on), and the built-ins. Jobs and runs in the shared pool load the built-ins whole and offer every
+ * listed catalog skill by name and description, with the body behind `skill_read`.
+ *
+ * Every change is recorded with the skill's hash and version, for the agent's public record.
+ */
+export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builtinDir = BUILTIN_DIR, now = () => Math.floor(Date.now() / 1000) }: SeatSkillsOptions) {
+  db.exec(SCHEMA);
+  const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
+  const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
+  const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
+
+  const note = (agentId: string, action: RecordAction, source: Source, name: string, version: string, hash: string, productVersion: number | null = null) =>
+    run("insert into skill_record (agent_id, at, action, source, name, version, hash, product_version) values (?, ?, ?, ?, ?, ?, ?, ?)", agentId, now(), action, source, name, version, hash, productVersion);
+  const last = (agentId: string, source: Source, name: string) => one<RecordRow>("select * from skill_record where agent_id = ? and source = ? and name = ? and action != 'used' order by id desc limit 1", agentId, source, name);
+
+  const selections = (agentId: string) => all<{ product: string; version: number; selected_at: number }>("select product, version, selected_at from seat_catalog where agent_id = ? order by product", agentId);
+  const builtinNames = () => (existsSync(builtinDir) ? readdirSync(builtinDir).filter((n) => !n.startsWith(".")) : []);
+
+  const liveOf = (product: string) => catalog.live().find((c) => c.product.id === product) ?? null;
+
+  /** Records the built-ins the agent loads whenever their hash changes, so a runtime upgrade shows on the record. */
+  function noteBuiltins(agentId: string, loaded: Loaded) {
+    for (const skill of loaded.active) {
+      if (skill.source !== "built-in") continue;
+      const prev = last(agentId, "built-in", skill.name);
+      if (!prev || prev.hash !== skill.hash) note(agentId, "loaded", "built-in", skill.name, skill.version, skill.hash);
+    }
+  }
+
+  /** A seat bought with catalog skills in its quote starts with them selected, once. */
+  function adopt(agentId: string, names: readonly string[]) {
+    if (one("select 1 from seat_adopted where agent_id = ?", agentId)) return;
+    run("insert into seat_adopted (agent_id, at) values (?, ?)", agentId, now());
+    const own = new Set(uploads(dataDir, agentId));
+    for (const name of names) {
+      const live = liveOf(name);
+      if (!live || own.has(name)) continue;
+      run("insert or ignore into seat_catalog (agent_id, product, version, selected_at) values (?, ?, ?, ?)", agentId, name, live.product.version, now());
+      note(agentId, "selected", "catalog", name, live.skillVersion, live.hash, live.product.version);
+    }
+  }
+
+
+  /** Counts each catalog skill an agent reads in the shared pool once per version, as used. */
+  function tracked(agentId: string, library: Library, loaded: Loaded): Library {
+    return {
+      ...library,
+      read(name, path, offset) {
+        const result = library.read(name, path, offset);
+        const skill = loaded.active.find((s) => s.name === name);
+        if (skill?.source === "catalog" && skill.mode === "index" && !one("select 1 from skill_record where agent_id = ? and action = 'used' and name = ? and hash = ?", agentId, name, skill.hash)) {
+          note(agentId, "used", "catalog", name, skill.version, skill.hash, skill.product!.version);
+        }
+        return result;
+      },
+    };
+  }
+
+  const api = {
+    adopt,
+
+    /** The skill set for one task, in the shape the worker's `SkillSource` returns, plus MCP servers and the library. */
+    load(task: TaskLike, terms: TermsLike | null): Loaded {
+      const agentId = task.agent_id;
+      let loaded: Loaded;
+      if (task.product === "seat") {
+        if (terms?.skills?.length) adopt(agentId, terms.skills);
+        const picked: CatalogSkill[] = [];
+        for (const s of selections(agentId)) {
+          const at = catalog.skillAt(s.product, s.version);
+          if (at) picked.push(at);
+        }
+        const secrets = vault ? vault.list(agentId).map(({ skill, name }) => ({ skill, name })) : [];
+        loaded = loadSkills({ dataDir, agentId, sealer, builtinDir, catalog: picked, secrets, policy });
+        const missing = selections(agentId).filter((s) => !picked.some((p) => p.product.id === s.product));
+        for (const s of missing) loaded.skipped.push({ name: s.product, reason: "Its publisher withdrew it from the catalog, so it no longer loads." });
+      } else {
+        loaded = loadSkills({ dataDir, builtinDir, index: catalog.live(), policy });
+      }
+      noteBuiltins(agentId, loaded);
+      return { ...loaded, library: tracked(agentId, loaded.library, loaded) };
+    },
+
+    /** For `createWorker({ skills })`: `(task, terms) => SkillSet`. */
+    source() {
+      return (task: TaskLike, terms: TermsLike) => api.load(task, terms);
+    },
+
+    list(agentId: string) {
+      const own = installed(dataDir, agentId, sealer).map(({ name, checked }) => ({ name, version: checked.manifest?.version ?? null, hash: checked.hash, loads: checked.ok, problems: checked.ok ? [] : checked.problems }));
+      const picked = selections(agentId).map((s) => {
+        const at = catalog.skillAt(s.product, s.version);
+        const live = liveOf(s.product);
+        return { name: s.product, version: s.version, hash: at?.hash ?? null, selectedAt: s.selected_at, latest: live?.product.version ?? null, loads: Boolean(at) };
+      });
+      return { builtIn: builtinNames().sort(), uploads: own, catalog: picked };
+    },
+
+    /** Installs or replaces one of the seat's own skills and records its new hash. */
+    install(agentId: string, entries: Entry[]) {
+      const checked = checkSkill(entries);
+      const name = checked.manifest?.name;
+      if (name && one("select 1 from seat_catalog where agent_id = ? and product = ?", agentId, name)) {
+        throw new SeatSkillError(409, "name_taken", `This seat uses the catalog skill ${name}. Remove it first, or give your skill another name.`);
+      }
+      if (checked.ok && policy && checked.manifest!.payees.some((payee) => blocks(policy, payee))) {
+        throw new SeatSkillError(422, "skill_refused", "The skill was not installed: 1 problem.", [{ path: "shipped.json", message: "A payee is not allowed." }]);
+      }
+      const before = name ? last(agentId, "upload", name) : undefined;
+      const result = installSkill(dataDir, agentId, entries, sealer, builtinDir);
+      if (!result.ok) throw new SeatSkillError(422, "skill_refused", `The skill was not installed: ${result.problems.length} ${result.problems.length === 1 ? "problem" : "problems"}.`, result.problems);
+      note(agentId, before && before.action !== "removed" ? "updated" : "installed", "upload", result.manifest!.name, result.manifest!.version, result.hash!);
+      return result;
+    },
+
+    /** Picks a listed catalog skill, or moves a picked one to the version listed now. */
+    select(agentId: string, product: string) {
+      const live = liveOf(product);
+      if (!live) throw new SeatSkillError(404, "not_listed", `Nothing is listed in the catalog as ${product}.`);
+      if (uploads(dataDir, agentId).includes(product)) throw new SeatSkillError(409, "name_taken", `This seat has its own skill named ${product}. Remove it first.`);
+      if (builtinNames().includes(product)) throw new SeatSkillError(409, "name_taken", `${product} is a built-in skill.`);
+      const prev = one<{ version: number }>("select version from seat_catalog where agent_id = ? and product = ?", agentId, product);
+      if (prev?.version === live.product.version) return { name: product, version: live.product.version, hash: live.hash, changed: false };
+      run("insert into seat_catalog (agent_id, product, version, selected_at) values (?, ?, ?, ?) on conflict (agent_id, product) do update set version = excluded.version, selected_at = excluded.selected_at", agentId, product, live.product.version, now());
+      note(agentId, prev ? "updated" : "selected", "catalog", product, live.skillVersion, live.hash, live.product.version);
+      return { name: product, version: live.product.version, hash: live.hash, changed: true };
+    },
+
+    /** Removes one of the seat's own skills or a picked catalog skill. */
+    remove(agentId: string, name: string) {
+      const picked = one<{ version: number }>("select version from seat_catalog where agent_id = ? and product = ?", agentId, name);
+      if (picked) {
+        const at = catalog.skillAt(name, picked.version);
+        run("delete from seat_catalog where agent_id = ? and product = ?", agentId, name);
+        const prev = last(agentId, "catalog", name);
+        note(agentId, "removed", "catalog", name, prev?.version ?? "", at?.hash ?? prev?.hash ?? "", picked.version);
+        return { removed: name };
+      }
+      const prev = last(agentId, "upload", name);
+      if (!removeSkill(dataDir, agentId, name)) throw new SeatSkillError(404, "not_found", `This seat has no skill named ${name}.`);
+      note(agentId, "removed", "upload", name, prev?.version ?? "", prev?.hash ?? "");
+      return { removed: name };
+    },
+
+    /** Clears a released seat's uploads, picks and secrets before the agent is offered again. The record keeps its history. */
+    release(agentId: string) {
+      for (const name of uploads(dataDir, agentId)) api.remove(agentId, name);
+      wipeUploads(dataDir, agentId);
+      for (const s of selections(agentId)) api.remove(agentId, s.product);
+      run("delete from seat_adopted where agent_id = ?", agentId);
+      const secrets = vault?.wipeSeat(agentId) ?? 0;
+      note(agentId, "released", "upload", "", "", "");
+      return { secrets };
+    },
+
+    /** The agent's skills for its public record: what loads now, and every change with its time and hash. */
+    record(agentId: string): SkillRecord {
+      const view = (r: RecordRow): RecordEntry => ({ at: r.at, action: r.action, source: r.source, name: r.name, version: r.version, hash: r.hash, productVersion: r.product_version });
+      const history = all<RecordRow>("select * from skill_record where agent_id = ? order by id desc limit 500", agentId).map(view);
+      const release = one<{ id: number }>("select max(id) as id from skill_record where agent_id = ? and action = 'released'", agentId)?.id ?? 0;
+      // Built-ins outlast a release; a seat's uploads and picks from before it do not.
+      const latest = all<RecordRow & { id: number }>(
+        "select * from skill_record where id in (select max(id) from skill_record where agent_id = ? and action not in ('used', 'released') group by source, name) order by source, name",
+        agentId,
+      );
+      const current = latest
+        .filter((r) => r.action !== "removed" && (r.source === "built-in" || r.id > release))
+        .map(({ at, source, name, version, hash, product_version }) => ({ at, source, name, version, hash, productVersion: product_version }));
+      return { current, history };
+    },
+  };
+  return api;
+}
+
+export type SeatSkills = ReturnType<typeof seatSkills>;
+
+/** The record for the pages owner: `skillRecord(agentId)` once the seat skills are open. */
+export const skillRecord = (skills: SeatSkills) => (agentId: string) => skills.record(agentId);
+
+export interface SeatSkillRoutes {
+  skills: SeatSkills;
+  db: DatabaseSync;
+  /** The wallet that holds the seat now. Throw an error with status and code when nobody does. */
+  seatClient: (agentId: string) => Promise<Address>;
+  verify?: Verify;
+  now?: () => number;
+}
+
+/**
+ * Signed by the seat's client (EIP-191, the seat message scheme):
+ * - `POST /v1/seats/:agentId/skills` `{ bundle, at, signature }` over `hashJson(bundle)`: install or replace an upload
+ * - `POST /v1/seats/:agentId/skills/catalog` `{ product, at, signature }` over `hashJson({ action: "skill.select", product })`
+ * - `POST /v1/seats/:agentId/skills/:name/remove` `{ at, signature }` over `hashJson({ action: "skill.remove", name })`
+ * Public: `GET /v1/seats/:agentId/skills` (what the seat loads) and `GET /v1/agents/:agentId/skills` (the record).
+ */
+export function mountSeatSkills(app: Hono, { skills, db, seatClient, verify, now }: SeatSkillRoutes) {
+  const signed = signatures(db, { verify, now });
+  const authorize = async (agentId: string, at: number, signature: string, contentHash: string) => {
+    if (!/^\d+$/.test(agentId)) throw new HttpError(404, "no_seat", "No seat has that id.");
+    await signed.check(await seatClient(agentId), seatMessage(agentId, at, contentHash), at, signature);
+  };
+  const fail = (c: Parameters<typeof answer>[0], error: unknown) => {
+    if (error instanceof SeatSkillError) return c.json({ error: error.code, detail: error.message, ...(error.problems.length ? { problems: error.problems } : {}) }, error.status as 400);
+    return answer(c, error);
+  };
+
+  app.get("/v1/agents/:agentId/skills", (c) => c.json(skills.record(c.req.param("agentId"))));
+  app.get("/v1/seats/:agentId/skills", (c) => c.json({ skills: skills.record(c.req.param("agentId")).current }));
+
+  app.post("/v1/seats/:agentId/skills", async (c) => {
+    try {
+      const agentId = c.req.param("agentId");
+      const body = signedBody.extend({ bundle: z.unknown() }).safeParse(await bodyOf(c));
+      if (!body.success) throw new HttpError(400, "bad_request", "Send { bundle: { files: [{ path, content }] }, at, signature }. skills pack writes the bundle.");
+      await authorize(agentId, body.data.at, body.data.signature, hashJson(body.data.bundle));
+      let entries;
+      try {
+        entries = fromBundle(body.data.bundle);
+      } catch {
+        throw new HttpError(400, "bad_bundle", "The bundle is { files: [{ path, content }] } with each file's content in base64.");
+      }
+      const result = skills.install(agentId, entries);
+      return c.json({ name: result.manifest!.name, version: result.manifest!.version, hash: result.hash, warnings: result.warnings, files: result.files }, 201);
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  app.post("/v1/seats/:agentId/skills/catalog", async (c) => {
+    try {
+      const agentId = c.req.param("agentId");
+      const body = signedBody.extend({ product: z.string().min(1).max(64) }).safeParse(await bodyOf(c));
+      if (!body.success) throw new HttpError(400, "bad_request", "Send { product, at, signature }.");
+      await authorize(agentId, body.data.at, body.data.signature, hashJson({ action: "skill.select", product: body.data.product }));
+      return c.json(skills.select(agentId, body.data.product));
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  app.post("/v1/seats/:agentId/skills/:name/remove", async (c) => {
+    try {
+      const { agentId, name } = c.req.param();
+      const body = signedBody.safeParse(await bodyOf(c));
+      if (!body.success) throw new HttpError(400, "bad_request", "Send { at, signature }.");
+      await authorize(agentId, body.data.at, body.data.signature, hashJson({ action: "skill.remove", name }));
+      return c.json(skills.remove(agentId, name));
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+}
+

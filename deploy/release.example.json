@@ -1,0 +1,23 @@
+{
+  "release": "2026-12-01",
+  "image": "<registry>/shipped-agents:2026-12-01@sha256:<digest printed by docker push>",
+  "domain": "desk.shippedagents.com",
+  "gatewayDomain": "gateway.<the node's gateway domain, from phala cvms get>",
+  "settings": {
+    "SA_DATA_DIR": "/data",
+    "SA_PORT": "8080",
+    "SA_PUBLIC_URL": "https://desk.shippedagents.com",
+    "SA_CHAIN_ID": "4663",
+    "SA_ENGAGEMENT_REGISTRY": "<address from contracts/deployments/4663.json>",
+    "SA_REGISTRY_FROM_BLOCK": "<block from contracts/deployments/4663.json>",
+    "SA_REVENUE_WALLET": "<revenue Safe>",
+    "SA_TREASURY": "<treasury Safe>",
+    "SA_MODEL": "claude-opus-5-5",
+    "SA_EFFORT": "high",
+    "SA_IDLE_SEATS": "1",
+    "SA_PRICE_JOB_MIN": "<smallest job price, USDG>",
+    "SA_PRICE_JOB_MAX": "<largest job price, USDG>",
+    "SA_PRICE_RUN": "<price of a commissioned run, USDG>",
+    "SA_PRICE_SEAT": "<price of a seat for one month, USDG>"
+  }
+}

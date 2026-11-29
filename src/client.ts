@@ -1,0 +1,785 @@
+import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
+import { createClient as createShipped, hashJson, RPC_URLS, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
+import { x402Client } from "@x402/core/client";
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
+import { toClientEvmSigner } from "@x402/evm";
+import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import type { Envelope } from "./envelope.ts";
+import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
+import type { Terms } from "./quote.ts";
+import type { Bill } from "./shapes.ts";
+import { engagementTypedData, readRegistry } from "./registry.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
+import { http, sleep, type Http } from "./client/http.ts";
+import { contentHash } from "./client/messages.ts";
+import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
+import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
+import { catalogMessage, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
+
+export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./client/errors.ts";
+export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
+export type { Eip1193, Wallet } from "./client/wallet.ts";
+export type { DeskConfig, Product, QuoteInput } from "./client/checks.ts";
+export type { AcceptedView, QuoteView, TaskView };
+
+export const DEFAULT_DESK = "https://desk.shippedagents.com";
+const HOME_CHAIN = 4663;
+
+/** What the confirm callback is shown before anything is signed or paid. */
+export interface Step {
+  kind: "hire" | "review" | "seat" | "secret" | "catalog";
+  /** One line: what this step does. */
+  title: string;
+  /** Exactly what will be signed and sent, one line each, with amounts. */
+  lines: string[];
+  /** USDG, in base units, that leaves the wallet in this step. */
+  pays: bigint;
+  /** The machine-readable facts behind the lines. */
+  details: Record<string, unknown>;
+}
+
+/** Where a hire is. Saved from progress events, it lets the same call pick up where it stopped. */
+export interface Hire {
+  product: Product;
+  request: QuoteInput;
+  quote: QuoteView;
+  signature: Hex | null;
+  taskId: string | null;
+  jobId: string | null;
+  /** The funding transaction, for a job. */
+  funded: Hash | null;
+}
+
+export interface Progress {
+  step: "quoted" | "checked" | "signed" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
+  detail: string;
+  hire?: Hire;
+  task?: TaskView;
+}
+
+type Jobs = Pick<JobsClient, "get" | "check" | "fund" | "accept" | "reject">;
+
+export interface AgentCheck {
+  ok: boolean;
+  failures: string[];
+  warnings: string[];
+  report: string;
+  [key: string]: unknown;
+}
+
+export interface ClientOptions {
+  /** The desk's URL. https://desk.shippedagents.com by default. */
+  desk?: string;
+  /** Signs and pays. Without one, the client only quotes and reads. */
+  wallet?: Wallet;
+  /** Robinhood Chain RPC, for reading the chain and sending job transactions. Public endpoints by default. */
+  rpc?: string | readonly string[];
+  /** A viem transport in place of `rpc`. */
+  transport?: Transport;
+  /** The chain the desk must be on. 4663 by default. */
+  chainId?: number;
+  /** Pins the Engagement Registry. The desk's published one otherwise. */
+  registry?: Address;
+  /** Pins the till x402 payments go to. The desk's published one otherwise. */
+  till?: Address;
+  /**
+   * The most this client pays and funds in total, in USDG, such as "50". Every payment needs a ceiling: this, or
+   * `maxPrice` on the call.
+   */
+  limit?: string;
+  /** Called before anything is signed or paid; return false to stop. Without it, a step goes ahead once every check passes. */
+  confirm?: (step: Step) => boolean | Promise<boolean>;
+  fetch?: typeof fetch;
+  /** Attempts per request, the first included. 4 by default. */
+  attempts?: number;
+  /** The longest the client waits by itself before retrying, in seconds. 30 by default. */
+  maxWait?: number;
+  /** Per request, milliseconds. 30,000 by default. */
+  timeout?: number;
+  onRetry?: (retry: { path: string; attempt: number; waitMs: number; reason: string }) => void;
+  /** The Shipped SDK's jobs client for a signer. `createClient` from @shippedcalls/sdk by default. */
+  jobs?: (signer: Signer, maxFund: bigint) => Jobs;
+  /** Checks a TDX quote against Intel's collateral. Needs Node; `src/client/node.ts` supplies it. */
+  verifyQuote?: QuoteVerifier;
+  /** Verifies an agent from public data. Needs Node; `src/client/node.ts` supplies it. */
+  verifyAgent?: (agentId: string, options: { allowUnattested: boolean; registry: Address; chainId: number }) => Promise<AgentCheck>;
+  /** The deeds contract Shipped jobs live on. Shipped's own by default. */
+  deeds?: Address;
+  now?: () => number;
+}
+
+export interface ReportResult {
+  /** Every check, failures by name, and what could not be checked. A report that fails a check is never `ok`. */
+  verdict: Verdict;
+  report: Report | null;
+  /** The report exactly as served: the bytes its hash covers. */
+  raw: string;
+  envelope: Envelope | null;
+  envelopeRaw: string;
+  task: TaskView;
+}
+
+const TERMINAL = new Set(["delivered", "paid", "refunded", "ended", "failed"]);
+const STATES: Record<string, string> = {
+  paying: "The payment is being settled.",
+  opening: "The engagement is being recorded and the job opened.",
+  awaiting_funds: "The job is open and waits for the client to fund it.",
+  working: "The agent is working.",
+  delivered: "The report is delivered.",
+  paid: "The reviewer accepted the work and the agent was paid.",
+  refunded: "The job's money went back to the client.",
+  ended: "The seat ended before its month ran out.",
+  failed: "The task stopped.",
+};
+export const describeState = (task: Pick<TaskView, "state" | "error">) => (task.state === "failed" && task.error ? `The task stopped: ${task.error}` : (STATES[task.state] ?? task.state));
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const id = (value: string, what: string) => {
+  if (!UUID.test(value)) throw new ShippedError("bad_id", `${value} is not a ${what} id: those look like 6f1c0b8e-....`);
+  return value;
+};
+const agent = (value: string) => {
+  if (!/^\d{1,20}$/.test(value)) throw new ShippedError("bad_id", `${value} is not an agent id: those are whole numbers, such as 12.`);
+  return value;
+};
+
+export function createClient(options: ClientOptions = {}) {
+  const desk = (options.desk ?? DEFAULT_DESK).replace(/\/+$/, "");
+  const now = options.now ?? (() => Math.floor(Date.now() / 1000));
+  const chainId = options.chainId ?? HOME_CHAIN;
+  const api: Http = http({ base: desk, fetch: options.fetch ?? globalThis.fetch.bind(globalThis), attempts: options.attempts ?? 4, maxWait: options.maxWait ?? 30, timeout: options.timeout ?? 30_000, onRetry: options.onRetry });
+  const limit = options.limit === undefined ? null : usdgToUnits(options.limit, "limit");
+  let spent = 0n;
+  let signer: Promise<Signer> | null = null;
+  let config: Promise<DeskConfig> | null = null;
+  let reads: PublicClient | null = null;
+
+  const wallet = () => {
+    if (!options.wallet) throw new ShippedError("no_wallet", "This needs a wallet to sign. Create the client with a wallet: a viem account or an EIP-1193 provider.");
+    signer ??= signerOf(options.wallet).catch((error: unknown) => {
+      signer = null;
+      throw error;
+    });
+    return signer;
+  };
+
+  const chain = (): PublicClient => {
+    if (reads) return reads;
+    const urls = typeof options.rpc === "string" ? [options.rpc] : (options.rpc ?? (chainId === HOME_CHAIN ? RPC_URLS : []));
+    if (!options.transport && urls.length === 0) throw new ShippedError("no_rpc", `Pass rpc: the client has no public RPC for chain ${chainId}.`);
+    const transport = options.transport ?? (urls.length === 1 ? httpTransport(urls[0]) : fallback(urls.map((u) => httpTransport(u))));
+    reads = createPublicClient({ transport }) as PublicClient;
+    return reads;
+  };
+
+  async function facts(): Promise<Facts> {
+    config ??= api.get<DeskConfig>("/v1/config").catch((error: unknown) => {
+      config = null;
+      throw error;
+    });
+    const c = await config;
+    if (c.chainId !== chainId) throw new CheckFailed("chain", `The desk at ${desk} works on chain ${c.chainId}, and this client expects chain ${chainId}. Nothing was signed.`);
+    const published = c.engagementRegistry && isAddress(c.engagementRegistry, { strict: false }) ? getAddress(c.engagementRegistry) : null;
+    if (options.registry && published && published !== getAddress(options.registry)) throw new CheckFailed("registry", `The desk names the Engagement Registry ${published}, not the ${getAddress(options.registry)} you pinned. Nothing was signed.`);
+    const registry = options.registry ? getAddress(options.registry) : published;
+    if (!registry) throw new ShippedError("no_registry", `The desk at ${desk} has no Engagement Registry, so it cannot record a hire.`);
+    return { chainId, registry, publicUrl: c.publicUrl.replace(/\/+$/, ""), usdg: USDG, config: c };
+  }
+
+  function tillOf(f: Facts): Address {
+    const published = f.config.till && isAddress(f.config.till, { strict: false }) ? getAddress(f.config.till) : null;
+    if (options.till && published && published !== getAddress(options.till)) throw new CheckFailed("pay_to", `The desk publishes its till as ${published}, not the ${getAddress(options.till)} you pinned. Nothing was paid.`);
+    const till = options.till ? getAddress(options.till) : published;
+    if (!till) throw new CheckFailed("pay_to", "The desk does not publish the till its x402 payments go to, so the payment cannot be checked. Pass till to pin it. Nothing was paid.");
+    return till;
+  }
+
+  async function confirmed(step: Step) {
+    if (options.confirm && !(await options.confirm(step))) throw new Declined();
+  }
+
+  /** Refuses a payment over the caller's ceiling for this call or over what is left of the session's limit. */
+  function fits(amount: bigint, ceiling: bigint | null, what: string) {
+    if (limit === null && ceiling === null) throw new ShippedError("limit_required", `Set a spending limit before paying for ${what}: limit when you create the client, or maxPrice on this call. Nothing was signed.`);
+    if (ceiling !== null && amount > ceiling) throw new OverLimit(ceiling, amount, `${what} costs ${formatUsdg(amount)} USDG, over your ceiling of ${formatUsdg(ceiling)} USDG. Nothing was signed.`);
+    if (limit !== null && spent + amount > limit) throw new OverLimit(limit, spent + amount, `${what} costs ${formatUsdg(amount)} USDG and this client has ${formatUsdg(limit - spent)} USDG of its ${formatUsdg(limit)} USDG limit left. Nothing was signed.`);
+  }
+
+  /** Counts a payment against the session's limit before it is signed; the returned function gives it back. */
+  function charge(amount: bigint, ceiling: bigint | null, what: string) {
+    fits(amount, ceiling, what);
+    spent += amount;
+    return () => {
+      spent -= amount;
+    };
+  }
+
+  const getTask = async (taskId: string, signal?: AbortSignal) => api.get<TaskView>(`/v1/tasks/${id(taskId, "task")}`, { signal });
+
+  async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
+    return api.post<QuoteView>("/v1/quotes", request, { signal });
+  }
+
+  /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
+  async function checked(request: QuoteInput, view: QuoteView, s: Signer) {
+    if (!/^0x[0-9a-fA-F]{64}$/.test(view.termsHash ?? "")) throw new CheckFailed("terms", "The quote carries no terms hash. Nothing was signed.");
+    const f = await facts();
+    const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now() });
+    return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
+  }
+
+  const priceOf = (view: QuoteView) => BigInt(view.terms.price.amount);
+
+  function hireStep(view: QuoteView, f: Facts, till: Address | null): Step {
+    const t = view.terms;
+    const price = priceOf(view);
+    const product = t.product === "job" ? `the job "${t.title}"` : t.product === "run" ? `a commissioned run of ${t.docsUrl}` : `a ${t.seatDays}-day seat`;
+    const lines = [`Sign the engagement for ${product} with agent ${t.agentId} (EIP-712, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}).`];
+    if (t.product === "job") {
+      lines.push(`Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it. It stays locked until ${t.review!.reviewer === "council" ? "Shipped's council" : t.review!.reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`);
+    } else {
+      lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. It moves to the desk on ${t.product === "run" ? "delivery" : "the seat's start"} and comes back to you if the work fails.`);
+      const usage = (t as { bill?: Bill | null }).bill?.usage;
+      if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill: ${formatUsdg(BigInt(usage.charge))} USDG charged, less ${formatUsdg(BigInt(usage.credit))} USDG of top-up credit.`);
+    }
+    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : "readable by you and your reviewer only"}. Terms: ${view.termsURI}`);
+    return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
+  }
+
+  async function begin(request: QuoteInput, resume: Hire | undefined, on?: (p: Progress) => void, signal?: AbortSignal): Promise<Hire> {
+    if (resume) {
+      if (resume.product !== request.product) throw new ShippedError("bad_resume", `The saved hire is a ${resume.product} and this call is for a ${request.product}.`);
+      return { ...resume, request };
+    }
+    const view = await quote(request, signal);
+    const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
+    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${new Date(view.terms.validUntil * 1000).toISOString()}.`, hire });
+    return hire;
+  }
+
+  async function sign(hire: Hire, s: Signer, typedData: ReturnType<typeof engagementTypedData>, on?: (p: Progress) => void) {
+    if (hire.signature) return hire.signature;
+    hire.signature = await s.signTypedData(typedData as never);
+    on?.({ step: "signed", detail: "Signed the engagement.", hire });
+    return hire.signature;
+  }
+
+  interface HireOptions {
+    resume?: Hire;
+    onProgress?: (p: Progress) => void;
+    signal?: AbortSignal;
+  }
+
+  /**
+   * Hires an agent for a job: quotes, checks the quote, signs the engagement, accepts, waits for the agent to open the
+   * Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass the Hire from a
+   * progress event as `resume` to continue after a crash; nothing is signed or funded twice.
+   */
+  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+    const s = await wallet();
+    const hire = await begin(request, resume, onProgress, signal);
+    const view = hire.quote;
+    const price = priceOf(view);
+    if (!hire.taskId) {
+      const { f, typedData } = await checked(request, view, s);
+      onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
+      if (!hire.signature) {
+        fits(price, price, `Job "${view.terms.title}"`);
+        await confirmed(hireStep(view, f, null));
+      }
+      const signature = await sign(hire, s, typedData, onProgress);
+      const accepted = await api.post<AcceptedView>(`/v1/quotes/${view.quoteId}/accept`, { signature }, { signal });
+      hire.taskId = accepted.task.id;
+      onProgress?.({ step: "accepted", detail: `The engagement is recorded. Task ${accepted.task.id}.`, hire, task: accepted.task });
+    }
+    let task = await getTask(hire.taskId, signal);
+    if (task.state === "opening") {
+      onProgress?.({ step: "opening", detail: "The agent is opening the Shipped job.", hire, task });
+      task = await waitFor(hire.taskId, { until: (t) => t.state !== "opening", signal, onProgress });
+    }
+    if (task.state !== "awaiting_funds") {
+      hire.jobId = task.jobId;
+      return { hire, task };
+    }
+    const fund = task.fund ?? (() => {
+      throw new ShippedError("not_open", "The job is waiting for funds but the desk gave no agreement to fund. Read the task again in a minute.");
+    })();
+    hire.jobId = fund.jobId;
+    const agreement = agreementOf(view.terms);
+    const served = fund.agreement;
+    const differs = [
+      served.amount !== agreement.amount.toString() && "amount",
+      served.reviewers.length !== 1 || !(agreement.reviewers[0] === "council" ? served.reviewers[0] === "council" : served.reviewers[0]?.toLowerCase() === agreement.reviewers[0]!.toLowerCase()) ? "reviewer" : false,
+      served.worker.toLowerCase() !== agreement.worker!.toLowerCase() && "worker",
+      served.notAfter !== agreement.notAfter && "deadline",
+      served.maxReviewerFee !== agreement.maxReviewerFee!.toString() && "reviewer fee",
+      served.minWorkerBond !== agreement.minWorkerBond!.toString() && "bond",
+    ].filter(Boolean);
+    if (differs.length) throw new CheckFailed("agreement", `The desk asks you to fund a job whose ${differs.join(", ")} differ from the terms you signed. Nothing was funded.`);
+    if (!fund.jobId) throw new ShippedError("not_open", "The desk has not opened the job yet. Run the hire again to continue.");
+    const jobs = (options.jobs ?? defaultJobs)(s, price);
+    const onChain = await jobs.get(fund.jobId);
+    if (onChain.funded) {
+      onProgress?.({ step: "funded", detail: `Job ${fund.jobId} is already funded.`, hire });
+      return { hire, task: await getTask(hire.taskId, signal) };
+    }
+    const { ok, problems } = await jobs.check(fund.jobId, agreement);
+    if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
+    const refund = charge(price, price, `funding job ${fund.jobId}`);
+    onProgress?.({ step: "funding", detail: `Funding job ${fund.jobId} with ${formatUsdg(price)} USDG.`, hire });
+    try {
+      const sent = await jobs.fund(fund.jobId, agreement, { maxFund: price });
+      hire.funded = sent.tx.hash;
+    } catch (error) {
+      refund();
+      throw error;
+    }
+    onProgress?.({ step: "funded", detail: `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
+    return { hire, task: await getTask(hire.taskId, signal) };
+  }
+
+  function agreementOf(terms: QuoteView["terms"]): JobAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint } {
+    const review = terms.review!;
+    return {
+      amount: BigInt(terms.price.amount),
+      reviewers: [review.reviewer === "council" ? "council" : getAddress(review.reviewer)],
+      worker: getAddress(terms.agentWallet),
+      client: getAddress(terms.client),
+      notAfter: terms.deadline!,
+      maxReviewerFee: BigInt(review.reviewerFee),
+      minWorkerBond: BigInt(review.workerBond),
+    };
+  }
+
+  function defaultJobs(s: Signer, maxFund: bigint): Jobs {
+    const rpc = typeof options.rpc === "string" ? options.rpc : options.rpc ? [...options.rpc] : undefined;
+    return createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(s.transport ? { transport: s.transport } : options.transport ? { transport: options.transport } : { rpc }) }).jobs;
+  }
+
+  interface PayOptions extends HireOptions {
+    /** The most this payment may be, in USDG, such as "20". Needed unless the client has a limit. */
+    maxPrice?: string;
+  }
+
+  /** Commissions a run: quote, check, sign, and pay over x402 into the desk's till. */
+  const commissionRun = (request: Extract<QuoteInput, { product: "run" }>, opts: PayOptions = {}) => paid(request, opts);
+  /** Takes a monthly seat: quote, check, sign, and pay over x402 into the desk's till. */
+  const takeSeat = (request: Extract<QuoteInput, { product: "seat" }>, opts: PayOptions = {}) => paid(request, opts);
+
+  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+    const s = await wallet();
+    const hire = await begin(request, resume, onProgress, signal);
+    const view = hire.quote;
+    if (hire.taskId) return { hire, task: await getTask(hire.taskId, signal) };
+    const { f, typedData } = await checked(request, view, s);
+    const till = tillOf(f);
+    const price = priceOf(view);
+    const ceiling = maxPrice === undefined ? null : usdgToUnits(maxPrice, "maxPrice");
+    onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
+    const what = request.product === "run" ? "This run" : "This seat";
+    if (!hire.signature) {
+      fits(price, ceiling, what);
+      await confirmed(hireStep(view, f, till));
+    }
+    const signature = await sign(hire, s, typedData, onProgress);
+    const answer = await x402(`/v1/quotes/${view.quoteId}/pay`, { signature }, { amount: price, ceiling, what, s, f, till, signal, onPaying: (detail) => onProgress?.({ step: "paying", detail, hire }), onPaid: (detail) => onProgress?.({ step: "paid", detail, hire }) });
+    const task = api.parse<{ task: TaskView }>(answer, "pay").task;
+    hire.taskId = task.id;
+    onProgress?.({ step: "accepted", detail: `Task ${task.id}: ${describeState(task)}`, hire, task });
+    return { hire, task };
+  }
+
+  /**
+   * Pays one x402 resource: asks without a payment, checks the 402 against the expected amount, asset and till,
+   * counts it against the limits, signs only that authorization and sends it. A resource already paid answers before
+   * any payment is asked for. Returns the desk's final answer.
+   */
+  async function x402(path: string, body: unknown, { amount, ceiling, what, s, f, till, signal, onPaying, onPaid }: { amount: bigint; ceiling: bigint | null; what: string; s: Signer; f: Facts; till: Address; signal?: AbortSignal; onPaying?: (detail: string) => void; onPaid?: (detail: string) => void }) {
+    const first = await api.send("POST", path, { body, accept: [402], signal });
+    if (first.status !== 402) return first;
+    const header = first.headers.get("payment-required");
+    if (!header) throw new ShippedError("bad_answer", "The desk asked for payment without saying how (no PAYMENT-REQUIRED header). Nothing was paid.");
+    const required = decodePaymentRequiredHeader(header);
+    const option = checkRequirement(required, { amount, path, facts: f, till });
+    const release = charge(BigInt(option.amount), ceiling, what);
+    onPaying?.(`Paying ${formatUsdg(amount)} USDG to the till ${till}.`);
+    let payment: string;
+    try {
+      payment = await authorize(required, option, s, f);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    let answer;
+    try {
+      answer = await api.send("POST", path, { body, headers: { "PAYMENT-SIGNATURE": payment }, accept: [402, 409], signal });
+    } catch (error) {
+      if (error instanceof DeskRefusal && error.status < 500 && error.status !== 429) release();
+      throw error;
+    }
+    if (answer.status === 409) {
+      const refusal = api.parse<{ error?: string; detail?: string }>(answer, path);
+      if (refusal.error === "already_paying") {
+        const again = await api.send("POST", path, { body, accept: [402], signal });
+        if (again.status !== 402) return again;
+      }
+      release();
+      throw new DeskRefusal(409, refusal.error ?? "conflict", refusal.detail ?? "Taken in the meantime. Nothing was charged.");
+    }
+    if (answer.status === 402) {
+      release();
+      const why = answer.headers.get("payment-required");
+      const reason = why ? (decodePaymentRequiredHeader(why).error ?? "the payment was refused") : "the payment was refused";
+      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. Check the wallet holds ${formatUsdg(amount)} USDG on chain ${f.chainId}; the authorization was not used.`);
+    }
+    const settlement = answer.headers.get("payment-response");
+    if (settlement) {
+      const result = decodePaymentResponseHeader(settlement) as { transaction?: string };
+      onPaid?.(`Paid ${formatUsdg(amount)} USDG${result.transaction ? ` in ${result.transaction}` : ""}.`);
+    }
+    return answer;
+  }
+
+  /** Builds the x402 payment header for exactly the checked option; the wallet signs only that authorization. */
+  async function authorize(required: ReturnType<typeof decodePaymentRequiredHeader>, option: Requirement, s: Signer, f: Facts): Promise<string> {
+    const guarded = toClientEvmSigner({
+      address: s.address,
+      signTypedData: async (data) => {
+        checkAuthorization(data as never, { from: s.address, option, facts: f, now: now() });
+        return s.signTypedData(data as never);
+      },
+    });
+    const payer = new x402Client();
+    registerExactEvmScheme(payer, { signer: guarded, networks: [option.network as `${string}:${string}`] });
+    payer.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network: option.network as `${string}:${string}`, asset: option.asset, maxAmountPerPayment: option.amount }] });
+    const payload = await payer.createPaymentPayload({ ...required, accepts: [option as never] });
+    return encodePaymentSignatureHeader(payload);
+  }
+
+  interface WaitOptions {
+    /** Stop when this holds. By default at delivery or any end: delivered, paid, refunded, ended, failed. */
+    until?: (task: TaskView) => boolean;
+    /** Milliseconds between reads. 4,000 by default, slowing to 15,000 while nothing changes. */
+    interval?: number;
+    /** Give up after this many seconds. No limit by default. */
+    timeout?: number;
+    onProgress?: (p: Progress) => void;
+    signal?: AbortSignal;
+  }
+
+  /** Follows a task until it reaches a state worth acting on. A desk that restarts meanwhile is waited out. */
+  async function waitFor(taskId: string, { until = (t) => TERMINAL.has(t.state), interval = 4_000, timeout, onProgress, signal }: WaitOptions = {}): Promise<TaskView> {
+    const deadline = timeout === undefined ? null : Date.now() + timeout * 1000;
+    let last: string | null = null;
+    let pause = interval;
+    for (;;) {
+      let task: TaskView | null = null;
+      try {
+        task = await getTask(taskId, signal);
+      } catch (error) {
+        if (!(error instanceof Unreachable)) throw error;
+        onProgress?.({ step: "retry", detail: `${error.message.split(".")[0]}. Still waiting.` });
+      }
+      if (task) {
+        const key = `${task.state}:${task.updatedAt}`;
+        if (key !== last) {
+          if (last === null || task.state !== last.split(":")[0]) onProgress?.({ step: "state", detail: describeState(task), task });
+          last = key;
+          pause = interval;
+        } else pause = Math.min(15_000, Math.round(pause * 1.5));
+        if (until(task)) return task;
+      }
+      if (deadline !== null && Date.now() + pause > deadline) throw new ShippedError("timeout", `Task ${taskId} is still ${task?.state ?? "unreadable"} after ${timeout} seconds. Follow it again later; nothing is lost by stopping.`);
+      await sleep(pause, signal);
+    }
+  }
+
+  async function readHeaders(taskId: string): Promise<Record<string, string>> {
+    if (!options.wallet) throw new ShippedError("no_wallet", `Task ${taskId}'s report is for its parties. Create the client with the client's or the reviewer's wallet to read it.`);
+    const s = await wallet();
+    const at = now();
+    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(readMessage(taskId, at)) };
+  }
+
+  /**
+   * Fetches a task's report and verifies it: against its public envelope, the job's evidence on chain, the attestation,
+   * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
+   * and `verdict.ok` false; it is never passed silently.
+   */
+  /**
+   * The report and its envelope exactly as the desk serves them, unverified. A report only its parties read needs
+   * `headers` holding a read proof, or the client's wallet to sign one.
+   */
+  async function readRaw(taskId: string, headers?: Record<string, string>) {
+    const task = await getTask(taskId);
+    if (!task.report) throw new ShippedError("not_delivered", `Task ${taskId} has no report yet: ${describeState(task)} Follow it with waitFor.`);
+    const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`)).text;
+    const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
+    const raw = (await api.send("GET", `/v1/tasks/${taskId}/report`, { headers: proof })).text;
+    const parse = (text: string) => {
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        return null;
+      }
+    };
+    return { task, raw, envelopeRaw, report: parse(raw), envelope: parse(envelopeRaw) };
+  }
+
+  async function report(taskId: string, { allowUnattested = false, termsHash }: { allowUnattested?: boolean; termsHash?: string } = {}): Promise<ReportResult> {
+    const { task, raw, envelopeRaw } = await readRaw(taskId);
+    const f = await facts();
+    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash });
+    if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, task };
+    let ledger: PublicClient | null = null;
+    try {
+      ledger = chain();
+    } catch (error) {
+      if (!(error instanceof ShippedError)) throw error;
+    }
+    const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
+    const [onChain, enclave] = await Promise.all([
+      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, registry: f.registry, deeds: options.deeds }) : { checks: [], warnings: [] },
+      runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
+    ]);
+    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...noChain, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, task };
+  }
+
+  async function runtimeEvidence(agentId: string, f: Facts) {
+    try {
+      const [served, runtime] = await Promise.all([api.send("GET", `/agents/${agent(agentId)}/evidence.json`).then((a) => a.text), readRegistry(chain(), f.registry).runtimeOf(BigInt(agentId))]);
+      return runtime ? { served, recordedHash: runtime.evidenceHash } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The terms a delivered task was hired under, read from the desk by the hash its envelope carries. */
+  async function termsOf(envelopeRaw: string): Promise<Terms> {
+    const termsHash = (JSON.parse(envelopeRaw) as Envelope).termsHash;
+    const document = (await api.send("GET", `/v1/terms/${termsHash}`)).text;
+    if (keccak256(stringToBytes(document)) !== termsHash) throw new CheckFailed("terms", "The terms the desk serves do not hash to the terms on the report. Nothing was sent.");
+    return JSON.parse(document) as Terms;
+  }
+
+  async function rule(decision: "accept" | "reject", taskId: string, reason: string, { force = false, allowUnattested = false } = {}) {
+    const s = await wallet();
+    if (decision === "reject" && reason.trim().length < 3) throw new ShippedError("reason_required", "Give a reason for the rejection: the agent and the record see it.");
+    const result = await report(taskId, { allowUnattested });
+    const { task } = result;
+    if (task.product !== "job" || !task.jobId) throw new ShippedError("not_a_job", `Task ${taskId} is a ${task.product}. Only a job is accepted or rejected.`);
+    const terms = await termsOf(result.envelopeRaw);
+    const reviewer = terms.review?.reviewer;
+    if (reviewer === "council") throw new ShippedError("council_reviews", `Shipped's council reviews job ${task.jobId}. It rules on its own; there is nothing for you to send.`);
+    if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
+    if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}). Read it with report, and pass force to accept it anyway.`);
+    const jobs = (options.jobs ?? defaultJobs)(s, 0n);
+    const job = await jobs.get(task.jobId);
+    if (["paid", "partly_paid", "refunded", "ruled"].includes(job.state)) return { jobId: task.jobId, state: job.state, tx: null, verdict: result.verdict };
+    const amount = BigInt(terms.price.amount);
+    await confirmed({
+      kind: "review",
+      title: `${decision === "accept" ? "Accept" : "Reject"} job ${task.jobId}`,
+      lines: [decision === "accept" ? `Accept the work on job ${task.jobId}: ${formatUsdg(amount)} USDG is released to the agent, less Shipped's fee.` : `Reject the work on job ${task.jobId}: ${formatUsdg(amount)} USDG goes back to the client ${terms.client}.`, `Reason, on the record: ${reason || "none given"}`, "This sends a transaction from the reviewer wallet and needs a little ETH for gas."],
+      pays: 0n,
+      details: { jobId: task.jobId, taskId, decision, reason, verdict: result.verdict },
+    });
+    const tx = decision === "accept" ? await jobs.accept(task.jobId, reason || undefined) : await jobs.reject(task.jobId, reason);
+    return { jobId: task.jobId, state: decision === "accept" ? "paid" : "refunded", tx: tx.tx.hash, verdict: result.verdict };
+  }
+
+  /** A seat or catalog action signed by the wallet: the message names the target, the time and the content's hash. */
+  async function signed(build: (at: number) => string): Promise<{ at: number; signature: Hex }> {
+    const s = await wallet();
+    const at = now();
+    return { at, signature: await s.signMessage(build(at)) };
+  }
+
+  const seatAction = async (agentId: string, hash: string, step: Omit<Step, "kind" | "pays" | "details"> & { details?: Record<string, unknown> }, kind: "seat" | "secret" = "seat") => {
+    await confirmed({ kind, pays: 0n, details: { agentId, ...step.details }, title: step.title, lines: step.lines });
+    return signed((at) => seatMessage(agent(agentId), at, hash));
+  };
+
+  async function seatRead(agentId: string): Promise<Record<string, string>> {
+    if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
+    const s = await wallet();
+    const at = now();
+    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), at)) };
+  }
+  const seatGet = async <T>(agentId: string, path: string) => api.get<T>(`/v1/seats/${agent(agentId)}${path}`, { headers: await seatRead(agentId) });
+  const seatText = async (agentId: string, path: string) => (await api.send("GET", `/v1/seats/${agent(agentId)}${path}`, { headers: await seatRead(agentId) })).text;
+  const page = (q: { before?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams(Object.entries(q).flatMap(([k, v]): [string, string][] => (v === undefined ? [] : [[k, String(v)]])));
+    return params.size ? `?${params}` : "";
+  };
+
+  const seat = {
+    /** The seat as its holder sees it: its month, renewal, inbox address and limits. */
+    status: (agentId: string) => seatGet<Record<string, unknown>>(agentId, ""),
+    /** Sends the seat an instruction. The agent works on it as a task of its own. */
+    async message(agentId: string, text: string) {
+      const body = { text, ...(await seatAction(agentId, contentHash.message(text), { title: `Message seat ${agentId}`, lines: [`Sign and send this message to seat ${agentId}: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`] })) };
+      try {
+        return await api.post<{ taskId: string; status?: string; warnings?: string[] }>(`/v1/seats/${agentId}/messages`, body);
+      } catch (error) {
+        if (error instanceof DeskRefusal && error.code === "replayed") throw new ShippedError("already_sent", "The desk already has this message: an earlier attempt went through. Read the seat's results to find its task.");
+        throw error;
+      }
+    },
+    /** The seat's messages and what came of each, newest first. */
+    results: (agentId: string, q?: { before?: string; limit?: number }) => seatGet<{ messages: Record<string, unknown>[]; next: string | null }>(agentId, `/messages${page(q)}`),
+    result: (agentId: string, taskId: string) => seatGet<Record<string, unknown>>(agentId, `/messages/${id(taskId, "task")}`),
+    /** The seat's usage by month, its bills and its caps. */
+    usage: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/usage"),
+    notes: {
+      list: (agentId: string) => seatGet<{ notes: { name: string; bytes: number; markdown: string }[]; notebook: string }>(agentId, "/notes"),
+      /** One note, as Markdown. */
+      read: (agentId: string, name: string) => seatText(agentId, `/notes/${encodeURIComponent(name)}`),
+      /** Every note in one Markdown file. */
+      export: (agentId: string) => seatText(agentId, "/notebook"),
+    },
+    contacts: {
+      list: (agentId: string) => seatGet<{ contacts: unknown[] }>(agentId, "/contacts"),
+      /** Allows addresses the seat may write to and be woken by. */
+      async allow(agentId: string, addresses: string[]) {
+        const proof = await seatAction(agentId, hashJson({ action: "contacts.allow", addresses }), { title: `Add contacts to seat ${agentId}`, lines: [`Sign to let seat ${agentId} write to, and be woken by, ${addresses.join(", ")}.`] });
+        return api.post<{ added: number; contacts: unknown[] }>(`/v1/seats/${agentId}/contacts`, { addresses, ...proof });
+      },
+    },
+    schedules: {
+      list: (agentId: string) => seatGet<{ schedules: Record<string, unknown>[] }>(agentId, "/schedules"),
+      /** A recurring instruction. Every field is sent, so the signed content is exactly what the desk stores. */
+      async add(agentId: string, plan: { text: string; days?: string[]; times: string[]; timeZone?: string }) {
+        const full = { text: plan.text, days: plan.days ?? ["sun", "mon", "tue", "wed", "thu", "fri", "sat"], times: plan.times, timeZone: plan.timeZone ?? "UTC" };
+        const proof = await seatAction(agentId, hashJson({ action: "schedule.add", ...full }), { title: `Schedule work on seat ${agentId}`, lines: [`Sign to have seat ${agentId} run "${full.text.slice(0, 120)}" on ${full.days.join(", ")} at ${full.times.join(", ")} ${full.timeZone}.`] });
+        return api.post<{ schedule: Record<string, unknown> }>(`/v1/seats/${agentId}/schedules`, { ...full, ...proof });
+      },
+      async delete(agentId: string, scheduleId: string) {
+        const proof = await seatAction(agentId, hashJson({ action: "schedule.delete", id: scheduleId }), { title: `Delete a schedule on seat ${agentId}`, lines: [`Sign to stop the schedule ${scheduleId} on seat ${agentId}.`] });
+        return api.post<{ deleted: string }>(`/v1/seats/${agentId}/schedules/${encodeURIComponent(scheduleId)}/delete`, proof);
+      },
+    },
+    /**
+     * Buys usage in advance for a seat this wallet holds: model and spend, in USDG. Orders the top-up with a signed
+     * request, then pays it over x402 into the till under the same checks as a quote.
+     */
+    async topup(agentId: string, amounts: { model?: string; spend?: string }, { maxPrice }: { maxPrice?: string } = {}) {
+      const s = await wallet();
+      const model = usdgToUnits(amounts.model ?? "0", "model").toString();
+      const spend = usdgToUnits(amounts.spend ?? "0", "spend").toString();
+      const total = BigInt(model) + BigInt(spend);
+      const ceiling = maxPrice === undefined ? null : usdgToUnits(maxPrice, "maxPrice");
+      const f = await facts();
+      const till = tillOf(f);
+      fits(total, ceiling, `This top-up`);
+      const proof = await seatAction(agentId, hashJson({ action: "usage.topup", model, spend }), { title: `Top up seat ${agentId}`, lines: [`Sign an order for ${formatUsdg(BigInt(model))} USDG of model use and ${formatUsdg(BigInt(spend))} USDG of spend on seat ${agentId}.`, `Pay ${formatUsdg(total)} USDG over x402 into the desk's till ${till}.`] });
+      const { topup } = await api.post<{ topup: { id: string; amount: string; pay: string | null } }>(`/v1/seats/${agentId}/topups`, { model, spend, ...proof });
+      if (BigInt(topup.amount) !== total) throw new CheckFailed("price", `The desk priced the top-up at ${formatUsdg(BigInt(topup.amount))} USDG, not the ${formatUsdg(total)} USDG ordered. Nothing was paid.`);
+      const answer = await x402(`/v1/seats/${agentId}/topups/${id(topup.id, "top-up")}/pay`, undefined, { amount: total, ceiling, what: "This top-up", s, f, till });
+      return api.parse<{ topup: Record<string, unknown> }>(answer, "topup");
+    },
+    /** Stops the seat renewing at the end of its month. */
+    async cancelRenewal(agentId: string) {
+      const proof = await seatAction(agentId, hashJson({ action: "renewal.cancel" }), { title: `Cancel seat ${agentId}'s renewal`, lines: [`Sign to stop seat ${agentId} renewing when its month ends. A renewal already paid for is refunded.`] });
+      return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/renewal/cancel`, proof);
+    },
+    /** Wipes the seat's notes, inbox, skills and secrets now. It cannot be undone. */
+    async deleteData(agentId: string) {
+      const proof = await seatAction(agentId, hashJson({ action: "data.delete" }), { title: `Delete everything seat ${agentId} holds`, lines: [`Sign to wipe seat ${agentId}'s notes, inbox, skills and secrets now. This cannot be undone.`] });
+      return api.post<{ deleted: boolean; parts: { name: string; clean: boolean }[] }>(`/v1/seats/${agentId}/data/delete`, proof);
+    },
+    skills: {
+      list: (agentId: string) => api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`),
+      async install(agentId: string, bundle: { files: { path: string; content: string }[] }) {
+        const proof = await seatAction(agentId, contentHash.bundle(bundle), { title: `Install a skill on seat ${agentId}`, lines: [`Sign and upload a skill bundle of ${bundle.files.length} files to seat ${agentId}. The seat's public record shows its hash.`] });
+        return api.post<{ name: string; version: string; hash: string; warnings: unknown[]; files: unknown[] }>(`/v1/seats/${agentId}/skills`, { bundle, ...proof });
+      },
+      async select(agentId: string, product: string) {
+        const proof = await seatAction(agentId, contentHash.selectSkill(product), { title: `Add ${product} to seat ${agentId}`, lines: [`Sign to load the catalog skill ${product} on seat ${agentId}.`] });
+        return api.post<unknown>(`/v1/seats/${agentId}/skills/catalog`, { product, ...proof });
+      },
+      async remove(agentId: string, name: string) {
+        const proof = await seatAction(agentId, contentHash.removeSkill(name), { title: `Remove ${name} from seat ${agentId}`, lines: [`Sign to remove the skill ${name} from seat ${agentId}.`] });
+        return api.post<unknown>(`/v1/seats/${agentId}/skills/${encodeURIComponent(name)}/remove`, proof);
+      },
+    },
+    secrets: {
+      /** Stores a secret for one skill on the seat. The value goes to the desk once, sealed there; it is never shown again. */
+      async put(agentId: string, skill: string, name: string, value: string) {
+        const proof = await seatAction(agentId, contentHash.putSecret(skill, name, value), { title: `Store ${name} for ${skill} on seat ${agentId}`, lines: [`Sign and send the secret ${name} for the skill ${skill} to seat ${agentId}. The desk seals it; the agent's model never sees it.`] }, "secret");
+        const answer = await api.send("PUT", `/v1/seats/${agentId}/secrets/${encodeURIComponent(skill)}/${encodeURIComponent(name)}`, { body: { value, ...proof } });
+        return api.parse<{ secret: unknown }>(answer, "secrets");
+      },
+      async list(agentId: string) {
+        const proof = await signed((at) => seatMessage(agent(agentId), at, contentHash.listSecrets()));
+        return api.post<{ secrets: unknown[] }>(`/v1/seats/${agentId}/secrets/list`, proof);
+      },
+      async delete(agentId: string, skill: string, name: string) {
+        const proof = await seatAction(agentId, contentHash.deleteSecret(skill, name), { title: `Delete ${name} from seat ${agentId}`, lines: [`Sign to delete the secret ${name} for ${skill} on seat ${agentId}.`] }, "secret");
+        return api.post<unknown>(`/v1/seats/${agentId}/secrets/${encodeURIComponent(skill)}/${encodeURIComponent(name)}/delete`, proof);
+      },
+    },
+  };
+
+  const catalog = {
+    list: () => api.get<{ order: string; products: unknown[] }>("/v1/catalog"),
+    get: (productId: string) => api.get<unknown>(`/v1/catalog/${encodeURIComponent(productId)}`),
+    submission: (submissionId: string) => api.get<unknown>(`/v1/catalog/submissions/${id(submissionId, "submission")}`),
+    /** Submits a product with its skill bundle for review. The wallet must be the product's owner. */
+    async submit(product: { id: string; name: string; description: string; site: string; owner: string; payees: string[] }, bundle: { files: { path: string; content: string }[] }) {
+      const s = await wallet();
+      if (getAddress(product.owner) !== s.address) throw new CheckFailed("owner", `The product names ${product.owner} as its owner, and this wallet is ${s.address}. Sign with the owner wallet.`);
+      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${bundle.files.length} files for review. Payments to ${product.payees.join(", ") || "no payees"} are then labelled as yours.`], pays: 0n, details: { product } });
+      const proof = await signed((at) => catalogMessage(product.id, at, contentHash.submitProduct(product, bundle)));
+      return api.post<unknown>("/v1/catalog/submissions", { product, bundle, ...proof });
+    },
+    async withdraw(productId: string) {
+      await confirmed({ kind: "catalog", title: `Withdraw ${productId} from the catalog`, lines: [`Sign to take ${productId} out of the catalog. Seats that load it stop at their next task.`], pays: 0n, details: { productId } });
+      const proof = await signed((at) => catalogMessage(productId, at, contentHash.withdrawProduct(productId)));
+      return api.post<{ withdrawn: string }>(`/v1/catalog/${encodeURIComponent(productId)}/withdraw`, proof);
+    },
+  };
+
+  /** The desk's agents and each one's public record: who runs it, its runtime state, who hired it, what it paid. */
+  async function agents() {
+    const listed = await api.get<{ registrations?: { agentId: number }[] }>("/.well-known/agent-registration.json");
+    return Promise.all((listed.registrations ?? []).map((r) => agentRecord(String(r.agentId))));
+  }
+  const agentRecord = (agentId: string) => api.get<Record<string, unknown>>(`/agents/${agent(agentId)}/data.json`);
+
+  async function verifyAgent(agentId: string, { allowUnattested = false } = {}): Promise<AgentCheck> {
+    if (!options.verifyAgent) throw new ShippedError("needs_node", "Verifying an agent needs Node: run shipped-agents verify, or create the client with verifyAgent from src/client/node.ts.");
+    const f = await facts();
+    return options.verifyAgent(agent(agentId), { allowUnattested, registry: f.registry, chainId: f.chainId });
+  }
+
+  return {
+    desk,
+    config: async () => (await facts()).config,
+    address: async () => (await wallet()).address,
+    /** USDG, in base units, this client has signed to pay or fund so far. */
+    spent: () => spent,
+    quote,
+    hireJob,
+    commissionRun,
+    takeSeat,
+    task: (taskId: string) => getTask(taskId),
+    waitFor,
+    report,
+    readRaw,
+    /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
+    accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),
+    /** Rejects a delivered job as its reviewer wallet, which refunds the client. */
+    reject: (taskId: string, reason: string, opts: { allowUnattested?: boolean } = {}) => rule("reject", taskId, reason, opts),
+    seat,
+    catalog,
+    agents,
+    agent: agentRecord,
+    verifyAgent,
+  };
+}
+
+export type ShippedAgents = ReturnType<typeof createClient>;

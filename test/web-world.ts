@@ -1,0 +1,221 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWalletClient, getAddress, hexToString, http, isHex, numberToHex, type Hex, type PrivateKeyAccount } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { buildWeb } from "../ops/build-web.ts";
+import { mountWebapp } from "../src/webapp.ts";
+import { hireWorld, type HireWorld } from "./hire-world.ts";
+
+/**
+ * The desk world with the web app mounted, a Chromium from Playwright's cache, and an EIP-1193 wallet injected into
+ * the page that signs with a viem local account and reads anvil. Pages load from http://desk.test, answered in
+ * process by the desk's own app, so the policy and headers are the desk's.
+ */
+type Browser = import("playwright-core").Browser;
+type Page = import("playwright-core").Page;
+
+export interface TestWallet {
+  account: PrivateKeyAccount;
+  chainId: number;
+  known: Set<number>;
+  /** Methods the wallet refuses once each, as a person declining in the wallet would. */
+  refuse: Set<string>;
+  locked: boolean;
+  /** Every request the page made of the wallet, in order. */
+  calls: string[];
+}
+
+const RPC = "http://rpc.test";
+
+export interface JobCall {
+  op: string;
+  args: unknown[];
+}
+
+/** Playwright's browser, launched from the cache other projects filled, or null when there is none to launch. */
+export async function launch(): Promise<Browser | null> {
+  let pw: typeof import("playwright-core");
+  try {
+    pw = await import("playwright-core");
+  } catch {
+    return null;
+  }
+  if (!existsSync(pw.chromium.executablePath())) return null;
+  return pw.chromium.launch({ headless: true });
+}
+
+const PROVIDER = `(() => {
+  const listeners = {};
+  const provider = {
+    request: async ({ method, params }) => {
+      const answer = await window.__wallet(method, params ?? []);
+      if (answer && answer.error) {
+        const error = new Error(answer.error.message);
+        error.code = answer.error.code;
+        throw error;
+      }
+      return answer.result;
+    },
+    on: (event, fn) => { (listeners[event] ??= []).push(fn); },
+    removeListener: (event, fn) => { listeners[event] = (listeners[event] ?? []).filter((f) => f !== fn); },
+  };
+  window.__walletEmit = (event, value) => (listeners[event] ?? []).forEach((fn) => fn(value));
+  const info = { uuid: "5a7a1d4e-0000-4000-8000-000000000001", name: "Test Wallet", icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzA1MDUwNiIvPjwvc3ZnPg==", rdns: "test.wallet" };
+  const announce = () => window.dispatchEvent(new CustomEvent("eip6963:announceProvider", { detail: Object.freeze({ info, provider }) }));
+  window.addEventListener("eip6963:requestProvider", announce);
+  announce();
+})();`;
+
+const bigintsOf = (types: Record<string, { name: string; type: string }[]>, primary: string, message: Record<string, unknown>): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const field of types[primary] ?? []) {
+    const value = message[field.name];
+    out[field.name] = /^u?int\d*$/.test(field.type) && (typeof value === "string" || typeof value === "number") ? BigInt(value) : value;
+  }
+  return out;
+};
+
+export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: Browser; jobs?: JobCall[] }) {
+  const h: HireWorld = await hireWorld({ env: { SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 } }) } });
+  const dir = mkdtempSync(join(tmpdir(), "sa-web-"));
+  await buildWeb({ out: dir, jobs: "test/web-jobs.ts" });
+  // Chromium keeps a page on a public origin from reaching loopback, so the page reads anvil through a stand-in host.
+  mountWebapp(h.app, { dir, rpc: [RPC], publicUrl: h.config.publicUrl });
+  const fetchApp = h.fetcher();
+  const funded = new Set<string>();
+  /** Jobs calls that fail once each, as a flaky RPC would. */
+  const failJobs = new Set<string>();
+
+  const answerJobs = async (op: string, args: unknown[]): Promise<unknown> => {
+    jobs.push({ op, args });
+    if (failJobs.delete(op)) throw new Error("The RPC endpoint did not answer.");
+    const id = String(args[0]);
+    if (op === "get") return { id, funded: funded.has(id), state: funded.has(id) ? "in_progress" : "awaiting_funds" };
+    if (op === "check") return { ok: true, problems: [] };
+    if (op === "fund") {
+      funded.add(id);
+      h.fundJob();
+      const task = h.store.tasks.inState("awaiting_funds").find((t) => t.job_id === id);
+      if (task) h.store.tasks.move(task.id, "awaiting_funds", "working");
+      return { id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: String((args[1] as { amount: string }).amount) };
+    }
+    if (op === "accept") return { id, tx: { hash: `0x${"cd".repeat(32)}` } };
+    if (op === "reject") return { id, tx: { hash: `0x${"ef".repeat(32)}` } };
+    throw new Error(`no such jobs call: ${op}`);
+  };
+
+  async function walletFor(page: Page, wallet: TestWallet) {
+    const writes = createWalletClient({ account: wallet.account, chain: h.chains.chain, transport: http(h.w.url) });
+    await page.exposeBinding("__wallet", async (_source, method: string, params: unknown[]) => {
+      wallet.calls.push(method);
+      if (wallet.refuse.has(method)) {
+        wallet.refuse.delete(method);
+        return { error: { code: 4001, message: "User rejected the request." } };
+      }
+      const accounts = wallet.locked ? [] : [wallet.account.address.toLowerCase()];
+      switch (method) {
+        case "eth_requestAccounts":
+          if (wallet.locked) return { error: { code: 4001, message: "User rejected the request." } };
+          return { result: accounts };
+        case "eth_accounts":
+          return { result: accounts };
+        case "eth_chainId":
+          return { result: numberToHex(wallet.chainId) };
+        case "wallet_switchEthereumChain": {
+          const id = Number.parseInt((params[0] as { chainId: string }).chainId, 16);
+          if (!wallet.known.has(id)) return { error: { code: 4902, message: "Unrecognized chain ID." } };
+          wallet.chainId = id;
+          await page.evaluate(`window.__walletEmit("chainChanged", "${numberToHex(id)}")`);
+          return { result: null };
+        }
+        case "wallet_addEthereumChain":
+          wallet.known.add(Number.parseInt((params[0] as { chainId: string }).chainId, 16));
+          return { result: null };
+        case "personal_sign": {
+          const [data, from] = params as [Hex, string];
+          if (getAddress(from) !== wallet.account.address) return { error: { code: 4100, message: "Not this account." } };
+          return { result: await wallet.account.signMessage({ message: isHex(data) ? { raw: data } : hexToString(data as Hex) }) };
+        }
+        case "eth_signTypedData_v4": {
+          const [from, json] = params as [string, string];
+          if (getAddress(from) !== wallet.account.address) return { error: { code: 4100, message: "Not this account." } };
+          const typed = JSON.parse(json) as { domain: Record<string, unknown>; types: Record<string, { name: string; type: string }[]>; primaryType: string; message: Record<string, unknown> };
+          if (Number(typed.domain.chainId) !== wallet.chainId) return { error: { code: -32603, message: `Provided chainId ${typed.domain.chainId} must match the active chainId ${wallet.chainId}` } };
+          const { EIP712Domain: _, ...types } = typed.types;
+          return { result: await wallet.account.signTypedData({ domain: { ...typed.domain, chainId: Number(typed.domain.chainId) } as never, types, primaryType: typed.primaryType, message: bigintsOf(types, typed.primaryType, typed.message) as never }) };
+        }
+        case "eth_sendTransaction": {
+          const tx = params[0] as { to: Hex; data?: Hex; value?: Hex };
+          return { result: await writes.sendTransaction({ account: wallet.account, chain: h.chains.chain, to: tx.to, data: tx.data, value: tx.value ? BigInt(tx.value) : undefined }) };
+        }
+        default: {
+          const response = await fetch(h.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+          const answer = (await response.json()) as { result?: unknown; error?: { code: number; message: string } };
+          return answer.error ? { error: answer.error } : { result: answer.result };
+        }
+      }
+    });
+    await page.addInitScript(PROVIDER);
+  }
+
+  /** A page on the desk, with `wallet` injected when given. */
+  async function open({ wallet, width = 1440, height = 1000 }: { wallet?: TestWallet; width?: number; height?: number } = {}) {
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: "reduce" });
+    const page = await context.newPage();
+    const problems: string[] = [];
+    page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
+    // The browser logs every non-2xx response; a 402 before an x402 payment and a 404 for evidence a dev desk lacks are expected.
+    page.on("console", (message) => {
+      const text = message.text();
+      if (message.type() === "error" && !text.startsWith("Failed to load resource") && !text.includes("Cross-Origin-Opener-Policy")) problems.push(`console: ${text}`);
+    });
+    await page.route("http://desk.test/**", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === "/__test/jobs") {
+        const { op, args } = JSON.parse(request.postData() ?? "{}") as JobCall;
+        try {
+          return await route.fulfill({ json: { result: await answerJobs(op, args) } });
+        } catch (error) {
+          return route.fulfill({ json: { error: (error as Error).message } });
+        }
+      }
+      const headers = { ...request.headers() };
+      delete headers["accept-encoding"];
+      const method = request.method();
+      const response = await fetchApp(new Request(request.url(), { method, headers, body: method === "GET" || method === "HEAD" ? undefined : request.postDataBuffer() }));
+      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+    });
+    await page.route(`${RPC}/**`, async (route) => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type", "access-control-allow-methods": "POST" } });
+      const response = await fetch(h.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: request.postDataBuffer() });
+      await route.fulfill({ status: response.status, headers: { "content-type": "application/json", "access-control-allow-origin": "*" }, body: Buffer.from(await response.arrayBuffer()) });
+    });
+    if (wallet) await walletFor(page, wallet);
+    return { page, context, problems };
+  }
+
+  /** A wallet holding `usdgUnits` of USDG and gas, on the desk's chain unless `chainId` says otherwise. */
+  const wallet = async ({ usdgUnits = 0n, chainId = 31337 }: { usdgUnits?: bigint; chainId?: number } = {}): Promise<TestWallet> => {
+    const account = privateKeyToAccount(generatePrivateKey());
+    if (usdgUnits > 0n) await h.mint(account.address, usdgUnits);
+    return { account, chainId, known: new Set([chainId]), refuse: new Set(), locked: false, calls: [] };
+  };
+
+  return {
+    ...h,
+    dir,
+    open,
+    wallet,
+    jobs,
+    failJobs,
+    stop: () => {
+      h.stop();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+export type WebWorld = Awaited<ReturnType<typeof webWorld>>;

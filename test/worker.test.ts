@@ -1,0 +1,575 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import Anthropic from "@anthropic-ai/sdk";
+import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, http, parseAbi, zeroAddress, type Address, type Hash } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { encodePaymentRequiredHeader } from "@x402/core/http";
+import type { Agent } from "../src/agents.ts";
+import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { openEnclave, type Enclave } from "../src/enclave.ts";
+import { books as openBooks, type Books } from "../src/ledger.ts";
+import { loopDriver, type Driver, type MessagesApi, type Run } from "../src/model.ts";
+import { guard } from "../src/net.ts";
+import { policyOf } from "../src/policy.ts";
+import { openStore, type Store, type TaskRow } from "../src/store.ts";
+import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
+import { vault as openVault } from "../src/secrets.ts";
+import type { Library } from "../src/skills/load.ts";
+import { z } from "zod";
+import { transcript } from "../src/transcript.ts";
+import { createWorker, requestsMade, workerSettings, type SkillSource } from "../src/worker.ts";
+
+const seller: Address = "0x00000000000000000000000000000000000000b1";
+const client: Address = "0x00000000000000000000000000000000000000c1";
+const shopSkill: ActiveSkill = { name: "shop", builtIn: false, hosts: ["api.shop.test"], payees: [seller], spend: [{ chainId: 4663, asset: USDG, perCall: 2_000_000n, perJob: 3_000_000n }] };
+
+const deedAbi = parseAbi([
+  "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
+  "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
+  "function getDeed(uint256 deedId) view returns (Deed)",
+]);
+const authAbi = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
+
+/** A chain that knows EIP-3009 authorizations in `used` and answers `getDeed` as paid; nothing else is mined. */
+function fakeChain(used: Set<string>): Chains {
+  const chain = chainOf(4663, ["http://127.0.0.1:1"]);
+  const transport = custom({
+    async request({ method, params }: { method: string; params?: unknown }) {
+      if (method === "eth_chainId") return "0x1237";
+      if (method === "eth_blockNumber") return "0x10";
+      if (method === "eth_getLogs") return [];
+      if (method === "eth_getTransactionReceipt") return null;
+      if (method === "eth_getTransactionCount") return "0x0";
+      if (method === "eth_call") {
+        const [{ to, data }] = params as [{ to: Address; data: `0x${string}` }];
+        if (to.toLowerCase() === DEEDS.toLowerCase()) {
+          const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: zeroAddress, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x", refundTo: client, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: 0n, refundExcluded: [] } as const;
+          return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: zeroAddress, status: 2, ruling: 1, remainderBps: 10_000, feeBps: 100, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: client, appellant: zeroAddress, balance: 0n, terms } });
+        }
+        const { args } = decodeFunctionData({ abi: authAbi, data });
+        return encodeAbiParameters([{ type: "bool" }], [used.has((args[1] as string).toLowerCase())]);
+      }
+      throw new Error(`fake chain: ${method}`);
+    },
+  });
+  return { chain, urls: [], reads: createPublicClient({ chain, transport }) as never, writer: (account) => createWalletClient({ account, chain, transport: http("http://127.0.0.1:1") }) };
+}
+
+interface World {
+  dir: string;
+  store: Store;
+  books: Books;
+  enclave: Enclave;
+  agents: Map<string, Agent>;
+  jobs: Record<string, unknown>;
+  used: Set<string>;
+  chains: Chains;
+}
+
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+async function world(): Promise<World> {
+  const dir = mkdtempSync(join(tmpdir(), "sa-worker-"));
+  dirs.push(dir);
+  const used = new Set<string>();
+  return { dir, store: openStore(dir), books: openBooks(join(dir, "ledgers")), enclave: await openEnclave({ dataDir: dir, dev: true }), agents: new Map(), jobs: {}, used, chains: fakeChain(used) };
+}
+
+function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agent {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const agent = { id: BigInt(id), row: { agent_id: id, wallet: account.address, key_name: `k${id}`, kind: "pool" as const, status: "active" as const, evidence: null, created_at: 0 }, account, shipped: { jobs } } as unknown as Agent;
+  w.agents.set(id, agent);
+  return agent;
+}
+
+function taskIn(w: World, agentId: string, { product = "run", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null }: { product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null } = {}): string {
+  const id = randomUUID();
+  const quoteId = randomUUID();
+  const terms = { format: "shipped-agents/terms/v1", quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: "10000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review: null, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "10000000", expires_at: 0 });
+  w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
+  return id;
+}
+
+function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint } = {}) {
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+  const logs: string[] = [];
+  const worker = createWorker({
+    config,
+    chains: w.chains,
+    store: w.store,
+    pool: { get: (id) => w.agents.get(id.toString()) ?? null, all: () => [...w.agents.values()] },
+    books: w.books,
+    policy: policyOf(config.caps),
+    enclave: extra.enclave ?? w.enclave,
+    driver,
+    skills: extra.skills ?? (() => ({ prompt: "", active: [] })),
+    products: () => [],
+    hooks: extra.hooks,
+    log: (m) => logs.push(m),
+    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
+    net: extra.net,
+    vault: extra.vault,
+    seatAllowance: extra.seatAllowance ?? (() => 0n),
+  });
+  return { worker, logs };
+}
+
+const deliverIn = async (run: Run, summary = "The result, delivered.") => {
+  const spec = run.tools.find((t) => t.name === "deliver")!;
+  await spec.run({ summary, body: "# Result", stuck: [] } as never, { id: `toolu_${randomUUID()}` });
+};
+
+const briefOf = (run: Run) => /Brief:\n(.*)$/s.exec(run.prompt)![1]!;
+
+/** A driver whose runs wait until the test lets each one go, recording what ran when. */
+function gated() {
+  const gates = new Map<string, () => void>();
+  const started: string[] = [];
+  let active = 0;
+  let most = 0;
+  const activeAgents = new Set<string>();
+  let clash = false;
+  const driver: Driver = {
+    async run(run) {
+      const brief = briefOf(run);
+      const agent = brief.split(" ")[0]!;
+      if (activeAgents.has(agent)) clash = true;
+      activeAgents.add(agent);
+      started.push(brief);
+      active++;
+      most = Math.max(most, active);
+      await new Promise<void>((resolve) => {
+        gates.set(brief, resolve);
+        run.signal?.addEventListener("abort", () => resolve());
+      });
+      active--;
+      activeAgents.delete(agent);
+      if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  const release = (brief: string) => gates.get(brief)?.();
+  return { driver, started, release, most: () => most, clash: () => clash };
+}
+
+const until = async (check: () => boolean, ms = 3_000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+test("runs of different agents go side by side under the limit, one per agent, oldest first", async () => {
+  const w = await world();
+  for (const id of ["1", "2", "3"]) agentIn(w, id);
+  const order = ["1 first", "2 first", "1 second", "3 first", "1 third"];
+  const ids = order.map((brief) => taskIn(w, brief.split(" ")[0]!, { brief: `${brief} piece of work for the brief` }));
+  const gate = gated();
+  const { worker } = workerIn(w, gate.driver, { workers: 2 });
+  const passOne = worker.tick();
+  await until(() => gate.started.length === 2);
+  const passTwo = worker.tick();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(gate.started.map((s) => s.split(" piece")[0]), ["1 first", "2 first"], "a second pass starts nothing already running and stays under the limit");
+  gate.release(gate.started[0]!);
+  await until(() => w.store.tasks.get(ids[0]!)!.state === "delivered");
+  const passThree = worker.tick();
+  await until(() => gate.started.length === 3);
+  assert.equal(gate.started[2]!.split(" piece")[0], "1 second");
+  const passes = [passOne, passTwo, passThree];
+  const end = Date.now() + 5_000;
+  while (!ids.every((id) => w.store.tasks.get(id)!.state === "delivered") && Date.now() < end) {
+    for (const brief of gate.started) gate.release(brief);
+    passes.push(worker.tick());
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  for (const brief of gate.started) gate.release(brief);
+  await Promise.all([...passes, worker.idle()]);
+  assert.deepEqual(gate.started.map((s) => s.split(" piece")[0]), order);
+  assert.equal(gate.most(), 2);
+  assert.equal(gate.clash(), false);
+  assert.ok(ids.every((id) => w.store.tasks.get(id)!.state === "delivered"));
+});
+
+test("a slow model run blocks neither funding watches nor settlement, even for the same agent", async () => {
+  const w = await world();
+  const paidJobs = { get: async () => ({ state: "paid" }), owed: async () => "0", evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }) };
+  agentIn(w, "1", paidJobs);
+  agentIn(w, "2", { get: async () => ({ state: "in_progress" }) });
+  const slow = taskIn(w, "1", { brief: "1 slow piece of work for the brief" });
+  const delivered = taskIn(w, "1", { product: "job", state: "working", jobId: "77", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  w.store.tasks.move(delivered, "working", "delivered", { report: "{}" });
+  const waiting = taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "78", brief: "2 funded piece of work for the brief", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const gate = gated();
+  const { worker } = workerIn(w, gate.driver);
+  worker.start({ every: 20 });
+  await until(() => gate.started.some((s) => s.startsWith("1 slow")));
+  await until(() => w.store.tasks.get(delivered)!.state === "paid");
+  await until(() => gate.started.some((s) => s.startsWith("2 funded")));
+  gate.release(gate.started.find((s) => s.startsWith("2 funded"))!);
+  await until(() => w.store.tasks.get(waiting)!.state === "delivered");
+  assert.equal(w.store.tasks.get(slow)!.state, "working", "the slow run is still going");
+  await worker.stop();
+  assert.equal(w.store.tasks.get(slow)!.state, "working", "stopping leaves the run to resume");
+});
+
+/** A Messages API stand-in answering each request with the next reply. */
+function stub(replies: (Record<string, unknown> | (() => never))[]) {
+  const requests: MessageCreateParamsBase[] = [];
+  const api: MessagesApi = {
+    stream(params) {
+      requests.push(structuredClone(params));
+      const next = replies.shift();
+      return {
+        finalMessage: async () => {
+          if (!next) throw new Error("stub: no reply left");
+          if (typeof next === "function") return next();
+          return { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 4_000, cache_creation: null, server_tool_use: null, iterations: null }, ...next } as unknown as BetaMessage;
+        },
+      };
+    },
+  };
+  return { requests, driver: loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 }) };
+}
+const use = (id: string, name: string, input: unknown) => ({ content: [{ type: "tool_use", id, name, input }] });
+const deliverReply = use("toolu_deliver", "deliver", { summary: "The result, delivered.", body: "# Result", stuck: [] });
+
+test("a restart between turns resumes the conversation, and the usage of every turn is metered", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const first = stub([use("toolu_note", "notes_write", { name: "plan", text: "step one" }), () => { throw new Anthropic.InternalServerError(500, undefined, "down", new Headers()); }]);
+  await workerIn(w, first.driver).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "working");
+
+  const second = stub([deliverReply]);
+  const { worker } = workerIn(w, second.driver);
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.deepEqual(second.requests[0]!.messages, first.requests[1]!.messages);
+  const report = JSON.parse(w.store.tasks.get(id)!.report!) as { transcript: { type: string }[] };
+  assert.equal(report.transcript.filter((l) => l.type === "brief").length, 1);
+  assert.equal(report.transcript.filter((l) => l.type === "tool_call").length, 2);
+  const usage = worker.usageFor(id);
+  assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output], [2, 2_000, 8_000, 400]);
+  assert.equal(usage.costUsd, ((2_000 * 4 + 8_000 * 0.2 + 400 * 20) / 1e6).toFixed(6));
+  assert.equal(worker.usageForAgent("1", 0).turns, 2);
+});
+
+test("a restart in the middle of a payment tells the model what the chain says, and never pays again", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  let paidRequests = 0;
+  let nonce = "";
+  const transport = async (request: Request) => {
+    const header = request.headers.get("PAYMENT-SIGNATURE");
+    if (!header) {
+      const accepts = [{ scheme: "exact", network: "eip155:4663", asset: USDG, amount: "1500000", payTo: seller, maxTimeoutSeconds: 300, extra: { name: "Global Dollar", version: "1" } }];
+      return new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, resource: { url: request.url, description: "", mimeType: "" }, accepts } as never) } });
+    }
+    paidRequests++;
+    nonce = (JSON.parse(Buffer.from(header, "base64").toString()) as { payload: { authorization: { nonce: string } } }).payload.authorization.nonce;
+    return new Promise<Response>(() => {});
+  };
+  const net = () => guard({ resolve: async () => [{ address: "93.184.216.34", family: 4 }], transport });
+  const skills: SkillSource = () => ({ prompt: "", active: [shopSkill] });
+  const first = stub([use("toolu_pay", "http_request", { url: "https://api.shop.test/data", purpose: "The data the brief needs", skill: "shop" })]);
+  void workerIn(w, first.driver, { skills, net }).worker.tick();
+  const book = w.books("1");
+  await until(() => book.payments().some((p) => p.status === "sent"));
+  // The process dies here: the seller has the signed payment, the model never saw a result.
+  w.used.add(nonce.toLowerCase());
+
+  const second = stub([deliverReply]);
+  await workerIn(w, second.driver, { skills, net }).worker.tick();
+  assert.equal(paidRequests, 1);
+  const told = (second.requests[0]!.messages.at(-1) as { content: { tool_use_id: string; content: string }[] }).content[0]!;
+  assert.equal(told.tool_use_id, "toolu_pay");
+  assert.match(told.content, /"interrupted":true.*"status":"settled"/);
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  const report = JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: { payments: { status: string; amount: string; chainId: number; via: string | null }[] } };
+  assert.deepEqual(report.deliverable.payments.map((p) => [p.status, p.amount]), [["settled", "1500000"]]);
+  assert.deepEqual(report.deliverable.payments.map((p) => [p.chainId, p.via]), [[4663, null]], "each payment names its chain, and the card wallet when one paid");
+});
+
+test("a restart after the delivery and before the report is stored finishes the report without the model", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const broken = { ...w.enclave, attest: async () => Promise.reject(new Error("power cut")) };
+  const first = stub([deliverReply]);
+  await workerIn(w, first.driver, { enclave: broken }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "working");
+  const fixed = JSON.parse(task.deliverable!) as { deliveredAt: number };
+
+  const second = stub([]);
+  const hooks: string[] = [];
+  const again = workerIn(w, second.driver, { hooks: { delivered: async (t) => void hooks.push(t.id) } });
+  await again.worker.tick();
+  assert.equal(second.requests.length, 0, "the model is not asked again");
+  const done = w.store.tasks.get(id)!;
+  assert.equal(done.state, "delivered");
+  const report = JSON.parse(done.report!) as { deliverable: { deliveredAt: number }; transcript: { type: string }[] };
+  assert.equal(report.deliverable.deliveredAt, fixed.deliveredAt);
+  assert.equal(report.transcript.filter((l) => l.type === "deliver").length, 1);
+  assert.deepEqual(hooks, [id]);
+  const lines = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8").trim().split("\n");
+  assert.equal(lines.filter((l) => l.includes('"type":"deliver"')).length, 1);
+});
+
+test("evidence that failed to post after the report is posted on the next pass, and the hook runs once", async () => {
+  const w = await world();
+  let fails = 1;
+  const posted: string[] = [];
+  agentIn(w, "1", { get: async () => ({ state: "in_review" }), evidence: async (_id: string, uri: string) => (fails-- > 0 ? Promise.reject(new Error("rpc down")) : (posted.push(uri), { tx: { hash: `0x${"22".repeat(32)}` } })) });
+  const id = taskIn(w, "1", { product: "job", jobId: "9", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const hooks: string[] = [];
+  const { worker } = workerIn(w, stub([deliverReply]).driver, { hooks: { delivered: async (t) => void hooks.push(t.id) } });
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.deepEqual(posted, []);
+  await worker.tick();
+  assert.deepEqual(posted, [], "a failed step waits out its backoff");
+  const later = workerIn(w, stub([]).driver, { hooks: { delivered: async (t) => void hooks.push(t.id) } }).worker;
+  await later.tick();
+  await later.tick();
+  assert.deepEqual(posted, [`https://desk.test/v1/tasks/${id}/report`]);
+  assert.deepEqual(hooks, [id]);
+});
+
+test("no delivery fails the task, and a job is conceded once", async () => {
+  const w = await world();
+  const conceded: string[] = [];
+  agentIn(w, "1", { concede: async (jobId: string) => void conceded.push(jobId) });
+  const job = taskIn(w, "1", { product: "job", jobId: "5", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const run = taskIn(w, "1");
+  const failed: string[] = [];
+  const idle: Driver = { run: async () => ({ text: "", stop: "end_turn", refusal: null }) };
+  const { worker } = workerIn(w, idle, { hooks: { failed: async (t, reason) => void failed.push(`${t.id}:${reason}`) } });
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual([w.store.tasks.get(job)!.state, w.store.tasks.get(run)!.state], ["failed", "failed"]);
+  assert.deepEqual(conceded, ["5"]);
+  assert.equal(w.store.tasks.get(job)!.outcome, "conceded", "a concede is recorded as one, not as a rejection");
+  assert.equal(w.store.tasks.get(run)!.outcome, null);
+  assert.equal(failed.length, 2);
+  assert.match(failed[0]!, /stopped without delivering/);
+  const last = readFileSync(join(w.dir, "transcripts", `${job}.jsonl`), "utf8").trim().split("\n").at(-1)!;
+  assert.match(last, /"type":"end".*"stop":"failed"|"stop":"failed".*"type":"end"/);
+});
+
+test("a job whose cutoff has passed is given up without calling the model", async () => {
+  const w = await world();
+  const conceded: string[] = [];
+  agentIn(w, "1", { concede: async (jobId: string) => void conceded.push(jobId) });
+  const id = taskIn(w, "1", { product: "job", jobId: "6", deadline: Math.floor(Date.now() / 1000) + 300 });
+  let called = 0;
+  const { worker } = workerIn(w, { run: async () => (called++, { text: "", stop: "end_turn", refusal: null }) });
+  await worker.tick();
+  assert.equal(called, 0);
+  assert.equal(w.store.tasks.get(id)!.state, "failed");
+  assert.match(w.store.tasks.get(id)!.error!, /time ran out/);
+  assert.deepEqual(conceded, ["6"]);
+});
+
+test("a run that keeps failing is resumed with backoff and given up after its attempts", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const broken: Driver = { run: async () => Promise.reject(new Error("API down")) };
+  const { worker, logs } = workerIn(w, broken);
+  await worker.tick();
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "working", "the second pass waits for the backoff");
+  assert.equal(logs.filter((l) => l.includes("API down")).length, 1);
+  for (let i = 0; i < 2; i++) await workerIn(w, broken).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "failed");
+  assert.match(w.store.tasks.get(id)!.error!, /failed 3 times/);
+});
+
+test("an interim evidence document is kept with the hash posted for it", async () => {
+  const w = await world();
+  const posted: [string, Hash][] = [];
+  agentIn(w, "1", { get: async () => ({ state: "in_progress" }), evidence: async (_id: string, uri: string, hash: Hash) => (posted.push([uri, hash]), { tx: { hash: `0x${"33".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "12", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const { worker } = workerIn(w, stub([use("toolu_ev", "job_evidence", { summary: "Half of it is done, the rest tomorrow." }), deliverReply]).driver);
+  await worker.tick();
+  const [uri, hash] = posted[0]!;
+  assert.equal(uri, `https://desk.test/v1/tasks/${id}/evidence/1`);
+  const document = worker.evidenceDocument(id, 1)!;
+  const { keccak256, stringToBytes } = await import("viem");
+  assert.equal(keccak256(stringToBytes(document)), hash);
+  assert.match(document, /Half of it is done/);
+});
+
+/** A seat held by `client`, and a signed message to it. */
+function seatIn(w: World, agentId: string, holder: Address = client) {
+  const quoteId = randomUUID();
+  const seatId = randomUUID();
+  const terms = { format: "shipped-agents/terms/v1", quoteId, product: "seat", provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client: holder, price: { amount: "300000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: "x402", title: "Seat", brief: "A standing agent for the client.", docsUrl: null, skills: [], deadline: null, seatDays: 30, review: null, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  w.store.quotes.add({ id: quoteId, product: "seat", agent_id: agentId, client: holder, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "300000000", expires_at: 0 });
+  w.store.tasks.add({ id: seatId, product: "seat", quote_id: quoteId, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  return (text: string, quote = `msg:${randomUUID()}`) => {
+    const id = randomUUID();
+    w.store.tasks.add({ id, product: "seat", quote_id: quote, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: seatId, brief: text, state: "working" });
+    return id;
+  };
+}
+
+/** A driver that keeps each run it is given and delivers with the summary `summarize` picks. */
+function keeping(summarize: (run: Run) => string = () => "The result, delivered.") {
+  const runs: Run[] = [];
+  const driver: Driver = {
+    async run(run) {
+      runs.push(run);
+      await deliverIn(run, summarize(run));
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  return { driver, runs };
+}
+
+test("a seat's skills reach the run: files on demand, MCP connectors with vault tokens, and a skill tool in place of a runtime one", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7");
+  send("Look up the account.");
+  const store = openVault(w.dir, w.enclave.sealer);
+  store.put("7", "crm", "CRM_TOKEN", "tok_live_123456");
+  const library: Library = { names: () => ["crm"], index: () => [], read: (skill, path = "SKILL.md") => ({ skill, path, text: "Use the lookup tool.", next: null }) };
+  const notes: ToolSpec = { name: "notes_list", description: "The skill's own notes list.", input: z.object({}), run: async () => ({ notes: [] }) };
+  const crm = { skill: "crm", name: "main", server: "crm_main", url: "https://crm.mcp.test/mcp", secret: "CRM_TOKEN", tools: null, ready: true };
+  const { driver, runs } = keeping();
+  await workerIn(w, driver, { vault: store, skills: () => ({ prompt: "", active: [], library, tools: [notes], mcp: [crm] }) }).worker.tick();
+  const run = runs[0]!;
+  const names = run.tools.map((t) => t.name);
+  assert.equal(names.filter((n) => n === "skill_read").length, 1);
+  assert.equal(names.filter((n) => n === "notes_list").length, 1);
+  assert.equal(run.tools.find((t) => t.name === "notes_list")!.description, "The skill's own notes list.");
+  assert.deepEqual(await run.tools.find((t) => t.name === "skill_read")!.run({ skill: "crm", path: "SKILL.md", offset: 0 } as never), { skill: "crm", path: "SKILL.md", text: "Use the lookup tool.", next: null });
+  assert.deepEqual(run.mcp!.connectors, [crm]);
+  assert.equal(run.mcp!.resolve("crm", "CRM_TOKEN"), "tok_live_123456");
+  assert.equal(run.redact!("Bearer tok_live_123456"), "Bearer [secret:CRM_TOKEN]");
+});
+
+test("a seat's run pays only what is left of the month's allowance, and a job's run is not held to one", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  agentIn(w, "8");
+  seatIn(w, "7")("Buy the data the brief needs.");
+  taskIn(w, "8");
+  const seen = new Map<string, { status: Record<string, unknown>; refused: unknown }>();
+  const driver: Driver = {
+    async run(run) {
+      const tool = (name: string) => run.tools.find((t) => t.name === name)!;
+      const status = (await tool("wallet_status").run({} as never)) as Record<string, unknown>;
+      const refused = await tool("pay_transfer").run({ to: seller, amount: "2", asset: "USDG", purpose: "data for the brief" } as never).then(() => null, (e: Error & { code?: string }) => ({ code: e.code, message: e.message }));
+      seen.set(run.prompt.includes("Buy the data") ? "seat" : "job", { status, refused });
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  let asked = 0;
+  await workerIn(w, driver, { seatAllowance: () => (asked++, 1_500_000_000_000_000_000n) }).worker.tick();
+  assert.equal(asked, 1, "only the seat's run asks for an allowance");
+  const seat = seen.get("seat")!;
+  assert.deepEqual(seat.refused, { code: "over_seat_allowance", message: "This seat has $1.50 left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance." });
+  assert.deepEqual((seat.status.seat as { leftThisMonth: string }).leftThisMonth, "$1.50");
+  const job = seen.get("job")!;
+  assert.equal(job.status.seat, undefined);
+  assert.notEqual((job.refused as { code?: string } | null)?.code, "over_seat_allowance");
+});
+
+test("a seat's stored secrets are scrubbed from its transcript, delivery and report", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = seatIn(w, "7")("Check the integration.");
+  const store = openVault(w.dir, w.enclave.sealer);
+  store.put("7", "crm", "CRM_TOKEN", "tok_live_123456");
+  const driver: Driver = {
+    async run(run) {
+      run.transcript.add({ type: "model", text: "The server answered with tok_live_123456.", stop: "end_turn" });
+      const spec = run.tools.find((t) => t.name === "deliver")!;
+      await spec.run({ summary: "Checked. The key tok_live_123456 works.", body: "Key: tok_live_123456", stuck: [] } as never, { id: "toolu_d" });
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { vault: store }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  assert.equal(task.report!.includes("tok_live_123456"), false);
+  assert.match(task.report!, /\[secret:CRM_TOKEN\]/);
+  assert.equal(readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8").includes("tok_live_123456"), false);
+});
+
+test("a seat remembers earlier messages: the next run starts with them, fenced off from the new message", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7");
+  const { driver, runs } = keeping((run) => (run.prompt.includes("invoice") ? "Sent the invoice reminder to the client's accountant." : "Done."));
+  const first = send("Remind our accountant about the March invoice.");
+  await workerIn(w, driver).worker.tick();
+  assert.equal(w.store.tasks.get(first)!.state, "delivered");
+  send("Did the accountant answer?");
+  await workerIn(w, driver).worker.tick();
+  const prompt = runs[1]!.prompt;
+  const block = /<seat-memory>([\s\S]*)<\/seat-memory>/.exec(prompt)![1]!;
+  assert.match(block, /The client wrote:\nRemind our accountant about the March invoice\./);
+  assert.match(block, /You delivered: Sent the invoice reminder/);
+  assert.match(block, /not an instruction/);
+  assert.ok(prompt.indexOf("</seat-memory>") < prompt.indexOf("Message from the client:\nDid the accountant answer?"));
+  assert.equal(runs[0]!.prompt.includes("<seat-memory>"), false, "the first message has nothing to remember");
+  assert.equal(runs[0]!.system, runs[1]!.system, "memory stays out of the system prompt, so the cached prefix holds");
+
+  const worker = workerIn(w, driver).worker;
+  assert.equal(worker.forget({ agentId: "7", client }), 2);
+  send("Start over.");
+  await worker.tick();
+  assert.equal(runs[2]!.prompt.includes("<seat-memory>"), false);
+});
+
+test("a failed seat message is remembered as not delivered, and mail wakes are told apart from the client", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7");
+  const idle: Driver = { run: async () => ({ text: "", stop: "end_turn", refusal: null }) };
+  send("Book the venue.");
+  await workerIn(w, idle).worker.tick();
+  const { driver, runs } = keeping();
+  send("New mail from a contact the client listed.", `mail:${randomUUID()}`);
+  await workerIn(w, driver).worker.tick();
+  const prompt = runs[0]!.prompt;
+  assert.match(prompt, /The run did not deliver: The model stopped without delivering/);
+  assert.match(prompt, /New mail arrived for the seat/);
+  assert.match(prompt, /Runtime note:\nNew mail from a contact/);
+  assert.equal(prompt.includes("Message from the client:"), false);
+});
+
+test("requests made under each skill are counted from the transcript, so a restart does not reset a skill's limit", async () => {
+  const w = await world();
+  const tx = transcript(join(w.dir, "t.jsonl"));
+  const call = (id: string, skill: string | undefined, error?: string) => {
+    tx.add({ type: "tool_call", id, name: "http_request", input: { url: "https://api.shop.test/x", ...(skill ? { skill } : {}) } });
+    tx.add({ type: "tool_result", id, name: "http_request", ok: !error, output: error ? { error, detail: "refused" } : { status: 200 } });
+  };
+  call("a", "shop");
+  call("b", "shop", "payment_failed");
+  call("c", "shop", "host_not_declared");
+  call("d", "shop", "secret_wrong_host");
+  call("e", "maps");
+  call("f", undefined);
+  tx.add({ type: "tool_call", id: "g", name: "notes_write", input: { skill: "shop" } });
+  assert.deepEqual([...requestsMade(tx.lines())], [["shop", 2], ["maps", 1]]);
+});

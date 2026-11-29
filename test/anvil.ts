@@ -1,0 +1,132 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPublicClient, createWalletClient, http, keccak256, stringToBytes, type Abi, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
+import { chainOf } from "../src/chain.ts";
+import { openEnclave } from "../src/enclave.ts";
+import { evidenceHashOf } from "../src/evidence.ts";
+import { engagementTypedData, freshNonce, providerTypedData, readRegistry, sender, writeRegistry } from "../src/registry.ts";
+
+// anvil's default funded accounts.
+const KEYS: Hex[] = [
+  "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+  "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+  "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
+  "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
+  "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
+  "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
+];
+
+const tool = (name: string) => {
+  const path = join(homedir(), ".foundry", "bin", name);
+  return existsSync(path) ? path : name;
+};
+
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });
+
+function mockIdentity(): { abi: Abi; bytecode: Hex } {
+  const contracts = join(import.meta.dirname, "..", "contracts");
+  const path = join(contracts, "out", "EngagementRegistry.t.sol", "MockIdentityRegistry.json");
+  if (!existsSync(path)) execFileSync(tool("forge"), ["build"], { cwd: contracts, stdio: "ignore" });
+  const artifact = JSON.parse(readFileSync(path, "utf8")) as { abi: Abi; bytecode: { object: Hex } };
+  return { abi: artifact.abi, bytecode: artifact.bytecode.object };
+}
+
+/** A fresh anvil with the Engagement Registry bound to the Foundry tests' mock Identity Registry. */
+export async function world() {
+  const port = await freePort();
+  const node = spawn(tool("anvil"), ["--port", String(port), "--silent"], { stdio: "ignore" });
+  const url = `http://127.0.0.1:${port}`;
+  const chain = chainOf(31337, [url]);
+  const reads = createPublicClient({ chain, transport: http(url), pollingInterval: 20 }) as PublicClient;
+  for (let i = 0; ; i++) {
+    try {
+      await reads.getChainId();
+      break;
+    } catch (error) {
+      if (i > 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  const account = (i: number) => privateKeyToAccount(KEYS[i]!);
+  const accounts = { desk: account(0), agent: account(1), clientA: account(2), clientB: account(3), owner: account(4), wallet: account(5) };
+  const { desk } = accounts;
+  const writer = (account: PrivateKeyAccount) => createWalletClient({ account, chain, transport: http(url) });
+  const send = (account: PrivateKeyAccount) => sender(reads, writer(account), account);
+
+  const deploy = async (abi: Abi, bytecode: Hex, args: unknown[]) => {
+    const hash = await writer(desk).deployContract({ abi, bytecode, args } as never);
+    return (await reads.waitForTransactionReceipt({ hash })).contractAddress!;
+  };
+  const mock = mockIdentity();
+  const identity = await deploy(mock.abi, mock.bytecode, []);
+  const registry = await deploy(engagementRegistryAbi as Abi, engagementRegistryBytecode, [identity]);
+  const reader = readRegistry(reads, registry);
+  const deskWrites = writeRegistry(send(desk), registry);
+  const enclave = await openEnclave({ dataDir: mkdtempSync(join(tmpdir(), "sa-enclave-")), dev: true });
+  const clock = async () => (await reads.getBlock()).timestamp;
+  const identityCall = (functionName: string, args: unknown[]) => send(desk)({ address: identity, abi: mock.abi, functionName, args });
+
+  /** Registers an agent owned by `by`, and names the desk as its provider with the desk's signature. */
+  async function addAgent(by: PrivateKeyAccount): Promise<bigint> {
+    await identityCall("register", [by.address]);
+    const agentId = (await reads.readContract({ address: identity, abi: mock.abi, functionName: "count" })) as bigint;
+    const nonce = freshNonce();
+    const deadline = (await clock()) + 3_600n;
+    const signature = await desk.signTypedData(providerTypedData(31337, registry, { agentId, provider: desk.address, owner: by.address, nonce, deadline }));
+    await writeRegistry(send(by), registry).setProvider(agentId, desk.address, nonce, deadline, signature);
+    return agentId;
+  }
+
+  /** Dev evidence for the agent's current wallet, recorded on chain. Returns the served document. */
+  async function attest(agentId: bigint, walletAddress: Address, uri: string, served?: string): Promise<string> {
+    const binding = await reader.bindingOf(agentId);
+    const doc = served ?? (await enclave.evidence({ chainId: 31337, identityRegistry: identity, agentId, agentWallet: walletAddress, binding }));
+    const parsed = JSON.parse(doc) as { type: string; composeHash: Hash };
+    await deskWrites.setRuntime(agentId, parsed.type, parsed.composeHash, uri, evidenceHashOf(doc));
+    return doc;
+  }
+
+  /** Opens an engagement the client signed, from the desk. `end` is seconds from now, or 0 for no end. */
+  async function hire(agentId: bigint, client: PrivateKeyAccount, end: bigint): Promise<bigint> {
+    const at = await clock();
+    const message = { agentId, client: client.address, provider: desk.address, start: 0n, end: end === 0n ? 0n : at + end, termsHash: keccak256(stringToBytes(`terms ${agentId} ${client.address} ${at}`)), nonce: freshNonce(), deadline: at + 3_600n };
+    const signature = await client.signTypedData(engagementTypedData(31337, registry, message));
+    const { id } = await deskWrites.openEngagement(message, `https://example.test/terms/${message.termsHash}`, signature);
+    return id;
+  }
+
+  return {
+    url,
+    reads,
+    identity,
+    registry,
+    reader,
+    deskWrites,
+    accounts,
+    addAgent,
+    attest,
+    hire,
+    end: (id: bigint) => deskWrites.endEngagement(id),
+    setAgentWallet: (agentId: bigint, to: Address) => identityCall("setAgentWallet", [agentId, to]),
+    stop: () => {
+      node.kill();
+    },
+  };
+}
+
+export type World = Awaited<ReturnType<typeof world>>;

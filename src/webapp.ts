@@ -1,0 +1,142 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Context, Hono } from "hono";
+
+/**
+ * Serves the web app the build wrote (`node ops/build-web.ts`) from the desk itself: the pages the build lists answer
+ * with index.html under a strict Content-Security-Policy, and `/web/*` serves the hashed, precompressed assets.
+ * Nothing is rendered on the server and nothing loads from another origin. The mount needs only the build's output.
+ */
+export interface WebappOptions {
+  /** The build's output directory, holding manifest.json. */
+  dir: string;
+  /** Public RPC endpoints the page reads the chain through. Each one's origin is allowed in connect-src. */
+  rpc: readonly string[];
+  /** The desk's public URL. An https desk also sends HSTS and upgrades insecure requests. */
+  publicUrl: string;
+}
+
+interface Manifest {
+  format: string;
+  entry: { js: string; css: string; html: string };
+  /** The app's pages, as Hono paths: the build takes them from web/routes.ts. */
+  routes: string[];
+  tree: string;
+  files: { path: string; bytes: number; sha256: string }[];
+}
+
+const TYPES: Record<string, string> = {
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  html: "text/html; charset=utf-8",
+  svg: "image/svg+xml",
+  ttf: "font/ttf",
+  json: "application/json; charset=utf-8",
+};
+
+const HASHED = /\.[A-Za-z0-9]{8}\.[a-z0-9]+$/;
+
+const originOf = (url: string) => {
+  const u = new URL(url);
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`An RPC endpoint for the web app is an http(s) URL; ${u.protocol} is not.`);
+  return u.origin;
+};
+
+/** The page's Content-Security-Policy: its own origin for everything, the RPC origins for reads, no inline code. */
+export function contentSecurityPolicy({ rpc, publicUrl }: Pick<WebappOptions, "rpc" | "publicUrl">) {
+  const connect = [...new Set(rpc.map(originOf))].sort();
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    `connect-src 'self'${connect.length ? ` ${connect.join(" ")}` : ""}`,
+    "manifest-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "require-trusted-types-for 'script'",
+    "trusted-types 'none'",
+    ...(publicUrl.startsWith("https:") ? ["upgrade-insecure-requests"] : []),
+  ].join("; ");
+}
+
+/** Headers on every page of the app, besides the policy. */
+export function pageHeaders(options: Pick<WebappOptions, "rpc" | "publicUrl">): Record<string, string> {
+  return {
+    "content-security-policy": contentSecurityPolicy(options),
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+    "permissions-policy": "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), interest-cohort=()",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "cache-control": "no-cache",
+    ...(options.publicUrl.startsWith("https:") ? { "strict-transport-security": "max-age=63072000; includeSubDomains" } : {}),
+  };
+}
+
+interface Asset {
+  body: Uint8Array;
+  br: Uint8Array | null;
+  gz: Uint8Array | null;
+  type: string;
+  immutable: boolean;
+}
+
+/**
+ * Mounts the app. Returns false, and mounts nothing, when there is no build at `dir`: the desk's API and record
+ * pages run the same either way.
+ */
+export function mountWebapp(app: Hono, options: WebappOptions): boolean {
+  const manifestPath = join(options.dir, "manifest.json");
+  if (!existsSync(manifestPath)) return false;
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Manifest;
+  if (manifest.format !== "shipped-agents/web/v1") throw new Error(`${manifestPath} is not a web build this desk knows (${manifest.format}).`);
+
+  const assets = new Map<string, Asset>();
+  const read = (path: string) => (existsSync(join(options.dir, path)) ? new Uint8Array(readFileSync(join(options.dir, path))) : null);
+  for (const file of manifest.files) {
+    if (/\.(br|gz)$/.test(file.path)) continue;
+    const ext = file.path.split(".").pop()!;
+    assets.set(file.path, { body: read(file.path)!, br: read(`${file.path}.br`), gz: read(`${file.path}.gz`), type: TYPES[ext] ?? "application/octet-stream", immutable: HASHED.test(file.path) });
+  }
+  const index = assets.get(manifest.entry.html);
+  if (!index) throw new Error(`${manifestPath} names ${manifest.entry.html}, which the build did not write.`);
+  const headers = pageHeaders(options);
+  const settings = JSON.stringify({ rpc: [...options.rpc] });
+
+  const send = (c: Context, asset: Asset, extra: Record<string, string>) => {
+    const accepts = c.req.header("accept-encoding") ?? "";
+    const [body, encoding] = asset.br && /\bbr\b/.test(accepts) ? [asset.br, "br"] : asset.gz && /\bgzip\b/.test(accepts) ? [asset.gz, "gzip"] : [asset.body, null];
+    return c.body(body as Uint8Array<ArrayBuffer>, 200, {
+      "content-type": asset.type,
+      "content-length": String(body.length),
+      ...(encoding ? { "content-encoding": encoding } : {}),
+      ...(asset.br || asset.gz ? { vary: "accept-encoding" } : {}),
+      "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin",
+      ...extra,
+    });
+  };
+
+  app.get("/web/settings.json", (c) => c.body(settings, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-cache", "x-content-type-options": "nosniff" }));
+  app.get("/web/*", (c, next) => {
+    const asset = assets.get(c.req.path.slice("/web/".length));
+    if (!asset || asset === index) return next();
+    return send(c, asset, { "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-cache" });
+  });
+  for (const path of manifest.routes) {
+    if (!path.startsWith("/") || /^\/(v1|web|agents|catalog|products|numbers|mcp|a2a|\.well-known)(\/|$)/.test(path)) throw new Error(`The web build claims ${path}, which belongs to the desk.`);
+    app.get(path, (c) => send(c, index, headers));
+  }
+  return true;
+}
+
+/** The tree hash of the build at `dir`, for the desk's logs and its measured release notes. */
+export const webTree = (dir: string): string | null => {
+  const path = join(dir, "manifest.json");
+  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Manifest).tree : null;
+};

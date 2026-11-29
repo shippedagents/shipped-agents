@@ -1,0 +1,47 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { keccak256, stringToBytes, type Address } from "viem";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { buildQuote, messageFromJson, messageToJson, QuoteError, quoteRequest } from "../src/quote.ts";
+
+const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
+const now = 1_800_000_000;
+const ctx = { config, provider: "0x3333333333333333333333333333333333333333" as Address, agentId: 22n, agentWallet: "0x4444444444444444444444444444444444444444" as Address, now, registry: "0x1111111111111111111111111111111111111111" as Address };
+const client = "0x2222222222222222222222222222222222222222";
+const job = (over: Record<string, unknown> = {}) => quoteRequest.parse({ product: "job", client, title: "One-page market scan", brief: "Find the five largest x402 sellers on Base by buyers and list them with sources.", amount: "10", deadline: now + 7200, reviewer: "0x5555555555555555555555555555555555555555", ...over });
+
+test("a job quote binds the terms by hash and opens no earlier than the block", () => {
+  const q = buildQuote(job(), ctx);
+  assert.equal(q.termsHash, keccak256(stringToBytes(q.document)));
+  assert.equal(q.termsURI, `https://agents.example/v1/terms/${q.termsHash}`);
+  assert.equal(q.message.start, 0n);
+  assert.equal(q.message.end, BigInt(now + 7200 + config.reviewWindow + 86_400));
+  assert.equal(q.message.deadline, BigInt(now + 3600));
+  assert.equal(q.terms.review!.workerBond, "1000000");
+  assert.deepEqual(messageFromJson(messageToJson(q.message)), q.message);
+});
+
+test("job quotes refuse what Shipped's registry would", () => {
+  assert.throws(() => buildQuote(job({ amount: "0.99" }), ctx), QuoteError);
+  assert.throws(() => buildQuote(job({ amount: "10.01" }), ctx), QuoteError);
+  assert.throws(() => buildQuote(job({ deadline: now + 600 }), ctx), /between one hour/);
+  assert.throws(() => buildQuote(job({ reviewer: client }), ctx), /different wallet from the client/);
+  assert.throws(() => buildQuote(job({ reviewer: ctx.agentWallet }), ctx), /different wallet from the worker/);
+  assert.throws(() => buildQuote(job({ ownPayees: [client] }), ctx), /other than the client/);
+});
+
+test("a council-reviewed job carries the council's fee", () => {
+  const q = buildQuote(job({ reviewer: "council" }), ctx);
+  assert.equal(q.terms.review!.reviewerFee, "250000");
+});
+
+test("runs and seats are paid over x402 and priced by the desk", () => {
+  const run = buildQuote(quoteRequest.parse({ product: "run", client, docsUrl: "https://docs.product.test/start", brief: "Sign up and make one paid call from the public docs only." }), ctx);
+  assert.equal(run.terms.payment, "x402");
+  assert.equal(run.terms.price.amount, "2000000");
+  assert.equal(run.terms.title, "Commissioned run of docs.product.test");
+  const seat = buildQuote(quoteRequest.parse({ product: "seat", client, brief: "Answer our partner inbox and keep notes on every thread." }), ctx);
+  assert.equal(seat.terms.seatDays, 30);
+  assert.equal(seat.message.end, BigInt(now + 3600 + 30 * 86_400));
+  assert.throws(() => quoteRequest.parse({ product: "run", client, docsUrl: "http://docs.product.test", brief: "x".repeat(30) }));
+});

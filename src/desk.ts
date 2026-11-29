@@ -1,0 +1,743 @@
+import { randomUUID } from "node:crypto";
+import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { CallsError, hashJson } from "@shippedcalls/sdk";
+import { signedTyped } from "./access.ts";
+import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
+import { DEEDS, USDG, type Chains } from "./chain.ts";
+import type { Config } from "./config.ts";
+import { envelopeOf } from "./envelope.ts";
+import { DeskError } from "./errors.ts";
+import type { TaskHooks } from "./hooks.ts";
+import type { Books } from "./ledger.ts";
+import type { Limiter } from "./limits.ts";
+import { scrub, silent, type Logger } from "./log.ts";
+import type { Policy } from "./policy.ts";
+import type { Catalog } from "./catalog.ts";
+import type { Holdings } from "./lifecycle.ts";
+import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import type { Verdict } from "./screen.ts";
+import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
+import { exactPayload, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
+import { LIVE, type HoldingRow, type Outcome, type QuoteRow, type Store, type TaskRow } from "./store.ts";
+import type { SeatUsage } from "./usage.ts";
+
+export { DeskError };
+
+/** What the desk uses of the agent pool; tests stand in for it with the real registry and plain accounts. */
+export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest">;
+
+/** A paid quote needs this long left: its engagement is opened with the client's signature after the payment settles. */
+const PAY_MARGIN = 120;
+const MAX_ATTEMPTS = 8;
+const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
+/** Gas an agent should hold before it opens a job: a little over one approve and one create. */
+const JOB_GAS = MIN_GAS / 5n;
+const DAY = 86_400;
+/** Blocks per log query: RPC providers cap the range of one eth_getLogs. */
+const LOG_SPAN = 9_000n;
+/**
+ * A renewal before the end is signed to start at the current end, so it has to be recorded before then. It is not
+ * quoted in the last few minutes, when it might be paid too late; after the end, a renewal starts when it is recorded.
+ */
+const RENEW_CLOSE = 900;
+
+// Ruling numbers of Shipped's deeds registry, and what each means for a job.
+const OUTCOMES: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
+const deedAbi = parseAbi([
+  "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
+  "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
+  "function getDeed(uint256 deedId) view returns (Deed)",
+]);
+const minted = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)");
+
+/** A step that will never succeed as it stands: the task fails now instead of after its retries. */
+class Permanent extends Error {}
+
+const revertOf = (error: unknown) => (error instanceof BaseError ? (error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null) : null);
+const usdg = (units: string | bigint) => `${formatUnits(BigInt(units), 6)} USDG`;
+const now = () => Math.floor(Date.now() / 1000);
+
+const paymentKeyOf = (payload: unknown) => {
+  const parsed = exactPayload.safeParse(payload);
+  return parsed.success ? paymentIdOf(parsed.data.authorization) : hashJson(payload);
+};
+
+/**
+ * Brief screening, awaited before a job is accepted and before a run or seat is paid for, so nothing goes on chain and
+ * nothing is charged for a brief the desk does not take.
+ */
+export type Screening = (terms: Terms) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter">>;
+
+export interface DeskDeps {
+  config: Config;
+  chains: Chains;
+  store: Store;
+  pool: Pool;
+  books: Books;
+  policy: Policy;
+  provider: Address;
+  till: Till;
+  limits: Limiter;
+  holdings: Holdings;
+  usage: SeatUsage;
+  catalog?: Pick<Catalog, "resolve">;
+  screen?: Screening;
+  log?: Logger;
+}
+
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent }: DeskDeps) {
+  const reads = chains.reads as PublicClient;
+  const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
+  const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
+  const termsOf = (task: TaskRow) => JSON.parse(store.quotes.get(baseOf(task).quote_id)!.terms) as Terms;
+  const busy = new Set<string>();
+
+  /** The paid month a seat agent works in now, if a client holds it. */
+  const seatOf = (agentId: string): TaskRow | null => {
+    const h = holdings.live(agentId);
+    const period = h && holdings.covering(h, now());
+    return period ? (store.tasks.get(period.task_id) ?? null) : null;
+  };
+
+  /** A seat the client holds and may renew: active or in grace, not ended by an operator and not retiring. */
+  function renewable(agentId: string, client: string): HoldingRow {
+    const h = holdings.live(agentId);
+    if (!h || h.client !== client.toLowerCase() || (h.state !== "active" && h.state !== "grace")) throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
+    if (h.ended_by === "operator" || h.retire) throw new DeskError(409, "seat_closed", "This seat was ended and cannot be renewed. Ask for a new seat.");
+    return h;
+  }
+
+  /** When a renewal quoted now starts and ends, until when it can be paid, and what it bills. */
+  function renewalTerms(h: HoldingRow): SeatTerms {
+    const at = now();
+    const last = store.seats.periods(h.id).at(-1);
+    const renews = last ? store.tasks.get(last.task_id)!.engagement_id : null;
+    if (!renews) throw new DeskError(409, "seat_closed", "This seat has no month to renew. Ask for a new seat.");
+    const bill = usage.bill(h, config.prices.seat, at);
+    if (h.state === "grace") return { start: 0n, end: BigInt(at + QUOTE_TTL + SEAT_DAYS * DAY), validUntil: at + QUOTE_TTL, bill, renews };
+    const left = h.ends_at - at;
+    if (left > config.seats.renewWindow) throw new DeskError(409, "renewal_not_open", `This seat runs until ${new Date(h.ends_at * 1000).toISOString().slice(0, 10)}. Renewal opens ${Math.round(config.seats.renewWindow / DAY)} days before that.`, left - config.seats.renewWindow);
+    if (left < RENEW_CLOSE + PAY_MARGIN) throw new DeskError(409, "renewal_closing", "This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you.", left + 5);
+    return { start: BigInt(h.ends_at), end: BigInt(h.ends_at + SEAT_DAYS * DAY), validUntil: h.ends_at - RENEW_CLOSE, bill, renews };
+  }
+
+  /** A paid renewal still fits the seat as it is now: nothing else renewed it, and it starts where it should. */
+  function renewalFits(row: QuoteRow): string | null {
+    const message = messageFromJson(row.message);
+    const h = store.seats.live(row.agent_id);
+    if (!h || h.client !== row.client.toLowerCase() || h.ended_by === "operator" || h.retire) return "The seat this renews is no longer held by this wallet.";
+    if (store.tasks.forAgent(row.agent_id).some((t) => t.product === "seat" && t.parent === null && (t.state === "paying" || t.state === "opening"))) return "Another payment for this seat is being recorded.";
+    if (message.start === 0n ? h.state !== "grace" : h.state !== "active" || BigInt(h.ends_at) !== message.start) return "The seat was renewed or ended after this quote was made.";
+    return null;
+  }
+
+  async function screened(terms: Terms) {
+    if (!screen) return;
+    const verdict = await screen(terms);
+    if (verdict.decision === "take") return;
+    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", `${verdict.reason} Nothing was charged.`, verdict.retryAfter ?? 60);
+    throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
+  }
+
+  function admit(client: Address) {
+    const silences = store.tasks.outcomes(client, "silence");
+    if (silences >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${silences} jobs delivered to this wallet were left unreviewed until they refunded it, so the desk takes no new work from it.`);
+  }
+
+  function admitQuote(client: Address) {
+    const take = limits.take(`quote-client:${client.toLowerCase()}`, config.limits.quoteClient);
+    if (!take.ok) throw new DeskError(429, "too_many_quotes", `This wallet asked for too many quotes. Try again in ${take.retryAfter} seconds.`, take.retryAfter);
+    admit(client);
+    const open = store.quotes.openCount(client);
+    if (open >= config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", `This wallet holds ${open} open quotes. Accept one, or ask again once one expires: each lasts an hour.`, 600);
+  }
+
+  /** Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. */
+  function agentFor(request: { product: string; client: Address; agentId?: string }): Agent {
+    if (request.product === "seat" && request.agentId) {
+      const agent = pool.get(request.agentId);
+      if (!agent || agent.row.kind !== "seat") throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
+      renewable(request.agentId, request.client);
+      return agent;
+    }
+    if (request.product === "seat") {
+      const rows = store.agents.idle("seat").map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
+      const agent = rows[0] ? pool.get(rows[0].row.agent_id) : null;
+      if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
+      return agent;
+    }
+    const agent = pool.pick("pool");
+    if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);
+    return agent;
+  }
+
+  function quote(input: unknown): Quote {
+    const parsed = quoteRequest.safeParse(input);
+    if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+    const request = parsed.data;
+    admitQuote(request.client);
+    store.quotes.expire();
+    if (request.product === "seat" && request.skills.length > 0 && catalog) {
+      const { missing } = catalog.resolve(request.skills);
+      if (missing.length) throw new DeskError(400, "unknown_skills", `Nothing is listed in the catalog as ${missing.join(", ")}. Pick skills from ${config.publicUrl}/v1/catalog, or upload your own once the seat is yours.`);
+    }
+    const agent = agentFor(request);
+    const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
+    try {
+      const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat });
+      store.tx(() => {
+        // One renewal at a time: a newer quote replaces an older one, so two cannot both be paid.
+        if (seat) store.quotes.expireFor(agent.row.agent_id);
+        store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, expires_at: q.terms.validUntil });
+      });
+      return q;
+    } catch (error) {
+      if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * The quote, checked against the client's signature over its engagement. A quote that already has a task returns it
+   * as `prior`: a retried accept or pay gets the same task back and is never charged again.
+   */
+  async function signedQuote(quoteId: string, signature: Hex, route: "accept" | "pay") {
+    const row = store.quotes.get(quoteId);
+    if (!row) throw new DeskError(404, "unknown_quote", "No quote has that id. Ask for a quote first.");
+    if (route === "accept" && row.product !== "job") throw new DeskError(400, "wrong_route", `A ${row.product} is paid over x402: POST ${config.publicUrl}/v1/quotes/${quoteId}/pay.`);
+    if (route === "pay" && row.product === "job") throw new DeskError(400, "wrong_route", `A job is funded through Shipped: POST ${config.publicUrl}/v1/quotes/${quoteId}/accept.`);
+    const message = messageFromJson(row.message);
+    if (!(await signedTyped(reads, message.client, engagementTypedData(config.chainId, pool.registry, message), signature))) {
+      throw new DeskError(401, "bad_signature", "The signature is not the client's over this quote. Sign typedData exactly as the quote returned it, with the client wallet.");
+    }
+    const prior = store.tasks.forQuote(quoteId) ?? null;
+    if (prior) return { row, message, prior };
+    if (row.status === "expired" || row.expires_at < now()) throw new DeskError(410, "quote_expired", "That quote has expired. Ask for a new one.");
+    if (row.status !== "open") throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
+    if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
+    admit(message.client);
+    return { row, message, prior: null };
+  }
+
+  function usable(agentId: string): Agent {
+    const agent = pool.get(agentId);
+    if (!agent || agent.row.status === "retired") throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
+    return agent;
+  }
+
+  async function funded(agent: Agent, bond: bigint): Promise<string | null> {
+    const [gas, held] = await Promise.all([
+      reads.getBalance({ address: agent.account.address }),
+      bond > 0n ? reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] }) : Promise.resolve(0n),
+    ]);
+    if (gas < JOB_GAS) return `agent ${agent.id} holds too little ETH for gas`;
+    if (held < bond) return `agent ${agent.id} holds ${usdg(held)} for a ${usdg(bond)} bond`;
+    return null;
+  }
+
+  /** A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund. */
+  async function acceptJob(quoteId: string, signature: Hex): Promise<TaskRow> {
+    const { row, prior } = await signedQuote(quoteId, signature, "accept");
+    if (prior) return prior;
+    const agent = usable(row.agent_id);
+    const terms = JSON.parse(row.terms) as Terms;
+    await screened(terms);
+    const short = await funded(agent, BigInt(terms.review!.workerBond));
+    if (short) {
+      log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why: short });
+      throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
+    }
+    const id = randomUUID();
+    const won = store.tx(() => {
+      if (!store.quotes.accept(quoteId)) return false;
+      store.tasks.add({ id, product: "job", quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });
+      return true;
+    });
+    if (!won) {
+      const other = store.tasks.forQuote(quoteId);
+      if (other) return other;
+      throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
+    }
+    return advance(store.tasks.get(id)!);
+  }
+
+  /** What /pay checks before any payment is asked for. Returns the existing task when the quote was already paid. */
+  async function payable(quoteId: string, signature: Hex): Promise<TaskRow | null> {
+    const { row, prior } = await signedQuote(quoteId, signature, "pay");
+    if (prior) return prior;
+    if (row.expires_at - now() < PAY_MARGIN) throw new DeskError(410, "quote_expired", "That quote expires in under two minutes, too soon to record it after payment. Ask for a new one.");
+    const agent = usable(row.agent_id);
+    if (renewal(row)) {
+      const stale = renewalFits(row);
+      if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
+    } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
+    await screened(JSON.parse(row.terms) as Terms);
+    return null;
+  }
+
+  const renewal = (row: QuoteRow) => row.product === "seat" && Boolean((JSON.parse(row.terms) as Terms).renews);
+
+  /**
+   * Runs and seats are paid over x402. This runs once the payment is verified and before it settles: it takes the
+   * quote, and for a seat the agent, in one transaction. Whoever loses either race is refused here, so x402 never
+   * settles their payment.
+   */
+  async function holdPaid(quoteId: string, signature: Hex, payload: unknown): Promise<TaskRow> {
+    const prior = await payable(quoteId, signature);
+    if (prior) throw new DeskError(409, "already_paying", `This quote is already paid for. Nothing more was charged. Follow the task at ${config.publicUrl}/v1/tasks/${prior.id}.`);
+    const row = store.quotes.get(quoteId)!;
+    const parsed = exactPayload.safeParse(payload);
+    if (!parsed.success) throw new DeskError(400, "bad_payment", "The x402 payment is not an exact EIP-3009 USDG authorization.");
+    const block = await reads.getBlockNumber();
+    const id = randomUUID();
+    const renewing = renewal(row);
+    const seat = row.product === "seat" && !renewing;
+    store.tx(() => {
+      if (!store.quotes.accept(quoteId)) throw new DeskError(409, "quote_used", "That quote has already been used. Nothing was charged. Ask for a new one.");
+      if (seat && !store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
+      const stale = renewing ? renewalFits(row) : null;
+      if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
+      store.tasks.add({ id, product: row.product, quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: paymentIdOf(parsed.data.authorization), signature, parent: null, brief: null, state: "paying" });
+      try {
+        till.hold({ taskId: id, quoteId, payload: parsed.data, block });
+      } catch (error) {
+        if (/UNIQUE/.test((error as Error).message)) throw new DeskError(409, "payment_used", "That payment authorization was already used. Nothing more was charged. Pay again from your wallet.");
+        throw error;
+      }
+    });
+    return store.tasks.get(id)!;
+  }
+
+  /** A first payment for a seat that did not go through frees the agent again. A renewal's leaves the holding as it is. */
+  function releaseSeat(task: TaskRow) {
+    if (task.product !== "seat" || task.parent || store.seats.live(task.agent_id)) return;
+    const others = store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && t.product === "seat" && t.parent === null && (t.state === "paying" || t.state === "opening"));
+    if (!others) store.agents.swap(task.agent_id, "reserved", "idle");
+  }
+
+  function unpaid(task: TaskRow) {
+    if (store.tasks.move(task.id, "paying", "failed", { error: "The payment did not go through, and nothing was charged. Ask for a new quote." })) releaseSeat(task);
+  }
+
+  const topupOf = (payment: PaymentRow) => (payment.task_id.startsWith("topup:") ? payment.task_id.slice(6) : null);
+
+  /** The payment settled into the till: the task moves on to opening its engagement, or a top-up raises the caps. */
+  function settled(payload: unknown, result: { payer?: string; transaction: string }) {
+    const payment = till.get(paymentKeyOf(payload));
+    if (!payment) return;
+    const topup = topupOf(payment);
+    store.tx(() => {
+      if (!till.settled(payment.id, { payer: result.payer, tx: result.transaction })) return;
+      if (topup) usage.paid(topup);
+      else store.tasks.move(payment.task_id, "paying", "opening");
+    });
+    if (!topup) kick(payment.task_id);
+  }
+
+  /**
+   * Settlement failed or is still pending (x402's `settlement_pending`). The transaction may still land, so nothing is
+   * released here: the payment stays pending until the chain shows it used or its authorization lapses.
+   */
+  function settleFailed(payload: unknown, reason: string) {
+    const payment = till.get(paymentKeyOf(payload));
+    if (!payment) return;
+    log.warn("desk: settlement not confirmed; the chain decides", { task: payment.task_id, reason });
+    store.tasks.note(payment.task_id, `Settlement not confirmed: ${scrub(reason).slice(0, 200)}`);
+  }
+
+  /** The request ended before settlement was attempted: nothing was sent, so the payment is void now. */
+  function canceled(payload: unknown, reason: string) {
+    const payment = till.get(paymentKeyOf(payload));
+    if (!payment) return;
+    store.tx(() => {
+      if (!till.voided(payment.id, reason)) return;
+      const topup = topupOf(payment);
+      if (topup) usage.voided(topup);
+      else unpaid(store.tasks.get(payment.task_id)!);
+    });
+  }
+
+  /** A seat's holder pays a top-up over x402: verified here, before it settles. */
+  async function holdTopup(topupId: string, payload: unknown) {
+    const parsed = exactPayload.safeParse(payload);
+    if (!parsed.success) throw new DeskError(400, "bad_payment", "The x402 payment is not an exact EIP-3009 USDG authorization.");
+    return usage.hold(topupId, parsed.data, await reads.getBlockNumber());
+  }
+
+  async function findEngagement(message: EngagementMessage, termsHash: string): Promise<bigint | null> {
+    const ids = (await reads.readContract({ address: pool.registry, abi: engagementRegistryAbi, functionName: "getClientEngagements", args: [message.client] } as never)) as readonly bigint[];
+    for (const id of [...ids].reverse()) {
+      const e = await pool.reader.engagement(id);
+      if (e.agentId === message.agentId && e.termsHash.toLowerCase() === termsHash.toLowerCase()) return id;
+    }
+    return null;
+  }
+
+  /** Opens the task's engagement once. A crash after it landed is found by the signature's nonce, never sent again. */
+  async function ensureEngagement(task: TaskRow) {
+    if (task.engagement_id) return;
+    const quote = store.quotes.get(task.quote_id)!;
+    const message = messageFromJson(quote.message);
+    if (await pool.reader.nonceUsed(message.client, message.nonce)) {
+      const id = await findEngagement(message, quote.terms_hash);
+      if (id === null) throw new Permanent("The quote's signature was used for another engagement.");
+      store.tasks.update(task.id, { engagement_id: id.toString() });
+      return;
+    }
+    const at = (await reads.getBlock({ blockTag: "latest" })).timestamp;
+    if (at >= message.deadline) throw new Permanent("The quote's signature expired before its engagement could be recorded.");
+    let id: bigint | null;
+    try {
+      ({ id } = await pool.deskWrites.openEngagement(message, termsURI(quote), task.signature as Hex));
+    } catch (error) {
+      // An earlier try that timed out may have landed in the meantime; the nonce says so.
+      if (!(await pool.reader.nonceUsed(message.client, message.nonce))) throw error;
+      id = await findEngagement(message, quote.terms_hash);
+      if (id === null) throw error;
+    }
+    store.tasks.update(task.id, { engagement_id: id.toString() });
+  }
+
+  /** The job the agent opened for this task, found from the agent's minted deeds when a crash lost its id. */
+  async function findJob(agent: Agent, uri: string, fromBlock: bigint): Promise<{ id: string; tx: Hash } | null> {
+    const head = await reads.getBlockNumber();
+    for (let from = fromBlock; from <= head; from += LOG_SPAN) {
+      const to = from + LOG_SPAN - 1n < head ? from + LOG_SPAN - 1n : head;
+      const logs = await reads.getLogs({ address: DEEDS, event: minted, args: { from: zeroAddress, to: agent.account.address }, fromBlock: from, toBlock: to });
+      for (const entry of logs) {
+        const token = entry.args.tokenId!;
+        if (token % 2n !== 0n) continue;
+        const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [token / 2n] });
+        if (deed.terms.milestone.includes(`Terms: ${uri}`)) return { id: (token / 2n).toString(), tx: entry.transactionHash! };
+      }
+    }
+    return null;
+  }
+
+  async function ensureJob(task: TaskRow) {
+    if (task.job_id) return;
+    const quote = store.quotes.get(task.quote_id)!;
+    const terms = JSON.parse(quote.terms) as Terms;
+    const agent = pool.get(task.agent_id)!;
+    const book = books(agent.id);
+    const uri = termsURI(quote);
+    if (task.intent_block !== null) {
+      const found = await findJob(agent, uri, BigInt(task.intent_block));
+      if (found) {
+        if (task.bond_seq !== null) book.settle(task.bond_seq, found.tx);
+        store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: found.id, bond_seq: null, intent_block: null });
+        return;
+      }
+      const [mined, pending] = await Promise.all([reads.getTransactionCount({ address: agent.account.address, blockTag: "latest" }), reads.getTransactionCount({ address: agent.account.address, blockTag: "pending" })]);
+      if (pending > mined) throw new Error("An earlier transaction from the agent is still pending.");
+      if (task.bond_seq !== null) book.fail(task.bond_seq, "The job did not open; it is opened again.");
+      store.tasks.update(task.id, { bond_seq: null, intent_block: null });
+    }
+    const bond = BigInt(terms.review!.workerBond);
+    const short = await funded(agent, bond);
+    if (short) throw new Error(`The agent cannot open the job yet: ${short}.`);
+    const block = await reads.getBlockNumber();
+    let seq: number | null = null;
+    if (bond > 0n) {
+      try {
+        seq = book.authorize(policy, agent.account.address, { kind: "bond", agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS }).seq;
+      } catch (error) {
+        log.error("desk: the bond is refused by the agent's policy", { task: task.id, error });
+        throw new Permanent("The agent cannot post the bond for this job.");
+      }
+    }
+    store.tasks.update(task.id, { intent_block: Number(block), bond_seq: seq });
+    let opened;
+    try {
+      opened = await agent.shipped.jobs.open({
+        title: terms.title,
+        brief: `${terms.brief}${jobSuffix(task.engagement_id!, uri)}`,
+        client: task.client,
+        amount: BigInt(terms.price.amount),
+        deadline: terms.deadline!,
+        reviewer: terms.review!.reviewer,
+        reviewWindow: terms.review!.window,
+        reviewerFee: BigInt(terms.review!.reviewerFee),
+        workerBond: bond,
+      });
+    } catch (error) {
+      // Refused before anything was sent: the bond never left, and the next try starts clean.
+      if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) {
+        if (seq !== null) book.fail(seq, error.message.slice(0, 200));
+        store.tasks.update(task.id, { bond_seq: null, intent_block: null });
+        if (!["insufficient_funds", "insufficient_usdg"].includes(error.code)) throw new Permanent(`Shipped would not open the job: ${error.message}`);
+      }
+      throw error;
+    }
+    if (seq !== null) book.settle(seq, opened.tx.hash as Hash);
+    store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: opened.id, bond_seq: null, intent_block: null });
+  }
+
+  /**
+   * A paid run or seat month starts once its engagement is on chain. A seat month joins its holding (src/lifecycle.ts),
+   * and its payment stays in the till to move to revenue as the month is used.
+   */
+  async function activate(task: TaskRow) {
+    if (task.product !== "seat") {
+      store.tasks.move(task.id, "opening", "working");
+      return;
+    }
+    const engagement = await pool.reader.engagement(BigInt(task.engagement_id!));
+    store.tx(() => {
+      if (!store.tasks.move(task.id, "opening", "working")) return;
+      const refused = holdings.opened(store.tasks.get(task.id)!, engagement);
+      if (refused) throw new Permanent(refused);
+    });
+  }
+
+  async function endEngagement(task: TaskRow) {
+    if (!task.engagement_id || task.engagement_ended_at) return;
+    try {
+      const engagement = await pool.reader.engagement(BigInt(task.engagement_id));
+      const at = (await reads.getBlock({ blockTag: "latest" })).timestamp;
+      if (engagement.end === 0n || engagement.end > at) {
+        await pool.deskWrites.endEngagement(BigInt(task.engagement_id)).catch((error: unknown) => {
+          if (revertOf(error)?.data?.errorName !== "AlreadyEnded") throw error;
+        });
+      }
+      store.tasks.update(task.id, { engagement_ended_at: now() });
+    } catch (error) {
+      log.warn("desk: engagement not ended yet", { task: task.id, error });
+    }
+  }
+
+  const refundLine = (p: PaymentRow | null) => (p ? ` Your payment of ${usdg(p.amount)} goes back to ${p.payer ?? "the wallet that paid"}.` : "");
+
+  /** A task that cannot be opened fails: a paid one is refunded from the till, and a job's engagement is ended. */
+  async function failOpening(task: TaskRow, reason: string) {
+    const refund = store.tx(() => {
+      if (!store.tasks.move(task.id, "opening", "failed", { error: reason })) return undefined;
+      const decided = task.product === "job" ? null : till.decide(task.id, "refund", reason);
+      if (decided) store.tasks.update(task.id, { error: `${reason}${refundLine(decided)}` });
+      return decided;
+    });
+    if (refund === undefined) return;
+    releaseSeat(task);
+    log.warn("desk: task failed while opening", { task: task.id, reason });
+    if (refund) drive(refund.id);
+    await endEngagement(store.tasks.get(task.id)!);
+  }
+
+  /** Moves an opening task as far as it can go now. Transient failures wait and try again; others fail the task. */
+  async function advance(task: TaskRow): Promise<TaskRow> {
+    if (task.state !== "opening" || busy.has(task.id)) return store.tasks.get(task.id) ?? task;
+    busy.add(task.id);
+    try {
+      await ensureEngagement(task);
+      const current = store.tasks.get(task.id)!;
+      if (current.product === "job") await ensureJob(current);
+      else await activate(current);
+    } catch (error) {
+      const current = store.tasks.get(task.id)!;
+      const revert = revertOf(error);
+      const attempts = current.attempts + 1;
+      log.warn("desk: opening step failed", { task: task.id, attempts, error });
+      if (error instanceof Permanent) await failOpening(current, error.message);
+      else if (revert) await failOpening(current, `Robinhood Chain refused to record this: ${revert.data?.errorName ?? "the contract reverted"}.`);
+      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, "Robinhood Chain did not take the engagement after several tries.");
+      else store.tasks.update(task.id, { attempts, next_at: now() + backoff(attempts) });
+    } finally {
+      busy.delete(task.id);
+    }
+    return store.tasks.get(task.id)!;
+  }
+
+  function kick(taskId: string) {
+    const task = store.tasks.get(taskId);
+    if (task?.state === "opening") void advance(task).catch((error: Error) => log.error("desk: advance failed", { task: taskId, error }));
+  }
+
+  function drive(paymentId: string) {
+    void till.drive(paymentId).catch((error: Error) => log.warn("till: movement will be retried", { payment: paymentId, error }));
+  }
+
+  /** Records how a job ended, and finalizes a delivered job its reviewer left past the window so the client is refunded. */
+  async function outcomes() {
+    for (const task of store.tasks.openOutcomes()) {
+      const jobId = task.job_id!;
+      const agent = pool.get(task.agent_id);
+      if (!agent) continue;
+      try {
+        if (task.state === "delivered") {
+          const terms = termsOf(task);
+          if ((terms.deadline ?? 0) + (terms.review?.window ?? 0) > now()) continue;
+          const job = await agent.shipped.jobs.get(jobId);
+          if (job.state === "refundable") await agent.shipped.jobs.refund(jobId);
+          continue;
+        }
+        const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)] });
+        const outcome = task.report === null && task.state === "refunded" ? "unfunded" : (OUTCOMES[deed.ruling] ?? (task.state === "paid" ? "accepted" : "rejected"));
+        store.tasks.update(task.id, { outcome });
+      } catch (error) {
+        log.warn("desk: job outcome not read", { task: task.id, error });
+      }
+    }
+  }
+
+  /** A retired agent's engagements end as its work does. */
+  async function endRetired(agentId?: string) {
+    const retired = store.agents.list().filter((a) => a.status === "retired" && (!agentId || a.agent_id === agentId));
+    for (const agent of retired) {
+      for (const task of store.tasks.forAgent(agent.agent_id)) {
+        if (task.parent || LIVE.includes(task.state) || task.engagement_ended_at || !task.engagement_id) continue;
+        await endEngagement(task);
+      }
+    }
+  }
+
+  let pruned = 0;
+
+  /** One pass of the desk's loop. Also the boot reconcile: every step reads the chain before it writes to it. */
+  async function tick() {
+    store.quotes.expire();
+    if (now() - pruned > 3_600) {
+      const quotes = store.quotes.prune(DAY);
+      const buckets = limits.prune();
+      pruned = now();
+      if (quotes + buckets > 0) log.info("desk: pruned", { quotes, buckets });
+    }
+    await till.reconcile({
+      onHeld: (p) => {
+        if (topupOf(p)) usage.paid(topupOf(p)!);
+        else store.tasks.move(p.task_id, "paying", "opening");
+      },
+      onVoid: (p) => {
+        if (topupOf(p)) usage.voided(topupOf(p)!);
+        else unpaid(store.tasks.get(p.task_id)!);
+      },
+    });
+    for (const task of store.tasks.inState("opening")) if (task.next_at <= now()) await advance(task);
+    await outcomes();
+    await endRetired();
+  }
+
+  /** Operator: fails a task and undoes what it holds. A job is conceded, which pays the client back on chain. */
+  async function fail(taskId: string, reason: string): Promise<TaskRow> {
+    const task = store.tasks.get(taskId);
+    if (!task) throw new DeskError(404, "not_found", "No task has that id.");
+    if (task.state === "paying") throw new DeskError(409, "paying", "The payment is still settling. Wait for it to settle or lapse.");
+    if (!LIVE.includes(task.state)) throw new DeskError(409, "finished", `The task is already ${task.state}.`);
+    if (task.state === "opening") {
+      await failOpening(task, reason);
+      return store.tasks.get(taskId)!;
+    }
+    if (task.job_id) {
+      const agent = pool.get(task.agent_id)!;
+      await agent.shipped.jobs.concede(task.job_id, reason.slice(0, 200)).catch((error: Error) => {
+        throw new DeskError(502, "concede_failed", `The job could not be conceded: ${scrub(error.message).slice(0, 200)}`);
+      });
+    }
+    if (task.product === "seat" && !task.parent) {
+      // The seat's months end now and the till refunds what was not used; the data stays through grace, then is wiped.
+      await holdings.end(task.agent_id, { reason, grace: true });
+      return store.tasks.get(taskId)!;
+    }
+    store.tasks.move(taskId, task.state, "failed", { error: reason });
+    await failed(store.tasks.get(taskId)!, reason);
+    return store.tasks.get(taskId)!;
+  }
+
+  /** Operator: tries a stuck step again now, or sends a failed task back to the step it failed at when nothing moved. */
+  async function retry(taskId: string): Promise<{ task: TaskRow; did: string }> {
+    const task = store.tasks.get(taskId);
+    if (!task) throw new DeskError(404, "not_found", "No task has that id.");
+    const payment = till.forTask(taskId).at(-1) ?? null;
+    if (payment?.state === "held" && payment.want) {
+      await till.drive(payment.id);
+      return { task: store.tasks.get(taskId)!, did: `pushed the ${payment.want}` };
+    }
+    if (task.state === "opening") {
+      store.tasks.update(taskId, { attempts: 0, next_at: 0 });
+      return { task: await advance(store.tasks.get(taskId)!), did: "ran the opening step" };
+    }
+    if (task.state === "failed" && task.failed_from === "opening" && (task.product === "job" || payment?.state === "held")) {
+      if (payment && !till.undecide(payment.id)) throw new DeskError(409, "refund_under_way", "The refund has started, so the task cannot be retried.");
+      store.tasks.move(taskId, "failed", "opening", { error: null });
+      return { task: await advance(store.tasks.get(taskId)!), did: "sent the task back to opening" };
+    }
+    throw new DeskError(409, "nothing_to_retry", `Nothing to retry: the task is ${task.state}${task.failed_from ? ` (failed while ${task.failed_from})` : ""}.`);
+  }
+
+  /** Operator: refunds a task's held payment to its payer. */
+  function refund(taskId: string, reason: string): PaymentRow {
+    const payment = till.forTask(taskId).at(-1);
+    if (!payment) throw new DeskError(404, "no_payment", "That task has no x402 payment.");
+    if (payment.state !== "held" && payment.state !== "pending") throw new DeskError(409, "not_held", `The payment is ${payment.state}; only money still in the till can be refunded.`);
+    let decided: PaymentRow | null;
+    try {
+      decided = till.decide(taskId, "refund", reason);
+    } catch (error) {
+      throw new DeskError(409, "movement_under_way", (error as Error).message);
+    }
+    if (decided) drive(decided.id);
+    return till.get(payment.id)!;
+  }
+
+  /**
+   * Operator: the agent takes no new work. Its open quotes expire, a seat it holds ends now, and the engagements of
+   * finished work end; work in flight finishes first, and its engagement ends after it.
+   */
+  async function retire(agentId: string, reason: string) {
+    const row = store.agents.get(agentId);
+    if (!row) throw new DeskError(404, "not_found", "No agent has that id.");
+    store.tx(() => {
+      store.agents.setStatus(agentId, "retired");
+      store.quotes.expireFor(agentId);
+    });
+    const held = store.seats.live(agentId);
+    if (held && held.state !== "releasing") await holdings.end(agentId, { reason, grace: true, retire: true });
+    else if (held) store.seats.set(held.id, { retire: 1 });
+    await endRetired(agentId);
+    log.info("desk: agent retired", { agent: agentId, reason });
+    const tasks = store.tasks.forAgent(agentId);
+    return {
+      agentId,
+      inFlight: tasks.filter((t) => LIVE.includes(t.state)).map((t) => t.id),
+      ended: tasks.filter((t) => t.engagement_ended_at).map((t) => t.engagement_id),
+      waiting: tasks.filter((t) => !LIVE.includes(t.state) && t.engagement_id && !t.engagement_ended_at).map((t) => t.engagement_id),
+    };
+  }
+
+  async function failed(task: TaskRow, reason: string) {
+    if (task.parent || task.product === "job") return;
+    if (task.product === "seat") releaseSeat(task);
+    let decided: PaymentRow | null = null;
+    try {
+      decided = till.decide(task.id, "refund", reason);
+    } catch (error) {
+      log.error("till: refund not decided", { task: task.id, error });
+    }
+    if (!decided) return;
+    store.tasks.update(task.id, { error: `${reason}${refundLine(decided)}` });
+    drive(decided.id);
+  }
+
+  /** The worker's side of the contract in hooks.ts. None of these throw into the worker. */
+  const hooks: Required<TaskHooks> = {
+    evidenceFor(task, report) {
+      if (termsOf(task).visibility === "public") return { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(report)) };
+      const envelope = envelopeOf(report);
+      store.tasks.update(task.id, { envelope });
+      return { uri: `${config.publicUrl}/v1/tasks/${task.id}/envelope`, hash: keccak256(stringToBytes(envelope)) };
+    },
+    async delivered(task) {
+      if (task.product !== "run" || task.parent) return;
+      try {
+        const decided = till.decide(task.id, "release", "The run was delivered.");
+        if (decided) drive(decided.id);
+      } catch (error) {
+        log.error("till: release not decided", { task: task.id, error });
+      }
+    },
+    failed: (task, reason) => failed(task, reason),
+  };
+
+  return { registry: pool.registry, quote, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
+}
+
+export type Desk = ReturnType<typeof createDesk>;

@@ -1,0 +1,33 @@
+import { zeroHash, type Hash } from "viem";
+import { hashJson } from "@shippedcalls/sdk";
+
+/**
+ * Everything the model did on one task, as a hash chain: its turns, each tool call and each result. The head is
+ * attested together with the deliverable, so a report's reader can check that nothing was dropped or reordered.
+ */
+export type Step =
+  | { type: "brief"; text: string }
+  | { type: "model"; text: string; stop: string }
+  | { type: "tool_call"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; id: string; name: string; ok: boolean; output: unknown }
+  | { type: "server_tool"; name: string; input: unknown; output: unknown }
+  /** A call Anthropic's MCP connector made to a server a skill declares, and what came back. */
+  | { type: "mcp_call"; id: string; server: string; name: string; input: unknown }
+  | { type: "mcp_result"; id: string; server: string; ok: boolean; output: unknown }
+  /** Why the run stopped. `aborted` is a pause: the run resumes from its checkpoint. */
+  | { type: "end"; stop: string; detail: string }
+  /** `deliverable`, not `hash`: a line's own hash is written under `hash`. */
+  | { type: "deliver"; deliverable: Hash };
+
+export type Line = Step & { seq: number; at: number; prev: Hash; hash: Hash };
+
+/** The first line that breaks the transcript's hash chain, or null when every line holds. No Node-only import, for readers in a browser. */
+export function verifyLines(lines: readonly Line[]): number | null {
+  let prev: Hash = zeroHash;
+  for (const [i, line] of lines.entries()) {
+    const { hash, ...draft } = line;
+    if (line.seq !== i || line.prev !== prev || hashJson(draft) !== hash) return i;
+    prev = hash;
+  }
+  return null;
+}

@@ -1,0 +1,141 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keccak256, stringToBytes, zeroHash, type Address, type PrivateKeyAccount } from "viem";
+import { canonical } from "@shippedcalls/sdk";
+import { readMessage, signRead, signedBy } from "../src/access.ts";
+import { openEnclave } from "../src/enclave.ts";
+import { checkReport } from "../src/envelope.ts";
+import type { Terms } from "../src/quote.ts";
+import type { TaskRow } from "../src/store.ts";
+import { transcript } from "../src/transcript.ts";
+import { deskWorld, type DeskWorld } from "./desk-world.ts";
+
+let d: DeskWorld;
+let agentId: string;
+const dir = mkdtempSync(join(tmpdir(), "sa-reports-"));
+
+before(async () => {
+  d = await deskWorld();
+  agentId = await d.addAgent("pool");
+});
+after(() => d.stop());
+
+const deadline = () => Math.floor(Date.now() / 1000) + 2 * 3600;
+const job = (client: Address, reviewer: string, extra: Record<string, unknown> = {}) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: deadline(), reviewer, ...extra });
+
+/** A report built the way the worker builds one: deliverable, transcript chain, attestation over both heads. */
+async function reportFor(task: TaskRow, terms: Terms) {
+  const enclave = await openEnclave({ dataDir: dir, dev: true });
+  const tx = transcript(join(dir, `${task.id}.jsonl`));
+  tx.add({ type: "brief", text: terms.brief });
+  const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Market scan", taskId: task.id, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: "0x00", summary: "Five sellers, with sources.", body: "# The confidential body", stuck: [], payments: [], transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000) };
+  const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
+  tx.add({ type: "deliver", deliverable: deliverableHash });
+  const reportData = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
+  return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData } });
+}
+
+async function delivered(request: Record<string, unknown>) {
+  const q = await d.quote(request);
+  const terms = q.terms as unknown as Terms;
+  const id = randomUUID();
+  d.store.tasks.add({ id, product: terms.product, quote_id: q.quoteId, engagement_id: "1", agent_id: agentId, client: terms.client, job_id: terms.product === "job" ? "42" : null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  const task = d.store.tasks.get(id)!;
+  const report = await reportFor(task, terms);
+  d.store.tasks.update(id, { state: "delivered", report });
+  return { task: d.store.tasks.get(id)!, terms, report };
+}
+
+const read = async (taskId: string, signer?: PrivateKeyAccount, at?: number) => d.request(`/v1/tasks/${taskId}/report`, { headers: signer ? await signRead(signer, taskId, at) : {} });
+
+test("a parties job posts an envelope as its evidence: public, matching its hash, without the body", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const { task, terms, report } = await delivered(job(client.address, reviewer.address));
+  assert.equal(terms.visibility, "parties");
+  const evidence = d.desk.hooks.evidenceFor(task, report);
+  assert.equal(evidence.uri, `http://desk.test/v1/tasks/${task.id}/envelope`);
+  const res = await d.request(`/v1/tasks/${task.id}/envelope`);
+  assert.equal(res.status, 200);
+  const envelope = await res.text();
+  assert.equal(keccak256(stringToBytes(envelope)), evidence.hash, "the hash on the job is the served envelope's");
+  assert.ok(!envelope.includes("confidential body"));
+  assert.equal(JSON.parse(envelope).summary, "Five sellers, with sources.");
+  assert.equal(JSON.parse(envelope).reportHash, keccak256(stringToBytes(report)));
+  assert.deepEqual(checkReport(report, envelope), [], "the full report checks out against the envelope");
+  assert.ok(checkReport(report.replace("confidential", "edited"), envelope).length > 0, "an edited report does not");
+});
+
+test("a parties report is served to the client and the reviewer only, on a fresh signature", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const stranger = await d.client();
+  const { task, report } = await delivered(job(client.address, reviewer.address));
+
+  const unsigned = await read(task.id);
+  assert.equal(unsigned.status, 401);
+  assert.equal(((await unsigned.json()) as { error: string }).error, "signature_required");
+  assert.equal((await read(task.id, stranger)).status, 403);
+  for (const party of [client, reviewer]) {
+    const res = await read(task.id, party);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), report);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+  }
+  assert.equal((await read(task.id, client, Math.floor(Date.now() / 1000) - 900)).status, 401, "a signature older than five minutes is refused");
+  const other = await signRead(client, randomUUID());
+  assert.equal((await d.request(`/v1/tasks/${task.id}/report`, { headers: other })).status, 401, "a signature for another task does not open this one");
+
+  const status = (await (await d.request(`/v1/tasks/${task.id}`)).json()) as { visibility: string; report: string; envelope: string };
+  assert.equal(status.visibility, "parties");
+  assert.equal(status.report, `http://desk.test/v1/tasks/${task.id}/report`);
+  assert.equal(status.envelope, `http://desk.test/v1/tasks/${task.id}/envelope`);
+});
+
+test("a run is public by default and a council job is public always", async () => {
+  const client = await d.client();
+  const { task, report } = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const res = await read(task.id);
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), report);
+  assert.equal(d.desk.hooks.evidenceFor(task, report).uri, `http://desk.test/v1/tasks/${task.id}/report`);
+
+  const council = await d.post("/v1/quotes", job(client.address, "council", { visibility: "parties" }));
+  assert.equal(council.status, 400);
+  assert.equal(((await council.json()) as { error: string }).error, "council_reads_public");
+  assert.equal(((await d.quote(job(client.address, "council"))).terms as unknown as Terms).visibility, "public");
+  assert.equal(((await d.quote({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call.", visibility: "parties" })).terms as unknown as Terms).visibility, "parties");
+});
+
+test("a smart account's signature is checked through the chain, and an unreachable chain is not a refusal", async () => {
+  const wallet = "0x00000000000000000000000000000000000000a1";
+  const message = readMessage("t", 1);
+  const signature = `0x${"12".repeat(65)}` as const;
+  assert.equal(await signedBy({ verifyMessage: async () => true } as never, wallet, message, signature), true);
+  assert.equal(await signedBy({ verifyMessage: async () => false } as never, wallet, message, signature), false);
+  await assert.rejects(signedBy({ verifyMessage: async () => Promise.reject(new Error("fetch failed")) } as never, wallet, message, signature), { code: "chain_unavailable", status: 503 });
+});
+
+test("interim evidence the agent posted is served byte for byte, under the report's rule", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const stranger = await d.client();
+  const { task } = await delivered(job(client.address, reviewer.address));
+  const document = canonical({ format: "shipped-agents/interim-evidence/v1", taskId: task.id, jobId: "42", agentId, n: 1, summary: "Halfway: three sellers found.", url: null, at: 1 });
+  d.interim.set(`${task.id}:1`, document);
+  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/1`)).status, 401);
+  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/1`, { headers: await signRead(stranger, task.id) })).status, 403);
+  const res = await d.request(`/v1/tasks/${task.id}/evidence/1`, { headers: await signRead(reviewer, task.id) });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), document);
+  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/2`, { headers: await signRead(reviewer, task.id) })).status, 404);
+  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/0`)).status, 404);
+
+  const run = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  d.interim.set(`${run.task.id}:1`, document);
+  assert.equal((await d.request(`/v1/tasks/${run.task.id}/evidence/1`)).status, 200, "a public task's evidence is public");
+});

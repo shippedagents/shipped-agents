@@ -1,0 +1,242 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createClient } from "../src/client.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { DeskError, type Desk } from "../src/desk.ts";
+import { deskHiring, remoteHiring } from "../src/hiring.ts";
+import { createMcpServer, mountMcp, MCP_VERSION, type McpOptions, type Verify } from "../src/mcp.ts";
+import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
+import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
+import { fakeDesk, recording } from "./fake-desk.ts";
+
+type Result = { content: { type: string; text: string }[]; isError?: boolean };
+
+const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.shippedagents.com", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
+const client = "0x00000000000000000000000000000000000000C1";
+const agentWallet = "0x00000000000000000000000000000000000000a1";
+
+function stubDesk() {
+  const quotes = new Map<string, Quote>();
+  const tasks = new Map<string, TaskRow>();
+  const desk: Pick<Desk, "quote" | "acceptJob"> = {
+    quote(input) {
+      const parsed = quoteRequest.safeParse(input);
+      if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+      const q = buildQuote(parsed.data, { config, provider: "0x00000000000000000000000000000000000000d1", agentId: 12n, agentWallet, now: Math.floor(Date.now() / 1000), registry: config.engagementRegistry! });
+      quotes.set(q.terms.quoteId, q);
+      return q;
+    },
+    async acceptJob(quoteId) {
+      if (quoteId === "00000000-0000-4000-8000-00000000b00b") throw new Error("request to https://rpc.example/secret-key failed");
+      const q = quotes.get(quoteId);
+      if (!q) throw new DeskError(404, "unknown_quote", "No quote has that id.");
+      const task = { id: "6f1c0b8e-1111-4111-8111-111111111111", product: "job", quote_id: quoteId, engagement_id: "5", agent_id: "12", client, job_id: "77", payment_key: null, signature: "0x01", state: "awaiting_funds", deliverable: null, report: null, error: null, created_at: 0, updated_at: 0 } as TaskRow;
+      tasks.set(task.id, task);
+      return task;
+    },
+  };
+  const store = {
+    quotes: { get: (id: string) => (quotes.has(id) ? ({ terms: quotes.get(id)!.document } as QuoteRow) : undefined) },
+    tasks: { get: (id: string) => tasks.get(id) },
+  } as unknown as Pick<Store, "quotes" | "tasks">;
+  return deskHiring({ config, store, desk });
+}
+
+async function connected(options: Partial<McpOptions> = {}) {
+  const server = createMcpServer({ hiring: stubDesk(), verify: async (agentId) => ({ ok: true, agentId }), publicUrl: config.publicUrl, ...options });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const mcp = new Client({ name: "test", version: "1" });
+  await Promise.all([server.connect(serverSide as never), mcp.connect(clientSide)]);
+  return mcp;
+}
+
+const call = async (mcp: Client, name: string, args: Record<string, unknown>) => (await mcp.callTool({ name, arguments: args })) as Result;
+const text = (result: Result) => result.content[0]!.text;
+const body = (result: Result) => JSON.parse(text(result));
+
+const job = { product: "job", client, title: "Weekly gas report", brief: "A one-page report on median gas for the past week.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: "council" };
+
+test("without a client it lists the quote-and-read tools, with their inputs", async () => {
+  const { tools } = await (await connected()).listTools();
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["accept_job", "check_skill", "quote", "task_status", "verify_agent"]);
+  const quote = tools.find((t) => t.name === "quote")!;
+  assert.deepEqual([...(quote.inputSchema.required ?? [])].sort(), ["brief", "client", "product"]);
+  assert.ok(quote.inputSchema.properties?.docsUrl);
+  for (const t of tools) assert.doesNotMatch(t.description ?? "", /—/, `${t.name}: no em dashes in a description`);
+});
+
+test("quotes a job and accepts it", async () => {
+  const mcp = await connected();
+  const quote = body(await call(mcp, "quote", job));
+  assert.equal(quote.typedData.primaryType, "Engagement");
+  assert.equal(quote.typedData.message.agentId, "12");
+  assert.equal(quote.next.accept, `https://desk.shippedagents.com/v1/quotes/${quote.quoteId}/accept`);
+
+  const accepted = body(await call(mcp, "accept_job", { quoteId: quote.quoteId, signature: "0x1234" }));
+  assert.equal(accepted.fund.jobId, "77");
+  assert.deepEqual(accepted.fund.agreement, { amount: "10000000", reviewers: ["council"], worker: agentWallet, notAfter: job.deadline, maxReviewerFee: "250000", minWorkerBond: "1000000" });
+  const status = body(await call(mcp, "task_status", { taskId: accepted.task.id }));
+  assert.equal(status.state, "awaiting_funds");
+  assert.equal(status.summary, "The job is open and waits for the client to fund it.");
+});
+
+test("a run quote points at the x402 route", async () => {
+  const quote = body(await call(await connected(), "quote", { product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs." }));
+  assert.equal(quote.terms.payment, "x402");
+  assert.equal(quote.next.pay, `https://desk.shippedagents.com/v1/quotes/${quote.quoteId}/pay`);
+});
+
+test("desk refusals come back as tool errors, and internal errors say nothing", async () => {
+  const mcp = await connected();
+  const wrongField = await call(mcp, "quote", { product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call.", title: "Nope" });
+  assert.equal(wrongField.isError, true);
+  assert.match(text(wrongField), /^bad_request: .*title/);
+
+  const missing = await call(mcp, "task_status", { taskId: "6f1c0b8e-9999-4999-8999-999999999999" });
+  assert.equal(missing.isError, true);
+  assert.equal(text(missing), "not_found: No task has that id.");
+
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const boom = await call(mcp, "accept_job", { quoteId: "00000000-0000-4000-8000-00000000b00b", signature: "0x12" });
+    assert.equal(boom.isError, true);
+    assert.equal(text(boom), "Something went wrong on our side.");
+  } finally {
+    console.error = original;
+  }
+});
+
+test("check_skill checks a bundle", async () => {
+  const mcp = await connected();
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  const files = [
+    { path: "SKILL.md", content: b64("---\nname: gas-report\ndescription: Writes a weekly gas report.\n---\n\nRead gas from https://api.example.com.\n") },
+    { path: "shipped.json", content: b64(JSON.stringify({ name: "gas-report", version: "1", hosts: ["api.example.com"], spend: [], payees: [] })) },
+  ];
+  const ok = body(await call(mcp, "check_skill", { files }));
+  assert.equal(ok.ok, true);
+  assert.match(ok.hash, /^0x[0-9a-f]{64}$/);
+  const bad = body(await call(mcp, "check_skill", { files: [...files, { path: "run.sh", content: b64("#!/bin/sh\n") }] }));
+  assert.equal(bad.ok, false);
+  assert.ok(bad.problems.some((p: { path: string }) => p.path === "run.sh"));
+});
+
+test("verify_agent passes its arguments and hides RPC URLs", async () => {
+  const seen: unknown[] = [];
+  const verify: Verify = async (agentId, options) => {
+    seen.push([agentId, options]);
+    if (agentId === "13") throw new Error("HTTP request failed. URL: https://rpc.example/secret-key");
+    return { ok: true, agentId };
+  };
+  const mcp = await connected({ verify });
+  assert.deepEqual(body(await call(mcp, "verify_agent", { agentId: "12" })), { ok: true, agentId: "12" });
+  await call(mcp, "verify_agent", { agentId: "12", allowUnattested: true });
+  assert.deepEqual(seen, [["12", { allowUnattested: false }], ["12", { allowUnattested: true }]]);
+  const failed = await call(mcp, "verify_agent", { agentId: "13" });
+  assert.equal(failed.isError, true);
+  assert.match(text(failed), /^verify_failed: Verification could not run/);
+  assert.doesNotMatch(text(failed), /secret-key/);
+  assert.equal((await call(mcp, "verify_agent", { agentId: "twelve" })).isError, true);
+});
+
+function deskApp() {
+  const desk = fakeDesk();
+  const app = new Hono();
+  app.all("/v1/*", (c) => desk.fetch(c.req.raw));
+  app.all("/.well-known/*", () => Response.json({ registrations: [] }));
+  mountMcp(app, { hiring: remoteHiring("https://desk.test", desk.fetch), verify: async () => ({ ok: true }), publicUrl: "https://desk.test" });
+  return app;
+}
+
+const over = (app: Hono) => new StreamableHTTPClientTransport(new URL("http://desk.test/mcp"), { fetch: async (url, init) => app.request(String(url), init) });
+
+test(`serves the ${MCP_VERSION} protocol over streamable HTTP at /mcp`, async () => {
+  const app = deskApp();
+  const mcp = new Client({ name: "test", version: "1" }, { versionNegotiation: { mode: { pin: MCP_VERSION } } });
+  await mcp.connect(over(app));
+  try {
+    assert.equal(mcp.getNegotiatedProtocolVersion(), "2026-07-28");
+    assert.equal(mcp.getServerVersion()?.name, "shipped-agents");
+    const { tools } = await mcp.listTools();
+    assert.ok(tools.some((t) => t.name === "read_report"), "the desk's server reads through the client");
+    assert.ok(!tools.some((t) => t.name === "hire_job"), "and never signs");
+    const quote = body((await mcp.callTool({ name: "quote", arguments: { ...job, client: "0x00000000000000000000000000000000000000C1" } })) as Result);
+    assert.match(quote.quoteId, /^[0-9a-f-]{36}$/);
+  } finally {
+    await mcp.close();
+  }
+});
+
+test("still serves 2025-era clients that open with initialize", async () => {
+  const mcp = new Client({ name: "legacy", version: "1" });
+  await mcp.connect(over(deskApp()));
+  try {
+    assert.equal(mcp.getNegotiatedProtocolVersion(), "2025-11-25");
+    assert.ok((await mcp.listTools()).tools.some((t) => t.name === "quote"));
+  } finally {
+    await mcp.close();
+  }
+});
+
+function signingServer(limit: string) {
+  const desk = fakeDesk();
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit, jobs: () => ({ get: async () => ({ funded: false }), check: async () => ({ ok: true, problems: [] }), fund: async (id: string) => ({ id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: "10000000" }) }) as never });
+  return { desk, signer, mcp: connected({ client: shipped, signing: { address: signer.address, limit: BigInt(limit) * 1_000_000n }, hiring: remoteHiring("https://desk.test", desk.fetch) }) };
+}
+
+test("with a key and a limit it hires, pays and states both in every signing tool", async () => {
+  const { signer, mcp: pending } = signingServer("14");
+  const mcp = await pending;
+  const { tools } = await mcp.listTools();
+  for (const name of ["hire_job", "commission_run", "take_seat", "review_job", "seat_message", "wallet_status"]) {
+    const description = tools.find((t) => t.name === name)?.description ?? "";
+    assert.match(description, new RegExp(`Wallet ${signer.address}; 14 of 14 USDG left`), name);
+  }
+  assert.ok(!tools.some((t) => t.name === "accept_job"), "hire_job replaces the bare accept");
+
+  const hired = body(await call(mcp, "hire_job", { title: "Weekly gas report", brief: "A one-page report on median gas for the past week, with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: "council" }));
+  assert.equal(hired.jobId, "77");
+  assert.match(hired.spending, /4 of 14 USDG left/);
+
+  const run = body(await call(mcp, "commission_run", { docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck." }));
+  assert.equal(run.price, "2");
+  assert.match(run.spending, /2 of 14 USDG left/);
+
+  const refused = await call(mcp, "take_seat", { brief: "Answer our partner inbox and keep notes on every thread." });
+  assert.equal(refused.isError, true);
+  assert.match(text(refused), /^over_limit: This seat costs 3 USDG and this client has 2 USDG of its 14 USDG limit left/);
+  const { spending: _, ...status } = body(await call(mcp, "wallet_status", {}));
+  assert.deepEqual(status, { wallet: signer.address, limit: "14", spent: "12", left: "2" });
+});
+
+const stdio = async (env: Record<string, string>) => {
+  const mcp = new Client({ name: "stdio", version: "1" });
+  const transport = new StdioClientTransport({ command: process.execPath, args: ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "src", "bin", "mcp.ts")], env: { PATH: process.env.PATH ?? "", SHIPPED_AGENTS_URL: "http://127.0.0.1:9", ...env }, stderr: "pipe" });
+  await mcp.connect(transport);
+  return mcp;
+};
+
+test("over stdio it stays read-and-quote until both a key and a limit are set", async () => {
+  const key = generatePrivateKey();
+  for (const [env, signs] of [[{}, false], [{ SHIPPED_AGENTS_KEY: key }, false], [{ SHIPPED_AGENTS_KEY: key, SHIPPED_AGENTS_MAX_SPEND: "25" }, true]] as const) {
+    const mcp = await stdio(env);
+    try {
+      const names = (await mcp.listTools()).tools.map((t) => t.name);
+      assert.equal(names.includes("hire_job"), signs, JSON.stringify(Object.keys(env)));
+      assert.equal(names.includes("accept_job"), !signs);
+      const instructions = mcp.getInstructions() ?? "";
+      if (signs) assert.match(instructions, new RegExp(`signs and pays with the wallet ${privateKeyToAccount(key).address}, and pays at most 25 USDG in this session`));
+      else assert.match(instructions, /holds no key/);
+      assert.doesNotMatch(instructions, new RegExp(key.slice(2)), "the key is never shown");
+    } finally {
+      await mcp.close();
+    }
+  }
+});

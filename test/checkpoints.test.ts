@@ -1,0 +1,186 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { getAddress, keccak256, stringToBytes, zeroHash, type Address, type Hash } from "viem";
+import { canonical, hashJson } from "@shippedcalls/sdk";
+import { brokenAt, checkCheckpoint, checkpointData, commitKey, commitment, openRecord, parseExport, project, type PublicEntry } from "../src/checkpoints.ts";
+import { USDG } from "../src/chain.ts";
+import type { Enclave } from "../src/enclave.ts";
+import { books as openBooks, type Books } from "../src/ledger.ts";
+import { policyOf } from "../src/policy.ts";
+import { sealer } from "../src/seal.ts";
+import { tdxAttest, tdxRuntime } from "./record-world.ts";
+
+const agent: Address = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+const client: Address = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+const shop: Address = getAddress("0x00000000000000000000000000000000000000b1");
+const identity: Address = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
+const rule = { chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5_000_000n, perJob: 20_000_000n, perDay: 50_000_000n };
+const policy = policyOf([rule]);
+const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
+
+let dir: string;
+let ledgers: Books;
+const key = new Uint8Array(32).fill(7);
+
+const pay = (agentId: string, amount: bigint, purpose: string, mark: "earned" | "commissioned" = "earned", scope = "task:one") =>
+  ledgers(agentId).authorize(policy, agent, { kind: "payment", agentId, scope, client, mark, product: "shop", skill: "pay", purpose, chainId: 4663, asset: USDG, amount, to: shop });
+
+before(() => {
+  dir = mkdtempSync(join(tmpdir(), "sa-record-checkpoints-"));
+  ledgers = openBooks(join(dir, "ledgers"));
+  const first = pay("1", 1_000_000n, "Bought the Acme dataset for the client's churn study");
+  ledgers("1").sent(first.seq, { tx: tx(1) });
+  ledgers("1").settle(first.seq, tx(1));
+  const second = pay("1", 2_000_000n, "data", "commissioned", "task:two");
+  ledgers("1").fail(second.seq, "The seller refused the card for client Initech");
+  pay("1", 500_000n, "search", "earned", "task:two");
+});
+
+after(() => {
+  ledgers?.close();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const dev: Enclave["attest"] = async () => ({ type: "dev", quote: null, attestation: null });
+const record = (attest = dev, db = new DatabaseSync(":memory:"), useKey: Uint8Array = key) =>
+  openRecord({ db, books: ledgers, key: useKey, agents: () => ["1", "2"], enclave: { attest }, chainId: 4663, identity: async () => identity, now: () => 1_900_000_000 });
+
+test("the public ledger keeps what a payment did and drops the free text", () => {
+  const r = record();
+  r.sync("1");
+  const text = r.exportOf("1");
+  const lines = parseExport(text);
+  assert.equal(lines.length, ledgers("1").entries().length);
+  assert.ok(text.endsWith("\n") && text.split("\n").slice(0, -1).every((line) => canonical(JSON.parse(line)) === line));
+  for (const secret of ["Acme", "churn", "Initech", "task:one", "data", "search"]) assert.ok(!text.includes(secret), secret);
+
+  const payment = lines[0] as Extract<PublicEntry, { type: "authorized" }>;
+  assert.deepEqual([payment.type, payment.kind, payment.label, payment.product, payment.payee, payment.amount, payment.client, payment.chainId, payment.asset], ["authorized", "payment", "earned", "shop", shop, "1000000", client, 4663, USDG]);
+  assert.equal(payment.purpose, commitment(key, "purpose:1:0", "Bought the Acme dataset for the client's churn study"));
+  assert.notEqual(payment.purpose, keccak256(stringToBytes("Bought the Acme dataset for the client's churn study")), "a bare hash could be guessed");
+  const scopes = lines.filter((l): l is Extract<PublicEntry, { type: "authorized" }> => l.type === "authorized").map((l) => l.scope);
+  assert.equal(scopes[1], scopes[2], "payments of one task share a scope id");
+  assert.notEqual(scopes[0], scopes[1]);
+  assert.deepEqual(lines.slice(1, 3).map((l) => l.type), ["sent", "settled"]);
+  assert.equal(brokenAt(lines, "1"), null);
+  assert.equal(r.head("1").head, lines.at(-1)!.hash);
+});
+
+test("the projection is deterministic and the same whether built at once or entry by entry", () => {
+  const entries = ledgers("1").entries();
+  const whole = project("1", entries, key);
+  const parts = project("1", entries.slice(0, 2), key);
+  parts.push(...project("1", entries.slice(2), key, parts.at(-1)!.hash));
+  assert.deepEqual(parts, whole);
+  assert.deepEqual(project("1", entries, key), whole);
+  assert.notDeepEqual(project("1", entries, new Uint8Array(32).fill(8)), whole, "another key gives other commitments");
+});
+
+test("any edit, removal or reordering breaks the chain at the line it touches", () => {
+  const lines = project("1", ledgers("1").entries(), key);
+  const relabelled = structuredClone(lines);
+  (relabelled[3] as { label: string }).label = "earned";
+  assert.equal(brokenAt(relabelled, "1")?.at, 3);
+
+  const rehashed = structuredClone(lines);
+  (rehashed[3] as { label: string }).label = "earned";
+  const { hash: _drop, ...draft } = rehashed[3]!;
+  rehashed[3]!.hash = hashJson(draft);
+  assert.equal(brokenAt(rehashed, "1")?.at, 4, "a recomputed hash still breaks the next link");
+
+  assert.equal(brokenAt([...lines.slice(0, 1), ...lines.slice(2)], "1")?.at, 1);
+  assert.equal(brokenAt([lines[1]!, lines[0]!, ...lines.slice(2)], "1")?.at, 0);
+  assert.equal(brokenAt(lines, "2")?.at, 0, "a ledger presented as another agent's fails");
+  const { hash, ...rest } = lines[0]!;
+  assert.throws(() => parseExport(`${JSON.stringify({ hash, ...rest })}\n`), /canonical/);
+});
+
+test("a ledger that no longer follows from the stored projection is refused", () => {
+  const db = new DatabaseSync(":memory:");
+  record(undefined, db).sync("1");
+  pay("1", 100_000n, "more");
+  assert.throws(() => record(undefined, db, new Uint8Array(32).fill(9)).sync("1"), /no longer follows/);
+  assert.equal(record(undefined, db).sync("1"), 1);
+});
+
+test("the commit key is sealed on disk and the same on every open", () => {
+  const data = mkdtempSync(join(tmpdir(), "sa-record-key-"));
+  try {
+    const seal = sealer(new Uint8Array(32).fill(1));
+    const a = commitKey(data, seal);
+    assert.ok(existsSync(join(data, "record", "commit.sealed")));
+    assert.ok(!readFileSync(join(data, "record", "commit.sealed")).includes(a));
+    assert.deepEqual(commitKey(data, seal), a);
+    assert.throws(() => commitKey(data, sealer(new Uint8Array(32).fill(2))));
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("payments read from the projection: status from later entries, failed ones left out, paged", () => {
+  const r = record();
+  r.syncAll();
+  const payments = r.payments("1");
+  assert.deepEqual(payments.map((p) => [p.amount, p.status, p.tx]), [["100000", "pending", null], ["500000", "pending", null], ["1000000", "settled", tx(1)]]);
+  assert.equal(r.paymentCount("1"), 3);
+  assert.deepEqual(r.payments("1", { limit: 1, offset: 2 }).map((p) => p.amount), ["1000000"]);
+  assert.equal(r.productPayments({ id: "nothing", payees: [shop] }).length, 3, "matched by payee");
+  assert.equal(r.productPayments({ id: "shop", payees: [] }, { label: "commissioned" }).length, 0, "the commissioned one failed");
+  assert.equal(r.productCount({ id: "shop", payees: [] }, "earned"), 3);
+});
+
+test("a development checkpoint says it is not attested", async () => {
+  const r = record();
+  const row = await r.checkpoint("1", "schedule");
+  assert.equal(row.type, "dev");
+  assert.equal(row.count, ledgers("1").entries().length);
+  const { checkpoint, checks } = checkCheckpoint(r.checkpointDoc("1")!, { chainId: 4663, agentId: "1" });
+  assert.equal(checkpoint?.head, r.head("1").head);
+  assert.equal(checkpoint?.ledgerHead, ledgers("1").head());
+  assert.deepEqual(checks.filter((c) => !c.ok).map((c) => c.name), ["checkpoint_attested"]);
+});
+
+test("a TDX checkpoint binds agent, count and heads into the quote, and the quoting runtime is the agent's", async () => {
+  const seen: Hash[] = [];
+  const r = record(async (data) => (seen.push(data), tdxAttest(data)));
+  await r.checkpoint("1", "delivery");
+  const raw = r.checkpointDoc("1")!;
+  const expected = { chainId: 4663, agentId: "1", measurement: tdxRuntime.composeHash, appId: tdxRuntime.appId };
+  const ok = checkCheckpoint(raw, expected);
+  assert.deepEqual(ok.checks.filter((c) => !c.ok), []);
+  assert.deepEqual(ok.open, []);
+  assert.equal(seen[0], checkpointData(ok.checkpoint!));
+
+  const doc = JSON.parse(raw);
+  assert.ok(checkCheckpoint(JSON.stringify({ ...doc, count: doc.count - 1 }), expected).checks.some((c) => c.name === "checkpoint_data" && !c.ok));
+  const forged = { ...doc, count: doc.count - 1 };
+  forged.data = checkpointData(forged);
+  assert.ok(checkCheckpoint(JSON.stringify(forged), expected).checks.some((c) => c.name === "checkpoint_report_data" && !c.ok), "a quote over other bytes does not cover a rewritten count");
+  assert.ok(checkCheckpoint(raw, { ...expected, measurement: zeroHash }).checks.some((c) => c.name === "checkpoint_compose" && !c.ok));
+  assert.ok(checkCheckpoint(raw, { ...expected, agentId: "2" }).checks.some((c) => c.name === "checkpoint_subject" && !c.ok));
+  const loose = checkCheckpoint(raw, { chainId: 4663, agentId: "1" });
+  assert.deepEqual(loose.open.map((c) => c.name), ["checkpoint_compose", "checkpoint_app"]);
+});
+
+test("one checkpoint per head: the same head is refreshed in place, a new head adds one, and ticks skip fresh ones", async () => {
+  let clock = 1_900_000_000;
+  const r = openRecord({ db: new DatabaseSync(":memory:"), books: ledgers, key, agents: () => ["1"], enclave: { attest: async () => ({ type: "dev", quote: null, attestation: null }) }, chainId: 4663, identity: async () => identity, now: () => clock });
+  await r.checkpoint("1", "schedule");
+  clock += 60;
+  await r.checkpoint("1", "delivery");
+  assert.deepEqual(r.checkpoints("1").map((c) => [c.n, c.reason, c.at]), [[0, "delivery", clock]]);
+  assert.deepEqual(await r.tick(), [], "nothing moved and the checkpoint is fresh");
+
+  pay("1", 10_000n, "another");
+  await Promise.all([r.afterDelivery("1"), r.afterDelivery("1")]);
+  assert.deepEqual(r.checkpoints("1").map((c) => c.n), [0, 1]);
+  assert.equal(r.checkpoints("1")[1]!.count, ledgers("1").entries().length);
+  clock += 86_400;
+  assert.deepEqual(await r.tick(), ["1"], "a day-old checkpoint is refreshed");
+  assert.deepEqual(r.checkpoints("1").map((c) => c.n), [0, 1]);
+  assert.ok(r.checkpointDoc("1", 0) && r.checkpointDoc("1", 5) === null);
+});

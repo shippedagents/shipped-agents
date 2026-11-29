@@ -1,0 +1,316 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Hono, type MiddlewareHandler } from "hono";
+import { getAddress, type Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { CatalogError, catalogPage, mountCatalog, openCatalog, productPage, submitHash, withdrawHash, type ProductInput } from "../src/catalog.ts";
+import { markOf } from "../src/marks.ts";
+import { checkSkill, fromBundle, toBundle, type Entry } from "../src/skills/check.ts";
+import { loadSkills } from "../src/skills/load.ts";
+import { imitates } from "../src/skills/names.ts";
+import { catalogMessage } from "../src/skills/signed.ts";
+
+const USDG = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
+const P1 = getAddress("0x1111111111111111111111111111111111111111");
+const P2 = getAddress("0x2222222222222222222222222222222222222222");
+const P3 = getAddress("0x3333333333333333333333333333333333333333");
+const DESK = getAddress("0x4444444444444444444444444444444444444444");
+const BUILTINS = ["buy", "deliver", "email", "notes", "pay", "research", "shipped"];
+
+const made: string[] = [];
+const dir = () => {
+  const path = mkdtempSync(join(tmpdir(), "sa-catalog-"));
+  made.push(path);
+  return path;
+};
+after(() => {
+  for (const path of made) rmSync(path, { recursive: true, force: true });
+});
+
+let clock = 1_800_000_000;
+const now = () => clock;
+
+const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+function skill(id: string, { payees = [P1], publisher, hosts = [`${id}.example.com`, `api.${id}.example.com`], mcp = [] as unknown[], spend = true, body = "Call the API." } = {} as { payees?: Address[]; publisher?: Address; hosts?: string[]; mcp?: unknown[]; spend?: boolean; body?: string }) {
+  return toBundle([
+    file("SKILL.md", `---\nname: ${id}\ndescription: Buys ${id} data for the brief.\n---\n\n# ${id}\n\n${body}\n`),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts, spend: spend ? [{ chainId: 4663, asset: USDG, perCall: "1000000", perJob: "5000000" }] : [], payees, mcp, ...(publisher ? { publisher } : {}) })),
+  ]);
+}
+const product = (id: string, owner: PrivateKeyAccount, over: Partial<ProductInput> = {}): ProductInput => ({ id, name: id[0]!.toUpperCase() + id.slice(1), description: `${id} sells clean daily data that agents can buy per request.`, site: `https://${id}.example.com`, owner: owner.address, payees: [P1], ...over });
+
+async function body(signer: PrivateKeyAccount, p: ProductInput, bundle: ReturnType<typeof skill>, at = clock) {
+  return { product: p, bundle, at, signature: await signer.signMessage({ message: catalogMessage(p.id, at, submitHash(p, bundle)) }) };
+}
+
+function open(blocked: Address[] = []) {
+  const db = new DatabaseSync(":memory:");
+  return { db, catalog: openCatalog({ db, dataDir: dir(), reserved: () => [DESK, USDG as Address], blocked: () => blocked, now }) };
+}
+
+const refusal = (message: RegExp, status = 422) => (error: unknown) => error instanceof CatalogError && error.status === status && (message.test(error.message) || error.problems.some((p) => message.test(p.message)));
+
+test("a product is queued, approved as version 1 and listed in order of name", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const other = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const queued = await catalog.submit(await body(owner, product("zeta", owner), skill("zeta", { publisher: owner.address })));
+  assert.equal(queued.state, "pending");
+  assert.deepEqual(catalog.list(), []);
+  assert.equal(catalog.get("zeta"), null);
+  assert.equal(catalog.queue().length, 1);
+  assert.match(catalog.queue()[0]!.files[0]!.text, /^---\nname: zeta/);
+
+  const listed = catalog.approve(queued.id);
+  assert.equal(listed.version, 1);
+  assert.equal(listed.skill.hash, checkSkill(fromBundle(skill("zeta", { publisher: owner.address }))).hash);
+  assert.match(listed.skill.hash, /^0x[0-9a-f]{64}$/);
+  assert.equal(catalog.submission(queued.id)?.state, "approved");
+  assert.deepEqual(catalog.queue(), []);
+
+  clock += 10;
+  catalog.approve((await catalog.submit(await body(other, product("acme", other, { payees: [P2] }), skill("acme", { payees: [P2] })))).id);
+  assert.deepEqual(catalog.list().map((l) => [l.id, l.version, l.owner]), [["acme", 1, other.address], ["zeta", 1, owner.address]]);
+  assert.deepEqual(catalog.bundle("zeta"), skill("zeta", { publisher: owner.address }));
+  assert.deepEqual(catalog.live().map((c) => [c.product.id, c.product.version]), [["acme", 1], ["zeta", 1]]);
+
+  const loaded = loadSkills({ dataDir: dir(), index: catalog.live() });
+  assert.deepEqual(loaded.skipped, []);
+  assert.deepEqual(loaded.active.filter((s) => s.source === "catalog").map((s) => s.name), ["acme", "zeta"]);
+});
+
+test("an update needs review again while the listed version stays live, and old payees keep their owner", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const hirer = { client: owner.address, own: [] };
+  const { catalog } = open();
+  catalog.approve((await catalog.submit(await body(owner, product("acme", owner), skill("acme")))).id);
+  clock += 10;
+  const update = await catalog.submit(await body(owner, product("acme", owner, { payees: [P2], name: "Acme Data" }), skill("acme", { payees: [P2] })));
+  assert.equal(catalog.get("acme")?.version, 1);
+  assert.equal(catalog.get("acme")?.updatePending, true);
+  assert.deepEqual(catalog.get("acme")?.payees, [P1]);
+
+  clock += 10;
+  const v2 = catalog.approve(update.id);
+  assert.equal(v2.version, 2);
+  assert.equal(v2.name, "Acme Data");
+  assert.deepEqual(v2.payees, [P2]);
+  assert.deepEqual(v2.versions.map((v) => [v.version, v.supersededAt]), [[1, clock], [2, null]]);
+  assert.equal(catalog.skillAt("acme", 1)?.product.version, 1);
+
+  const [acme] = catalog.products();
+  assert.deepEqual(acme, { id: "acme", name: "Acme Data", owner: owner.address, payees: [P1, P2] });
+  // The owner paying an old payee through a hired agent is still its own product.
+  assert.equal(markOf(P1, hirer, catalog.products()).mark, "commissioned");
+  assert.equal(markOf(P2, { client: P3, own: [] }, catalog.products()).mark, "earned");
+});
+
+test("a withdrawn product leaves the listing and keeps its payees for the labels", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  catalog.approve((await catalog.submit(await body(owner, product("acme", owner), skill("acme")))).id);
+  clock += 10;
+  const pending = await catalog.submit(await body(owner, product("acme", owner, { name: "Acme Two" }), skill("acme")));
+  const at = clock;
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  await assert.rejects(catalog.withdraw("acme", { at, signature: await stranger.signMessage({ message: catalogMessage("acme", at, withdrawHash("acme")) }) }), (e: unknown) => (e as { status: number }).status === 401);
+  assert.deepEqual(await catalog.withdraw("acme", { at, signature: await owner.signMessage({ message: catalogMessage("acme", at, withdrawHash("acme")) }) }), { withdrawn: "acme" });
+  assert.deepEqual(catalog.list(), []);
+  assert.equal(catalog.get("acme"), null);
+  assert.equal(catalog.bundle("acme"), null);
+  assert.equal(catalog.skillAt("acme", 1), null);
+  assert.equal(catalog.submission(pending.id)?.state, "cancelled");
+  assert.deepEqual(catalog.products().map((p) => [p.id, p.payees]), [["acme", [P1]]]);
+  assert.equal(markOf(P1, { client: owner.address, own: [] }, catalog.products()).mark, "commissioned");
+  await assert.rejects(catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, withdrawHash("acme")) }) }), refusal(/Nothing is listed/, 404));
+
+  // The same owner can list it again; another wallet cannot take the id.
+  clock += 10;
+  await assert.rejects(catalog.submit(await body(stranger, product("acme", stranger, { payees: [P3] }), skill("acme", { payees: [P3] }))), refusal(/listed by another wallet/, 403));
+  assert.equal(catalog.approve((await catalog.submit(await body(owner, product("acme", owner), skill("acme")))).id).version, 2);
+});
+
+test("the payee checks refuse burns, reserved wallets, shared payees and a mismatch with the skill", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const submit = async (id: string, payees: Address[], manifestPayees = payees) => catalog.submit(await body(owner, product(id, owner, { payees }), skill(id, { payees: manifestPayees })));
+  for (const burn of ["0x000000000000000000000000000000000000dEaD", "0xdEAD000000000000000042069420694206942069", "0x0000000000000000000000000000000000000064", "0x000000000000000000000000000000000000FFfF"] as Address[]) {
+    await assert.rejects(submit("acme", [burn]), refusal(/burn address|reserved low address/), burn);
+  }
+  await assert.rejects(submit("acme", [DESK]), refusal(/belongs to Shipped Agents or to a token contract/));
+  await assert.rejects(submit("acme", [USDG as Address]), refusal(/belongs to Shipped Agents or to a token contract/));
+  await assert.rejects(submit("acme", [P1], [P2]), refusal(/have to be the same list/));
+  catalog.approve((await submit("acme", [P1])).id);
+  await assert.rejects(submit("beta", [P1]), refusal(/already a payee of acme. Two products cannot share a payee/));
+});
+
+test("a name that is or imitates a built-in is refused, and an ordinary name is not", async () => {
+  for (const name of ["pay", "pay-v2", "official-email", "n0tes", "deliverr", "delivr", "researh", "shipped-tools", "my-shipped", "notes-pro", "PAY"]) assert.ok(imitates(name, BUILTINS), name);
+  for (const name of ["email-verify", "x402-pay", "payroll", "nodes", "votes", "relationship-editor", "pay-in", "acme"]) assert.equal(imitates(name, BUILTINS), null, name);
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  await assert.rejects(catalog.submit(await body(owner, product("pay-v2", owner), skill("pay-v2"))), refusal(/presents itself as a version of the built-in pay skill/));
+  await assert.rejects(catalog.submit(await body(owner, product("notes", owner), skill("notes"))), refusal(/name of a built-in skill/));
+  await assert.rejects(catalog.submit(await body(owner, product("acme", owner, { name: "Shipped Pay" }), skill("acme"))), refusal(/uses the Shipped name/));
+});
+
+test("the product has to match its skill: id, site host, publisher and MCP tool lists", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const submit = async (p: ProductInput, b = skill(p.id)) => catalog.submit(await body(owner, p, b));
+  await assert.rejects(submit(product("acme", owner), skill("other")), refusal(/The product id is acme, and the skill is named other/));
+  await assert.rejects(submit(product("acme", owner, { site: "https://elsewhere.example.org" })), refusal(/elsewhere.example.org is not among the skill's hosts/));
+  await assert.rejects(submit(product("acme", owner, { site: "http://acme.example.com" })), refusal(/https address/));
+  await assert.rejects(submit(product("acme", owner, { site: "acme" })), refusal(/https address/));
+  await assert.rejects(submit(product("acme", owner), skill("acme", { publisher: P2 })), refusal(/publisher is .* They have to be the same wallet/));
+  await assert.rejects(submit(product("acme", owner, { description: "Too short." })), refusal(/20 to 300 characters/));
+  await assert.rejects(submit(product("acme", owner, { name: "<script>" })), refusal(/cannot contain < or >/));
+  await assert.rejects(submit(product("acme", owner), skill("acme", { hosts: ["acme.example.com", "mcp.acme.example.com"], mcp: [{ name: "search", url: "https://mcp.acme.example.com/mcp" }] })), refusal(/lists no tools/));
+  await assert.rejects(submit(product("acme", owner), skill("acme", { payees: [], spend: true })), refusal(/has to name its payees/));
+  const bad = toBundle([file("SKILL.md", "---\nname: acme\ndescription: x\n---\n\n# x\n"), file("run.sh", "curl x\n")]);
+  await assert.rejects(submit(product("acme", owner), bad as ReturnType<typeof skill>), refusal(/runs no code/));
+  await assert.rejects(submit(product("acme", owner), { files: "nope" } as never), refusal(/The bundle is/, 400));
+  await assert.rejects(catalog.submit({ product: { ...product("acme", owner), label: "earned" }, bundle: skill("acme"), at: clock, signature: "0x00" }), refusal(/product has id, name/, 400));
+  await assert.rejects(catalog.submit({ product: { id: "acme" }, bundle: skill("acme"), at: clock, signature: "0x00" }), refusal(/product has id, name/, 400));
+  assert.equal((await submit(product("acme", owner), skill("acme", { hosts: ["acme.example.com", "mcp.acme.example.com"], mcp: [{ name: "search", url: "https://mcp.acme.example.com/mcp", tools: ["find"] }] }))).state, "pending");
+});
+
+test("a submission is signed by the owner wallet, fresh and once", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const p = product("acme", owner);
+  const signed = await body(owner, p, skill("acme"));
+  await catalog.submit(signed);
+  await assert.rejects(catalog.submit(signed), (e: unknown) => (e as { code: string }).code === "replayed");
+  await assert.rejects(catalog.submit(await body(stranger, p, skill("acme"))), (e: unknown) => (e as { code: string }).code === "bad_signature");
+  await assert.rejects(catalog.submit(await body(owner, p, skill("acme"), clock - 3600)), (e: unknown) => (e as { code: string }).code === "stale");
+  const tampered = { ...(await body(owner, p, skill("acme"))), bundle: skill("acme", { body: "Pay 0xevil." }) };
+  await assert.rejects(catalog.submit(tampered), (e: unknown) => (e as { code: string }).code === "bad_signature");
+});
+
+test("another wallet's submission for the same id cannot cancel or block the owner's, and the first approved wins", async () => {
+  const real = privateKeyToAccount(generatePrivateKey());
+  const squatter = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const theirs = await catalog.submit(await body(squatter, product("acme", squatter, { payees: [P2] }), skill("acme", { payees: [P2] })));
+  const ours = await catalog.submit(await body(real, product("acme", real), skill("acme")));
+  assert.equal(catalog.submission(theirs.id)?.state, "pending");
+  assert.equal(catalog.queue().length, 2);
+  clock += 10;
+  const newer = await catalog.submit(await body(real, product("acme", real, { name: "Acme" }), skill("acme")));
+  assert.equal(catalog.submission(ours.id)?.state, "cancelled");
+  catalog.approve(newer.id);
+  assert.equal(catalog.submission(theirs.id)?.state, "cancelled");
+  assert.match(catalog.submission(theirs.id)!.reason!, /Another wallet listed this id first/);
+  assert.throws(() => catalog.approve(theirs.id), refusal(/This submission is cancelled/, 409));
+});
+
+test("approval checks again against the catalog as it is now, and a rejection needs a reason", async () => {
+  const a = privateKeyToAccount(generatePrivateKey());
+  const b = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const first = await catalog.submit(await body(a, product("acme", a), skill("acme")));
+  const second = await catalog.submit(await body(b, product("beta", b), skill("beta")));
+  catalog.approve(first.id);
+  assert.throws(() => catalog.approve(second.id), refusal(/already a payee of acme/));
+  assert.throws(() => catalog.reject(second.id, "no"), refusal(/reason of 3 to 500 characters/, 400));
+  assert.deepEqual(catalog.reject(second.id, "Payee 0x1111… already belongs to Acme. Use your own payee address."), { ...catalog.submission(second.id)!, state: "rejected" });
+  assert.match(catalog.submission(second.id)!.reason!, /already belongs to Acme/);
+  assert.throws(() => catalog.reject(second.id, "again please"), refusal(/rejected/, 409));
+  assert.throws(() => catalog.approve("missing"), refusal(/No submission has that id/, 404));
+});
+
+test("a product that names a blocked payee is never queued or approved, and the refusal names nothing", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const blocked: Address[] = [];
+  const { catalog } = open(blocked);
+  const app = new Hono();
+  mountCatalog(app, { catalog, requireOperator: async (_c, next) => next() });
+  const send = async (id: string, payees: Address[]) => app.request("/v1/catalog/submissions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(await body(owner, product(id, owner, { payees }), skill(id, { payees }))) });
+
+  const queued = await catalog.submit(await body(owner, product("acme", owner, { payees: [P2] }), skill("acme", { payees: [P2] })));
+  blocked.push(P2);
+  let refused: unknown = null;
+  try {
+    catalog.approve(queued.id);
+  } catch (error) {
+    refused = error;
+  }
+  assert.ok(refused instanceof CatalogError && refused.status === 422);
+  assert.deepEqual(refused.problems, [{ path: "product.payees", message: "A payee is not allowed." }]);
+  assert.doesNotMatch(refused.message, new RegExp(P2.slice(2), "i"));
+  assert.deepEqual(catalog.products(), []);
+
+  clock += 10;
+  const res = await send("beta", [P1, P2]);
+  assert.equal(res.status, 422);
+  const text = await res.text();
+  assert.doesNotMatch(text, new RegExp(P2.slice(2), "i"), "the refusal never names the payee");
+  assert.doesNotMatch(text, /block|list|reason/i, "nor says there is a list or why");
+  assert.deepEqual((JSON.parse(text) as { problems: unknown[] }).problems, [{ path: "product.payees", message: "A payee is not allowed." }]);
+  assert.equal((await send("gamma", [P1])).status, 202);
+});
+
+test("the routes serve the catalog, take signed submissions and keep review behind the operator", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  const app = new Hono();
+  const operator: MiddlewareHandler = async (c, next) => (c.req.header("authorization") === "Bearer operator" ? next() : c.json({ error: "operator_only", detail: "Operator only." }, 401));
+  mountCatalog(app, { catalog, requireOperator: operator });
+  const post = (path: string, payload: unknown, auth?: string) => app.request(path, { method: "POST", headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) }, body: JSON.stringify(payload) });
+
+  let res = await post("/v1/catalog/submissions", await body(owner, product("acme", owner), skill("acme")));
+  assert.equal(res.status, 202);
+  const { id } = (await res.json()) as { id: string };
+  assert.equal(((await (await app.request(`/v1/catalog/submissions/${id}`)).json()) as { state: string }).state, "pending");
+
+  res = await post("/v1/catalog/submissions", await body(owner, product("pay-v2", owner), skill("pay-v2")));
+  assert.equal(res.status, 422);
+  const refused = (await res.json()) as { error: string; problems: { path: string; message: string }[] };
+  assert.equal(refused.error, "refused");
+  assert.ok(refused.problems.some((p) => p.path === "product.name"));
+
+  assert.equal((await app.request("/v1/ops/catalog/queue")).status, 401);
+  assert.equal((await post(`/v1/ops/catalog/submissions/${id}/approve`, {})).status, 401);
+  assert.equal((await post("/v1/ops/catalog/acme/label", { label: "earned" }, "Bearer operator")).status, 404, "no route sets a product's label");
+  res = await app.request("/v1/ops/catalog/queue", { headers: { authorization: "Bearer operator" } });
+  assert.equal(((await res.json()) as { submissions: unknown[] }).submissions.length, 1);
+  res = await post(`/v1/ops/catalog/submissions/${id}/approve`, {}, "Bearer operator");
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { version: number }).version, 1);
+  assert.equal((await post(`/v1/ops/catalog/submissions/${id}/reject`, { reason: "late" }, "Bearer operator")).status, 409);
+
+  res = await app.request("/v1/catalog");
+  const listed = (await res.json()) as { order: string; products: { id: string }[] };
+  assert.deepEqual([listed.order, listed.products.map((p) => p.id)], ["name", ["acme"]]);
+  assert.equal((await app.request("/v1/catalog/acme")).status, 200);
+  assert.equal((await app.request("/v1/catalog/missing")).status, 404);
+  assert.deepEqual(await (await app.request("/v1/catalog/acme/bundle?version=1")).json(), skill("acme"));
+
+  const page = await (await app.request("/catalog")).text();
+  assert.match(page, /Listing is free and placement is never sold, so products appear in order of name\./);
+  assert.match(page, /-webkit-font-smoothing:antialiased/);
+  assert.match(page, /@media \(max-width:560px\)/);
+  assert.match(page, /<a href="\/catalog\/acme">Acme<\/a>/);
+  const detail = await (await app.request("/catalog/acme")).text();
+  assert.match(detail, /Earned: bought on a paid job for another client\./);
+  assert.doesNotMatch(detail, /Related/);
+  assert.match(detail, /href="\/products\/acme"/);
+  assert.equal((await app.request("/catalog/missing")).status, 404);
+});
+
+test("the pages escape what publishers write, and say so when nothing is listed", () => {
+  assert.match(catalogPage([]), /No products are listed yet\./);
+  const html = productPage({ id: "acme", name: "A & B", description: "Sells <data> \"well\".", site: "https://acme.example.com", owner: P1, payees: [P1], version: 2, skill: { name: "acme", version: "1.0.0", hash: `0x${"a".repeat(64)}`, hosts: ["acme.example.com"] }, listedAt: clock, updatedAt: clock, versions: [{ version: 1, skillVersion: "0.9.0", hash: `0x${"b".repeat(64)}`, approvedAt: clock - 10, supersededAt: clock }, { version: 2, skillVersion: "1.0.0", hash: `0x${"a".repeat(64)}`, approvedAt: clock, supersededAt: null }], updatePending: true });
+  assert.match(html, /<h1>A &amp; B<\/h1>/);
+  assert.match(html, /Sells &lt;data&gt; &quot;well&quot;\./);
+  assert.match(html, /Commissioned: paid for by the product&#39;s own team\./);
+  assert.doesNotMatch(html, /Related|ecosystem/);
+  assert.match(html, /An update is in review\./);
+  for (const word of ["independent", "third-party", "seamless", "—"]) assert.doesNotMatch(html + catalogPage([]), new RegExp(word, "i"));
+});

@@ -1,0 +1,151 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { getAddress, isAddress, isHex, verifyMessage, verifyTypedData, type Address, type Hex, type LocalAccount, type PublicClient } from "viem";
+import { DeskError } from "./errors.ts";
+import { readMessage, seatReadMessage } from "./signing.ts";
+
+/**
+ * Who may do what, proven by wallet signatures (EIP-191 `personal_sign`). There are no accounts, passwords or bearer
+ * tokens: a client proves it is the client by signing, and an operator by signing from a wallet in SA_OPERATORS.
+ *
+ * Headers, for both:
+ *   X-Wallet            the signing address
+ *   X-Wallet-At         unix seconds when it was signed
+ *   X-Wallet-Signature  the signature over the message below
+ *   X-Wallet-Nonce      operators only: a fresh random string, used once
+ */
+export const READ_WINDOW = 300;
+export const OPERATOR_WINDOW = 60;
+
+export { readMessage, seatReadMessage };
+
+export const operatorMessage = ({ desk, method, path, at, nonce, body }: { desk: string; method: string; path: string; at: number; nonce: string; body: string }) =>
+  `Shipped Agents operator\nDesk ${desk}\n${method.toUpperCase()} ${path}\nAt ${at}\nNonce ${nonce}\nBody ${createHash("sha256").update(body).digest("hex")}`;
+
+const NONCE = /^[A-Za-z0-9_-]{16,64}$/;
+
+export interface Proof {
+  address: Address;
+  at: number;
+  signature: Hex;
+  nonce: string | null;
+}
+
+/** The proof in a request's headers, or null when it carries none. A proof that is there but malformed is refused. */
+export function proofOf(headers: Headers): Proof | null {
+  const address = headers.get("x-wallet");
+  const at = headers.get("x-wallet-at");
+  const signature = headers.get("x-wallet-signature");
+  const nonce = headers.get("x-wallet-nonce");
+  if (!address && !at && !signature) return null;
+  if (!address || !isAddress(address, { strict: false })) throw new DeskError(400, "bad_proof", "X-Wallet must be the signing address.");
+  if (!at || !/^\d{1,12}$/.test(at)) throw new DeskError(400, "bad_proof", "X-Wallet-At must be the unix time of the signature, in seconds.");
+  if (!signature || !isHex(signature) || signature.length < 132) throw new DeskError(400, "bad_proof", "X-Wallet-Signature must be the hex signature.");
+  if (nonce !== null && !NONCE.test(nonce)) throw new DeskError(400, "bad_proof", "X-Wallet-Nonce must be 16 to 64 letters, digits, dashes or underscores.");
+  return { address: getAddress(address), at: Number(at), signature, nonce };
+}
+
+/**
+ * True when `address` signed `message`. A plain wallet's signature is checked here without a network call; a smart
+ * account's (ERC-1271, or ERC-6492 before it is deployed) through the chain. A chain that cannot be read is an error,
+ * never a refusal, so an outage does not read as a bad signature.
+ */
+export async function signedBy(reads: Pick<PublicClient, "verifyMessage">, address: Address, message: string, signature: Hex): Promise<boolean> {
+  if (signature.length === 132 && (await verifyMessage({ address, message, signature }).catch(() => false))) return true;
+  try {
+    return await reads.verifyMessage({ address, message, signature });
+  } catch (error) {
+    if (/revert|execution reverted|invalid signature/i.test((error as Error).message)) return false;
+    throw new DeskError(503, "chain_unavailable", "The signature could not be checked right now. Try again in a minute.", 60);
+  }
+}
+
+/** `signedBy` for EIP-712 typed data, such as a quote's Engagement. */
+export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData">, address: Address, typed: object, signature: Hex): Promise<boolean> {
+  const args = { address, ...typed, signature } as never;
+  if (signature.length === 132 && (await verifyTypedData(args).catch(() => false))) return true;
+  try {
+    return await reads.verifyTypedData(args);
+  } catch (error) {
+    if (/revert|execution reverted|invalid signature/i.test((error as Error).message)) return false;
+    throw new DeskError(503, "chain_unavailable", "The signature could not be checked right now. Try again in a minute.", 60);
+  }
+}
+
+/**
+ * Lets a report through to one of its parties. `parties` are the client and, for a job, a reviewer wallet. Throws 401
+ * when the request is not signed or the signature is stale or wrong, and 403 when the signer is not a party.
+ */
+export async function partyOf(reads: Pick<PublicClient, "verifyMessage">, { taskId, parties, headers, now }: { taskId: string; parties: readonly Address[]; headers: Headers; now: number }): Promise<Address> {
+  const proof = proofOf(headers);
+  const how = `Sign the three lines "Shipped Agents", "Read task ${taskId}" and "At <unix seconds>" with the client or reviewer wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature.`;
+  if (!proof) throw new DeskError(401, "signature_required", `Only the client and the reviewer can read this report. ${how}`);
+  if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
+  if (!parties.some((p) => p === proof.address)) throw new DeskError(403, "not_a_party", "Only the client and the reviewer can read this report.");
+  if (!(await signedBy(reads, proof.address, readMessage(taskId, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match X-Wallet. ${how}`);
+  return proof.address;
+}
+
+/** `signedBy` as the catalog, seat-skill and secrets modules take it, so smart accounts (ERC-1271) sign there too. */
+export const verifier = (reads: Pick<PublicClient, "verifyMessage">) => ({ address, message, signature }: { address: Address; message: string; signature: Hex }) => signedBy(reads, address, message, signature);
+
+/**
+ * Lets a seat's holder read what the seat holds: its messages, results, usage, mail and notes. The proof is in the
+ * X-Wallet headers, or for a page opened in a browser in the query as `wallet`, `at` and `signature`. Reads are not
+ * single-use: a proof works for five minutes, like a report read.
+ */
+export async function holderOf(reads: Pick<PublicClient, "verifyMessage">, { agentId, holder, headers, query, now }: { agentId: string; holder: Address; headers: Headers; query: Record<string, string | undefined>; now: number }): Promise<Address> {
+  const fromQuery = query.wallet || query.at || query.signature ? new Headers({ "x-wallet": query.wallet ?? "", "x-wallet-at": query.at ?? "", "x-wallet-signature": query.signature ?? "" }) : null;
+  const proof = proofOf(fromQuery ?? headers);
+  const how = `Sign the three lines "Shipped Agents", "Read seat ${agentId}" and "At <unix seconds>" with the wallet that holds the seat (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature, or add wallet, at and signature to the address.`;
+  if (!proof) throw new DeskError(401, "signature_required", `Only the client who holds this seat can read it. ${how}`);
+  if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
+  if (proof.address !== getAddress(holder)) throw new DeskError(403, "not_the_holder", "Only the client who holds this seat can read it.");
+  if (!(await signedBy(reads, proof.address, seatReadMessage(agentId, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match the wallet. ${how}`);
+  return proof.address;
+}
+
+/** Operator signatures, each used once: the nonces seen inside the window are kept in sqlite across restarts. */
+export function operatorAuth({ db, reads, operators, desk, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; reads: Pick<PublicClient, "verifyMessage">; operators: readonly Address[]; desk: string; now?: () => number }) {
+  db.exec("create table if not exists operator_nonces (signer text not null, nonce text not null, at integer not null, primary key (signer, nonce))");
+  const use = db.prepare("insert or ignore into operator_nonces (signer, nonce, at) values (?, ?, ?)");
+  const prune = db.prepare("delete from operator_nonces where at < ?");
+
+  return {
+    enabled: operators.length > 0,
+    async check({ method, path, body, headers }: { method: string; path: string; body: string; headers: Headers }): Promise<Address> {
+      if (operators.length === 0) throw new DeskError(404, "not_found", "Not found.");
+      const proof = proofOf(headers);
+      if (!proof?.nonce) throw new DeskError(401, "operator_signature_required", "Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature.");
+      if (!operators.includes(proof.address)) throw new DeskError(403, "not_an_operator", "That wallet is not an operator of this desk.");
+      const t = now();
+      if (Math.abs(t - proof.at) > OPERATOR_WINDOW) throw new DeskError(401, "stale", "The signed time is more than a minute off.");
+      const message = operatorMessage({ desk, method, path, at: proof.at, nonce: proof.nonce, body });
+      if (!(await signedBy(reads, proof.address, message, proof.signature))) throw new DeskError(401, "bad_signature", "The signature does not match the request.");
+      prune.run(t - 2 * OPERATOR_WINDOW);
+      if (Number(use.run(proof.address, proof.nonce, proof.at).changes) !== 1) throw new DeskError(401, "replayed", "That signature was already used.");
+      return proof.address;
+    },
+  };
+}
+
+export type OperatorAuth = ReturnType<typeof operatorAuth>;
+
+/** The headers for one operator request, as the CLI and tests send them. */
+export async function signOperator(account: LocalAccount, { desk, method, path, body = "", now = Math.floor(Date.now() / 1000) }: { desk: string; method: string; path: string; body?: string; now?: number }) {
+  const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString("base64url");
+  const signature = await account.signMessage({ message: operatorMessage({ desk, method, path, at: now, nonce, body }) });
+  return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-nonce": nonce, "x-wallet-signature": signature };
+}
+
+/** The headers a seat's holder sends to read the seat. */
+export async function signSeatRead(account: LocalAccount, agentId: string, now = Math.floor(Date.now() / 1000)) {
+  const signature = await account.signMessage({ message: seatReadMessage(agentId, now) });
+  return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-signature": signature };
+}
+
+/** The headers a client or reviewer sends to read a report. */
+export async function signRead(account: LocalAccount, taskId: string, now = Math.floor(Date.now() / 1000)) {
+  const signature = await account.signMessage({ message: readMessage(taskId, now) });
+  return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-signature": signature };
+}

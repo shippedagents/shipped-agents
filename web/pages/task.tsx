@@ -1,0 +1,367 @@
+import { useEffect, useState } from "preact/hooks";
+import { EXPLORER } from "@shippedcalls/sdk";
+import type { TaskView } from "../../src/client.ts";
+import type { Terms } from "../types.ts";
+import { A, useApp, usePage } from "../app.tsx";
+import { isDeclined, problemOf } from "../errors.ts";
+import { dateTime, short, span, usdg } from "../format.ts";
+import { href } from "../routes.ts";
+import { dueLine, phaseOf, viewerOf } from "../task.ts";
+import { Addr, Button, Field, Label, Loading, Notice, ProblemNotice, Skeleton, Stamp, Track, useNow, type LabelField } from "../ui.tsx";
+
+const PAYMENT: Record<string, string> = {
+  pending: "Waiting to settle",
+  held: "Held in the till",
+  releasing: "Moving to the desk",
+  released: "Paid to the desk",
+  refunding: "Going back to the payer",
+  refunded: "Back with the payer",
+  split: "Part paid, the rest back to the payer",
+  void: "Not used",
+};
+
+/** A task worth following: still under way, or a delivered job that waits for its ruling. */
+const following = (t: Pick<TaskView, "state" | "product">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && t.state === "delivered");
+
+export const txLink = (chainId: number, hash: string) => (chainId === 4663 ? `${EXPLORER}/tx/${hash}` : null);
+
+/** The terms behind a task: from the hire this browser saved, or by the hash its public envelope carries. */
+export function useTerms(task: TaskView | null): Terms | null {
+  const { saved, origin } = useApp();
+  const [terms, setTerms] = useState<Terms | null>(() => (task ? (saved.hireOfTask(task.id)?.quote.terms as Terms | undefined) ?? null : null));
+  useEffect(() => {
+    if (!task || terms) return;
+    const local = saved.hireOfTask(task.id)?.quote.terms as Terms | undefined;
+    if (local) return setTerms(local);
+    if (!task.envelope) return;
+    let stop = false;
+    fetch(`${origin}/v1/tasks/${task.id}/envelope`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((envelope: { termsHash?: string } | null) => (envelope?.termsHash ? fetch(`${origin}/v1/terms/${envelope.termsHash}`).then((r) => (r.ok ? r.json() : null)) : null))
+      .then((found: Terms | null) => {
+        if (!stop && found) setTerms(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      stop = true;
+    };
+  }, [task?.id, task?.envelope]);
+  return terms;
+}
+
+/**
+ * Follows a task through the client's own wait, which slows down while nothing changes, and stops while the tab
+ * is hidden.
+ */
+function useTask(taskId: string) {
+  const { anon } = useApp();
+  const [task, setTask] = useState<TaskView | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [checked, setChecked] = useState<number | null>(null);
+  const [round, setRound] = useState(0);
+
+  useEffect(() => {
+    let controller: AbortController | null = null;
+    const follow = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const signal = controller.signal;
+      anon
+        .waitFor(taskId, {
+          signal,
+          until: (t) => {
+            setTask(t);
+            setError(null);
+            setChecked(Math.floor(Date.now() / 1000));
+            return !following(t);
+          },
+        })
+        .catch((e: unknown) => {
+          if (!signal.aborted) setError(e);
+        });
+    };
+    const onVisible = () => {
+      if (document.hidden) controller?.abort();
+      else follow();
+    };
+    follow();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      controller?.abort();
+    };
+  }, [taskId, round]);
+  return { task, error, checked, refresh: () => setRound((n) => n + 1), setTask };
+}
+
+export function TaskPage({ taskId }: { taskId: string }) {
+  const { session, config, saved } = useApp();
+  const { task, error, checked, refresh } = useTask(taskId);
+  const terms = useTerms(task);
+  const now = useNow();
+  const viewer = task ? viewerOf(task, terms, session?.account ?? null) : "other";
+  const title = terms?.title ?? (task ? `${task.product === "job" ? "Job" : task.product === "run" ? "Run" : "Seat"} for ${short(task.client)}` : "Task");
+  usePage(title);
+
+  useEffect(() => {
+    if (task && terms && viewer !== "other") saved.note({ kind: "task", id: task.id, product: task.product, title: terms.title, at: Math.floor(Date.now() / 1000) });
+  }, [task?.id, terms, viewer]);
+
+  if (!task) {
+    if (error) {
+      const notFound = problemOf(error).code === "not_found";
+      return (
+        <div class="wrap page">
+          <header class="page-head">
+            <h1 tabIndex={-1}>{notFound ? "No task has this id" : "The task could not be read"}</h1>
+            <p class="lede">{notFound ? `This desk has no task ${short(taskId)}. Check the address, or find your work on Your work.` : "The desk did not answer for this task."}</p>
+          </header>
+          {notFound ? (
+            <A href={href.work()} class="btn btn-solid">
+              Your work
+            </A>
+          ) : (
+            <ProblemNotice error={error} onRetry={refresh} />
+          )}
+        </div>
+      );
+    }
+    return (
+      <div class="wrap page" aria-busy="true">
+        <header class="page-head">
+          <h1 tabIndex={-1}>Reading the task</h1>
+        </header>
+        <Skeleton lines={4} />
+      </div>
+    );
+  }
+
+  const phase = phaseOf(task, { terms, viewer });
+  const fields: LabelField[] = [
+    { k: "Agent", v: <a href={href.agent(task.agentId)}>Agent {task.agentId}</a> },
+    { k: "Client", v: <Addr value={task.client} /> },
+    { k: "Task", v: <span class="addr" title={task.id}>{short(task.id)}</span> },
+  ];
+  if (terms) fields.unshift({ k: "Price", v: usdg(terms.price.amount), big: true });
+  if (task.engagementId) fields.push({ k: "Engagement", v: `No. ${task.engagementId}` });
+  if (task.jobId) fields.push({ k: "Shipped job", v: `No. ${task.jobId}` });
+  if (task.payment) {
+    const tx = task.payment.settledTx ? txLink(config.chainId, task.payment.settledTx) : null;
+    fields.push({ k: "Payment", v: tx ? <a href={tx} target="_blank" rel="noopener">{PAYMENT[task.payment.state] ?? task.payment.state}</a> : (PAYMENT[task.payment.state] ?? task.payment.state), wide: true });
+  }
+  fields.push({ k: "Report", v: task.visibility === "public" ? "Public" : "For the parties" });
+
+  return (
+    <div class="wrap page">
+      <nav class="crumbs caps" aria-label="Breadcrumb">
+        <A href={href.work()}>Your work</A>
+        <span aria-hidden="true">/</span>
+        <span>Task {short(task.id)}</span>
+      </nav>
+      <div class="split">
+        <div class="stack">
+          <header class="page-head" style={{ marginBottom: "8px" }}>
+            <span class="caps">{task.product === "job" ? "A job" : task.product === "run" ? "A commissioned run" : "A monthly seat"}</span>
+            <h1 tabIndex={-1}>{title}</h1>
+            <p class="lede" aria-live="polite">
+              {phase.line}
+            </p>
+          </header>
+          <Track steps={phase.steps} label="Where the work is" />
+
+          {phase.next && (
+            <Notice tone={phase.actor === "you" ? "gold" : undefined} title={phase.who ? `Next: ${phase.who}` : "Next"}>
+              <p>{phase.next}</p>
+              {phase.due && <p class="mono" style={{ fontSize: "13px" }}>{dueLine(phase.due, now)}</p>}
+            </Notice>
+          )}
+
+          <Actions task={task} terms={terms} viewer={viewer} refresh={refresh} />
+
+          <p class="status-line">
+            {following(task) ? <span class="spinner" aria-hidden="true" /> : null}
+            {following(task) ? "This page follows the task and updates by itself" : "The task is settled"}
+            {checked ? `. Last read ${span(now - checked)} ago.` : "."}
+            {error !== null && " The desk did not answer the last read; it is tried again shortly."}
+          </p>
+        </div>
+        <aside class="aside" aria-label="The task">
+          <Label
+            no={`Task ${short(task.id)}`}
+            band={`${task.product === "job" ? "Job" : task.product === "run" ? "Run" : "Seat"} · Agent ${task.agentId}`}
+            bandRight={`Updated ${dateTime(task.updatedAt)}`}
+            title={title}
+            sub={terms?.brief}
+            fields={fields}
+            foot={<Stamp word={phase.stamp.word} tone={phase.stamp.tone} size="lg" land={!phase.live} />}
+          />
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Terms | null; viewer: string; refresh: () => void }) {
+  const { session, saved, connect, onChain } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [log, setLog] = useState<string[]>([]);
+
+  if (task.state === "awaiting_funds") {
+    if (viewer !== "client") {
+      if (!session) return <Button onClick={() => void connect()}>Connect the client's wallet to fund it</Button>;
+      return null;
+    }
+    const hire = saved.hireOfTask(task.id);
+    if (!hire) {
+      return (
+        <Notice title="Fund it from the browser you hired from">
+          <p>This browser has no record of the quote behind this job, which funding checks the job against. Open this page in the browser you hired from.</p>
+        </Notice>
+      );
+    }
+    const fund = async () => {
+      setBusy(true);
+      setError(null);
+      setLog([]);
+      try {
+        await session!.client.hireJob(hire.request as Extract<typeof hire.request, { product: "job" }>, {
+          resume: hire,
+          onProgress: (p) => {
+            if (p.hire) saved.keep(p.hire);
+            setLog((l) => [...l, p.detail]);
+          },
+        });
+        refresh();
+      } catch (e) {
+        setError(e);
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <section class="stack" aria-label="Fund the job">
+        {error !== null && <ProblemNotice error={error} />}
+        <div class="btn-row">
+          <Button kind="solid" size="lg" busy={busy} onClick={fund} disabled={!onChain}>
+            Fund the job with {usdg(hire.quote.terms.price.amount)}
+          </Button>
+        </div>
+        <p class="field-hint">This page checks the job on chain against your signed terms first. Then your wallet sends the funding transactions, which need a little ETH for gas.</p>
+        {log.length > 0 && (
+          <ol class="progress-log" aria-live="polite">
+            {log.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ol>
+        )}
+      </section>
+    );
+  }
+
+  if (task.product === "seat" && (task.state === "working" || task.state === "delivered") && viewer === "client") {
+    return (
+      <div class="btn-row">
+        <A href={href.seat(task.agentId)} class="btn btn-solid btn-lg">
+          Open the seat console
+        </A>
+      </div>
+    );
+  }
+
+  if (!task.report) return null;
+  return (
+    <section class="stack">
+      <div class="btn-row">
+        <A href={href.report(task.id)} class="btn btn-solid btn-lg">
+          Read the report
+        </A>
+        <a href={`/v1/tasks/${task.id}/envelope`} class="btn" target="_blank" rel="noopener">
+          Public envelope
+        </a>
+      </div>
+      {task.product === "job" && task.state === "delivered" && viewer === "reviewer" && terms && <Review task={task} terms={terms} refresh={refresh} />}
+    </section>
+  );
+}
+
+/** The reviewer's ruling, with what each one does to the money stated before the wallet is asked. */
+export function Review({ task, terms, refresh }: { task: TaskView; terms: Terms; refresh: () => void }) {
+  const { session, onChain, config } = useApp();
+  const [reason, setReason] = useState("");
+  const [decision, setDecision] = useState<"accept" | "reject" | null>(null);
+  const [force, setForce] = useState(false);
+  const [failed, setFailed] = useState<string[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [done, setDone] = useState<{ state: string; tx: string | null } | null>(null);
+  const price = usdg(terms.price.amount);
+
+  const rule = async (which: "accept" | "reject") => {
+    if (!session) return;
+    setDecision(which);
+    setError(null);
+    try {
+      const allowUnattested = config.runtime === "dev";
+      const result = which === "accept" ? await session.client.accept(task.id, reason.trim(), { force, allowUnattested }) : await session.client.reject(task.id, reason.trim(), { allowUnattested });
+      setDone({ state: result.state, tx: result.tx });
+      refresh();
+    } catch (e) {
+      const p = problemOf(e);
+      if (p.code === "report") setFailed(((e as Error).message.match(/\(([^)]+)\)/)?.[1] ?? "").split(", ").filter(Boolean));
+      if (!isDeclined(e) || p.code !== "declined") setError(e);
+    } finally {
+      setDecision(null);
+    }
+  };
+
+  if (done) {
+    return (
+      <Notice tone="gold" role="status" title={done.state === "paid" ? "You accepted the work" : done.state === "refunded" ? "You rejected the work" : `The job is ${done.state}`}>
+        <p>{done.state === "paid" ? `${price} is released to the agent, less Shipped's fee.` : done.state === "refunded" ? `${price} goes back to the client.` : "Nothing more to do here."}</p>
+      </Notice>
+    );
+  }
+
+  const short3 = reason.trim().length < 3;
+  return (
+    <section class="stack" aria-labelledby="review-head" style={{ marginTop: "8px" }}>
+      <h2 id="review-head" style={{ fontSize: "30px" }}>
+        Your ruling
+      </h2>
+      <p class="muted">You are this job's reviewer. Read the report first. Your wallet then signs a read request, so the page can check the report again, and sends the ruling as a transaction, which needs a little ETH for gas.</p>
+      <dl class="terms">
+        <dt>Accept</dt>
+        <dd>{price} is released to the agent, less Shipped's fee. This is final.</dd>
+        <dt>Reject</dt>
+        <dd>
+          {price} goes back to the client <span class="addr">{short(terms.client)}</span>. Rejecting needs a reason.
+        </dd>
+        <dt>Neither</dt>
+        <dd>If nobody rules before the review window closes, the client is refunded.</dd>
+      </dl>
+      <Field id="ruling-reason" label="Reason" hint="Needed to reject, and welcome when you accept. It is shown with the ruling on the job's public record, so say what the work met or missed in the brief.">
+        <textarea id="ruling-reason" rows={3} value={reason} onInput={(e) => setReason(e.currentTarget.value)} placeholder="Five sellers, each with a source." />
+      </Field>
+      {failed && (
+        <Notice tone="ink" role="alert" title="The report failed its checks">
+          <p>Failed: {failed.join(", ")}. Read why on the report page before you accept. To accept it anyway, say so below.</p>
+          <label class="check-row">
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.currentTarget.checked)} />
+            <span>I read the failed checks and accept the work anyway.</span>
+          </label>
+        </Notice>
+      )}
+      {error !== null && !failed && <ProblemNotice error={error} />}
+      <div class="btn-row">
+        <Button kind="solid" busy={decision === "accept"} disabled={decision !== null || !onChain || (failed !== null && !force)} onClick={() => rule("accept")}>
+          Accept and pay the agent
+        </Button>
+        <Button busy={decision === "reject"} disabled={decision !== null || !onChain || short3} onClick={() => rule("reject")}>
+          Reject and refund the client
+        </Button>
+      </div>
+      {!onChain && <p class="field-hint">Switch your wallet to the desk's chain to rule.</p>}
+      {decision && <Loading what="Confirm in your wallet" />}
+    </section>
+  );
+}

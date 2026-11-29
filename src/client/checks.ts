@@ -1,0 +1,187 @@
+import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
+import type { z } from "zod";
+import { canonical, COUNCIL_MIN_FEE, usdgToUnits } from "@shippedcalls/sdk";
+import type { quoteRequest } from "../quote.ts";
+import type { Bill, configSchema, QuoteView } from "../shapes.ts";
+import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
+import { CheckFailed, QuoteExpired } from "./errors.ts";
+
+export type QuoteInput = z.input<typeof quoteRequest>;
+export type Product = QuoteInput["product"];
+
+/** What `/v1/config` publishes, with the till it may add. */
+export type DeskConfig = Omit<z.infer<typeof configSchema>, "till"> & { till?: string | null };
+
+/** What the client holds the desk to: the chain, the registry and the till, each published by the desk or pinned by the caller. */
+export interface Facts {
+  chainId: number;
+  registry: Address;
+  publicUrl: string;
+  usdg: Address;
+  config: DeskConfig;
+}
+
+/** Seconds a quote must still be open for each step: the desk itself refuses to take a payment in its last two minutes. */
+export const MARGIN = { job: 60, run: 150, seat: 150 } as const;
+
+const DAY = 86_400;
+const same = (a: string | null | undefined, b: string | null | undefined) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+const fail = (check: string, message: string): never => {
+  throw new CheckFailed(check, message);
+};
+const addressOf = (value: unknown, check: string, what: string): Address => (typeof value === "string" && isAddress(value, { strict: false }) ? getAddress(value) : fail(check, `${what} in the quote is not an address. Nothing was signed.`));
+const units = (value: unknown, check: string, what: string): bigint => (typeof value === "string" && /^\d{1,78}$/.test(value) ? BigInt(value) : fail(check, `${what} in the quote is not a whole number. Nothing was signed.`));
+
+/** Who reads the report when the request leaves it out, as the desk's rule states it. */
+export const defaultVisibility = (request: QuoteInput) => (request.product === "job" && request.reviewer === "council" ? "public" : request.product === "run" ? "public" : "parties");
+
+const usdg = (amount: bigint) => {
+  const whole = amount / 1_000_000n;
+  const fraction = (amount % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole.toString();
+};
+export { usdg as formatUsdg };
+
+/**
+ * Checks a quote against what was asked, the served terms and the desk's own published facts, and returns the
+ * engagement to sign, built here from those checked values. Throws CheckFailed naming the first thing that differs,
+ * or QuoteExpired when the quote is too close to its end for the next step.
+ */
+export function checkQuote(quote: QuoteView, { request, document, signer, facts, now }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number }): EngagementMessage {
+  const terms = quote.terms;
+  const message = quote.typedData.message;
+
+  if (keccak256(stringToBytes(document)) !== quote.termsHash) fail("terms", "The terms the desk serves do not hash to the quote's termsHash. Nothing was signed; ask for a new quote.");
+  if (canonical(JSON.parse(document)) !== canonical(terms)) fail("terms", "The terms the desk serves differ from the terms in the quote. Nothing was signed; ask for a new quote.");
+  if (quote.termsURI !== `${facts.publicUrl}/v1/terms/${quote.termsHash}`) fail("terms", `The quote's termsURI is not on the desk's own address (${facts.publicUrl}). Nothing was signed.`);
+  if (terms.format !== "shipped-agents/terms/v1") fail("terms", `The terms are in a format this client does not know (${terms.format}). Update the client.`);
+
+  if (terms.product !== request.product) fail("product", `You asked for a ${request.product} and the quote is for a ${terms.product}. Nothing was signed.`);
+  const client = getAddress(request.client);
+  if (!same(client, signer)) fail("client", `The quote names ${client} as the client, and the wallet signing is ${signer}. Sign with the client wallet.`);
+  if (!same(terms.client, client)) fail("client", `The quote names ${terms.client} as the client, not ${client}. Nothing was signed.`);
+  if (terms.brief !== request.brief) fail("request", "The brief in the quote is not the brief you sent. Nothing was signed.");
+  const payees = (request.ownPayees ?? []).map((p) => getAddress(p)).sort();
+  if (canonical([...terms.ownPayees].map((p) => getAddress(p)).sort()) !== canonical(payees)) fail("request", "The quote lists other payees than the ones you sent. Nothing was signed.");
+  const visibility = request.visibility ?? defaultVisibility(request);
+  if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);
+
+  const price = units(terms.price.amount, "price", "The price");
+  if (!same(terms.price.asset, `eip155:${facts.chainId}:${facts.usdg}`) || terms.price.symbol !== "USDG" || terms.price.decimals !== 6) fail("price", "The quote is not priced in USDG on the desk's chain. Nothing was signed.");
+
+  if (request.product === "job") {
+    if (terms.payment !== "shipped-job") fail("payment", "A job is paid through a Shipped job, and this quote asks for another way. Nothing was signed.");
+    if (terms.title !== request.title) fail("request", "The title in the quote is not the title you sent. Nothing was signed.");
+    if (price !== usdgToUnits(request.amount, "amount")) fail("price", `You offered ${request.amount} USDG and the quote says ${usdg(price)} USDG. Nothing was signed.`);
+    if (terms.deadline !== request.deadline) fail("request", "The deadline in the quote is not the one you sent. Nothing was signed.");
+    const review = terms.review ?? fail("review", "The job quote names no reviewer. Nothing was signed.");
+    const reviewer = request.reviewer === "council" ? "council" : getAddress(request.reviewer);
+    if (!(reviewer === "council" ? review.reviewer === "council" : same(review.reviewer, reviewer))) fail("review", `You named ${reviewer} to review the work and the quote names ${review.reviewer}. Nothing was signed.`);
+    if (same(review.reviewer, client)) fail("review", "The quote makes the client its own reviewer, which Shipped refuses. Name another wallet or the council.");
+    const fee = units(review.reviewerFee, "review", "The reviewer fee");
+    if (fee !== (reviewer === "council" ? COUNCIL_MIN_FEE : 0n)) fail("review", `The quote sets a reviewer fee of ${usdg(fee)} USDG, which is not the published fee. Nothing was signed.`);
+    const bond = units(review.workerBond, "review", "The worker bond");
+    if (bond < (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is below the desk's published ${facts.config.workerBondBps / 100}%. Nothing was signed.`);
+    if (review.window !== facts.config.reviewWindow) fail("review", "The review window in the quote is not the desk's published one. Nothing was signed.");
+  } else {
+    if (terms.payment !== "x402") fail("payment", `A ${request.product} is paid over x402, and this quote asks for another way. Nothing was signed.`);
+    const published = facts.config.prices[request.product];
+    if (published === undefined) fail("price", `The desk publishes no price for a ${request.product}. Nothing was signed.`);
+    if (request.product === "run") {
+      if (price !== BigInt(published!)) fail("price", `The quote's price (${usdg(price)} USDG) is not the desk's published price for a run. Nothing was signed.`);
+      if (terms.docsUrl !== request.docsUrl) fail("request", "The docs URL in the quote is not the one you sent. Nothing was signed.");
+    } else {
+      if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
+      if (request.agentId !== undefined && terms.agentId !== request.agentId) fail("request", `You asked to renew seat ${request.agentId} and the quote is for seat ${terms.agentId}. Nothing was signed.`);
+      const bill = (terms as { bill?: Bill | null }).bill ?? { fee: terms.price.amount, usage: null, total: terms.price.amount };
+      if (units(bill.fee, "price", "The seat's fee") !== BigInt(published!)) fail("price", `The seat's monthly fee in the quote (${usdg(BigInt(bill.fee))} USDG) is not the desk's published price. Nothing was signed.`);
+      if (bill.usage && request.agentId === undefined) fail("price", "A new seat's quote bills usage, which only a renewal carries. Nothing was signed.");
+      const due = bill.usage ? units(bill.usage.due, "price", "The usage due") : 0n;
+      if (units(bill.total, "price", "The seat's total") !== BigInt(published!) + due || price !== BigInt(bill.total)) fail("price", "The seat's price is not its fee plus the usage it bills. Nothing was signed.");
+    }
+  }
+
+  const domain = quote.typedData.domain as Record<string, unknown>;
+  const expected = domainOf(facts.chainId, facts.registry);
+  if (domain.name !== expected.name || domain.version !== expected.version || Number(domain.chainId) !== expected.chainId || !same(domain.verifyingContract as string, expected.verifyingContract)) {
+    fail("typed_data", `The signature request is not for the Engagement Registry at ${facts.registry} on chain ${facts.chainId}. Nothing was signed.`);
+  }
+  const types = quote.typedData.types as Record<string, unknown>;
+  if (Object.keys(types).some((k) => k !== "Engagement" && k !== "EIP712Domain") || canonical(types.Engagement) !== canonical(engagementTypes.Engagement)) fail("typed_data", "The signature request has other fields than an Engagement. Nothing was signed.");
+
+  const engagement: EngagementMessage = {
+    agentId: units(message.agentId, "typed_data", "The agent id"),
+    client: addressOf(message.client, "typed_data", "The client"),
+    provider: addressOf(message.provider, "typed_data", "The provider"),
+    start: units(message.start, "typed_data", "The start"),
+    end: units(message.end, "typed_data", "The end"),
+    termsHash: (typeof message.termsHash === "string" && /^0x[0-9a-fA-F]{64}$/.test(message.termsHash) ? message.termsHash : fail("typed_data", "The terms hash in the signature request is not a hash.")) as Hash,
+    nonce: units(message.nonce, "typed_data", "The nonce"),
+    deadline: units(message.deadline, "typed_data", "The signature deadline"),
+  };
+  if (engagement.agentId.toString() !== terms.agentId) fail("agent", `The signature request names agent ${engagement.agentId} and the terms name agent ${terms.agentId}. Nothing was signed.`);
+  if (!same(engagement.client, client)) fail("client", "The signature request names another client than the terms. Nothing was signed.");
+  if (!same(engagement.provider, terms.provider)) fail("typed_data", "The signature request names another provider than the terms. Nothing was signed.");
+  if (engagement.termsHash.toLowerCase() !== quote.termsHash.toLowerCase()) fail("terms", "The signature request covers other terms than the quote. Nothing was signed.");
+  // A renewal starts when the month it continues ends; everything else starts when it is recorded.
+  const renewal = request.product === "seat" && request.agentId !== undefined;
+  if (engagement.start !== 0n && !(renewal && engagement.start > BigInt(now - DAY) && engagement.start < engagement.end)) fail("typed_data", "The engagement does not start when it is recorded. Nothing was signed.");
+  if (engagement.end <= BigInt(now) || engagement.end > BigInt(terms.validUntil + 60 * DAY)) fail("typed_data", "The engagement's end is outside what any product runs. Nothing was signed.");
+  if (engagement.deadline !== BigInt(terms.validUntil)) fail("typed_data", "The signature's deadline is not the quote's. Nothing was signed.");
+  if (terms.validUntil - now < MARGIN[request.product]) throw new QuoteExpired("quote_expired", terms.validUntil <= now ? "The quote has expired. Ask for a new one; nothing was signed or charged." : `The quote ends in under ${Math.ceil(MARGIN[request.product] / 60)} minutes, too soon to finish this step. Ask for a new one; nothing was signed or charged.`);
+  return engagement;
+}
+
+/** One x402 payment option, as the desk's 402 states it. */
+export interface Requirement {
+  scheme: string;
+  network: string;
+  asset: string;
+  amount: string;
+  payTo: string;
+  maxTimeoutSeconds: number;
+  extra: Record<string, unknown>;
+}
+
+/** The token domain EIP-3009 authorizations for USDG are signed under. */
+export const USDG_DOMAIN = { name: "Global Dollar", version: "1" } as const;
+/** The longest an authorization may stay usable. The desk asks for five minutes. */
+const MAX_AUTHORIZATION = 3_600;
+
+/**
+ * Picks the one payment option that pays exactly the quoted price, in USDG on the desk's chain, to the till. Anything
+ * else the desk offers is ignored; with no such option the payment is refused before anything is signed.
+ */
+export function checkRequirement(required: { x402Version?: unknown; accepts?: unknown; resource?: { url?: string } }, { amount, path, facts, till }: { amount: bigint; path: string; facts: Facts; till: Address }): Requirement {
+  if (required.x402Version !== 2 || !Array.isArray(required.accepts)) fail("payment", "The desk's payment request is not x402 version 2. Nothing was paid.");
+  const url = required.resource?.url;
+  if (url && new URL(url, facts.publicUrl).pathname !== path) fail("payment", "The payment request is for another resource than this one. Nothing was paid.");
+  const network = `eip155:${facts.chainId}`;
+  const options = (required.accepts as Requirement[]).filter((r) => r && r.scheme === "exact" && r.network === network && same(r.asset, facts.usdg));
+  if (options.length === 0) fail("asset", `The desk asks for payment in something other than USDG on chain ${facts.chainId}. Nothing was paid.`);
+  const right = options.filter((r) => r.amount === amount.toString());
+  if (right.length === 0) fail("price", `The quote says ${usdg(amount)} USDG and the desk now asks for ${options.map((r) => (/^\d+$/.test(r.amount) ? `${usdg(BigInt(r.amount))} USDG` : r.amount)).join(" or ")}. Nothing was paid; ask for a new quote.`);
+  const option = right.find((r) => same(r.payTo, till)) ?? fail("pay_to", `The desk asks to be paid at ${right[0]!.payTo}, which is not its till ${till}. Nothing was paid.`);
+  if (!(option.maxTimeoutSeconds > 0 && option.maxTimeoutSeconds <= MAX_AUTHORIZATION)) fail("payment", "The payment authorization would stay usable longer than an hour. Nothing was paid.");
+  if (option.extra?.name !== USDG_DOMAIN.name || option.extra?.version !== USDG_DOMAIN.version) fail("asset", "The payment names another token domain than USDG's. Nothing was paid.");
+  return option;
+}
+
+/**
+ * The only typed data the payment signer will sign: one EIP-3009 transfer of the checked amount, from the client to
+ * the till, on USDG on the desk's chain. The x402 library builds it; this is the last look before the wallet signs.
+ */
+export function checkAuthorization(data: { domain?: Record<string, unknown>; primaryType?: string; message?: Record<string, unknown> }, { from, option, facts, now }: { from: Address; option: Requirement; facts: Facts; now: number }) {
+  const m = data.message ?? {};
+  const ok =
+    data.primaryType === "TransferWithAuthorization" &&
+    same(data.domain?.verifyingContract as string, facts.usdg) &&
+    Number(data.domain?.chainId) === facts.chainId &&
+    data.domain?.name === USDG_DOMAIN.name &&
+    same(m.from as string, from) &&
+    same(m.to as string, option.payTo) &&
+    String(m.value) === option.amount &&
+    Number(m.validBefore) <= now + option.maxTimeoutSeconds + 60;
+  if (!ok) fail("authorization", "The payment to sign is not the one that was checked. Nothing was signed.");
+}
+

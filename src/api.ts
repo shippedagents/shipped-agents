@@ -1,0 +1,405 @@
+import { randomUUID } from "node:crypto";
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { cors } from "hono/cors";
+import { routePath } from "hono/route";
+import { getAddress, keccak256, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
+import { decodePaymentSignatureHeader } from "@x402/core/http";
+import type { FacilitatorClient } from "@x402/core/server";
+import { paymentMiddleware } from "@x402/hono";
+import { partyOf, verifier, type OperatorAuth } from "./access.ts";
+import { mountCatalog, type Catalog } from "./catalog.ts";
+import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
+import { publicView, type Config } from "./config.ts";
+import type { Desk } from "./desk.ts";
+import { MailError, type Mail } from "./email.ts";
+import { envelopeOf } from "./envelope.ts";
+import { DeskError } from "./errors.ts";
+import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
+import { messageFromJson, type Terms } from "./quote.ts";
+import { engagementTypedData } from "./registry.ts";
+import { clientIp, ipKey, proxyList, type Limiter } from "./limits.ts";
+import type { Logger } from "./log.ts";
+import type { Metrics } from "./metrics.ts";
+import type { Holdings } from "./lifecycle.ts";
+import { openapi, signatureBody } from "./openapi.ts";
+import { operatorGate, opsRoutes, type OpsDeps } from "./operator.ts";
+import type { Seats } from "./seats.ts";
+import { mountSecrets, type Vault } from "./secrets.ts";
+import type { Till } from "./settlement.ts";
+import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
+import { HttpError } from "./skills/signed.ts";
+import { IllegalMove, type Store, type TaskRow } from "./store.ts";
+import { statementPage, type SeatUsage } from "./usage.ts";
+import { networkOf, resourceServer } from "./x402.ts";
+
+/** The public pages and machine-readable files, built in their own modules. */
+export interface Views {
+  agentPage: (agentId: string) => Promise<string | null>;
+  agentData: (agentId: string) => Promise<unknown | null>;
+  agentsIndex: () => Promise<string>;
+  registration: (agentId: string) => unknown | null;
+  domainRegistration: () => unknown;
+  agentCard: () => unknown;
+  llmsTxt: () => string;
+  skillMd: () => string;
+}
+
+export interface Readiness {
+  ok: boolean;
+  checks: Record<string, { ok: boolean; detail: string }>;
+}
+
+/** Whether the process is taking requests, and how many it is serving: shutdown waits on both. */
+export interface Lifecycle {
+  draining: boolean;
+  inflight: number;
+}
+
+export type { Seats };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HASH = /^0x[0-9a-fA-F]{64}$/;
+const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
+// Requests that can ask for a quote, through the API, MCP or A2A, also spend the quote bucket.
+const QUOTING = new Set(["POST /v1/quotes", "POST /mcp", "POST /a2a"]);
+const UNLIMITED = new Set(["/health", "/ready"]);
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+
+const peerOf = (c: Context) => {
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
+  return (env?.server ?? env)?.incoming?.socket?.remoteAddress;
+};
+
+export interface ApiDeps {
+  config: Config;
+  chains: Chains;
+  store: Store;
+  desk: Desk;
+  till: Till;
+  views: Views;
+  seats: Seats;
+  holdings: Holdings;
+  usage: SeatUsage;
+  /** The catalog, the secrets vault and the seat-skill service, mounted with the seat holder and operator checks. */
+  catalog: Catalog;
+  vault: Vault;
+  seatSkills: SeatSkills;
+  /** Seat mail: the inbound webhook and one-click unsubscribes. Null when no provider is configured. */
+  mail: Pick<Mail, "receive" | "unsubscribe"> | null;
+  facilitator: FacilitatorClient | null;
+  limits: Limiter;
+  auth: OperatorAuth;
+  ops: Omit<OpsDeps, "config" | "chains" | "store" | "desk" | "till" | "auth" | "log" | "holdings" | "usage">;
+  ready: () => Promise<Readiness>;
+  /** Interim evidence an agent posted on its own job, as the worker stored it: the bytes its on-chain hash covers. */
+  evidence: (taskId: string, n: number) => string | null;
+  gauges: () => Parameters<Metrics["render"]>[0];
+  metrics: Metrics;
+  lifecycle: Lifecycle;
+  log: Logger;
+}
+
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log }: ApiDeps) {
+  const app = new Hono();
+  const reads = chains.reads as PublicClient;
+  const sources: Sources = { config, store, payments: till.forTask };
+  const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
+  const requests = new WeakMap<Request, { id: string; ip: string }>();
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const json = <T>(c: Context, schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } } }): Promise<T> =>
+    c.req.json().then(
+      (body: unknown) => {
+        const parsed = schema.safeParse(body);
+        if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
+        return parsed.data;
+      },
+      () => {
+        throw new DeskError(400, "bad_request", "The body is not JSON.");
+      },
+    );
+  const signatureOf = async (c: Context): Promise<Hex> => (await json(c, signatureBody)).signature as Hex;
+  const quoteId = (c: Context) => {
+    const id = c.req.param("id") ?? "";
+    if (!UUID.test(id)) throw new DeskError(404, "unknown_quote", "No quote has that id. Ask for a quote first.");
+    return id;
+  };
+  const taskOf = (c: Context): TaskRow => {
+    const id = c.req.param("id") ?? "";
+    const task = UUID.test(id) ? store.tasks.get(id) : undefined;
+    if (!task) throw new DeskError(404, "not_found", "No task has that id.");
+    return task;
+  };
+
+  app.onError((error, c) => {
+    if (error instanceof DeskError) {
+      if (error.retryAfter !== null) c.header("retry-after", String(error.retryAfter));
+      return c.json({ error: error.code, detail: error.message }, error.status as 400);
+    }
+    if (error instanceof IllegalMove) return c.json({ error: "conflict", detail: "The task moved on while this request ran. Read it again." }, 409);
+    if ((error instanceof HttpError && error.status < 500) || error instanceof MailError) return c.json({ error: error.code, detail: error.message }, error.status as 400);
+    log.error("request failed", { request: requests.get(c.req.raw)?.id, path: c.req.path, error });
+    return c.json({ error: "internal", detail: "Something went wrong on our side. Try again in a minute." }, 500);
+  });
+  app.notFound((c) => c.json({ error: "not_found", detail: `Nothing is at ${c.req.method} ${c.req.path}. The API is described at ${config.publicUrl}/openapi.json.` }, 404));
+
+  app.use("*", async (c, next) => {
+    const given = c.req.header("x-request-id");
+    const id = given && REQUEST_ID.test(given) ? given : randomUUID();
+    const ip = clientIp(peerOf(c), c.req.raw.headers, { proxies, header: config.clientIpHeader });
+    requests.set(c.req.raw, { id, ip });
+    c.header("x-request-id", id);
+    if (lifecycle.draining && !UNLIMITED.has(c.req.path)) {
+      c.header("connection", "close");
+      return c.json({ error: "shutting_down", detail: "The desk is restarting. Try again in a few seconds." }, 503);
+    }
+    const started = performance.now();
+    lifecycle.inflight++;
+    try {
+      await next();
+    } finally {
+      lifecycle.inflight--;
+      const seconds = (performance.now() - started) / 1000;
+      const matched = routePath(c, -1);
+      const route = matched && !matched.endsWith("*") ? matched : "unmatched";
+      metrics.count("http_requests_total", "HTTP requests by route and status.", { method: c.req.method, route, status: String(c.res.status) });
+      metrics.observe("http_request_duration_seconds", "HTTP request time by route.", { method: c.req.method, route }, seconds);
+      if (!UNLIMITED.has(c.req.path)) log.info("request", { request: id, method: c.req.method, path: c.req.path, status: c.res.status, ms: Math.round(seconds * 1000), ip });
+    }
+  });
+
+  const allowed = cors({
+    origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
+    allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
+    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-wallet", "x-wallet-at", "x-wallet-signature", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
+    exposeHeaders: ["payment-required", "payment-response", "x-payment-response", "x-request-id", "retry-after"],
+    maxAge: 600,
+  });
+  for (const path of PUBLIC) app.use(path, allowed);
+
+  app.use("*", async (c, next) => {
+    if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
+    const ip = ipKey(requests.get(c.req.raw)?.ip ?? "unknown");
+    const buckets = [["ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
+    for (const [rule, bucket] of buckets) {
+      const take = limits.take(`${rule}:${ip}`, bucket);
+      if (take.ok) continue;
+      metrics.count("rate_limited_total", "Requests refused by a rate limit.", { rule });
+      throw new DeskError(429, "rate_limited", `Too many requests from this address. Try again in ${take.retryAfter} seconds.`, take.retryAfter);
+    }
+    await next();
+  });
+
+  app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
+  app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
+
+  // A quote that is already paid answers with its task before x402 is asked for anything, so a retry never pays twice.
+  app.post("/v1/quotes/:id/pay", async (c, next) => {
+    if (!facilitator || !config.revenueWallet) throw new DeskError(503, "payments_off", "This desk does not take x402 payments right now.");
+    const prior = await desk.payable(quoteId(c), await signatureOf(c));
+    if (prior) return c.json({ task: taskView(prior, sources) }, 200);
+    await next();
+  });
+
+  const topupOf = (c: Context) => {
+    const topup = usage.get(c.req.param("id") ?? "");
+    if (!topup || topup.agent_id !== c.req.param("agentId")) throw new DeskError(404, "unknown_topup", "This seat has no top-up with that id. Ask for one first.");
+    return topup;
+  };
+  // A top-up that cannot be paid is refused before x402 asks for anything.
+  app.post("/v1/seats/:agentId/topups/:id/pay", async (c, next) => {
+    if (!facilitator || !config.revenueWallet) throw new DeskError(503, "payments_off", "This desk does not take x402 payments right now.");
+    const topup = topupOf(c);
+    if (topup.state === "paying" || topup.state === "paid") return c.json({ topup: usage.topupView(topup, config.publicUrl) }, 200);
+    if (topup.state !== "open" || topup.expires_at < now()) throw new DeskError(410, "topup_expired", "This top-up can no longer be paid. Ask for a new one. Nothing was charged.");
+    holdings.current(topup.agent_id);
+    await next();
+  });
+
+  if (facilitator && config.revenueWallet) {
+    const server = resourceServer(chains, facilitator)
+      .onAfterSettle(async ({ paymentPayload, result }) => desk.settled(paymentPayload.payload, result))
+      .onSettleFailure(async ({ paymentPayload, error }) => desk.settleFailed(paymentPayload.payload, error.message))
+      .onVerifiedPaymentCanceled(async ({ paymentPayload, reason }) => desk.canceled(paymentPayload.payload, reason));
+    app.use(
+      paymentMiddleware(
+        {
+          "POST /v1/quotes/*/pay": {
+            accepts: {
+              scheme: "exact",
+              network: networkOf(config.chainId),
+              payTo: getAddress(till.address),
+              price: async (ctx) => {
+                const quote = store.quotes.get(ctx.path.split("/")[3] ?? "");
+                if (!quote || quote.product === "job") throw new DeskError(404, "unknown_quote", "No paid quote has that id.");
+                return { asset: USDG, amount: quote.price, extra: { ...USDG_DOMAIN } };
+              },
+              maxTimeoutSeconds: 300,
+            },
+            description: "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
+            mimeType: "application/json",
+          },
+          "POST /v1/seats/*/topups/*/pay": {
+            accepts: {
+              scheme: "exact",
+              network: networkOf(config.chainId),
+              payTo: getAddress(till.address),
+              price: async (ctx) => {
+                const topup = usage.get(ctx.path.split("/")[5] ?? "");
+                if (!topup || topup.state !== "open") throw new DeskError(404, "unknown_topup", "No open top-up has that id.");
+                return { asset: USDG, amount: topup.amount, extra: { ...USDG_DOMAIN } };
+              },
+              maxTimeoutSeconds: 300,
+            },
+            description: "Shipped Agents: usage paid in advance for a seat you hold.",
+            mimeType: "application/json",
+          },
+        },
+        server,
+      ),
+    );
+  }
+
+  app.get("/health", (c) => c.json({ ok: true as const }));
+  app.get("/ready", async (c) => {
+    const result = lifecycle.draining ? { ok: false, checks: { shutdown: { ok: false, detail: "The desk is shutting down." } } } : await ready();
+    return c.json(result, result.ok ? 200 : 503);
+  });
+  app.get("/metrics", async (c) => {
+    await auth.check({ method: "GET", path: "/metrics", body: "", headers: c.req.raw.headers });
+    return c.body(metrics.render(gauges()), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+  });
+  app.get("/openapi.json", (c) => c.json(openapi(config)));
+  app.get("/v1/config", (c) => c.json(configSchema.parse({ ...publicView(config), till: getAddress(till.address) })));
+
+  app.post("/v1/quotes", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new DeskError(400, "bad_request", "The body is not JSON.");
+    });
+    return c.json(quoteView(desk.quote(body), config), 201);
+  });
+
+  // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.
+  app.get("/v1/quotes/:id", (c) => {
+    const row = store.quotes.get(quoteId(c));
+    if (!row) throw new DeskError(404, "unknown_quote", "No quote has that id. Ask for a quote first.");
+    const message = messageFromJson(row.message);
+    const quote = quoteView({ terms: JSON.parse(row.terms) as Terms, document: row.terms, termsHash: row.terms_hash as `0x${string}`, termsURI: `${config.publicUrl}/v1/terms/${row.terms_hash}`, message, typedData: engagementTypedData(config.chainId, desk.registry, message) }, config);
+    const task = store.tasks.forQuote(row.id);
+    const status = row.status === "open" && row.expires_at < now() ? "expired" : row.status;
+    return c.json({ quote, status, task: task ? taskView(task, sources) : null });
+  });
+
+  app.get("/v1/terms/:hash", (c) => {
+    const hash = c.req.param("hash");
+    const row = HASH.test(hash) ? store.quotes.byTermsHash(hash) : undefined;
+    if (!row) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
+    return c.body(row.terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+  });
+
+  app.post("/v1/quotes/:id/accept", async (c) => {
+    const task = await desk.acceptJob(quoteId(c), await signatureOf(c));
+    if (task.state === "failed" && !task.job_id) throw new DeskError(503, "not_opened", `${task.error ?? "The job could not be opened."} Ask for a new quote.`);
+    return c.json(acceptedView(task, sources), task.state === "opening" ? 202 : 201);
+  });
+
+  app.post("/v1/quotes/:id/pay", async (c) => {
+    const header = c.req.header("PAYMENT-SIGNATURE") ?? c.req.header("X-PAYMENT");
+    if (!header) throw new DeskError(402, "payment_required", "Pay over x402.");
+    const payment = decodePaymentSignatureHeader(header);
+    const task = await desk.holdPaid(quoteId(c), await signatureOf(c), payment.payload);
+    return c.json({ task: taskView(task, sources) }, 202);
+  });
+
+  app.get("/v1/tasks/:id", (c) => c.json(taskView(taskOf(c), sources)));
+
+  const partiesOf = (task: TaskRow): Address[] => {
+    const reviewer = desk.termsOf(task).review?.reviewer;
+    return [getAddress(task.client), ...(reviewer && reviewer !== "council" ? [getAddress(reviewer)] : [])];
+  };
+
+  /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
+  async function forParties(c: Context, task: TaskRow, body: string) {
+    const restricted = desk.termsOf(task).visibility === "parties";
+    if (restricted) await partyOf(reads, { taskId: task.id, parties: partiesOf(task), headers: c.req.raw.headers, now: now() });
+    return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "cache-control": restricted ? "private, no-store" : "public, max-age=300", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
+  }
+
+  app.get("/v1/tasks/:id/report", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
+    return forParties(c, task, task.report);
+  });
+
+  app.get("/v1/tasks/:id/evidence/:n", async (c) => {
+    const task = taskOf(c);
+    const n = c.req.param("n");
+    const document = /^[1-9]\d{0,5}$/.test(n) ? evidence(task.id, Number(n)) : null;
+    if (!document) throw new DeskError(404, "not_found", "The agent posted no evidence with that number on this task.");
+    return forParties(c, task, document);
+  });
+
+  app.get("/v1/tasks/:id/envelope", (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
+    let envelope = task.envelope;
+    if (!envelope) {
+      envelope = envelopeOf(task.report);
+      store.tasks.update(task.id, { envelope });
+    }
+    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
+  });
+
+  app.post("/v1/seats/:agentId/topups/:id/pay", async (c) => {
+    const header = c.req.header("PAYMENT-SIGNATURE") ?? c.req.header("X-PAYMENT");
+    if (!header) throw new DeskError(402, "payment_required", "Pay over x402.");
+    const topup = await desk.holdTopup(topupOf(c).id, decodePaymentSignatureHeader(header).payload);
+    return c.json({ topup: usage.topupView(topup, config.publicUrl) }, 202);
+  });
+  app.route("/v1/seats", seats.routes());
+  const verify = verifier(reads);
+  mountSeatSkills(app, { skills: seatSkills, db: store.db, seatClient: seats.seatClient, verify });
+  mountSecrets(app, { vault, db: store.db, seatClient: seats.seatClient, verify });
+  app.post("/v1/inbound/email", async (c) => {
+    if (!mail) throw new DeskError(404, "no_inbox", "No inbox is configured.");
+    return c.json({ ok: true as const, ...(await mail.receive(await c.req.text(), c.req.raw.headers)) });
+  });
+  // The one-click link in every message's List-Unsubscribe header (RFC 8058): the recipient is never mailed again.
+  app.post("/v1/mail/unsubscribe/:token", (c) => {
+    if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");
+    return c.json({ unsubscribed: true as const });
+  });
+  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl)));
+
+  const gate = operatorGate(auth, log);
+  app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, ...ops }, gate));
+  mountCatalog(app, { catalog, requireOperator: gate });
+
+  app.get("/agents", async (c) => c.html(await views.agentsIndex()));
+  app.get("/agents/:id/evidence.json", (c) => {
+    const row = store.agents.get(c.req.param("id"));
+    if (!row?.evidence) return c.json({ error: "not_found", detail: "No evidence for that agent." }, 404);
+    // Served byte for byte as stored: the registry holds the keccak256 of exactly these bytes.
+    return c.body(row.evidence, 200, { "content-type": "application/json; charset=utf-8" });
+  });
+  app.get("/agents/:id/registration.json", (c) => {
+    const file = views.registration(c.req.param("id"));
+    return file ? c.json(file) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+  });
+  app.get("/agents/:id/data.json", async (c) => {
+    const data = await views.agentData(c.req.param("id"));
+    return data ? c.json(data) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+  });
+  app.get("/agents/:id", async (c) => {
+    const html = await views.agentPage(c.req.param("id"));
+    return html ? c.html(html) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+  });
+
+  app.get("/.well-known/agent-card.json", (c) => c.json(views.agentCard()));
+  app.get("/.well-known/agent-registration.json", (c) => c.json(views.domainRegistration()));
+  app.get("/llms.txt", (c) => c.text(views.llmsTxt()));
+  app.get("/skill.md", (c) => c.body(views.skillMd(), 200, { "content-type": "text/markdown; charset=utf-8" }));
+
+  return app;
+}

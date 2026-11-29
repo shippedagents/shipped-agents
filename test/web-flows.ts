@@ -1,0 +1,98 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createClient } from "../src/client.ts";
+import { until } from "./desk-world.ts";
+import type { WebWorld } from "./web-world.ts";
+
+/** Steps a person takes in the web app, shared by the browser tests and the screenshot run. */
+type Page = import("playwright-core").Page;
+
+export const DESK = "http://desk.test";
+
+export const heading = (page: Page, name: string | RegExp) => page.getByRole("heading", { level: 1, name }).waitFor({ timeout: 20_000 });
+
+/** Picks the injected wallet in the wallet dialog, which opens when a step first needs an address. */
+export async function pickWallet(page: Page) {
+  await page.getByRole("button", { name: "Test Wallet" }).click();
+}
+
+export async function fillJob(page: Page, { title = "Market scan of x402 sellers", brief = "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.", amount = "10", reviewer }: { title?: string; brief?: string; amount?: string; reviewer?: Address } = {}) {
+  await page.goto(`${DESK}/hire/job`);
+  await heading(page, "Hire an agent for a job");
+  await page.getByLabel("Title", { exact: true }).fill(title);
+  await page.getByLabel("Brief", { exact: true }).fill(brief);
+  await page.getByLabel("Price", { exact: true }).fill(amount);
+  await page.getByRole("button", { name: "In 3 days" }).click();
+  if (reviewer) {
+    await page.getByText("A second wallet of yours").click();
+    await page.getByLabel("Reviewer wallet").fill(reviewer);
+  }
+}
+
+export async function fillRun(page: Page, { docs = "https://docs.example.com/quickstart", brief = "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." } = {}) {
+  await page.goto(`${DESK}/hire/run`);
+  await heading(page, "Commission a run");
+  await page.getByLabel("Docs address").fill(docs);
+  await page.getByLabel("What a new customer should do").fill(brief);
+}
+
+export async function fillSeat(page: Page, { brief = "Each week, find new x402 sellers on Base and keep notes on what each one charges.", skills = [] as string[] } = {}) {
+  await page.goto(`${DESK}/hire/seat`);
+  await heading(page, "Take a monthly seat");
+  await page.getByLabel("Brief").fill(brief);
+  for (const name of skills) await page.getByRole("checkbox", { name }).check();
+}
+
+/** Asks for the quote from a filled form, connecting the wallet if the page asks for one. Returns the quote id. */
+export async function getQuote(page: Page) {
+  const button = page.getByRole("button", { name: /Get a quote|Connect a wallet and get a quote/ });
+  const connecting = (await button.textContent())?.includes("Connect");
+  await button.click();
+  if (connecting) await pickWallet(page);
+  await page.waitForURL(/\/quotes\/[0-9a-f-]{36}$/, { timeout: 20_000 });
+  await heading(page, "Your quote");
+  return page.url().split("/").pop()!;
+}
+
+/** From the quote, through the review, to the wallet signing. */
+export async function reviewAndSign(page: Page) {
+  await page.getByRole("button", { name: "Review what you sign" }).click();
+  await heading(page, "Review what you sign");
+  await page.getByRole("button", { name: /^Sign in your wallet$|^Sign and pay/ }).click();
+}
+
+export async function taskId(page: Page) {
+  await page.waitForURL(/\/tasks\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+  return page.url().split("/").pop()!;
+}
+
+/** Waits until the desk's own record of a task reaches `state`. */
+export const reaches = (world: WebWorld, id: string, state: string, ms = 20_000) => until(() => world.store.tasks.get(id)?.state === state, `task ${id} to be ${state}`, ms);
+
+const scratch = mkdtempSync(join(tmpdir(), "sa-web-skill-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+
+/** A copy of the example skill, published by `owner` and paid at a fresh payee. */
+export function skillFolder(owner: Address, name = "price-history") {
+  const dir = join(mkdtempSync(join(scratch, "skill-")), name);
+  cpSync("examples/price-history", dir, { recursive: true });
+  const payee = privateKeyToAccount(generatePrivateKey()).address;
+  const manifest = readFileSync(join(dir, "shipped.json"), "utf8").replace(/"name": "price-history"/, `"name": "${name}"`).replace(/"payees": \["0x[0-9a-fA-F]{40}"\]/, `"payees": ["${payee}"]`).replace(/"publisher": "0x[0-9a-fA-F]{40}"/, `"publisher": "${owner}"`);
+  writeFileSync(join(dir, "shipped.json"), manifest);
+  writeFileSync(join(dir, "SKILL.md"), readFileSync(join(dir, "SKILL.md"), "utf8").replace(/^name: price-history$/m, `name: ${name}`));
+  return { dir, payee };
+}
+
+/** Lists a product in the catalog the way its owner would, and approves it as the operator. */
+export async function listProduct(world: WebWorld, name = "price-history") {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { dir, payee } = skillFolder(owner.address, name);
+  const { readDir, toBundle } = await import("../src/skills/check.ts");
+  const client = createClient({ desk: DESK, chainId: 31337, rpc: world.w.url, wallet: owner, fetch: world.fetcher() });
+  const submission = (await client.catalog.submit({ id: name, name: "Example Prices", description: "Daily price history for tokens and listed stocks, paid per request.", site: "https://prices.example.com", owner: owner.address, payees: [payee] }, toBundle(readDir(dir)))) as { id: string };
+  world.catalog.approve(submission.id);
+  return { owner, submission: submission.id };
+}

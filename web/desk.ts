@@ -1,0 +1,96 @@
+import type { Address } from "viem";
+import { RPC_URLS } from "@shippedcalls/sdk";
+import { createClient, type DeskConfig, type Eip1193, type ShippedAgents, type Step } from "../src/client.ts";
+import { jobs } from "./jobs.ts";
+
+/** What the desk serves the app beside its API: the public RPC endpoints the page may read the chain through. */
+export interface Settings {
+  rpc: string[];
+}
+
+export async function loadDesk(origin: string): Promise<{ config: DeskConfig; settings: Settings }> {
+  const get = async <T>(path: string): Promise<T> => {
+    const response = await fetch(`${origin}${path}`, { headers: { accept: "application/json" } });
+    if (!response.ok) throw new Error(`The desk answered ${response.status} for ${path}.`);
+    return (await response.json()) as T;
+  };
+  const [config, settings] = await Promise.all([get<DeskConfig>("/v1/config"), get<Partial<Settings>>("/web/settings.json").catch((): Partial<Settings> => ({}))]);
+  const rpc = settings.rpc?.length ? settings.rpc : config.chainId === 4663 ? [...RPC_URLS] : [];
+  return { config, settings: { rpc } };
+}
+
+/** Seconds a cached seat read proof is reused: the desk accepts one for five minutes (`READ_WINDOW`). */
+const READ_REUSE = 270;
+
+/**
+ * A wallet for seat reads only: the client signs a fresh read proof per request, which would put a wallet prompt in
+ * front of every list. Reads are timed to one moment every few minutes, and the proof for that moment is reused.
+ */
+function readerWallet(provider: Eip1193) {
+  let at = 0;
+  const signed = new Map<string, Promise<unknown>>();
+  return {
+    now() {
+      const t = Math.floor(Date.now() / 1000);
+      if (t - at > READ_REUSE) {
+        at = t;
+        signed.clear();
+      }
+      return at;
+    },
+    /** True while a signed proof is cached and still good, so a background read will not open the wallet. */
+    fresh: () => signed.size > 0 && Math.floor(Date.now() / 1000) - at <= READ_REUSE,
+    expire() {
+      at = 0;
+      signed.clear();
+    },
+    wallet: {
+      request(args: { method: string; params?: unknown }) {
+        if (args.method !== "personal_sign") return provider.request(args);
+        const key = JSON.stringify(args.params);
+        let proof = signed.get(key);
+        if (!proof) {
+          proof = provider.request(args).catch((error: unknown) => {
+            signed.delete(key);
+            throw error;
+          });
+          signed.set(key, proof);
+        }
+        return proof;
+      },
+    } satisfies Eip1193,
+  };
+}
+
+export interface Session {
+  account: Address;
+  /** Signs and pays, after the `confirm` the page holds. */
+  client: ShippedAgents;
+  /** Seat reads, with one read proof reused for a few minutes. */
+  reader: ShippedAgents;
+  /** Forgets the cached read proof, after the desk refused it. */
+  expireReads: () => void;
+  /** True while seat reads need no new signature. Background refreshes wait for it rather than open the wallet. */
+  readsFresh: () => boolean;
+}
+
+export type Confirm = (step: Step) => boolean | Promise<boolean>;
+
+export function anonymous(origin: string, config: DeskConfig, settings: Settings): ShippedAgents {
+  return createClient({ desk: origin, chainId: config.chainId, rpc: settings.rpc.length ? settings.rpc : undefined, maxWait: 30 });
+}
+
+export function session({ origin, config, settings, provider, account, confirm }: { origin: string; config: DeskConfig; settings: Settings; provider: Eip1193; account: Address; confirm: Confirm }): Session {
+  const rpc = settings.rpc.length ? settings.rpc : undefined;
+  const reads = readerWallet(provider);
+  return {
+    account,
+    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, ...(jobs ? { jobs } : {}) }),
+    reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30 }),
+    expireReads: reads.expire,
+    readsFresh: reads.fresh,
+  };
+}
+
+/** True when the desk refused a read proof as stale or unsigned: sign a fresh one and read again. */
+export const staleProof = (error: unknown) => (error as { status?: number }).status === 401;

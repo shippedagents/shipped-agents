@@ -1,0 +1,74 @@
+import type { Verdict } from "../src/client.ts";
+import { plural } from "./format.ts";
+
+/** Every check the client makes on a report, in reading order, with what a pass establishes in plain words. */
+export const CHECKS: { name: string; label: string; short: string; establishes: string }[] = [
+  { name: "envelope", short: "its public envelope", label: "Matches its public envelope", establishes: "The report is the one its public envelope describes, hash for hash." },
+  { name: "deliverable", short: "the deliverable's hash", label: "The deliverable is unchanged", establishes: "The deliverable hashes to the value the attestation covers." },
+  { name: "transcript", short: "the work log", label: "The work log is complete", establishes: "Every line of the work log chains from the brief to the delivery, with nothing dropped, reordered or edited." },
+  { name: "attestation", short: "the attestation", label: "The attestation covers this report", establishes: "The attestation's report data is made from this deliverable and this work log." },
+  { name: "task", short: "the task it names", label: "It is this task's report", establishes: "The report names this task, its client and its agent." },
+  { name: "terms", short: "the terms it names", label: "Made under the terms signed", establishes: "The report names the terms the client signed." },
+  { name: "engagement", short: "the engagement on chain", label: "The engagement on chain matches", establishes: "The Engagement Registry records this agent, this client and these terms." },
+  { name: "evidence", short: "the job's evidence on chain", label: "The job's evidence on chain matches", establishes: "The evidence the agent posted on the Shipped job is this report's or its envelope's hash." },
+  { name: "payments", short: "the payments on chain", label: "Each payment is on chain", establishes: "Every settled payment in the report is a transfer from the agent's wallet, for that amount, to that payee." },
+  { name: "enclave", short: "the enclave quote", label: "Made inside the enclave", establishes: "A TDX quote from Intel hardware carries this report's data." },
+  { name: "runtime", short: "the runtime measurements", label: "Measured as the agent's recorded runtime", establishes: "The quote's measurements equal those of the runtime the agent has on record." },
+  { name: "intel", short: "Intel's certificates", label: "Intel confirms the hardware", establishes: "Intel's certificates confirm the quote came from genuine, up-to-date hardware." },
+  { name: "chain", short: "the chain reads", label: "Read from the chain", establishes: "The engagement, the job's evidence and the payments were read from Robinhood Chain." },
+];
+
+export type Status = "passed" | "failed" | "not checked" | "allowed";
+
+export interface Row {
+  name: string;
+  label: string;
+  /** What the check is about, as a noun: "the work log". */
+  short: string;
+  status: Status;
+  detail: string;
+}
+
+const BROWSER_DETAIL: Record<string, string> = {
+  intel: "A browser cannot fetch Intel's certificates. Run shipped-agents report with the task id from a terminal to check them.",
+};
+
+export interface Summary {
+  ok: boolean;
+  rows: Row[];
+  failed: Row[];
+  headline: string;
+  sub: string;
+}
+
+/** "the work log", "the work log and the attestation", "a, b and c". */
+export const listOf = (items: string[]) => (items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+
+/** The verdict as the panel shows it. A failed check is never softened, and nothing unchecked reads as passed. */
+export function summarize(verdict: Verdict): Summary {
+  const rows: Row[] = [];
+  const order = new Map(CHECKS.map((c, i) => [c.name, i]));
+  for (const check of verdict.checks) {
+    const known = CHECKS.find((c) => c.name === check.name);
+    const allowed = !check.ok && !verdict.failures.includes(check.name);
+    rows.push({ name: check.name, label: known?.label ?? check.name, short: known?.short ?? check.name, status: check.ok ? "passed" : allowed ? "allowed" : "failed", detail: check.detail });
+  }
+  for (const item of verdict.notChecked) {
+    const known = CHECKS.find((c) => c.name === item.name);
+    rows.push({ name: item.name, label: known?.label ?? item.name, short: known?.short ?? item.name, status: "not checked", detail: BROWSER_DETAIL[item.name] ?? item.detail });
+  }
+  rows.sort((a, b) => (order.get(a.name) ?? 99) - (order.get(b.name) ?? 99));
+  const failed = rows.filter((r) => r.status === "failed");
+  const passed = rows.filter((r) => r.status === "passed").length;
+  const open = rows.filter((r) => r.status === "not checked" || r.status === "allowed").length;
+  if (failed.length) {
+    return { ok: false, rows, failed, headline: `${plural(failed.length, "check")} failed`, sub: "Do not rely on this report until you know why. Each failed check below says what did not match." };
+  }
+  return {
+    ok: true,
+    rows,
+    failed,
+    headline: `${plural(passed, "check")} passed`,
+    sub: open === 1 ? "1 item could not be checked here. It is listed below, and it does not count as passed." : open ? `${plural(open, "item")} could not be checked here. They are listed below, and none of them counts as passed.` : "Every check was made, and every one passed.",
+  };
+}

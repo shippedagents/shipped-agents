@@ -1,0 +1,800 @@
+import { createContext, Fragment } from "preact";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import type { ShippedAgents } from "../../src/client.ts";
+import { A, useApp, usePage } from "../app.tsx";
+import { problemOf } from "../errors.ts";
+import { bytes, date, dateTime, percent, plural, relative, span, usdg } from "../format.ts";
+import { href, SEAT_TABS, type SeatTab } from "../routes.ts";
+import { Button, described, Disclosure, download, Field, Loading, Markdown, Notice, ProblemNotice, Skeleton, Stamp, useNow } from "../ui.tsx";
+import { Payments } from "./report.tsx";
+import { ContactsTab, SchedulesTab, SecretsTab, SkillsTab } from "./seat-tools.tsx";
+
+export interface Cap {
+  used: string;
+  cap: string;
+  percent: number;
+}
+
+export interface SeatView {
+  agentId: string;
+  client: string;
+  state: "active" | "grace" | "releasing" | "released";
+  since: number;
+  endsAt: number;
+  graceUntil: number | null;
+  renews: boolean;
+  endedBy: string | null;
+  inbox: string | null;
+  usage: { model: Cap; spend: Cap; reached: "model" | "spend" | null } | null;
+  credit: string;
+  notices: { at: number; text: string }[];
+  next: string | null;
+}
+
+interface Message {
+  id: string;
+  state: string;
+  source: "client" | "schedule" | "mail";
+  text: string | null;
+  createdAt: number;
+  updatedAt: number;
+  error: string | null;
+  result: { summary: string; body: string; stuck: string[]; payments: unknown[] } | null;
+  report: string | null;
+}
+
+const TAB_NAMES: Record<SeatTab, string> = { messages: "Messages", skills: "Skills", secrets: "Secrets", contacts: "Mail contacts", schedules: "Schedules", billing: "Usage and billing", notes: "Notes", settings: "Delete data" };
+const LIVE = new Set(["paying", "opening", "awaiting_funds", "working"]);
+
+interface SeatCtx {
+  agentId: string;
+  seat: SeatView;
+  reload: () => void;
+  /** Runs a seat read, signing a fresh read proof when the desk refuses a stale one. */
+  read: <T>(run: (reader: ShippedAgents) => Promise<T>) => Promise<T>;
+}
+
+const Ctx = createContext<SeatCtx | null>(null);
+export const useSeat = () => useContext(Ctx)!;
+
+/** A read on the seat that loads once, and again on `reload` or when `deps` change. */
+export function useSeatData<T>(run: (reader: ShippedAgents) => Promise<T>, deps: unknown[] = []) {
+  const { read } = useSeat();
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    let stop = false;
+    setError(null);
+    read(run).then(
+      (d) => !stop && setData(d),
+      (e) => !stop && setError(e),
+    );
+    return () => {
+      stop = true;
+    };
+  }, [round, ...deps]);
+  return { data, error, reload: () => setRound((n) => n + 1), setData };
+}
+
+export function SeatsPage() {
+  const { saved, navigate } = useApp();
+  usePage("Your seats");
+  const [id, setId] = useState("");
+  const seats = saved.work().filter((w) => w.kind === "seat");
+  return (
+    <div class="wrap page">
+      <header class="page-head">
+        <h1 tabIndex={-1}>Your seats</h1>
+        <p class="lede">A seat is run from its console: messages, skills, secrets, schedules, usage and notes. Only the wallet that holds it can open it.</p>
+      </header>
+      {seats.length ? (
+        <ul class="work-list">
+          {seats.map((s) => (
+            <li key={s.id}>
+              <A href={href.seat(s.id)} class="title">
+                Seat {s.id}
+              </A>
+              <span class="meta">Opened in this browser {date(s.at)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div class="empty">
+          <p>No seat was taken or opened in this browser yet.</p>
+          <div class="btn-row">
+            <A href={href.hire("seat")} class="btn btn-solid">
+              Take a seat
+            </A>
+          </div>
+        </div>
+      )}
+      <form
+        class="section stack"
+        style={{ maxWidth: "480px" }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (/^\d{1,20}$/.test(id.trim())) navigate(href.seat(id.trim()));
+        }}
+      >
+        <Field id="seat-open" label="Open a seat by its number" hint="The seat's number is its agent id, shown on the task page and in the confirmation.">
+          <input type="text" inputMode="numeric" class="mono" id="seat-open" value={id} onInput={(e) => setId(e.currentTarget.value)} placeholder="12" />
+        </Field>
+        <div>
+          <Button type="submit" disabled={!/^\d{1,20}$/.test(id.trim())}>
+            Open the console
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
+  const { session, connect, saved } = useApp();
+  const [seat, setSeat] = useState<SeatView | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  usePage(`Seat ${agentId}: ${TAB_NAMES[tab]}`);
+
+  const read = async <T,>(run: (reader: ShippedAgents) => Promise<T>): Promise<T> => {
+    if (!session) throw new Error("no_wallet");
+    try {
+      return await run(session.reader);
+    } catch (e) {
+      if ((e as { status?: number }).status !== 401) throw e;
+      session.expireReads();
+      return run(session.reader);
+    }
+  };
+
+  const open = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const s = (await read((r) => r.seat.status(agentId))) as unknown as SeatView;
+      setSeat(s);
+      saved.note({ kind: "seat", id: agentId, product: "seat", title: `Seat ${agentId}`, at: Math.floor(Date.now() / 1000) });
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A new wallet is a new reader: the seat is opened again under it.
+  useEffect(() => {
+    setSeat(null);
+    setError(null);
+    if (session?.readsFresh()) void open();
+  }, [session?.account, agentId]);
+
+  if (!seat) {
+    const p = error ? problemOf(error) : null;
+    const notHolder = (error as { status?: number } | null)?.status === 403;
+    const noSeat = (error as { status?: number } | null)?.status === 404;
+    return (
+      <div class="wrap page">
+        <nav class="crumbs caps" aria-label="Breadcrumb">
+          <A href={href.seats()}>Your seats</A>
+          <span aria-hidden="true">/</span>
+          <span>Seat {agentId}</span>
+        </nav>
+        <header class="page-head">
+          <h1 tabIndex={-1}>Seat {agentId}</h1>
+          <p class="lede">The console opens for the wallet that holds this seat. Opening it signs a message that proves which wallet you are for five minutes. It grants nothing else and moves no money.</p>
+        </header>
+        <div class="stack" style={{ maxWidth: "720px" }}>
+          {notHolder ? (
+            <Notice title="This wallet does not hold the seat">
+              <p>Switch to the wallet that took seat {agentId}, then open it again.</p>
+            </Notice>
+          ) : noSeat ? (
+            <Notice title="Nobody holds this seat">
+              <p>Seat {agentId} is not held by any client now. If it was yours, its month may have ended and its data been wiped.</p>
+            </Notice>
+          ) : p ? (
+            <ProblemNotice error={error} />
+          ) : null}
+          <div class="btn-row">
+            <Button kind="solid" size="lg" busy={busy} onClick={session ? open : () => void connect()}>
+              {session ? "Sign and open the console" : "Connect the seat's wallet"}
+            </Button>
+          </div>
+          {busy && <Loading what="Confirm in your wallet" />}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <Ctx.Provider value={{ agentId, seat, reload: open, read }}>
+      <div class="wrap page">
+        <nav class="crumbs caps" aria-label="Breadcrumb">
+          <A href={href.seats()}>Your seats</A>
+          <span aria-hidden="true">/</span>
+          <span>Seat {agentId}</span>
+        </nav>
+        <SeatHead />
+        <div class="console">
+          <nav class="tabs" aria-label="Seat console">
+            {SEAT_TABS.map((t) => (
+              <A key={t} href={href.seat(agentId, t)} class="tab" aria-current={t === tab ? "page" : undefined}>
+                {TAB_NAMES[t]}
+              </A>
+            ))}
+          </nav>
+          <section aria-labelledby="tab-title" class="stack">
+            <h2 id="tab-title" class="visually-hidden">
+              {TAB_NAMES[tab]}
+            </h2>
+            {tab === "messages" && <MessagesTab />}
+            {tab === "skills" && <SkillsTab />}
+            {tab === "secrets" && <SecretsTab />}
+            {tab === "contacts" && <ContactsTab />}
+            {tab === "schedules" && <SchedulesTab />}
+            {tab === "billing" && <BillingTab />}
+            {tab === "notes" && <NotesTab />}
+            {tab === "settings" && <DeleteTab />}
+          </section>
+        </div>
+      </div>
+    </Ctx.Provider>
+  );
+}
+
+const STATE_WORD: Record<SeatView["state"], string> = { active: "Active", grace: "Month over", releasing: "Releasing", released: "Released" };
+
+function SeatHead() {
+  const { seat, agentId } = useSeat();
+  const now = useNow(30_000);
+  const until = seat.state === "grace" && seat.graceUntil ? seat.graceUntil : seat.endsAt;
+  return (
+    <header class="seat-head">
+      <div class="row" style={{ justifyContent: "space-between" }}>
+        <h1 tabIndex={-1}>Seat {agentId}</h1>
+        <Stamp word={STATE_WORD[seat.state]} tone={seat.state === "active" ? "live" : seat.state === "grace" ? "plain" : "stopped"} size="lg" />
+      </div>
+      <p class="lede">
+        {seat.state === "active"
+          ? `This month runs from ${date(seat.since)} to ${dateTime(seat.endsAt)}, ${relative(seat.endsAt, now)}. ${seat.renews ? "It renews when you pay the renewal quote." : "Renewal is cancelled; the seat is released after the month."}`
+          : seat.state === "grace"
+            ? `The month ended. Messages wait and your data is kept until ${dateTime(until)}, ${relative(until, now)}. Renew to continue.`
+            : "The seat is being released. Its notes, inbox, skills and secrets are wiped before the agent works for anyone else."}
+      </p>
+      {seat.next && (
+        <Notice tone="gold" title="Next">
+          <p>{seat.next}</p>
+        </Notice>
+      )}
+      {seat.notices.length > 0 && (
+        <Disclosure summary={`Notices from the desk (${seat.notices.length})`} open={seat.notices.length === 1}>
+          <ul class="legend" style={{ marginTop: 0 }}>
+            {seat.notices.map((n) => (
+              <li key={n.at + n.text}>
+                <span class="mono">{dateTime(n.at)}</span> {n.text}
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+      {seat.usage && (
+        <div class="meters">
+          <Meter label="Model use this month" cap={seat.usage.model} />
+          <Meter label="Spending this month" cap={seat.usage.spend} />
+        </div>
+      )}
+    </header>
+  );
+}
+
+export function Meter({ label, cap }: { label: string; cap: Cap }) {
+  const p = Math.min(100, Math.max(0, cap.percent));
+  return (
+    <div class="meter">
+      <div class="meter-row">
+        <span>{label}</span>
+        <span class="mono">
+          {usdg(cap.used)} of {usdg(cap.cap)}
+        </span>
+      </div>
+      <div class="meter-bar" data-high={p >= 80 ? "true" : undefined} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p)} aria-label={`${label}: ${percent(p)}`}>
+        <span style={{ width: `${p}%` }} />
+      </div>
+    </div>
+  );
+}
+
+const SOURCE: Record<Message["source"], string> = { client: "You", schedule: "Your schedule", mail: "Mail to the seat" };
+
+function MessagesTab() {
+  const { session } = useApp();
+  const { agentId, seat, read, reload: reloadSeat } = useSeat();
+  const [messages, setMessages] = useState<Message[] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<unknown>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [paused, setPaused] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pause = useRef(6000);
+
+  const load = async (manual = false) => {
+    if (!manual && !session?.readsFresh()) {
+      setPaused(true);
+      return;
+    }
+    setPaused(false);
+    try {
+      const page = await read((r) => r.seat.results(agentId, { limit: 20 }));
+      const list = page.messages as unknown as Message[];
+      setMessages((old) => {
+        const changed = JSON.stringify(old?.map((m) => [m.id, m.state, m.updatedAt])) !== JSON.stringify(list.map((m) => [m.id, m.state, m.updatedAt]));
+        pause.current = changed ? 6000 : Math.min(30_000, pause.current * 1.5);
+        return list;
+      });
+      setNext(page.next);
+      setError(null);
+      if (list.some((m) => LIVE.has(m.state))) timer.current = setTimeout(() => void load(), pause.current);
+    } catch (e) {
+      setError(e);
+    }
+  };
+
+  useEffect(() => {
+    void load(true);
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [agentId]);
+
+  const older = async () => {
+    if (!next) return;
+    const page = await read((r) => r.seat.results(agentId, { before: next, limit: 20 }));
+    setMessages((m) => [...(m ?? []), ...(page.messages as unknown as Message[])]);
+    setNext(page.next);
+  };
+
+  const send = async (event: Event) => {
+    event.preventDefault();
+    if (!session || !text.trim()) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      const sent = await session.client.seat.message(agentId, text.trim());
+      setWarnings(sent.warnings ?? []);
+      setText("");
+      if (timer.current) clearTimeout(timer.current);
+      pause.current = 4000;
+      await load(true);
+    } catch (e) {
+      setSendError(e);
+      if ((e as { status?: number }).status === 410) reloadSeat();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const length = text.trim().length;
+  const closed = seat.state !== "active";
+  const used = (sendError as { status?: number } | null)?.status === 409 && /allowance|top up/i.test((sendError as Error).message);
+  return (
+    <>
+      <form class="composer" onSubmit={send}>
+        <Field id="seat-message" label="Send the seat a message" hint="Each message becomes a task of its own. The agent reads it with the seat's brief, its notes and its skills." count={{ n: length, max: 10_000 }}>
+          <textarea {...described("seat-message", { hint: true })} value={text} onInput={(e) => setText(e.currentTarget.value)} rows={4} disabled={closed} placeholder="Draft replies to the three newest partner threads." />
+        </Field>
+        {sendError !== null &&
+          (used ? (
+            <Notice title="This month's allowance is used" actions={<A href={href.seat(agentId, "billing")} class="btn btn-sm">Top up</A>}>
+              <p>New messages wait until you pay for more use in advance.</p>
+            </Notice>
+          ) : (
+            <ProblemNotice error={sendError} />
+          ))}
+        {warnings.map((w) => (
+          <Notice key={w} tone="gold">
+            <p>{w}</p>
+          </Notice>
+        ))}
+        <div class="row" style={{ justifyContent: "space-between" }}>
+          <p class="field-hint" style={{ flex: "1 1 280px" }}>
+            Signing proves the message comes from the wallet that holds the seat. Each signature sends it once and moves no money. The work counts against this month's allowance.
+          </p>
+          <Button kind="solid" type="submit" busy={sending} disabled={closed || length === 0 || length > 10_000}>
+            Sign and send
+          </Button>
+        </div>
+        {closed && <p class="field-error">The seat's month is over, so it takes no messages. Renew it from Usage and billing.</p>}
+      </form>
+
+      {paused && (
+        <Notice tone="quiet" title="Updates paused" actions={<Button size="sm" onClick={() => void load(true)}>Sign and refresh</Button>}>
+          <p>Following the seat needs a fresh read signature every few minutes, and this page does not open your wallet by itself.</p>
+        </Notice>
+      )}
+      {error !== null && <ProblemNotice error={error} onRetry={() => void load(true)} />}
+      {messages === null ? (
+        <Skeleton lines={5} />
+      ) : messages.length === 0 ? (
+        <div class="empty">
+          <p>No messages yet. Send the seat its first piece of work above.</p>
+        </div>
+      ) : (
+        <ol class="thread" aria-label="Messages, newest first">
+          {messages.map((m) => (
+            <MessageItem key={m.id} message={m} />
+          ))}
+        </ol>
+      )}
+      {next && (
+        <div>
+          <Button onClick={() => void older()}>Show older messages</Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function MessageItem({ message: m }: { message: Message }) {
+  const now = useNow(60_000);
+  const live = LIVE.has(m.state);
+  const [full, setFull] = useState(false);
+  const long = (m.result?.body.length ?? 0) > 1200;
+  return (
+    <li class="msg">
+      <div class="msg-you">
+        <div class="msg-meta">
+          <span class="caps">
+            {SOURCE[m.source]} · {relative(m.createdAt, Math.max(now, m.createdAt))}
+          </span>
+          <Stamp size="sm" word={live ? "Working" : m.state === "failed" ? "Stopped" : m.state === "delivered" || m.state === "paid" ? "Done" : m.state} tone={live ? "live" : m.state === "failed" ? "stopped" : "shipped"} />
+        </div>
+        <p class="text">{m.text ?? "No text is kept for this message."}</p>
+      </div>
+      {m.result ? (
+        <div class="msg-reply">
+          <p class="summary">{m.result.summary}</p>
+          <div style={full || !long ? undefined : { maxHeight: "320px", overflow: "hidden" }}>
+            <Markdown source={m.result.body} />
+          </div>
+          {long && (
+            <div>
+              <Button size="sm" onClick={() => setFull(!full)}>
+                {full ? "Show less" : "Show the whole result"}
+              </Button>
+            </div>
+          )}
+          {m.result.stuck.length > 0 && (
+            <div class="stack-sm">
+              <h3 style={{ fontSize: "15px" }}>Where it got stuck</h3>
+              <ul style={{ paddingLeft: "1.2em" }}>
+                {m.result.stuck.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {m.result.payments.length > 0 && <Payments payments={m.result.payments as never} />}
+          {m.report && (
+            <div class="btn-row">
+              <A href={href.report(m.id)} class="btn btn-sm">
+                Read and check the report
+              </A>
+            </div>
+          )}
+        </div>
+      ) : m.error ? (
+        <div class="msg-reply">
+          <p>
+            <strong style={{ fontWeight: 500 }}>It stopped.</strong> {m.error}
+          </p>
+        </div>
+      ) : live ? (
+        <div class="msg-reply">
+          <Loading what={`The agent is working on it. Started ${span(now - m.createdAt)} ago.`} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+interface Statement {
+  months: { taskId: string; start: number; end: number; endedAt: number | null; model: { turns: number; cost: string; charge: string; cap: string; percent: number }; spend: { items: { label: string; symbol: string; amount: string; cost: string | null }[]; cost: string; charge: string; cap: string; percent: number } }[];
+  bills: { taskId: string; fee: string; usage: { charge: string; credit: string; due: string } | null; total: string }[];
+  unbilled: { from: number; to: number; cost: string; charge: string };
+  credit: string;
+  markupBps: number;
+  topups: { id: string; state: string; model: string; spend: string; amount: string; createdAt: number; paidAt: number | null }[];
+}
+
+function BillingTab() {
+  const { session } = useApp();
+  const { agentId, seat, reload } = useSeat();
+  const { data, error, reload: again } = useSeatData((r) => r.seat.usage(agentId) as unknown as Promise<Statement>, [agentId]);
+  const [model, setModel] = useState("");
+  const [spend, setSpend] = useState("");
+  const [busy, setBusy] = useState<"topup" | "cancel" | null>(null);
+  const [problem, setProblem] = useState<unknown>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const AMOUNT = /^\d{0,9}(\.\d{1,6})?$/;
+  const valid = (v: string) => v === "" || (AMOUNT.test(v) && v !== ".");
+  const total = (Number(model || 0) + Number(spend || 0)).toFixed(6).replace(/\.?0+$/, "");
+  const canTop = valid(model) && valid(spend) && Number(total) > 0 && seat.state === "active";
+
+  const topup = async (event: Event) => {
+    event.preventDefault();
+    if (!session || !canTop) return;
+    setBusy("topup");
+    setProblem(null);
+    setDone(null);
+    try {
+      await session.client.seat.topup(agentId, { model: model || "0", spend: spend || "0" }, { maxPrice: total });
+      setDone(`Paid ${total} USDG. The allowance rises once the payment settles.`);
+      setModel("");
+      setSpend("");
+      again();
+      reload();
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancel = async () => {
+    if (!session) return;
+    setBusy("cancel");
+    setProblem(null);
+    try {
+      await session.client.seat.cancelRenewal(agentId);
+      setDone("Renewal is cancelled. The seat is released when this month ends.");
+      reload();
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      {done && (
+        <Notice tone="gold" role="status">
+          <p>{done}</p>
+        </Notice>
+      )}
+      {problem !== null && <ProblemNotice error={problem} />}
+      <section class="stack">
+        <div class="section-head">
+          <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Pay for more use in advance</h3>
+        </div>
+        <p class="muted">When the month's model use or spending reaches its cap, new messages wait. A top-up raises the cap for this month and is paid now over x402, with the same checks as a quote. Anything unused counts as credit on your next bill.</p>
+        <form class="stack" onSubmit={topup}>
+          <div class="meters">
+            <Field id="top-model" label="Model use" error={valid(model) ? null : "Write an amount such as 20 or 12.5."}>
+              <div class="input-suffix">
+                <input type="text" inputMode="decimal" class="mono" {...described("top-model", { error: valid(model) ? null : "x" })} value={model} onInput={(e) => setModel(e.currentTarget.value.replace(",", "."))} placeholder="0" />
+                <span>USDG</span>
+              </div>
+            </Field>
+            <Field id="top-spend" label="Spending" error={valid(spend) ? null : "Write an amount such as 20 or 12.5."}>
+              <div class="input-suffix">
+                <input type="text" inputMode="decimal" class="mono" {...described("top-spend", { error: valid(spend) ? null : "x" })} value={spend} onInput={(e) => setSpend(e.currentTarget.value.replace(",", "."))} placeholder="0" />
+                <span>USDG</span>
+              </div>
+            </Field>
+          </div>
+          <p class="field-hint">Your wallet signs the order, then a payment authorization of {canTop ? `${total} USDG` : "the total"} to the desk's till. No transaction, no gas.</p>
+          <div>
+            <Button kind="solid" type="submit" busy={busy === "topup"} disabled={!canTop || busy !== null}>
+              {canTop ? `Sign and pay ${total} USDG` : "Sign and pay"}
+            </Button>
+          </div>
+        </form>
+      </section>
+
+      <section class="stack section">
+        <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Renewal</h3>
+        {seat.renews ? (
+          <>
+            <p class="muted">The seat renews when you pay a renewal quote. Renewal opens a few days before the month ends; the quote itemises the usage since your last bill.</p>
+            <div class="btn-row">
+              <A href={href.hire("seat", agentId)} class="btn btn-solid">
+                Renew seat {agentId}
+              </A>
+              <Button busy={busy === "cancel"} disabled={busy !== null || seat.state !== "active"} onClick={cancel}>
+                Cancel renewal
+              </Button>
+            </div>
+            <p class="field-hint">Cancelling stops the seat renewing. A renewal already paid for a month that has not started is refunded in full.</p>
+          </>
+        ) : (
+          <p class="muted">Renewal is cancelled. The seat is released when this month ends, and its data is wiped before the agent works for anyone else.</p>
+        )}
+      </section>
+
+      <section class="stack section">
+        <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Statement</h3>
+        {error !== null ? (
+          <ProblemNotice error={error} onRetry={again} />
+        ) : !data ? (
+          <Skeleton lines={4} />
+        ) : (
+          <>
+            <dl class="terms">
+              <dt>Not billed yet</dt>
+              <dd>
+                {usdg(data.unbilled.charge)} <span class="muted">since {date(data.unbilled.from)}, with a {data.markupBps / 100}% markup on cost</span>
+              </dd>
+              <dt>Credit</dt>
+              <dd>{usdg(data.credit)} <span class="muted">from top-ups, used against your next bill</span></dd>
+            </dl>
+            {data.months.map((m) => (
+              <Disclosure key={m.taskId} summary={`${date(m.start)} to ${date(m.endedAt ?? m.end)}`}>
+                <dl class="terms">
+                  <dt>Model</dt>
+                  <dd>
+                    {plural(m.model.turns, "turn")}, {usdg(m.model.charge)} of {usdg(m.model.cap)} ({percent(m.model.percent)})
+                  </dd>
+                  <dt>Spending</dt>
+                  <dd>
+                    {usdg(m.spend.charge)} of {usdg(m.spend.cap)} ({percent(m.spend.percent)})
+                  </dd>
+                  {m.spend.items.map((i, n) => (
+                    <Fragment key={n}>
+                      <dt class="muted">{i.label}</dt>
+                      <dd>{i.cost ? usdg(i.cost) : `${i.amount} ${i.symbol}, not billed`}</dd>
+                    </Fragment>
+                  ))}
+                </dl>
+              </Disclosure>
+            ))}
+            {data.bills.length > 0 && (
+              <table class="payments">
+                <caption class="caps">Bills</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Month's fee</th>
+                    <th scope="col">Usage</th>
+                    <th scope="col">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.bills.map((b) => (
+                    <tr key={b.taskId}>
+                      <td data-label="Month's fee" class="amount">{usdg(b.fee)}</td>
+                      <td data-label="Usage" class="amount">{b.usage ? `${usdg(b.usage.charge)} less ${usdg(b.usage.credit)} credit` : "None"}</td>
+                      <td data-label="Total" class="amount">{usdg(b.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {data.topups.length > 0 && (
+              <table class="payments">
+                <caption class="caps">Top-ups</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Ordered</th>
+                    <th scope="col">Amount</th>
+                    <th scope="col">State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.topups.map((t) => (
+                    <tr key={t.id}>
+                      <td data-label="Ordered">{dateTime(t.createdAt)}</td>
+                      <td data-label="Amount" class="amount">{usdg(t.amount)}</td>
+                      <td data-label="State">{t.state === "paid" ? "Paid" : t.state === "open" ? "Waiting for payment" : t.state === "paying" ? "Settling" : t.state === "expired" ? "Expired, not paid" : "Void"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+function NotesTab() {
+  const { agentId, read } = useSeat();
+  const { data, error, reload } = useSeatData((r) => r.seat.notes.list(agentId), [agentId]);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<unknown>(null);
+  const exportAll = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      download(`seat-${agentId}-notes.md`, await read((r) => r.seat.notes.export(agentId)), "text/markdown");
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (error !== null) return <ProblemNotice error={error} onRetry={reload} />;
+  if (!data) return <Skeleton lines={5} />;
+  return (
+    <>
+      <div class="row" style={{ justifyContent: "space-between" }}>
+        <p class="muted" style={{ flex: "1 1 320px" }}>
+          The notes the agent keeps for this seat, sealed on the desk. Export them as one Markdown file whenever you like; they are wiped when the seat is released.
+        </p>
+        <Button kind="solid" busy={busy} disabled={data.notes.length === 0} onClick={exportAll}>
+          Export all notes
+        </Button>
+      </div>
+      {problem !== null && <ProblemNotice error={problem} />}
+      {data.notes.length === 0 ? (
+        <div class="empty">
+          <p>The agent has kept no notes yet. It writes them as it works on your messages.</p>
+        </div>
+      ) : (
+        <div class="stack">
+          {data.notes.map((n) => (
+            <Disclosure key={n.name} summary={`${n.name} · ${bytes(n.bytes)}`}>
+              <Markdown source={n.markdown} />
+            </Disclosure>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function DeleteTab() {
+  const { session } = useApp();
+  const { agentId, reload } = useSeat();
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ deleted: boolean; parts: { name: string; clean: boolean }[] } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const wipe = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setResult(await session.client.seat.deleteData(agentId));
+      reload();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="danger-zone">
+      <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Delete everything the seat holds</h3>
+      <p>This wipes the seat's notes, memory, mail, skills, secrets, schedules and the contents of its messages, now. The seat keeps running, empty, until its month ends. It cannot be undone, so export the notes first if you want them.</p>
+      {result ? (
+        <Notice tone={result.deleted ? "gold" : "ink"} role="status" title={result.deleted ? "Everything was deleted" : "Some parts could not be wiped yet"}>
+          <ul class="legend" style={{ marginTop: 0 }}>
+            {result.parts.map((p) => (
+              <li key={p.name}>
+                {p.name}: {p.clean ? "wiped" : "not yet, Shipped is told and retries"}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      ) : (
+        <>
+          <Field id="delete-confirm" label={`Type ${agentId} to confirm`}>
+            <input type="text" inputMode="numeric" class="mono" id="delete-confirm" value={typed} onInput={(e) => setTyped(e.currentTarget.value)} autoComplete="off" />
+          </Field>
+          {error !== null && <ProblemNotice error={error} />}
+          <div>
+            <Button kind="solid" busy={busy} disabled={typed.trim() !== agentId} onClick={wipe}>
+              Sign and delete the seat's data
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+

@@ -1,0 +1,114 @@
+import { keccak256, stringToBytes, type Address, type Hash } from "viem";
+import { canonical } from "@shippedcalls/sdk";
+import { verifyLines, type Line } from "./lines.ts";
+
+/** The deliverable as the client and anyone they share it with can read it. Its hash is what goes on the Shipped job. */
+export interface Deliverable {
+  format: "shipped-agents/deliverable/v1";
+  heading: string;
+  taskId: string;
+  product: "job" | "run" | "seat";
+  agentId: string;
+  agentWallet: Address;
+  client: Address;
+  engagementId: string | null;
+  jobId: string | null;
+  termsHash: string;
+  summary: string;
+  body: string;
+  stuck: string[];
+  /** Each payment with its chain, and `via` when the desk's card wallet paid for a card bought for this task. */
+  payments: { mark: string | null; product: string | null; chainId: number; amount: string; asset: string; to: string; via: string | null; purpose: string; tx: string | null; status: string }[];
+  transcriptHead: Hash;
+  ledgerHead: Hash;
+  deliveredAt: number;
+}
+
+/**
+ * What the public sees of a report only its parties may read, and what a job posts on Shipped as evidence: every hash
+ * the attestation covers and the one-line summary, without the body, the transcript or the payments. Anyone holding
+ * the full report can check it against the envelope with `checkReport`.
+ */
+export interface Envelope {
+  format: "shipped-agents/report-envelope/v1";
+  taskId: string;
+  product: string;
+  agentId: string;
+  agentWallet: string;
+  client: string;
+  engagementId: string | null;
+  jobId: string | null;
+  termsHash: string;
+  summary: string;
+  deliveredAt: number;
+  deliverableHash: Hash;
+  /** The transcript's last hash, after the delivery line: the attestation covers it. */
+  transcriptHead: Hash;
+  ledgerHead: Hash;
+  attestation: { type: string; quote: string | null; attestation: string | null; reportData: Hash };
+  /** keccak256 of the report exactly as its parties are served it. */
+  reportHash: Hash;
+}
+
+interface Report {
+  deliverable: { taskId: string; product: string; agentId: string; agentWallet: string; client: string; engagementId: string | null; jobId: string | null; termsHash: string; summary: string; deliveredAt: number; ledgerHead: Hash };
+  deliverableHash: Hash;
+  transcript: Line[];
+  attestation: { type: string; quote: string | null; attestation: string | null; reportData: Hash };
+}
+
+const hashOf = (text: string) => keccak256(stringToBytes(text));
+
+function parse(report: string): Report {
+  const parsed = JSON.parse(report) as Partial<Report>;
+  if (!parsed.deliverable || !parsed.deliverableHash || !Array.isArray(parsed.transcript) || !parsed.attestation) throw new Error("The report is missing its deliverable, transcript or attestation.");
+  return parsed as Report;
+}
+
+/** The envelope for a report, serialized once: these bytes are what is served and hashed. */
+export function envelopeOf(report: string): string {
+  const r = parse(report);
+  const d = r.deliverable;
+  const envelope: Envelope = {
+    format: "shipped-agents/report-envelope/v1",
+    taskId: d.taskId,
+    product: d.product,
+    agentId: d.agentId,
+    agentWallet: d.agentWallet,
+    client: d.client,
+    engagementId: d.engagementId,
+    jobId: d.jobId,
+    termsHash: d.termsHash,
+    summary: d.summary,
+    deliveredAt: d.deliveredAt,
+    deliverableHash: r.deliverableHash,
+    transcriptHead: r.transcript.at(-1)!.hash,
+    ledgerHead: d.ledgerHead,
+    attestation: r.attestation,
+    reportHash: hashOf(report),
+  };
+  return canonical(envelope);
+}
+
+/** Every way a report differs from an envelope. An empty list means the report is the one the envelope describes. */
+export function checkReport(report: string, envelope: string): string[] {
+  const problems: string[] = [];
+  const e = JSON.parse(envelope) as Envelope;
+  if (hashOf(report) !== e.reportHash) problems.push("The report does not hash to the envelope's reportHash.");
+  let r: Report;
+  try {
+    r = parse(report);
+  } catch (error) {
+    return [...problems, (error as Error).message];
+  }
+  if (hashOf(canonical(r.deliverable)) !== r.deliverableHash) problems.push("The deliverable does not hash to its deliverableHash.");
+  if (r.deliverableHash !== e.deliverableHash) problems.push("The deliverable hash differs from the envelope's.");
+  if (verifyLines(r.transcript) !== null) problems.push("The transcript does not hash-chain.");
+  if (r.transcript.at(-1)?.hash !== e.transcriptHead) problems.push("The transcript head differs from the envelope's.");
+  if (r.deliverable.ledgerHead !== e.ledgerHead) problems.push("The ledger head differs from the envelope's.");
+  if (r.deliverable.summary !== e.summary || r.deliverable.taskId !== e.taskId) problems.push("The summary or task differs from the envelope's.");
+  const reportData = hashOf(canonical({ deliverableHash: e.deliverableHash, transcriptHead: e.transcriptHead }));
+  if (r.attestation.reportData !== reportData || e.attestation.reportData !== reportData) problems.push("The attestation does not cover this deliverable and transcript.");
+  if (canonical(r.attestation) !== canonical(e.attestation)) problems.push("The attestation differs from the envelope's.");
+  return problems;
+}

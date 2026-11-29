@@ -1,0 +1,666 @@
+import { encodeFunctionData, erc20Abi, getAddress, isAddress, parseUnits, type Address, type Hash, type PublicClient, type WalletClient } from "viem";
+import type { PrivateKeyAccount } from "viem/accounts";
+import { z } from "zod";
+import { canonical, type JobsClient } from "@shippedcalls/sdk";
+import { cardView, injectCards, type CardDesk } from "./buy.ts";
+import { chainsOf, confirm, on, SendError, submit, type Chains } from "./chain.ts";
+import { chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
+import type { Config } from "./config.ts";
+import { SHIPPED_API } from "./indexer.ts";
+import { DAY, type Authorized, type Ledger } from "./ledger.ts";
+import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
+import { guard, type Net } from "./net.ts";
+import type { Notebook } from "./notes.ts";
+import { chainOfOffer, payFetch, resolve, shapeProblem, type Offer } from "./payments.ts";
+import { blocks, checkPayee, format, NATIVE, PAYEE_NOT_ALLOWED, PolicyError, ruleFor, usd, type AssetRule } from "./policy.ts";
+import type { Policy } from "./policy.ts";
+import { injectSecrets, type Vault } from "./secrets.ts";
+import { checkRequests, checkSkillSpend, type LimitedSkill } from "./skills/limits.ts";
+import type { Store } from "./store.ts";
+
+export interface ActiveSkill {
+  name: string;
+  builtIn: boolean;
+  hosts: readonly string[];
+  payees: readonly Address[];
+  spend: readonly { chainId: number; asset: Address; perCall: bigint; perJob: bigint; perDay?: bigint | null }[];
+  /** Secret names the skill may send, from its manifest. */
+  secrets?: readonly string[];
+  /** Requests the skill may make in one task; null for no limit. */
+  limits?: { requests: number | null };
+  /** The catalog product the skill belongs to, which decides the mark of a card bought for one of its hosts. */
+  product?: { id: string; owner: Address } | null;
+}
+
+export interface Delivery {
+  summary: string;
+  body: string;
+  stuck: string[];
+}
+
+/** The clock and the model budget of the run the tools work in, all times unix seconds. */
+export interface Budget {
+  /** When the client needs the work: a job's deadline, or null when the terms set none. */
+  deadline: number | null;
+  /** When the runtime ends the run, with whatever has been delivered by then. */
+  cutoff: number;
+  /** When the runtime tells the model to wrap up. */
+  wrapUpAt: number;
+  turns: { used: number; limit: number };
+  input: { used: number; limit: number };
+  output: { used: number; limit: number };
+}
+
+/** Interim evidence posted on the task's own Shipped job, kept so a restart knows what was posted. */
+export interface Interim {
+  list: () => readonly { n: number; call: string; uri: string; hash: Hash; tx: string | null }[];
+  add: (call: string, document: string) => { n: number; uri: string; hash: Hash };
+  posted: (n: number, tx: Hash) => void;
+}
+
+export interface ToolContext {
+  config: Config;
+  /** The home chain's clients. Other chains come from `chains`, or from `reads` when `connect` made it. */
+  reads: PublicClient;
+  writes: WalletClient;
+  account: PrivateKeyAccount;
+  agentId: string;
+  scope: string;
+  hirer: Hirer;
+  policy: Policy;
+  book: Ledger;
+  products: readonly Product[];
+  skills: readonly ActiveSkill[];
+  /** Hosts of the hirer's own product (a commissioned run's docs). Payments made through them are commissioned. */
+  ownHosts: readonly string[];
+  notes: Notebook;
+  jobs: JobsClient;
+  store: Store;
+  seat: string | null;
+  /** The guard every outbound request goes through. One per task, so its request budget is the task's. */
+  net?: Net;
+  /** The task's own Shipped job, if it has one. */
+  jobId?: string | null;
+  interim?: Interim;
+  budget?: () => Budget;
+  /** Whether `deliver` has been called on this task, across restarts. */
+  delivered?: () => boolean;
+  deliver: (delivery: Delivery, call?: string) => void;
+  now?: () => number;
+  /** Every chain the agent may pay on. */
+  chains?: Chains;
+  /** The seat's secrets. Only a seat's tasks read them, by the seat's agent id. */
+  vault?: Pick<Vault, "reveal">;
+  /** The desk's card buyer; without it there is no buy_card. */
+  cards?: CardDesk;
+}
+
+/** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
+export interface Call {
+  id: string;
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  input: z.ZodObject;
+  run: (input: never, call?: Call) => Promise<unknown>;
+  /**
+   * What the model is told about a call that was started and never finished (the enclave restarted mid-call). It
+   * reports what the ledger, the chain or the notebook show; it never runs the call again.
+   */
+  recover?: (input: never, call: Call) => Promise<unknown>;
+}
+
+/** A refusal or failure the model can act on: `code` says what kind, the message says what to do next. */
+export class ToolError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const MAX_TEXT = 100_000;
+const MAX_INTERIM = 5;
+
+const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown> }): ToolSpec => spec as unknown as ToolSpec;
+
+const amount = z.string().regex(/^\d+(\.\d+)?$/, "a decimal amount such as 1.50");
+const iso = (unix: number) => new Date(unix * 1000).toISOString();
+
+const sameSite = (host: string, own: string) => {
+  const base = own.split(".").slice(-2).join(".");
+  return host === own || host === base || host.endsWith(`.${base}`);
+};
+
+const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|ld\+json|problem\+json|.*\+json|.*\+xml))/i;
+
+/** An error with the same code whose message went through `redact`, so nothing filled in on the way out comes back. */
+function scrubbed(error: unknown, redact: (value: unknown) => unknown): ToolError {
+  const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
+  return new ToolError(code, String(redact((error as Error).message ?? String(error))));
+}
+
+const sentence = (text: string) => text.replace(/\.$/, "");
+
+export function buildTools(ctx: ToolContext): ToolSpec[] {
+  const { config, policy, book, account } = ctx;
+  const self = account.address;
+  const net = ctx.net ?? guard();
+  const now = ctx.now ?? (() => Math.floor(Date.now() / 1000));
+  const taskId = ctx.scope.replace(/^task:/, "");
+  const home = config.chainId;
+  const registry = (ctx.chains ?? chainsOf(ctx.reads))?.registry ?? chainRegistry();
+  const who = { agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client };
+
+  const writers = new Map<number, WalletClient | null>();
+  /** The clients of a chain, or null when it is not connected. */
+  function clients(chainId: number): { reads: PublicClient; writes: WalletClient | null } | null {
+    if (chainId === home) return { reads: ctx.reads, writes: ctx.writes };
+    const found = on(ctx.chains ?? ctx.reads, chainId);
+    if (!found) return null;
+    if (!writers.has(chainId)) writers.set(chainId, found.writer?.(account) ?? null);
+    return { reads: found.reads, writes: writers.get(chainId)! };
+  }
+  const readsFor = (chainId: number) => clients(chainId)?.reads ?? null;
+  const nameOf = (chainId: number) => chainName(registry, chainId);
+  const slugOf = (chainId: number) => specOf(registry, chainId)?.slug ?? `chain-${chainId}`;
+  const symbolOf = (rule: AssetRule) => (rule.asset === NATIVE ? "ETH" : rule.symbol);
+
+  const connected = [...new Set([home, ...policy.rules.map((r) => r.chainId)])].filter((id) => clients(id) !== null);
+  const payable = policy.rules.filter((r) => connected.includes(r.chainId));
+  // A chain where agents hold no gas is paid on by signed authorizations only.
+  const transferable = payable.filter((r) => specOf(registry, r.chainId)?.gas !== false && clients(r.chainId)?.writes);
+  const transferChains = [...new Set(transferable.map((r) => r.chainId))];
+  const symbolsOn = (chainId: number) => transferable.filter((r) => r.chainId === chainId).map(symbolOf);
+  const payNetworks = [...new Set(payable.filter((r) => r.asset !== NATIVE).map((r) => `eip155:${r.chainId}` as const))];
+
+  const skillOf = (name: string | undefined) => {
+    if (!name) return null;
+    const skill = ctx.skills.find((s) => s.name === name);
+    if (!skill) throw new PolicyError("unknown_skill", `No active skill is called ${name}. Active skills: ${ctx.skills.map((s) => s.name).join(", ") || "none"}.`);
+    return skill;
+  };
+  const limited = (skill: ActiveSkill): LimitedSkill => ({ name: skill.name, builtIn: skill.builtIn, payees: skill.payees, spend: skill.spend.map((s) => ({ ...s, perDay: s.perDay ?? null })), limits: skill.limits });
+
+  /** What a skill spent in one asset: on this task, and over the last day on any of the agent's work. Cards are not its spend. */
+  function skillSpent(skill: ActiveSkill, chainId: number, asset: Address) {
+    const since = now() - DAY;
+    let job = 0n;
+    let day = 0n;
+    for (const p of book.payments((e) => e.skill === skill.name && !e.card && e.chainId === chainId && getAddress(e.asset) === getAddress(asset))) {
+      if (p.status === "failed") continue;
+      if (p.scope === ctx.scope) job += BigInt(p.amount);
+      if (p.at > since) day += BigInt(p.amount);
+    }
+    return { job, day };
+  }
+
+  interface Payment {
+    chainId: number;
+    to: Address;
+    asset: Address;
+    value: bigint;
+    skill: ActiveSkill | null;
+    purpose: string;
+    viaOwnHost: boolean;
+    call: string | null;
+  }
+
+  /** The skill's limits, then the policy, in the ledger's single step. With `dry`, the same checks and no record. */
+  function authorize(p: Payment, dry = false): Authorized | null {
+    checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, self);
+    checkSkillSpend(p.skill ? limited(p.skill) : null, { chainId: p.chainId, asset: p.asset, to: p.to, amount: p.value }, p.skill ? skillSpent(p.skill, p.chainId, p.asset) : { job: 0n, day: 0n });
+    const marked = markOf(p.to, ctx.hirer, ctx.products);
+    const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call };
+    if (dry) {
+      book.preview(policy, self, auth);
+      return null;
+    }
+    return book.authorize(policy, self, auth);
+  }
+
+  const allowedHost = (host: string) => ctx.skills.some((s) => s.hosts.includes(host)) || ctx.ownHosts.some((own) => sameSite(host, own));
+
+  const pinned = (chainId: number, asset: Address) => {
+    const rule = ruleFor(policy, chainId, asset);
+    const domain = rule && rule.asset !== NATIVE ? domainOf(registry, chainId, asset) : null;
+    return domain ? { ...domain, symbol: rule!.symbol } : null;
+  };
+
+  type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value"> & { maxPay: string | null };
+  const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount) });
+
+  /** Why an offer cannot be paid now: its shape, the chain, maxPay, the skill's limits and the caps. */
+  const refusalFor = (opts: Paying) => (offer: Offer): string | null => {
+    const shape = shapeProblem(offer, pinned);
+    if (shape) return shape;
+    const p = paymentOf(offer, opts);
+    if (!readsFor(p.chainId)) return `the runtime has no connection to ${nameOf(p.chainId)}`;
+    const rule = ruleFor(policy, p.chainId, p.asset)!;
+    if (opts.maxPay !== null) {
+      const cap = parseUnits(opts.maxPay, rule.decimals);
+      if (p.value > cap) return `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set`;
+    }
+    try {
+      authorize(p, true);
+    } catch (error) {
+      return sentence((error as Error).message);
+    }
+    return null;
+  };
+
+  /**
+   * Offers the wallet holds enough for come first, then the cheapest in dollars (whole tokens for anything else), then
+   * the home chain: a seller listing Base first is still paid on Robinhood Chain when that is where the float is.
+   */
+  async function rank(offers: Offer[]): Promise<Offer[]> {
+    const scored = await Promise.all(
+      offers.map(async (o) => {
+        const chainId = chainOfOffer(o)!;
+        const rule = ruleFor(policy, chainId, getAddress(o.asset))!;
+        const value = BigInt(o.amount);
+        const reads = readsFor(chainId);
+        const balance = reads ? await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] }).catch(() => null) : null;
+        return { o, covered: balance === null ? 1 : balance >= value ? 0 : 2, price: value * 10n ** BigInt(36 - rule.decimals), home: chainId === home ? 0 : 1 };
+      }),
+    );
+    return scored.sort((a, b) => a.covered - b.covered || (a.price < b.price ? -1 : a.price > b.price ? 1 : 0) || a.home - b.home).map((s) => s.o);
+  }
+
+  const describe = (offer: Offer) => {
+    const chainId = chainOfOffer(offer);
+    const rule = chainId !== null && isAddress(offer.asset) ? ruleFor(policy, chainId, getAddress(offer.asset)) : undefined;
+    const value = /^\d+$/.test(String(offer.amount)) ? BigInt(offer.amount) : null;
+    return rule && value !== null ? `${format(value, rule)} on ${nameOf(chainId!)}` : `${String(offer.amount)} of ${String(offer.asset)} on ${String(offer.network)}`;
+  };
+
+  /** One request, paying at most once over x402 if the server asks. Every payment goes through the ledger first. */
+  async function paidFetch(url: URL, init: RequestInit, opts: Paying) {
+    const bought = await payFetch(url, init, {
+      account,
+      book,
+      net,
+      networks: payNetworks,
+      reads: readsFor,
+      domainOf: (chainId, asset) => domainOf(registry, chainId, asset),
+      refusal: refusalFor(opts),
+      rank,
+      authorize: (offer) => authorize(paymentOf(offer, opts))!,
+      describe,
+      now,
+    });
+    if (!bought.res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused };
+    const res = bought.res;
+    let paid: Record<string, unknown> | null = null;
+    if (bought.entry) {
+      const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
+      const status = book.status(bought.entry.seq);
+      paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail };
+    }
+    const type = res.headers.get("content-type");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const textual = !type || TEXTUAL.test(type);
+    const text = textual ? new TextDecoder().decode(bytes) : null;
+    return {
+      status: res.status,
+      location: res.headers.get("location"),
+      contentType: type,
+      body: text === null ? null : text.slice(0, MAX_TEXT),
+      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : {}),
+      truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
+      paid,
+      refused: bought.refused,
+    };
+  }
+
+  /** An amount as the model reads it: in the asset's own unit when a rule names it, in dollars for a card. */
+  const amountOf = (entry: Authorized) => {
+    const rule = ruleFor(policy, entry.chainId, entry.asset);
+    if (rule) return format(BigInt(entry.amount), rule);
+    if (entry.card) return usd(BigInt(entry.amount) * 10n ** BigInt(18 - entry.card.decimals));
+    return `${entry.amount} units of ${entry.asset} on ${nameOf(entry.chainId)}`;
+  };
+
+  /** What became of an interrupted call's payment, from the ledger and the payment's own chain. */
+  async function paymentAfterRestart(call: Call) {
+    const entry = book.byCall(call.id, ctx.scope);
+    if (!entry) return { interrupted: true, paid: null, note: "This call was cut off by a restart before any payment was authorized, and it was not repeated. The request may or may not have reached the server; repeat it only if repeating is harmless." };
+    const reads = readsFor(entry.chainId);
+    const known = book.status(entry.seq);
+    const outcome = reads ? await resolve(reads, book, entry, self, now()) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
+    return { interrupted: true, paid: { amount: amountOf(entry), chain: nameOf(entry.chainId), to: entry.to, status: outcome.status, tx: outcome.tx, detail: outcome.detail }, note: "This call was cut off by a restart and was not repeated. Its response is lost." };
+  }
+
+  /**
+   * The mark of a card follows its merchant: the hirer's own product is commissioned, anything else earned. A card
+   * pays its merchant, so a merchant whose skill, product or own site names a payee the policy refuses gets none.
+   */
+  function merchantMark(host: string): { mark: Mark; product: string | null } {
+    const skills = ctx.skills.filter((s) => s.hosts.includes(host));
+    const product = skills.find((s) => s.product)?.product ?? null;
+    const known = product ? ctx.products.find((p) => p.id === product.id) : undefined;
+    const owner = known?.owner ?? product?.owner ?? null;
+    const own = new Set([ctx.hirer.client, ...ctx.hirer.own].map((a) => getAddress(a)));
+    const ownSite = ctx.ownHosts.some((o) => sameSite(host, o));
+    const payees = [...skills.flatMap((s) => s.payees), ...(known?.payees ?? []), ...(owner ? [owner] : []), ...(ownSite ? own : [])];
+    if (payees.some((a) => blocks(policy, a))) throw new PolicyError("payee_not_allowed", `${PAYEE_NOT_ALLOWED} Nothing was paid.`);
+    if (ownSite || (owner && own.has(getAddress(owner)))) return { mark: "commissioned", product: product?.id ?? null };
+    return { mark: "earned", product: product?.id ?? null };
+  }
+
+  const made = new Map<string, number>();
+  const lookup = (skill: string, name: string) => (ctx.seat && ctx.vault ? ctx.vault.reveal(ctx.seat, skill, name) : null);
+  const defaultChain = transferChains.includes(home) ? home : transferChains[0];
+  const transferSymbols = [...new Set(transferable.map(symbolOf))];
+
+  const tools: ToolSpec[] = [];
+  if (defaultChain !== undefined) {
+    tools.push(
+      tool({
+        name: "pay_transfer",
+        description: `Send money from your wallet to an address, as an on-chain transfer: ${transferChains.map((id) => `${symbolsOn(id).join(" or ")} on ${nameOf(id)} (chain: ${slugOf(id)})`).join("; ")}. Use it only when the brief or an active skill tells you to pay an address directly; to pay for an API that answers 402, use http_request instead. Name the skill the payment is made under, if any, and say what it is for. The runtime enforces the caps, labels the payment and waits for it to be mined. Check wallet_status first when you are close to a cap.`,
+        input: z.object({
+          to: z.string().describe("The payee's address, 0x and 40 hex characters"),
+          amount: amount.describe("Decimal amount in the asset, e.g. 1.50"),
+          asset: z.enum(transferSymbols as [string, ...string[]]),
+          chain: z.enum(transferChains.map(slugOf) as [string, ...string[]]).optional().describe(`The chain to pay on; ${slugOf(defaultChain)} when left out`),
+          purpose: z.string().min(3).max(200).describe("What the payment buys, as the client will read it"),
+          skill: z.string().optional().describe("The active skill this payment is made under, if any"),
+        }),
+        run: async (input, call) => {
+          if (!isAddress(input.to, { strict: false })) throw new PolicyError("bad_payee", "That is not an address: use 0x and 40 hex characters.");
+          const chainId = input.chain ? transferChains.find((id) => slugOf(id) === input.chain)! : defaultChain;
+          const rule = transferable.find((r) => r.chainId === chainId && symbolOf(r) === input.asset);
+          if (!rule) throw new PolicyError("asset_not_allowed", `${input.asset} is not sent on ${nameOf(chainId)}. There you can send ${symbolsOn(chainId).join(" or ")}.`);
+          const c = clients(chainId)!;
+          const to = getAddress(input.to);
+          const value = parseUnits(input.amount, rule.decimals);
+          const entry = authorize({ chainId, to, asset: rule.asset, value, skill: skillOf(input.skill), purpose: input.purpose, viaOwnHost: false, call: call?.id ?? null })!;
+          const tx = rule.asset === NATIVE ? { to, value } : { to: rule.asset, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, value] }) };
+          try {
+            const hash = await submit(c.writes!, account, tx, (signed, nonce) => book.sent(entry.seq, { tx: signed, nonce }));
+            const receipt = await confirm(c.reads, hash);
+            book.settle(entry.seq, receipt.transactionHash);
+            return { paid: format(value, rule), chain: nameOf(chainId), to, tx: receipt.transactionHash, mark: entry.mark };
+          } catch (error) {
+            return failedTransfer(entry, rule, error);
+          }
+        },
+        recover: async (_input, call) => paymentAfterRestart(call),
+      }),
+    );
+  }
+
+  tools.push(
+    tool({
+      name: "http_request",
+      description: "Call an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). If the server answers 402, the request is paid over x402 once, within your caps and the skill's limits, in the offer your wallet can cover at the lowest price on any chain you pay on; set maxPay to refuse anything dearer. Redirects are not followed: you get the status and the location. Bodies over 100,000 characters are cut off (truncated: true). Never write a key, password or card number yourself. Put {{secret:NAME}} in a header value and set skill to the skill that lists NAME; put {{card:ID:FIELD}} in a header value or the body of a request to the card's own merchant host. The runtime fills them in on the way out and removes them from anything that comes back. Other cookie and authorization headers are dropped.",
+      input: z.object({
+        url: z.url({ protocol: /^https$/ }).describe("The full https URL"),
+        method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
+        headers: z.record(z.string(), z.string()).optional(),
+        body: z.string().max(100_000).optional().describe("The request body, as text; set content-type in headers"),
+        purpose: z.string().min(3).max(200).describe("Why this call is needed; it labels any payment"),
+        skill: z.string().optional().describe("The active skill whose host this is; its payees, limits and secrets then apply"),
+        maxPay: amount.optional().describe("The most this call may pay, in the asset of the payment: USDG and USDC are dollars, e.g. 0.25"),
+      }),
+      run: async (input, call) => {
+        const url = new URL(input.url);
+        const skill = skillOf(input.skill);
+        const viaOwnHost = ctx.ownHosts.some((own) => sameSite(url.host, own));
+        const declared = skill ? skill.hosts.includes(url.host) || viaOwnHost : allowedHost(url.host);
+        if (!declared) throw new PolicyError("host_not_declared", `${url.host} is not declared by any active skill. Call only the hosts your skills list${ctx.ownHosts.length ? ` or the product's own site (${ctx.ownHosts.join(", ")})` : ""}; for other public pages use web search or fetch, if available, or report this as a place you got stuck.`);
+        const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: input.body ?? null }, (id) => ctx.cards?.open(id, who) ?? null);
+        const secrets = injectSecrets({ url: url.href, headers: cards.headers, body: cards.body }, skill ? { name: skill.name, hosts: skill.hosts, secrets: skill.secrets ?? [] } : null, lookup);
+        const redact = (value: unknown) => cards.redact(secrets.redact(value));
+        if (skill) {
+          checkRequests(limited(skill), made.get(skill.name) ?? 0);
+          made.set(skill.name, (made.get(skill.name) ?? 0) + 1);
+        }
+        for (const id of cards.used) ctx.cards?.used(id);
+        const headers = Object.fromEntries(Object.entries(secrets.headers).filter(([name]) => !/^x-forwarded-/i.test(name)));
+        try {
+          return redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null }));
+        } catch (error) {
+          throw scrubbed(error, redact);
+        }
+      },
+      recover: async (_input, call) => paymentAfterRestart(call),
+    }),
+    tool({
+      name: "wallet_status",
+      description: "Your wallet's balances on every chain you pay on and what is left under each cap: per payment, for this task and over the last 24 hours (with when more frees up), for each asset and for all stablecoins together; on a seat, what the seat may still pay this month; the limits left on each active skill; your cards and their balances; and payments still waiting for an outcome. Call it before a payment that may be close to a cap, and after an unclear payment result.",
+      input: z.object({}),
+      run: async () => {
+        const chains = await Promise.all(
+          connected.map(async (chainId) => {
+            const reads = readsFor(chainId)!;
+            const gas = await reads.getBalance({ address: self }).catch(() => null);
+            const assets = await Promise.all(
+              payable.filter((r) => r.chainId === chainId).map(async (rule) => {
+                const balance = rule.asset === NATIVE ? gas : await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] }).catch(() => null);
+                const room = book.headroom(rule, who);
+                return { asset: symbolOf(rule), balance: balance === null ? null : format(balance, rule), perPayment: format(room.perPayment, rule), leftThisTask: format(room.job, rule), leftToday: format(room.day, rule), moreFreesAt: room.dayFreesAt ? iso(room.dayFreesAt) : null };
+              }),
+            );
+            return { chain: nameOf(chainId), id: slugOf(chainId), gas: gas === null ? null : format(gas, { decimals: 18, symbol: "ETH" }), transfers: transferChains.includes(chainId), assets };
+          }),
+        );
+        const room = book.dollarRoom(policy, who);
+        const stablecoins = room ? { perPayment: usd(room.perPayment), leftThisTask: usd(room.job), leftToday: usd(room.day), moreFreesAt: room.dayFreesAt ? iso(room.dayFreesAt) : null } : null;
+        const cardRoom = ctx.cards ? book.cardRoom(ctx.cards.limits, who) : null;
+        const cards = ctx.cards && cardRoom ? { perCard: usd(cardRoom.perCard), leftThisTask: usd(cardRoom.job), leftToday: usd(cardRoom.day), held: ctx.cards.held(who).map((c) => cardView(c, ctx.cards!.seller)) } : null;
+        const skills = ctx.skills.filter((s) => !s.builtIn && s.spend.length > 0).map((s) => ({
+          skill: s.name,
+          left: s.spend.map((limit) => {
+            const rule = ruleFor(policy, limit.chainId, limit.asset);
+            const used = skillSpent(s, limit.chainId, limit.asset);
+            const show = (v: bigint) => (rule ? format(v > 0n ? v : 0n, rule) : (v > 0n ? v : 0n).toString());
+            return { chain: nameOf(limit.chainId), asset: rule ? symbolOf(rule) : limit.asset, perCall: show(limit.perCall), leftThisTask: show(limit.perJob - used.job), leftToday: limit.perDay === undefined || limit.perDay === null ? null : show(limit.perDay - used.day) };
+          }),
+        }));
+        const open = book.payments((e) => e.scope === ctx.scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent");
+        const seatLeft = book.allowanceLeft(policy, ctx.agentId);
+        return {
+          wallet: self,
+          chains,
+          stablecoins,
+          ...(seatLeft === null ? {} : { seat: { leftThisMonth: usd(seatLeft), note: "What this seat may still pay this month, in any stablecoin and in cards together." } }),
+          ...(cards ? { cards } : {}),
+          skills,
+          waiting: open.map((p) => ({ amount: amountOf(p), chain: nameOf(p.chainId), to: p.to, purpose: p.purpose, status: p.status, tx: p.tx })),
+        };
+      },
+    }),
+    tool({
+      name: "time_left",
+      description: "The time and model budget left on this task: the client's deadline, when the run will be cut off, when you should start wrapping up, and how many turns and tokens remain. Check it before starting anything long.",
+      input: z.object({}),
+      run: async () => {
+        const b = ctx.budget?.();
+        const at = now();
+        if (!b) return { now: iso(at), deadline: null, note: "This task has no time limit set." };
+        const left = b.cutoff - at;
+        return {
+          now: iso(at),
+          deadline: b.deadline ? iso(b.deadline) : null,
+          cutoffAt: iso(b.cutoff),
+          secondsLeft: Math.max(0, left),
+          wrapUpAt: iso(b.wrapUpAt),
+          turnsLeft: Math.max(0, b.turns.limit - b.turns.used),
+          inputTokensLeft: Math.max(0, b.input.limit - b.input.used),
+          outputTokensLeft: Math.max(0, b.output.limit - b.output.used),
+          advice: at >= b.wrapUpAt ? "Wrap up now: deliver what you have." : left < 600 ? "Less than ten minutes left: finish the current step and deliver." : "There is time; keep an eye on it.",
+        };
+      },
+    }),
+    tool({
+      name: "job_status",
+      description: "Read a Shipped job as the chain has it: worker, client, reviewer, amount, escrow, deadline and state. Leave jobId out to read this task's own job.",
+      input: z.object({ jobId: z.string().regex(/^\d+$/).optional().describe("A Shipped job id; this task's own job if left out") }),
+      run: async ({ jobId }) => {
+        const id = jobId ?? ctx.jobId;
+        if (!id) throw new ToolError("no_job", "This task has no Shipped job (it is a commissioned run or a seat). Pass a jobId to read another job.");
+        return ctx.jobs.get(id);
+      },
+    }),
+    tool({
+      name: "job_evidence",
+      description: `Post interim evidence on this task's own Shipped job: a short account of progress and, if there is one, a link to the work so far. The reviewer sees it, and on a public job so can anyone; never include secrets. It costs gas, so post only at real milestones, at most ${MAX_INTERIM} times. The final report is posted by deliver, not by this tool.`,
+      input: z.object({
+        summary: z.string().min(10).max(2_000).describe("What has been done so far, for the reviewer"),
+        url: z.url({ protocol: /^https$/ }).optional().describe("A link to the work so far, if there is one"),
+      }),
+      run: async ({ summary, url }, call) => {
+        if (!ctx.jobId || !ctx.interim) throw new ToolError("no_job", "This task has no Shipped job, so there is nowhere to post evidence. Put progress in the delivery instead.");
+        if (ctx.delivered?.()) throw new ToolError("delivered", "The task is delivered; its report is the evidence now.");
+        const posted = ctx.interim.list();
+        if (posted.length >= MAX_INTERIM) throw new ToolError("evidence_limit", `${MAX_INTERIM} pieces of interim evidence are posted already. Put further progress in the delivery.`);
+        const document = canonical({ format: "shipped-agents/interim-evidence/v1", taskId, jobId: ctx.jobId, agentId: ctx.agentId, n: posted.length + 1, summary, url: url ?? null, at: now() });
+        const row = ctx.interim.add(call?.id ?? `call-${posted.length + 1}`, document);
+        const { tx } = await ctx.jobs.evidence(ctx.jobId, row.uri, row.hash);
+        ctx.interim.posted(row.n, tx.hash);
+        return { posted: row.n, uri: row.uri, hash: row.hash, tx: tx.hash };
+      },
+      recover: async (_input, call) => {
+        const row = ctx.interim?.list().find((r) => r.call === call.id);
+        if (!row) return { interrupted: true, posted: false, note: "This call was cut off by a restart before the evidence was recorded. Nothing was posted; call job_evidence again if it still matters." };
+        if (row.tx) return { interrupted: true, posted: row.n, uri: row.uri, tx: row.tx };
+        return { interrupted: true, posted: "unknown", uri: row.uri, note: "The evidence was recorded but the restart came before its transaction was confirmed. Posting it again is harmless but costs gas; do so only if the reviewer needs it." };
+      },
+    }),
+    tool({
+      name: "shipped_record",
+      description: "Read a wallet's public record on Shipped: how many bonds and jobs it opened, delivered, partly delivered or did not ship, the amounts in USD, and its latest deeds. Use it to judge a counterparty (a seller, a payee, another agent) before relying on or paying it.",
+      input: z.object({ wallet: z.string().describe("The wallet's address, 0x and 40 hex characters") }),
+      run: async ({ wallet }) => {
+        if (!isAddress(wallet, { strict: false })) throw new ToolError("bad_wallet", "That is not an address: use 0x and 40 hex characters.");
+        const address = getAddress(wallet);
+        let res: Response;
+        try {
+          res = await net.fetch(`${SHIPPED_API}/v1/creators/${address}`, { headers: { accept: "application/json" } });
+        } catch (error) {
+          throw new ToolError("unavailable", `Shipped's API could not be reached (${(error as Error).message.slice(0, 120)}). Carry on without the record, or try once more later.`);
+        }
+        if (res.status === 404) return { wallet: address, record: null, note: "Shipped has no record for this wallet: it has opened no bonds or jobs." };
+        if (!res.ok) throw new ToolError("unavailable", `Shipped's API answered ${res.status}. Carry on without the record, or try once more later.`);
+        const parsed = (await res.json().catch(() => null)) as { record?: unknown; usd?: unknown; deeds?: unknown[] } | null;
+        if (!parsed || typeof parsed !== "object" || !parsed.record) throw new ToolError("unavailable", "Shipped's API answered with something other than a record.");
+        const deeds = Array.isArray(parsed.deeds) ? parsed.deeds : [];
+        return { wallet: address, record: parsed.record, usd: parsed.usd ?? null, latestDeeds: deeds.slice(0, 20), deedCount: deeds.length };
+      },
+    }),
+    tool({
+      name: "notes_list",
+      description: "List the names of the notes in your sealed notebook for this seat or task.",
+      input: z.object({}),
+      run: async () => ({ notes: ctx.notes.list() }),
+    }),
+    tool({
+      name: "notes_read",
+      description: "Read one note from your sealed notebook by name. Returns text: null if there is no such note.",
+      input: z.object({ name: z.string().describe("The note's name, as notes_list shows it") }),
+      run: async ({ name }) => {
+        if (name.startsWith("card-")) throw new PolicyError("sealed", "Card details stay sealed. Refer to the card by its id and last four digits.");
+        return { name, text: notesCall(() => ctx.notes.read(name)) };
+      },
+    }),
+    tool({
+      name: "notes_write",
+      description: "Write or replace one note in your sealed notebook: anything you need later in this seat or task, such as a plan, findings or where you got to. Names are lowercase letters, digits, dots, dashes and underscores. At most 64 KB a note.",
+      input: z.object({ name: z.string().describe("e.g. plan, findings-1"), text: z.string().max(64 * 1024) }),
+      run: async ({ name, text }) => {
+        if (name.startsWith("card-")) throw new PolicyError("sealed", "Names starting with card- are kept for cards; choose another name.");
+        notesCall(() => ctx.notes.write(name, text));
+        return { saved: name };
+      },
+      recover: async ({ name, text }) => {
+        const saved = notesCall(() => ctx.notes.read(name)) === text;
+        return { interrupted: true, saved, note: saved ? "The note was saved before the restart." : "The restart came before the note was saved. Write it again." };
+      },
+    }),
+    tool({
+      name: "deliver",
+      description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
+      input: z.object({
+        summary: z.string().min(10).max(2_000).describe("What was done, in a few sentences"),
+        body: z.string().min(1).max(100_000).describe("The full result, in Markdown"),
+        stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
+      }),
+      run: async (delivery, call) => {
+        if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+        ctx.deliver(delivery, call?.id);
+        return { delivered: true, next: "Stop now." };
+      },
+      recover: async () => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." }),
+    }),
+  );
+
+  if (ctx.cards) {
+    const desk = ctx.cards;
+    const seller = desk.seller;
+    tools.push(
+      tool({
+        name: "buy_card",
+        description: `Buy a prepaid card from ${seller.name} for one stated purchase: one merchant, one amount. The desk's card wallet pays, the purchase is booked on this task with its merchant and purpose, and the card limits apply (${usd(desk.limits.perCard)} a card). ${seller.where} Buy only for a merchant whose API you can call with http_request, and name its host: the card's details go only to that host, through {{card:ID:FIELD}} references (fields: number, cvv, exp_month, exp_year, exp_year2, expiry, billing_zip and the other billing_ fields). A checkout in a web page is not supported yet, so report such a purchase as stuck instead of buying. Buy the exact total, fees included. You get the card's id and last four digits, never its details. ${seller.leftover}`,
+        input: z.object({
+          merchant: z.string().min(2).max(100).describe("Who the card pays, e.g. Acme Cloud"),
+          host: z.string().max(253).regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i, "a host name such as api.example.com").describe("The merchant's API host the card's details will be sent to"),
+          amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "dollars and cents such as 19.99").describe("The exact total to load, in US dollars"),
+          purpose: z.string().min(3).max(200).describe("What the card buys, as the client will read it"),
+          skill: z.string().optional().describe("The active skill whose host the merchant is, if any"),
+        }),
+        run: async (input, call) => {
+          const host = input.host.toLowerCase();
+          const skill = skillOf(input.skill);
+          const usable = (skill ? skill.hosts.includes(host) : allowedHost(host)) || ctx.ownHosts.some((own) => sameSite(host, own));
+          if (!usable) throw new PolicyError("host_not_declared", `${host} is not declared by any active skill, so a card for it could never be used. Nothing was paid.`);
+          const marked = merchantMark(host);
+          const out = await desk.buy({ merchant: input.merchant, host, amount: input.amount, purpose: input.purpose }, { ...who, book, policy, mark: marked.mark, product: marked.product, skill: skill?.name ?? null, net, call: call?.id ?? null });
+          if (!out.card) return out;
+          const next = out.card.status === "ready" ? `Use it with {{card:${out.card.cardId}:number}} and its other fields in a request to ${host}, then call card_status to record what is left.` : "The card is not usable yet. Check it with card_status; do not buy another.";
+          return { ...out, next };
+        },
+        recover: async (_input, call) => {
+          const told = await paymentAfterRestart(call);
+          const entry = book.byCall(call.id, ctx.scope);
+          const card = entry ? desk.byLedger(ctx.agentId, entry.seq) : null;
+          return { ...told, card: card ? cardView(card, seller) : null, note: card ? "This purchase was cut off by a restart. The card above is what it bought; check it with card_status and do not buy again." : "This purchase was cut off by a restart. If it was paid, report it as stuck with the payment above; do not buy again." };
+        },
+      }),
+      tool({
+        name: "card_status",
+        description: "Read one of your cards from its seller again: whether a pending card is ready, and what is left on it. Call it after using a card, and report any unused balance in the delivery.",
+        input: z.object({ cardId: z.string().regex(/^card_[0-9a-f]{16}$/, "a card id such as card_0123456789abcdef").describe("The card's id, as buy_card gave it") }),
+        run: async ({ cardId }) => desk.refresh(cardId, { ...who, net }),
+      }),
+    );
+  }
+
+  /** A transfer that did not end in a receipt: failed when it certainly never moved money, open when it might. */
+  function failedTransfer(entry: Authorized, rule: AssetRule, error: unknown): never {
+    const sent = book.status(entry.seq).status === "sent";
+    if (error instanceof SendError && error.code === "unknown") {
+      throw new ToolError("outcome_unknown", `${error.message} Until it is settled it counts against your caps; check wallet_status before paying for the same thing again.`);
+    }
+    const certain = !sent || (error instanceof SendError && error.code !== "unknown");
+    if (!certain) throw new ToolError("outcome_unknown", `The transfer was sent and its result could not be read (${(error as Error).message.slice(0, 160)}). Check wallet_status before paying again.`);
+    const reason = shortError(error);
+    book.fail(entry.seq, reason);
+    throw new ToolError(error instanceof SendError ? `transfer_${error.code}` : "transfer_failed", `The transfer of ${format(BigInt(entry.amount), rule)} did not go through: ${reason}. Nothing moved. Check wallet_status for the balance, then decide whether to try again.`);
+  }
+
+  return tools;
+}
+
+const shortError = (error: unknown) => ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message ?? String(error)).slice(0, 200);
+
+function notesCall<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    throw new ToolError("bad_note", (error as Error).message);
+  }
+}

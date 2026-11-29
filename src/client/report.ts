@@ -1,0 +1,304 @@
+import { decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { canonical, DEEDS } from "@shippedcalls/sdk";
+import type { Deliverable, Envelope } from "../envelope.ts";
+import { verifyLines, type Line } from "../lines.ts";
+import { readRegistry } from "../registry.ts";
+import type { TaskView } from "../shapes.ts";
+
+/** One thing verified about a report: passed or failed, with what was compared. */
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface Report {
+  format: string;
+  deliverable: Deliverable;
+  deliverableHash: Hash;
+  transcript: Line[];
+  attestation: { type: string; quote: Hex | null; attestation: Hex | null; reportData: Hash };
+}
+
+/** Intel's verdict on a TDX quote, as `verifyQuote` in src/evidence.ts gives it. Injected, since it needs Node. */
+export type QuoteVerifier = (quote: Hex) => Promise<{ ok: boolean; status: string; advisories: string[]; reason?: string }>;
+
+export interface Verdict {
+  /** True only when every check passed. A check that could not be made is listed under `notChecked`, never as passed. */
+  ok: boolean;
+  checks: Check[];
+  /** Names of the checks that failed. */
+  failures: string[];
+  /** What could not be checked here, and why. */
+  notChecked: { name: string; detail: string }[];
+  warnings: string[];
+}
+
+const hashOf = (text: string) => keccak256(stringToBytes(text));
+const same = (a: unknown, b: unknown) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+/** What the attestation covers: the deliverable and the whole transcript, delivery line included. */
+export const attestedData = (deliverableHash: Hash, transcriptHead: Hash) => hashOf(canonical({ deliverableHash, transcriptHead }));
+
+/** The 64 bytes of report data a deliverable's quote carries: the 32-byte value and the `shipped-agents/deliverable` tag. */
+export function deliverableReportData(data: Hash): Uint8Array {
+  const out = new Uint8Array(64);
+  out.set(hexToBytes(data));
+  out.set(stringToBytes("shipped-agents/deliverable"), 32);
+  return out;
+}
+
+/** The fields of a TDX quote the report checks read: its report data and the measurement registers. */
+export function quoteFields(quote: Hex): { reportData: Uint8Array; mrTd: Uint8Array; rtmrs: Uint8Array[] } {
+  const bytes = hexToBytes(quote);
+  if (bytes.length < 54) throw new Error("The quote is too short to be a TDX quote.");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint16(0, true);
+  if (version !== 4 && version !== 5) throw new Error(`Quote version ${version} is not a TDX quote version.`);
+  if (view.getUint32(4, true) !== 0x81) throw new Error("The quote is not from a TDX trust domain.");
+  const start = version === 5 ? 54 : 48;
+  if (bytes.length < start + 584) throw new Error("The quote ends inside its TD report.");
+  const at = (offset: number, length: number) => bytes.slice(start + offset, start + offset + length);
+  return { reportData: at(520, 64), mrTd: at(136, 48), rtmrs: [at(328, 48), at(376, 48), at(424, 48), at(472, 48)] };
+}
+
+const equalBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+export function parseReport(raw: string): Report {
+  const parsed = JSON.parse(raw) as Partial<Report>;
+  if (!parsed.deliverable || !parsed.deliverableHash || !Array.isArray(parsed.transcript) || parsed.transcript.length === 0 || !parsed.attestation) throw new Error("The report is missing its deliverable, transcript or attestation.");
+  return parsed as Report;
+}
+
+export interface Expected {
+  task: Pick<TaskView, "id" | "product" | "agentId" | "client" | "jobId" | "engagementId">;
+  /** The quote's terms hash, when the caller holds the quote. */
+  termsHash?: string;
+}
+
+/**
+ * Everything that can be checked from the report and its public envelope alone: the report is the one the envelope
+ * describes, its parts hash as they say, the transcript chains to the delivery, the attestation covers both, and it is
+ * the report of this task.
+ */
+export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected): { checks: Check[]; report: Report | null; envelope: Envelope | null } {
+  const checks: Check[] = [];
+  const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  let envelope: Envelope;
+  try {
+    envelope = JSON.parse(envelopeRaw) as Envelope;
+  } catch {
+    add("envelope", false, "The public envelope is not JSON.");
+    return { checks, report: null, envelope: null };
+  }
+  let report: Report;
+  try {
+    report = parseReport(raw);
+  } catch (error) {
+    add("envelope", false, `The report cannot be read: ${(error as Error).message}`);
+    return { checks, report: null, envelope };
+  }
+  const d = report.deliverable;
+  const head = report.transcript.at(-1)!;
+
+  const differs = [
+    hashOf(raw) !== envelope.reportHash && "the report's hash",
+    report.deliverableHash !== envelope.deliverableHash && "the deliverable hash",
+    head.hash !== envelope.transcriptHead && "the transcript head",
+    d.ledgerHead !== envelope.ledgerHead && "the ledger head",
+    canonical(report.attestation) !== canonical(envelope.attestation) && "the attestation",
+    ...(["taskId", "product", "agentId", "agentWallet", "client", "engagementId", "jobId", "termsHash", "summary", "deliveredAt"] as const).map((k) => d[k] !== envelope[k] && k),
+  ].filter(Boolean);
+  add("envelope", differs.length === 0, differs.length ? `The report differs from its public envelope in ${differs.join(", ")}.` : "The report is the one its public envelope describes, hash for hash.");
+
+  const deliverableHash = hashOf(canonical(d));
+  add("deliverable", deliverableHash === report.deliverableHash, deliverableHash === report.deliverableHash ? "The deliverable hashes to its deliverableHash." : "The deliverable does not hash to its deliverableHash: it was changed after it was hashed.");
+
+  const broken = verifyLines(report.transcript);
+  const delivery = head.type === "deliver" && head.deliverable === report.deliverableHash;
+  const joins = report.transcript.length > 1 && report.transcript.at(-2)!.hash === d.transcriptHead;
+  add(
+    "transcript",
+    broken === null && delivery && joins,
+    broken !== null
+      ? `The transcript's hash chain breaks at line ${broken}: a line was changed, dropped or reordered.`
+      : !delivery
+        ? "The transcript does not end with the delivery of this deliverable."
+        : !joins
+          ? "The deliverable names another transcript head than the one before its delivery."
+          : `The transcript's ${report.transcript.length} lines chain from the brief to the delivery.`,
+  );
+
+  const data = attestedData(report.deliverableHash, head.hash);
+  add("attestation", report.attestation.reportData === data, report.attestation.reportData === data ? "The attestation's report data covers this deliverable and this transcript." : "The attestation's report data covers another deliverable or transcript.");
+
+  const t = expected.task;
+  const mismatched = [
+    d.taskId !== t.id && "task",
+    d.product !== t.product && "product",
+    d.agentId !== t.agentId && "agent",
+    !same(d.client, t.client) && "client",
+    (t.jobId ?? null) !== (d.jobId ?? null) && "job",
+    t.engagementId !== null && t.engagementId !== d.engagementId && "engagement",
+  ].filter(Boolean);
+  add("task", mismatched.length === 0, mismatched.length ? `The report is not this task's: its ${mismatched.join(", ")} differ.` : `The report is task ${t.id}'s, for client ${t.client} and agent ${t.agentId}.`);
+  if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names other terms than the ones you signed.");
+  return { checks, report, envelope };
+}
+
+const evidencePosted = parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)");
+const transfer = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
+const LOG_RANGE = 9_000n;
+
+/** The first block at or after `time`, by binary search over block timestamps. */
+async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
+  let lo = 0n;
+  let hi = await reads.getBlockNumber();
+  while (lo < hi) {
+    const mid = (lo + hi) / 2n;
+    if ((await reads.getBlock({ blockNumber: mid })).timestamp < time) lo = mid + 1n;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export interface ChainContext {
+  reads: PublicClient;
+  registry: Address;
+  /** The deeds contract jobs live on. Shipped's own unless a test says otherwise. */
+  deeds?: Address;
+}
+
+/** What the chain shows: the engagement, the job's evidence hash, and each payment the report lists. */
+export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, registry, deeds = DEEDS }: ChainContext): Promise<{ checks: Check[]; warnings: string[] }> {
+  const checks: Check[] = [];
+  const warnings: string[] = [];
+  const d = report.deliverable;
+  const settle = async (name: string, work: () => Promise<{ ok: boolean; detail: string }>) => {
+    try {
+      checks.push({ name, ...(await work()) });
+    } catch (error) {
+      checks.push({ name, ok: false, detail: `Could not be read from the chain: ${(error as Error).message.split("\n")[0]!.slice(0, 160)}` });
+    }
+  };
+
+  if (d.engagementId) {
+    await settle("engagement", async () => {
+      const e = await readRegistry(reads, registry).engagement(BigInt(d.engagementId!));
+      const wrong = [e.agentId.toString() !== d.agentId && "agent", !same(e.client, d.client) && "client", !same(e.termsHash, d.termsHash) && "terms"].filter(Boolean);
+      return { ok: wrong.length === 0, detail: wrong.length ? `Engagement ${d.engagementId} on the Engagement Registry names another ${wrong.join(", ")}.` : `Engagement ${d.engagementId} on the Engagement Registry names this agent, this client and these terms.` };
+    });
+  }
+
+  if (d.jobId) {
+    await settle("evidence", async () => {
+      const expected = hashOf(visibility === "parties" ? envelopeRaw : raw);
+      const from = await blockAt(reads, BigInt(Math.max(0, d.deliveredAt - 600)));
+      const head = await reads.getBlockNumber();
+      let found: { uri: string; contentHash: Hash } | null = null;
+      for (let start = from; start <= head; start += LOG_RANGE) {
+        const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
+        const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(d.jobId!), by: getAddress(d.agentWallet) }, fromBlock: start, toBlock: end });
+        for (const log of logs) found = { uri: log.args.uri!, contentHash: log.args.contentHash! };
+      }
+      if (!found) return { ok: false, detail: `The agent posted no evidence on job ${d.jobId} since the delivery.` };
+      const what = visibility === "parties" ? "envelope" : "report";
+      return found.contentHash === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
+    });
+  }
+
+  const settled = d.payments.filter((p) => p.status === "settled" && p.tx);
+  for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was still ${p.status} when the report was made.`);
+  if (settled.length > 0) {
+    await settle("payments", async () => {
+      const wrong: string[] = [];
+      for (const p of settled) {
+        const receipt = await reads.getTransactionReceipt({ hash: p.tx as Hash });
+        const native = !isAddress(p.asset, { strict: false }) || same(p.asset, zeroAddress);
+        if (receipt.status !== "success") {
+          wrong.push(`${p.tx} failed`);
+          continue;
+        }
+        if (native) {
+          const tx = await reads.getTransaction({ hash: p.tx as Hash });
+          if (!same(tx.from, d.agentWallet) || !same(tx.to, p.to) || tx.value.toString() !== p.amount) wrong.push(`${p.tx} is not ${p.amount} wei from the agent to ${p.to}`);
+          continue;
+        }
+        const paid = receipt.logs.some((log) => {
+          if (!same(log.address, p.asset)) return false;
+          try {
+            const event = decodeEventLog({ abi: [transfer], data: log.data, topics: log.topics });
+            return same(event.args.from, d.agentWallet) && same(event.args.to, p.to) && event.args.value.toString() === p.amount;
+          } catch {
+            return false;
+          }
+        });
+        if (!paid) wrong.push(`${p.tx} holds no transfer of ${p.amount} from the agent to ${p.to}`);
+      }
+      return { ok: wrong.length === 0, detail: wrong.length ? `Payments that do not match the chain: ${wrong.join("; ")}.` : `Each of the ${settled.length} settled payments is on chain as the report lists it.` };
+    });
+  }
+  return { checks, warnings };
+}
+
+export interface EnclaveContext {
+  /** The agent's runtime evidence as served, and the hash the registry holds for it, when they could be read. */
+  evidence: { served: string; recordedHash: Hash } | null;
+  verifyQuote?: QuoteVerifier;
+  allowUnattested: boolean;
+}
+
+/**
+ * Where the report was made. A development attestation proves nothing about that. A TDX quote must carry this
+ * report's data under the deliverable tag and the measurements of the agent's recorded runtime; Intel's collateral
+ * is checked when a verifier is given, and listed as not checked when it is not.
+ */
+export async function enclaveChecks(report: Report, { evidence, verifyQuote, allowUnattested }: EnclaveContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[]; excused: string[] }> {
+  const checks: Check[] = [];
+  const notChecked: Verdict["notChecked"] = [];
+  const warnings: string[] = [];
+  const a = report.attestation;
+  if (a.type !== "tdx" || !a.quote) {
+    checks.push({ name: "enclave", ok: false, detail: `The attestation is of type ${a.type}: the report was made outside an enclave, and nothing proves where it ran.` });
+    if (!allowUnattested) return { checks, notChecked, warnings, excused: [] };
+    warnings.push("The report was made in a development runtime. It was accepted because unattested reports were allowed.");
+    return { checks, notChecked, warnings, excused: ["enclave"] };
+  }
+  let fields;
+  try {
+    fields = quoteFields(a.quote);
+  } catch (error) {
+    checks.push({ name: "enclave", ok: false, detail: (error as Error).message });
+    return { checks, notChecked, warnings, excused: [] };
+  }
+  const carries = equalBytes(fields.reportData, deliverableReportData(a.reportData));
+  checks.push({ name: "enclave", ok: carries, detail: carries ? "The TDX quote carries this report's data under the deliverable tag." : "The TDX quote carries other report data than this report's." });
+
+  if (!evidence) notChecked.push({ name: "runtime", detail: "The agent's runtime evidence could not be read, so the quote's measurements were not compared with it." });
+  else if (hashOf(evidence.served) !== evidence.recordedHash) checks.push({ name: "runtime", ok: false, detail: "The runtime evidence the desk serves is not the one recorded on the Engagement Registry." });
+  else {
+    const recorded = (JSON.parse(evidence.served) as { quote?: Hex | null }).quote;
+    if (!recorded) checks.push({ name: "runtime", ok: false, detail: "The agent's recorded runtime evidence holds no TDX quote." });
+    else {
+      const r = quoteFields(recorded);
+      const match = equalBytes(r.mrTd, fields.mrTd) && r.rtmrs.every((reg, i) => equalBytes(reg, fields.rtmrs[i]!));
+      checks.push({ name: "runtime", ok: match, detail: match ? "The quote's MRTD and RTMR0-3 equal those of the agent's recorded runtime: the same image, configuration and app." : "The quote was measured differently from the agent's current runtime evidence. If the agent was upgraded after this delivery that is expected; otherwise the report came from other code." });
+    }
+  }
+
+  if (!verifyQuote) notChecked.push({ name: "intel", detail: "Intel's collateral was not checked here. Run shipped-agents report from Node, or pass verifyQuote." });
+  else {
+    try {
+      const verdict = await verifyQuote(a.quote);
+      checks.push({ name: "intel", ok: verdict.ok, detail: `Intel's collateral reports ${verdict.status}${verdict.advisories.length ? ` with advisories ${verdict.advisories.join(", ")}` : ""}${verdict.reason ? `: ${verdict.reason}` : "."}` });
+    } catch (error) {
+      notChecked.push({ name: "intel", detail: `Intel's collateral could not be fetched: ${(error as Error).message.slice(0, 160)}` });
+    }
+  }
+  return { checks, notChecked, warnings, excused: [] };
+}
+
+export function verdictOf(checks: Check[], notChecked: Verdict["notChecked"], warnings: string[], excused: string[] = []): Verdict {
+  const failures = checks.filter((c) => !c.ok && !excused.includes(c.name)).map((c) => c.name);
+  return { ok: failures.length === 0, checks, failures, notChecked, warnings };
+}

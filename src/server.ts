@@ -1,0 +1,332 @@
+import { join } from "node:path";
+import { serve, type ServerType } from "@hono/node-server";
+import { getAddress, type Address, type LocalAccount, type Transport } from "viem";
+import { operatorAuth, verifier, type OperatorAuth } from "./access.ts";
+import { agentPool, type AgentPool } from "./agents.ts";
+import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
+import { openCatalog, type Catalog } from "./catalog.ts";
+import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
+import { connect, DEEDS, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
+import type { Config } from "./config.ts";
+import { createDesk, type Desk, type Screening } from "./desk.ts";
+import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
+import { openEnclave, type Enclave } from "./enclave.ts";
+import { fundingNeeds } from "./funding.ts";
+import type { TaskHooks } from "./hooks.ts";
+import { keystore, type Keystore } from "./keystore.ts";
+import { books as openBooks, type Books } from "./ledger.ts";
+import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
+import { limiter, type Limiter } from "./limits.ts";
+import { logger, type Logger } from "./log.ts";
+import type { Product } from "./marks.ts";
+import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
+import { claudeDriver, type Driver } from "./model.ts";
+import type { Net } from "./net.ts";
+import { notebook } from "./notes.ts";
+import { archive } from "./operator.ts";
+import { DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
+import { openMemory, openRuns, openUsage } from "./runs.ts";
+import { createSeats, type Seats } from "./seats.ts";
+import { vault as openVault, type Vault } from "./secrets.ts";
+import { createTill, type Submit, type Till } from "./settlement.ts";
+import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts";
+import { createScreen, screenApi } from "./screen.ts";
+import { openStore, type Store } from "./store.ts";
+import { seatUsage, type SeatUsage } from "./usage.ts";
+import { createWorker, workerSettings, type SkillSource, type Worker } from "./worker.ts";
+import { facilitatorFor } from "./x402.ts";
+
+export interface Parts {
+  config: Config;
+  enclave: Enclave;
+  keys: Keystore;
+  deskAccount: LocalAccount;
+  chains: Chains;
+  store: Store;
+  policy: Policy;
+  books: Books;
+  pool: AgentPool;
+  desk: Desk;
+  till: Till;
+  limits: Limiter;
+  auth: OperatorAuth;
+  metrics: Metrics;
+  logger: Logger;
+  catalog: Catalog;
+  vault: Vault;
+  seatSkills: SeatSkills;
+  usage: SeatUsage;
+  holdings: Holdings;
+}
+
+export interface BootOptions {
+  driver?: Driver;
+  transport?: Transport;
+  views: (parts: Parts & { worker: Worker; seats: Seats }) => Views;
+  /** The skills a task loads. By default: a seat's uploads and picks, and the catalog by name for the pool. */
+  skills?: (parts: Parts) => SkillSource;
+  /** Products for the payment labels. By default every product the catalog ever listed. */
+  products?: () => readonly Product[];
+  /** Extra hooks, run after the desk's own. An `evidenceFor` here replaces the desk's. */
+  hooks?: (parts: Parts) => TaskHooks;
+  /** Brief screening before a job is accepted or a run or seat is paid for. By default the rules and one model review. */
+  screen?: (parts: Omit<Parts, "desk">) => Screening;
+  /** The outbound HTTP guard for each task. Tests and rehearsals only. */
+  net?: () => Net;
+  /** Parts a seat's release wipes besides the desk's own, such as fetched mail. */
+  wipers?: (parts: Parts) => Wiper[];
+  logger?: Logger;
+}
+
+export type Probe = () => Promise<{ ok: boolean; detail: string }>;
+
+/** A dependency read that must not hang the readiness answer. */
+const within = <T>(work: Promise<T>, ms = 5_000) => Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), ms).unref())]);
+
+/** The till's movements are submitted by the desk, which pays their gas. A call that would revert is never sent. */
+const submitter = (chains: Chains, desk: LocalAccount): Submit => {
+  const writes = chains.writer(desk);
+  return async (request) => {
+    const { request: prepared } = await chains.reads.simulateContract({ ...request, account: desk } as never);
+    return writes.writeContract(prepared as never);
+  };
+};
+
+/** Everything the one enclave runs: the desk, the till, the agent pool, the worker and the HTTP API. */
+export async function boot(config: Config, options: BootOptions) {
+  const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
+  const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev });
+  const keys = keystore(config.dataDir, enclave.sealer);
+  const deskAccount = keys.loadOrCreate("desk");
+  const tillAccount = keys.loadOrCreate("till");
+  const chains = connect({ chainId: config.chainId, rpc: config.rpc });
+  const mismatched = await verifyDomains(chains);
+  if (mismatched.length) throw new Error(mismatched.join(" "));
+  const store = openStore(config.dataDir);
+  const policy = policyOf(config.caps, config.blocked);
+  const books = openBooks(join(config.dataDir, "ledgers"));
+  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport });
+  const limits = limiter(store.db);
+  const metrics = openMetrics();
+  const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
+  // No product may name a wallet Shipped Agents runs, or a token, as its payee.
+  const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
+  const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads) });
+  const vault = openVault(config.dataDir, enclave.sealer);
+  const cards: CardDesk | null = cardSettings().seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer }) : null;
+  const seatSkills = openSeatSkills({ db: store.db, dataDir: config.dataDir, catalog, vault, sealer: enclave.sealer, policy });
+  const usage = seatUsage({ store, books, runs: openUsage(store.db), till, settings: config.seats, log });
+  const wipers: Wiper[] = [];
+  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: seatSkills, wipers, log });
+  const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
+  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings };
+  const { margin, maxSeconds } = workerSettings();
+  const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message) => log.info(message) }).screen;
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log });
+  const parts: Parts = { ...early, desk };
+
+  const extra = options.hooks?.(parts);
+  const hooks: Required<TaskHooks> = {
+    evidenceFor: extra?.evidenceFor ?? desk.hooks.evidenceFor,
+    async delivered(task) {
+      await desk.hooks.delivered(task);
+      await extra?.delivered?.(task);
+    },
+    async failed(task, reason) {
+      await desk.hooks.failed(task, reason);
+      await extra?.failed?.(task, reason);
+    },
+  };
+  // Mail to a seat wakes it through the seat module, which holds the caps and the month; built before it, called after.
+  let seats: Seats | null = null;
+  const mailSettings = emailSettings();
+  const mail = createMail({
+    db: store.db,
+    sealer: enclave.sealer,
+    provider: providerFrom(mailSettings),
+    settings: mailSettings,
+    holder: (agentId) => {
+      const h = store.seats.live(agentId);
+      return h && (h.state === "active" || h.state === "grace") ? h.client : null;
+    },
+    onMail: (holding, wake) => {
+      seats?.wake(holding, wake);
+    },
+    log: (message) => log.info(message),
+  });
+  /** What a seat's run may still pay, in dollars at 18 decimals: nothing outside a month the seat holds. */
+  const seatAllowance = (agentId: string) => {
+    const h = store.seats.live(agentId);
+    const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
+    return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
+  };
+  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message) => log.info(message), vault, cards, seatAllowance, ...(options.net ? { net: options.net } : {}) });
+  const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
+  seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
+  const memory = openMemory(store.db, enclave.sealer);
+  const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
+  wipers.push(
+    ...deskWipers({ store, dataDir: config.dataDir, skills: seatSkills, vault, runs, notebook: seatNotes, mail }),
+    seats.wiper,
+    {
+      name: "memory",
+      wipe: ({ holding }) => void worker.forget({ agentId: holding.agent_id, client: holding.client }),
+      left: ({ holding }) => {
+        const n = memory.entries({ agentId: holding.agent_id, client: holding.client }).length;
+        return n ? [`${n} remembered exchanges`] : [];
+      },
+    },
+    ...(options.wipers?.(parts) ?? []),
+  );
+  const facilitator = facilitatorFor(config, chains, deskAccount);
+  const lifecycle: Lifecycle = { draining: false, inflight: 0 };
+  /** Checks other modules add, such as the indexer's lag. */
+  const probes = new Map<string, Probe>();
+
+  async function ready(): Promise<Readiness> {
+    const checks: Readiness["checks"] = {};
+    const run = async (name: string, probe: Probe) => {
+      checks[name] = await probe().catch(() => ({ ok: false, detail: "The check could not run." }));
+    };
+    await Promise.all([
+      run("rpc", async () => ({ ok: true, detail: `block ${await within(chains.reads.getBlockNumber())}` })),
+      run("registry", async () => {
+        if (!config.engagementRegistry) return { ok: false, detail: "SA_ENGAGEMENT_REGISTRY is not set." };
+        const code = await within(chains.reads.getCode({ address: config.engagementRegistry }));
+        return code && code !== "0x" ? { ok: true, detail: config.engagementRegistry } : { ok: false, detail: "No contract at the configured Engagement Registry." };
+      }),
+      run("agent", async () => {
+        const agent = store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
+        return agent ? { ok: true, detail: `pool agent ${agent.agent_id}` } : { ok: false, detail: "No pool agent is registered and attested yet." };
+      }),
+      run("model", async () => (config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set." })),
+      run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
+      ...[...probes].map(([name, probe]) => run(name, probe)),
+    ]);
+    return { ok: Object.values(checks).every((c) => c.ok), checks };
+  }
+
+  function gauges(): Gauge[] {
+    const totals = till.totals();
+    const agents = new Map<string, number>();
+    for (const a of store.agents.list()) agents.set(`${a.kind}:${a.status}`, (agents.get(`${a.kind}:${a.status}`) ?? 0) + 1);
+    return [
+      { name: "tasks", help: "Tasks by product and state.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) },
+      { name: "quotes_open", help: "Quotes open now.", samples: [{ value: store.quotes.openTotal() }] },
+      { name: "till_payments", help: "Till payments by state.", samples: totals.map((t) => ({ labels: { state: t.state }, value: t.n })) },
+      { name: "till_usdg_units", help: "USDG base units of till payments by state.", samples: totals.map((t) => ({ labels: { state: t.state }, value: Number(t.amount) })) },
+      { name: "agents", help: "Agents by kind and status.", samples: [...agents].map(([key, n]) => ({ labels: { kind: key.split(":")[0]!, status: key.split(":")[1]! }, value: n })) },
+      { name: "seats", help: "Seat holdings by state.", samples: (["active", "grace", "releasing"] as const).map((state) => ({ labels: { state }, value: store.seats.inState(state).length })) },
+      { name: "seat_releases_stuck", help: "Seats whose release failed three times or more: a person has to look.", samples: [{ value: store.seats.inState("releasing").filter((h) => h.wipe_attempts >= 3).length }] },
+      { name: "draining", help: "1 while the desk shuts down.", samples: [{ value: lifecycle.draining ? 1 : 0 }] },
+      { name: "uptime_seconds", help: "Seconds since the process started.", samples: [{ value: Math.round(process.uptime()) }] },
+    ];
+  }
+
+  const booted = { ...parts, worker, seats, lifecycle, probes };
+  const views = options.views(booted);
+  const app = createApi({
+    config,
+    chains,
+    store,
+    desk,
+    till,
+    views,
+    seats,
+    holdings,
+    usage,
+    catalog,
+    vault,
+    seatSkills,
+    mail,
+    facilitator,
+    limits,
+    auth,
+    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, db: store.db, sealer: enclave.sealer }) },
+    ready,
+    evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
+    gauges,
+    metrics,
+    lifecycle,
+    log,
+  });
+  return { ...booted, views, app, ready, log, cards };
+}
+
+export type Booted = Awaited<ReturnType<typeof boot>>;
+
+/**
+ * The background loops: the desk reconciles with the chain and opens paid engagements, the pool keeps agents ready,
+ * and the worker runs tasks on its own scheduler. The first desk pass runs at once, so a restart reconciles before it
+ * waits; one part failing does not stop the others. `stop` resolves once the desk pass in flight and every worker step
+ * in flight have finished.
+ */
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+  let stopped = false;
+  let current: Promise<void> | null = null;
+  const parts: [string, () => Promise<unknown>][] = [
+    ["desk", () => booted.desk.tick()],
+    ["seats", async () => {
+      booted.seats?.fire();
+      await booted.holdings?.tick();
+    }],
+    ["pool", () => booted.pool.keep()],
+  ];
+  const tick = (): Promise<void> => {
+    if (current) return current;
+    if (stopped) return Promise.resolve();
+    current = (async () => {
+      for (const [name, step] of parts) {
+        if (stopped) return;
+        try {
+          await step();
+        } catch (error) {
+          booted.log.error(`${name} loop failed`, { error });
+          booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+        }
+      }
+    })().finally(() => {
+      current = null;
+    });
+    return current;
+  };
+  const timer = setInterval(() => void tick(), every);
+  void tick();
+  booted.worker.start();
+  return {
+    tick,
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      await Promise.all([current, booted.worker.stop()]);
+    },
+  };
+}
+
+/**
+ * Serves the API and runs the loops until SIGTERM or SIGINT, then shuts down in order: stop taking requests, let the
+ * requests and the loop pass in flight finish (up to SA_SHUTDOWN_GRACE seconds), close sqlite, exit.
+ */
+export function run(booted: Booted, { background = [] as { stop: () => unknown }[] } = {}) {
+  const { config, log, lifecycle } = booted;
+  const server: ServerType = serve({ fetch: booted.app.fetch, port: config.port });
+  const running = loops(booted);
+  let closing: Promise<void> | null = null;
+
+  const shutdown = (signal: string) =>
+    (closing ??= (async () => {
+      log.info("shutting down", { signal, inflight: lifecycle.inflight });
+      lifecycle.draining = true;
+      server.close();
+      (server as { closeIdleConnections?: () => void }).closeIdleConnections?.();
+      for (const job of background) job.stop();
+      const deadline = Date.now() + config.shutdownGrace * 1000;
+      const waited = await Promise.race([running.stop().then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), config.shutdownGrace * 1000).unref())]);
+      while (lifecycle.inflight > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+      booted.store.close();
+      log.info("stopped", { loopFinished: waited, inflight: lifecycle.inflight });
+    })());
+
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => void shutdown(signal).finally(() => process.exit(0)));
+  return { server, loops: running, shutdown };
+}

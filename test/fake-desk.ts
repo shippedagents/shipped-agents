@@ -1,0 +1,181 @@
+import { randomUUID } from "node:crypto";
+import { getAddress, verifyTypedData, type Address, type Hex, type LocalAccount } from "viem";
+import { USDG } from "@shippedcalls/sdk";
+import { decodePaymentSignatureHeader, encodePaymentRequiredHeader } from "@x402/core/http";
+import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { quoteView, type QuoteView, type TaskView } from "../src/hiring.ts";
+import { buildQuote, QuoteError, quoteRequest, type Quote } from "../src/quote.ts";
+import { engagementTypedData } from "../src/registry.ts";
+
+export const REGISTRY: Address = "0x1111111111111111111111111111111111111111";
+export const TILL: Address = "0x7111111111111111111111111111111111111117";
+export const PROVIDER: Address = "0x00000000000000000000000000000000000000d1";
+export const AGENT_WALLET: Address = "0x00000000000000000000000000000000000000a1";
+
+export interface Requirement {
+  scheme: string;
+  network: string;
+  asset: string;
+  amount: string;
+  payTo: string;
+  maxTimeoutSeconds: number;
+  extra: Record<string, unknown>;
+}
+
+/** Ways a test makes the desk misbehave. Each returns what the desk serves in place of the honest answer. */
+export interface Tamper {
+  config?: (config: Record<string, unknown>) => Record<string, unknown>;
+  view?: (view: QuoteView, quote: Quote) => QuoteView;
+  document?: (document: string) => string;
+  fund?: (fund: NonNullable<TaskView["fund"]>) => NonNullable<TaskView["fund"]>;
+  requirement?: (requirement: Requirement) => Requirement;
+  /** Answers a request before the desk does, for transport failures and rate limits. */
+  intercept?: (request: Request) => Response | Promise<Response> | null | undefined;
+}
+
+/**
+ * A desk in miniature for the client's unit tests: real quotes, terms, typed data and x402 requirements from the
+ * desk's own builders, served over a fetch function the test can make lie.
+ */
+export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; till?: Address | null } = {}) {
+  const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.test", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_CHAIN_ID: String(chainId), SA_REVENUE_WALLET: "0x00000000000000000000000000000000000000e1" });
+  const quotes = new Map<string, Quote>();
+  const tasks = new Map<string, TaskView>();
+  const byQuote = new Map<string, string>();
+  const payments: { quoteId: string; authorization: Record<string, string> }[] = [];
+  const envelopes = new Map<string, string>();
+  const requests: Request[] = [];
+  const tamper: Tamper = {};
+  let clock = () => Math.floor(Date.now() / 1000);
+
+  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+  const refuse = (status: number, error: string, detail: string, headers: Record<string, string> = {}) => json({ error, detail }, status, headers);
+
+  function task(quote: Quote, state: TaskView["state"]): TaskView {
+    const known = byQuote.get(quote.terms.quoteId);
+    if (known) return tasks.get(known)!;
+    const id = randomUUID();
+    const view: TaskView = {
+      id,
+      product: quote.terms.product,
+      state,
+      agentId: quote.terms.agentId,
+      client: quote.terms.client,
+      engagementId: "5",
+      jobId: quote.terms.product === "job" ? "77" : null,
+      error: null,
+      visibility: quote.terms.visibility,
+      status: `https://desk.test/v1/tasks/${id}`,
+      report: null,
+      envelope: null,
+      payment: null,
+      fund: null,
+      updatedAt: clock(),
+    };
+    tasks.set(id, view);
+    byQuote.set(quote.terms.quoteId, id);
+    return view;
+  }
+
+  const signedBy = async (quote: Quote, signature: string) =>
+    verifyTypedData({ address: quote.terms.client, ...engagementTypedData(chainId, REGISTRY, quote.message), signature: signature as Hex } as never).catch(() => false);
+
+  async function handle(request: Request): Promise<Response> {
+    requests.push(request.clone());
+    const early = await tamper.intercept?.(request);
+    if (early) return early;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
+    if (path === "/v1/config") return json((tamper.config ?? ((c) => c))({ ...publicView(config), ...(till ? { till } : {}) }));
+    if (path === "/v1/quotes" && request.method === "POST") {
+      const parsed = quoteRequest.safeParse(body);
+      if (!parsed.success) return refuse(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+      let quote: Quote;
+      try {
+        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY });
+      } catch (error) {
+        if (error instanceof QuoteError) return refuse(400, error.code, error.message);
+        throw error;
+      }
+      quotes.set(quote.terms.quoteId, quote);
+      const view = quoteView(quote, config);
+      return json(tamper.view ? tamper.view(view, quote) : view, 201);
+    }
+    const terms = /^\/v1\/terms\/(0x[0-9a-f]{64})$/i.exec(path);
+    if (terms) {
+      const quote = [...quotes.values()].find((q) => q.termsHash.toLowerCase() === terms[1]!.toLowerCase());
+      if (!quote) return refuse(404, "not_found", "No terms have that hash.");
+      return new Response(tamper.document ? tamper.document(quote.document) : quote.document, { headers: { "content-type": "application/json" } });
+    }
+    const step = /^\/v1\/quotes\/([0-9a-f-]{36})\/(accept|pay)$/.exec(path);
+    if (step) {
+      const quote = quotes.get(step[1]!);
+      if (!quote) return refuse(404, "unknown_quote", "No quote has that id.");
+      if (!(await signedBy(quote, String(body?.signature)))) return refuse(401, "bad_signature", "The signature is not the client's over this quote.");
+      if (step[2] === "accept") {
+        const view = task(quote, "awaiting_funds");
+        const review = quote.terms.review!;
+        const fund = { jobId: "77", agreement: { amount: quote.terms.price.amount, reviewers: [review.reviewer], worker: quote.terms.agentWallet, notAfter: quote.terms.deadline!, maxReviewerFee: review.reviewerFee, minWorkerBond: review.workerBond }, how: "Check and fund the job with the Shipped SDK." };
+        view.fund = tamper.fund ? tamper.fund(fund) : fund;
+        return json({ task: view, fund: view.fund }, 201);
+      }
+      const prior = byQuote.get(quote.terms.quoteId);
+      if (prior) return json({ task: tasks.get(prior) }, 200);
+      const header = request.headers.get("payment-signature");
+      const requirement: Requirement = { scheme: "exact", network: `eip155:${chainId}`, asset: USDG, amount: quote.terms.price.amount, payTo: till ?? TILL, maxTimeoutSeconds: 300, extra: { name: "Global Dollar", version: "1" } };
+      const offered = tamper.requirement ? tamper.requirement(requirement) : requirement;
+      if (!header) {
+        const required = { x402Version: 2, resource: { url: request.url, description: "Shipped Agents", mimeType: "application/json" }, accepts: [offered] };
+        return json({}, 402, { "payment-required": encodePaymentRequiredHeader(required as never) });
+      }
+      const payload = decodePaymentSignatureHeader(header).payload as { authorization: Record<string, string> };
+      payments.push({ quoteId: quote.terms.quoteId, authorization: payload.authorization });
+      return json({ task: task(quote, "paying") }, 202);
+    }
+    const sealed = /^\/v1\/tasks\/([0-9a-f-]{36})\/envelope$/.exec(path);
+    if (sealed) {
+      const envelope = envelopes.get(sealed[1]!);
+      return envelope ? new Response(envelope, { headers: { "content-type": "application/json" } }) : refuse(404, "not_delivered", "The report is not ready yet.");
+    }
+    const read = /^\/v1\/tasks\/([0-9a-f-]{36})$/.exec(path);
+    if (read) {
+      const view = tasks.get(read[1]!);
+      return view ? json(view) : refuse(404, "not_found", "No task has that id.");
+    }
+    return refuse(404, "not_found", `Nothing at ${path}.`);
+  }
+
+  const fetcher = (async (input: string | URL | Request, init?: RequestInit) => handle(new Request(input, init))) as typeof fetch;
+
+  return {
+    config,
+    quotes,
+    tasks,
+    payments,
+    envelopes,
+    requests,
+    tamper,
+    fetch: fetcher,
+    setClock: (fn: () => number) => {
+      clock = fn;
+    },
+  };
+}
+
+/** A local account that records what it is asked to sign. */
+export function recording(account: LocalAccount) {
+  const signed: unknown[] = [];
+  const wallet: LocalAccount = {
+    ...account,
+    signMessage: async (args) => {
+      signed.push(args);
+      return account.signMessage(args);
+    },
+    signTypedData: async (args) => {
+      signed.push(args);
+      return account.signTypedData(args as never);
+    },
+  };
+  return { wallet, signed, address: getAddress(account.address) };
+}

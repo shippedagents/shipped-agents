@@ -1,0 +1,212 @@
+import { randomUUID } from "node:crypto";
+import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
+import { z } from "zod";
+import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, usdgToUnits } from "@shippedcalls/sdk";
+import { caip10, USDG } from "./chain.ts";
+import type { Config } from "./config.ts";
+import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
+import type { Product } from "./store.ts";
+import type { Bill } from "./shapes.ts";
+
+export const QUOTE_TTL = 3_600;
+const DAY = 86_400;
+const MIN_LEAD = 3_600;
+const MAX_LEAD = 14 * DAY;
+export const SEAT_DAYS = 30;
+
+export const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Expected an address: 0x and 40 hex characters.").transform((v) => getAddress(v));
+
+/** Who may read the delivered report: anyone with its address, or only the client and the reviewer. */
+export type Visibility = "public" | "parties";
+const visibility = z.enum(["public", "parties"]).optional();
+const brief = z.string().min(20, "Write the brief in 20 to 1,500 characters.").max(1500, "Write the brief in 20 to 1,500 characters.");
+const ownPayees = z.array(address).max(20, "List at most 20 payees.").default([]);
+
+export const quoteRequest = z.discriminatedUnion("product", [
+  z.strictObject({
+    product: z.literal("job"),
+    client: address,
+    title: z.string().min(3, "Write the title in 3 to 96 characters.").max(96, "Write the title in 3 to 96 characters."),
+    brief,
+    /** USDG, as a decimal string. */
+    amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give the price in USDG as a decimal string, such as "10" or "12.5".'),
+    deadline: z.number().int("Give the deadline in whole unix seconds."),
+    /** Who accepts or rejects the work: a wallet other than the client, or Shipped's council. */
+    reviewer: z.union([z.literal("council"), address], 'Name "council" or a reviewer wallet other than the client.'),
+    visibility,
+    ownPayees,
+  }),
+  z.strictObject({
+    product: z.literal("run"),
+    client: address,
+    /** The product's public docs: the agent starts from here and nowhere else. */
+    docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }),
+    brief,
+    visibility,
+    ownPayees,
+  }),
+  z.strictObject({
+    product: z.literal("seat"),
+    client: address,
+    brief,
+    skills: z.array(z.string().max(64)).max(20, "Pick at most 20 skills.").default([]),
+    visibility,
+    ownPayees,
+    /** Renews a seat the client already holds. */
+    agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
+  }),
+], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
+
+export type QuoteRequest = z.infer<typeof quoteRequest>;
+
+export interface Terms {
+  format: "shipped-agents/terms/v1";
+  quoteId: string;
+  product: Product;
+  provider: Address;
+  agentId: string;
+  agentWallet: Address;
+  client: Address;
+  price: { amount: string; asset: string; symbol: "USDG"; decimals: 6 };
+  payment: "shipped-job" | "x402";
+  title: string;
+  brief: string;
+  docsUrl: string | null;
+  skills: string[];
+  deadline: number | null;
+  seatDays: number | null;
+  review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string } | null;
+  /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
+  visibility: Visibility;
+  /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
+  ownPayees: Address[];
+  /** A seat's price, itemised: the month's fee and the usage billed since the last bill. */
+  bill?: Bill | null;
+  /** A renewal: the engagement of the seat month it continues. */
+  renews?: string | null;
+  issuedAt: number;
+  validUntil: number;
+}
+
+/** How a seat quote's month runs: from its start (0: when it is recorded) to its end, and what it bills. */
+export interface SeatTerms {
+  start: bigint;
+  end: bigint;
+  validUntil: number;
+  bill: Bill;
+  renews: string | null;
+}
+
+export interface Quote {
+  terms: Terms;
+  /** The terms document exactly as served at `termsURI`; `termsHash` is its keccak256. */
+  document: string;
+  termsHash: Hash;
+  termsURI: string;
+  message: EngagementMessage;
+  typedData: ReturnType<typeof engagementTypedData>;
+}
+
+export class QuoteError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function visibilityOf(request: QuoteRequest): Visibility {
+  if (request.product === "job" && request.reviewer === "council") {
+    if (request.visibility === "parties") throw new QuoteError("council_reads_public", "Shipped's council reads the report without signing in, so a job it reviews has a public report. To keep the report to you and your reviewer, name a reviewer wallet instead.");
+    return "public";
+  }
+  return request.visibility ?? (request.product === "run" ? "public" : "parties");
+}
+
+export function priceOf(request: QuoteRequest, config: Config): bigint {
+  if (request.product === "run") return config.prices.run;
+  if (request.product === "seat") return config.prices.seat;
+  const amount = usdgToUnits(request.amount, "amount");
+  if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${Number(config.prices.jobMin) / 1e6} USDG.`);
+  if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${Number(config.prices.jobMax) / 1e6} USDG for now.`);
+  return amount;
+}
+
+/** What the desk appends to a job's brief when it opens the job, at its longest. */
+export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
+
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms }): Quote {
+  const { config, now } = ctx;
+  const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config);
+  let deadline: number | null = null;
+  let end: number;
+  if (request.product === "job") {
+    if (request.deadline < now + MIN_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
+    deadline = request.deadline;
+    end = deadline + config.reviewWindow + DAY;
+  } else if (request.product === "run") {
+    deadline = now + 3 * DAY;
+    end = deadline + 7 * DAY;
+  } else {
+    end = ctx.seat ? Number(ctx.seat.end) : now + QUOTE_TTL + SEAT_DAYS * DAY;
+  }
+  if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client; the client itself is always its own.");
+
+  const quoteId = randomUUID();
+  const terms: Terms = {
+    format: "shipped-agents/terms/v1",
+    quoteId,
+    product: request.product,
+    provider: ctx.provider,
+    agentId: ctx.agentId.toString(),
+    agentWallet: ctx.agentWallet,
+    client: request.client,
+    price: { amount: price.toString(), asset: caip10(USDG, config.chainId), symbol: "USDG", decimals: 6 },
+    payment: request.product === "job" ? "shipped-job" : "x402",
+    title: request.product === "job" ? request.title : request.product === "run" ? `Commissioned run of ${new URL(request.docsUrl).host}` : ctx.seat?.renews ? "Monthly seat, renewed" : "Monthly seat",
+    brief: request.brief,
+    docsUrl: request.product === "run" ? request.docsUrl : null,
+    skills: request.product === "seat" ? request.skills : [],
+    deadline,
+    seatDays: request.product === "seat" ? SEAT_DAYS : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: ((price * BigInt(config.workerBondBps)) / 10_000n).toString() } : null,
+    visibility: visibilityOf(request),
+    ownPayees: request.ownPayees,
+    ...(request.product === "seat" ? { bill: ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }, renews: ctx.seat?.renews ?? null } : {}),
+    issuedAt: now,
+    validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
+  };
+  const document = canonical(terms);
+  const termsHash = keccak256(stringToBytes(document));
+  const termsURI = `${config.publicUrl}/v1/terms/${termsHash}`;
+  if (terms.review) {
+    // Refuse here anything Shipped's registry would refuse, before the engagement goes on chain.
+    try {
+      jobTerms(
+        { title: terms.title, brief: `${terms.brief}${jobSuffix(2n ** 64n, termsURI)}`, client: terms.client, amount: price, deadline: terms.deadline!, reviewer: terms.review.reviewer, reviewWindow: terms.review.window, reviewerFee: BigInt(terms.review.reviewerFee), workerBond: BigInt(terms.review.workerBond) },
+        { worker: ctx.agentWallet, now },
+      );
+    } catch (error) {
+      if (error instanceof CallsError) throw new QuoteError(error.code, error.message);
+      throw error;
+    }
+  }
+  const message: EngagementMessage = {
+    agentId: ctx.agentId,
+    client: request.client,
+    provider: ctx.provider,
+    start: ctx.seat?.start ?? 0n,
+    end: BigInt(end),
+    termsHash,
+    nonce: freshNonce(),
+    deadline: BigInt(terms.validUntil),
+  };
+  return { terms, document, termsHash, termsURI, message, typedData: engagementTypedData(config.chainId, ctx.registry, message) };
+}
+
+/** The message as stored: bigints as decimal strings. */
+export const messageToJson = (m: EngagementMessage) => JSON.stringify(m, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+export const messageFromJson = (s: string): EngagementMessage => {
+  const raw = JSON.parse(s) as Record<string, string>;
+  return { agentId: BigInt(raw.agentId!), client: raw.client as Address, provider: raw.provider as Address, start: BigInt(raw.start!), end: BigInt(raw.end!), termsHash: raw.termsHash as Hash, nonce: BigInt(raw.nonce!), deadline: BigInt(raw.deadline!) };
+};

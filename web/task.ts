@@ -1,0 +1,150 @@
+import type { TaskView } from "../src/client.ts";
+import type { Terms } from "./types.ts";
+import { dateTime, relative, span, usdg } from "./format.ts";
+
+/**
+ * What a task page says: one state line, what happens next and who acts, and the tracking strip. Built from the
+ * task as the desk serves it, the terms when known, and who is looking.
+ */
+export type Viewer = "client" | "reviewer" | "other";
+export type Actor = "you" | "reviewer" | "agent" | "desk" | "council" | null;
+export type Tone = "shipped" | "live" | "stopped" | "plain";
+
+export interface Step {
+  label: string;
+  state: "done" | "now" | "todo" | "stopped";
+}
+
+export interface Phase {
+  stamp: { word: string; tone: Tone };
+  line: string;
+  next: string | null;
+  actor: Actor;
+  /** Who acts, in words, when someone has to. */
+  who: string | null;
+  steps: Step[];
+  /** The moment the next thing is due, with what it is. */
+  due: { at: number; what: string } | null;
+  /** True while the task can still change, so the page keeps following it. */
+  live: boolean;
+}
+
+const LIVE = new Set(["paying", "opening", "awaiting_funds", "working"]);
+
+type Terms_ = Pick<Terms, "product" | "deadline" | "review" | "price" | "visibility" | "client" | "seatDays"> | null;
+
+/** Each product's milestones, with the states in which each one is the step under way. */
+const TRACKS: Record<TaskView["product"], { label: string; during: string[] }[]> = {
+  job: [
+    { label: "Engagement signed", during: [] },
+    { label: "Job opened", during: ["opening"] },
+    { label: "Funded", during: ["awaiting_funds"] },
+    { label: "Work delivered", during: ["working"] },
+    { label: "Reviewed", during: ["delivered"] },
+  ],
+  run: [
+    { label: "Paid", during: ["paying"] },
+    { label: "Recorded", during: ["opening"] },
+    { label: "Report delivered", during: ["working"] },
+  ],
+  seat: [
+    { label: "Paid", during: ["paying"] },
+    { label: "Recorded", during: ["opening"] },
+    { label: "Seat active", during: ["working"] },
+  ],
+};
+
+/**
+ * A stopped task does not say where it stopped, so its strip shows only what must have happened: the engagement of
+ * a job, the payment of a run or seat once it settled.
+ */
+function stepsOf(task: Pick<TaskView, "product" | "state" | "payment">): Step[] {
+  const track = TRACKS[task.product];
+  if (task.state === "failed") {
+    const done = task.product === "job" ? 1 : task.payment?.settledTx ? 1 : 0;
+    return track.map((t, i) => ({ label: t.label, state: i < done ? "done" : i === done ? "stopped" : "todo" }));
+  }
+  const under = track.findIndex((t) => t.during.includes(task.state));
+  const at = under === -1 ? track.length : under;
+  return track.map((t, i) => ({ label: t.label, state: i < at ? "done" : i === at ? "now" : "todo" }));
+}
+
+const reviewerOf = (terms: Terms_) => terms?.review?.reviewer ?? null;
+
+export function viewerOf(task: Pick<TaskView, "client">, terms: Terms_, address: string | null): Viewer {
+  if (!address) return "other";
+  if (task.client.toLowerCase() === address.toLowerCase()) return "client";
+  const reviewer = reviewerOf(terms);
+  if (reviewer && reviewer !== "council" && reviewer.toLowerCase() === address.toLowerCase()) return "reviewer";
+  return "other";
+}
+
+export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; viewer: Viewer }): Phase {
+  const you = viewer === "client";
+  const council = reviewerOf(terms) === "council";
+  const price = terms ? usdg(terms.price.amount) : "the price";
+  const deadline = terms?.deadline ?? null;
+  const refundedPayment = task.payment && (task.payment.state === "refunded" || task.payment.state === "refunding");
+  const base = { steps: stepsOf(task), live: LIVE.has(task.state), due: null as Phase["due"] };
+
+  switch (task.state) {
+    case "paying":
+      return { ...base, stamp: { word: "Paying", tone: "live" }, line: "The payment is settling on chain.", next: "This usually takes under a minute. The work starts once it settles. If it does not settle, the authorization is never used.", actor: "desk", who: "The desk" };
+    case "opening":
+      return task.product === "job"
+        ? { ...base, stamp: { word: "Opening", tone: "live" }, line: "The engagement is being recorded and the agent is opening the Shipped job.", next: you ? "When the job is open, you fund it from this page. Nothing is funded until you confirm." : "When the job is open, the client funds it.", actor: "agent", who: "The agent" }
+        : { ...base, stamp: { word: "Recording", tone: "live" }, line: "The payment settled. The engagement is being recorded on chain.", next: task.product === "seat" ? "Your seat opens once it is recorded." : "The agent starts once it is recorded.", actor: "desk", who: "The desk" };
+    case "awaiting_funds":
+      return {
+        ...base,
+        stamp: { word: "Fund it", tone: "live" },
+        line: you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
+        next: `${you ? "Fund it with" : "The client funds it with"} ${price}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and comes back to the client if nobody does.`,
+        actor: you ? "you" : null,
+        who: you ? "You" : "The client",
+        due: deadline ? { at: deadline, what: "Work due" } : null,
+      };
+    case "working":
+      if (task.product === "seat") return { ...base, stamp: { word: "Active", tone: "live" }, line: "The seat is active.", next: you ? "Send it work from the seat console. Each message is a task of its own." : "The seat works for the wallet that holds it.", actor: you ? "you" : null, who: you ? "You" : null };
+      return {
+        ...base,
+        stamp: { word: "Working", tone: "live" },
+        line: deadline ? `The agent is working. The report is due ${dateTime(deadline)}.` : "The agent is working.",
+        next: task.visibility === "parties" ? "When the report is delivered, the client and the reviewer can read it here with a wallet signature." : "When the report is delivered, anyone with this page's address can read it.",
+        actor: "agent",
+        who: "The agent",
+        due: deadline ? { at: deadline, what: "Report due" } : null,
+      };
+    case "delivered": {
+      if (task.product !== "job") return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered.", next: task.product === "run" ? "Read it and check it in your browser. The payment moved from the till to the desk on delivery." : "Read it and check it in your browser.", actor: null, who: null };
+      const window = terms?.review?.window ?? null;
+      const closes = deadline && window ? deadline + window : null;
+      const next = council
+        ? "Shipped's council reviews the work. If nobody rules before the review window closes, the money goes back to the client."
+        : viewer === "reviewer"
+          ? "Read the report, then accept or reject it from this wallet. Accepting pays the agent; rejecting sends the money back to the client."
+          : "The reviewer reads the report and accepts or rejects it from their wallet. Accepting pays the agent; rejecting refunds the client. If nobody rules in time, the client is refunded.";
+      return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered and waits for review.", next, actor: council ? "council" : viewer === "reviewer" ? "you" : "reviewer", who: council ? "Shipped's council" : viewer === "reviewer" ? "You, as the reviewer" : "The reviewer", due: closes ? { at: closes, what: "Review window closes" } : null };
+    }
+    case "paid":
+      return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? "The reviewer accepted the work and the agent was paid." : "The work is done and paid for.", next: null, actor: null, who: null };
+    case "refunded":
+      return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client.", next: null, actor: null, who: null };
+    case "ended":
+      return { ...base, stamp: { word: "Ended", tone: "plain" }, line: "The seat ended before its month ran out.", next: refundedPayment ? "The unused part of the month went back to the wallet that paid." : null, actor: null, who: null };
+    default: {
+      const why = task.error ? task.error.replace(/\s+$/, "") : "The desk gave no reason.";
+      const money = task.product === "job" ? (task.jobId ? "If the job was funded, its money goes back to the client through Shipped." : "Nothing was funded.") : refundedPayment ? "The payment went back to the wallet that paid." : task.payment ? "The payment goes back to the wallet that paid." : "Nothing was charged.";
+      return { ...base, live: false, stamp: { word: "Stopped", tone: "stopped" }, line: `The task stopped. ${why}`, next: money, actor: null, who: null };
+    }
+  }
+}
+
+/** "Due in 2 days 4 hours (3 Dec 2026, 14:00 UTC)", or how long ago it passed. */
+export const dueLine = (due: { at: number; what: string }, now: number) => `${due.what} ${relative(due.at, now)}, ${dateTime(due.at)}`;
+
+/** Seconds until a quote can no longer be signed, and whether it is still worth starting. */
+export function quoteLeft(validUntil: number, now: number, margin = 150) {
+  const left = validUntil - now;
+  return { left, open: left > margin, words: left > 0 ? `Open for ${span(left)}` : "Expired" };
+}

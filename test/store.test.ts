@@ -1,0 +1,63 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { IllegalMove, MOVES, openStore, TASK_STATES, type NewTask } from "../src/store.ts";
+
+const task = (over: Partial<NewTask> = {}): NewTask => ({ id: crypto.randomUUID(), product: "run", quote_id: crypto.randomUUID(), engagement_id: null, agent_id: "1", client: "0x00000000000000000000000000000000000000c1", job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "paying", ...over });
+
+test("a task moves only along the lifecycle, and each move is recorded", () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
+  const t = task();
+  store.tasks.add(t);
+  assert.throws(() => store.tasks.update(t.id, { state: "delivered" }), IllegalMove);
+  store.tasks.update(t.id, { state: "opening" });
+  store.tasks.update(t.id, { attempts: 2, next_at: 99 });
+  store.tasks.update(t.id, { state: "failed", error: "The engagement could not be recorded." });
+  const failed = store.tasks.get(t.id)!;
+  assert.equal(failed.failed_from, "opening");
+  assert.equal(failed.attempts, 0, "a move resets the step's tries");
+  assert.deepEqual(store.tasks.events(t.id).map((e) => [e.from_state, e.to_state]), [[null, "paying"], ["paying", "opening"], ["opening", "failed"]]);
+  assert.equal(store.tasks.events(t.id).at(-1)!.note, "The engagement could not be recorded.");
+  assert.throws(() => store.tasks.update(t.id, { state: "delivered" }), /cannot move from failed to delivered/);
+  for (const end of ["paid", "refunded", "ended"] as const) assert.deepEqual(MOVES[end], [], `${end} is final`);
+  assert.ok(TASK_STATES.every((s) => MOVES[s].every((next) => TASK_STATES.includes(next))));
+});
+
+test("a move only happens from the state the caller saw, so two callers never both make it", () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
+  const t = task();
+  store.tasks.add(t);
+  assert.equal(store.tasks.move(t.id, "paying", "opening"), true);
+  assert.equal(store.tasks.move(t.id, "paying", "opening"), false);
+  assert.equal(store.tasks.get(t.id)!.state, "opening");
+});
+
+test("a transaction rolls back every write when one fails, nested ones included", () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
+  const a = task();
+  assert.throws(() =>
+    store.tx(() => {
+      store.tasks.add(a);
+      store.tx(() => store.tasks.update(a.id, { state: "opening" }));
+      throw new Error("then something failed");
+    }),
+  );
+  assert.equal(store.tasks.get(a.id), undefined);
+});
+
+test("a data directory from an older build gains the new columns when it opens", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-store-"));
+  const old = new DatabaseSync(join(dir, "desk.sqlite"));
+  old.exec("create table tasks (id text primary key, product text not null, quote_id text not null unique, engagement_id text, agent_id text not null, client text not null, job_id text, payment_key text unique, signature text, parent text, brief text, state text not null, deliverable text, report text, error text, created_at integer not null, updated_at integer not null)");
+  old.exec("insert into tasks values ('t1', 'run', 'q1', null, '1', '0xc1', null, null, null, null, null, 'working', null, null, null, 1, 1)");
+  old.close();
+  const store = openStore(dir);
+  const row = store.tasks.get("t1")!;
+  assert.equal(row.attempts, 0);
+  assert.equal(row.envelope, null);
+  store.tasks.update("t1", { state: "delivered", report: "{}" });
+  assert.equal(store.tasks.get("t1")!.state, "delivered");
+});

@@ -1,0 +1,538 @@
+import { createHash } from "node:crypto";
+import Anthropic from "@anthropic-ai/sdk";
+import type { BetaContentBlock, BetaMessage, BetaMessageParam, BetaToolResultBlockParam, BetaToolUnion, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { z } from "zod";
+import type { Config } from "./config.ts";
+import type { FrozenRequest, RunState } from "./runs.ts";
+import { usageOf } from "./runs.ts";
+import { mcpRequest, type Connector } from "./skills/connectors.ts";
+import type { ToolSpec } from "./tools.ts";
+import type { Transcript } from "./transcript.ts";
+
+/** The limits a run works under, times in unix seconds. */
+export interface RunLimits {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  startedAt: number;
+  /** When the run is stopped, delivered or not. */
+  cutoff: number;
+  /** When the model is told to wrap up: 80% of the way from the start to the cutoff. */
+  wrapUpAt: number;
+  deadline: number | null;
+}
+
+export interface Checkpoint {
+  load: () => RunState | null;
+  save: (state: RunState) => void;
+}
+
+/** MCP servers the run's skills declare, and where their tokens come from. */
+export interface McpSetup {
+  connectors: readonly Connector[];
+  /** A stored secret's value, for a server's authorization token. Read for every request, so a rotated token is used at once. */
+  resolve: (skill: string, secret: string) => string | null;
+}
+
+export interface Run {
+  system: string;
+  prompt: string;
+  tools: ToolSpec[];
+  transcript: Transcript;
+  /** Whether Anthropic's web search and fetch are available on this task. */
+  research: boolean;
+  mcp?: McpSetup;
+  /**
+   * Replaces stored secret values in everything the run keeps: tool results before the model reads them, the model's
+   * replies before they are checkpointed. The transcript is given its own.
+   */
+  redact?: (value: unknown) => unknown;
+  /** Where the conversation is saved after every turn; a run with a saved state resumes from it. */
+  checkpoint?: Checkpoint;
+  limits?: RunLimits;
+  /** Aborting stops the run at the next safe point: a model call is cut, a tool call is let finish. */
+  signal?: AbortSignal;
+  /** Called with every model response, for usage metering. */
+  onTurn?: (turn: number, message: BetaMessage) => void;
+  /** Called after every checkpoint, so the tools' view of the budget stays current. */
+  onState?: (state: RunState) => void;
+  delivered?: () => boolean;
+  now?: () => number;
+}
+
+/**
+ * How a run ended. `delivered`: the model called deliver. `end_turn`: it stopped without delivering. `budget`: it ran
+ * out of turns or tokens and did not deliver when asked. `deadline`: the cutoff came first. `aborted`: the runtime is
+ * shutting down; the run resumes from its checkpoint. `refusal`: the model declined.
+ */
+export interface Outcome {
+  text: string;
+  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal";
+  refusal: string | null;
+}
+
+export interface Driver {
+  run: (run: Run) => Promise<Outcome>;
+  /** One short model call with no tools, for summaries the runtime keeps (a seat's memory). */
+  summarize?: (instructions: string, text: string) => Promise<string>;
+}
+
+/** The part of the SDK the loop uses, so tests and the scripted driver can stand in for the API. */
+export interface MessagesApi {
+  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal }) => { finalMessage: () => Promise<BetaMessage> };
+}
+
+export interface ModelSettings {
+  model: string;
+  effort: Config["model"]["effort"];
+  maxTokens: number;
+  /** Input tokens at which the API compacts the conversation server-side. */
+  compactAt: number;
+}
+
+/**
+ * Env: `SA_MAX_TOKENS_PER_TURN` (64,000), `SA_COMPACT_AT` (150,000 input tokens), `SA_TASK_MAX_INPUT_TOKENS`
+ * (4,000,000, cache reads included) and `SA_TASK_MAX_OUTPUT_TOKENS` (200,000): the last two are a task's ceilings.
+ */
+export function modelSettings(env: NodeJS.ProcessEnv = process.env) {
+  const int = (key: string, fallback: number, min: number) => {
+    const value = Number(env[key] ?? fallback);
+    if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
+    return value;
+  };
+  return {
+    maxTokens: int("SA_MAX_TOKENS_PER_TURN", 64_000, 4_096),
+    compactAt: int("SA_COMPACT_AT", 150_000, 50_000),
+    taskInputTokens: int("SA_TASK_MAX_INPUT_TOKENS", 4_000_000, 100_000),
+    taskOutputTokens: int("SA_TASK_MAX_OUTPUT_TOKENS", 200_000, 10_000),
+  };
+}
+
+const COMPACTION = `Summarize the work so far so it can continue without the earlier turns. Keep, exactly: the brief and the client's requirements; every payment made, its amount, payee, purpose and outcome (paid, failed or still open, with transaction hashes); every tool call whose outcome was unclear; every email sent, with its recipient and subject; the names of notes written; interim evidence posted; findings and results gathered so far, from web pages, MCP tools and mail, with their sources; what is left to do; and every place the work got stuck. Write the summary itself; do not call any tool.`;
+
+/**
+ * `thinking-binding-controls` lets the request say what happens to a thinking block whose conversation changed. The
+ * loop only appends, so a change means one of its two deliberate edits (a dropped MCP server, a scrubbed secret):
+ * those drop the affected blocks and go on rather than failing the run.
+ */
+export const BETAS = ["server-side-fallback-2026-07-01", "compact-2026-01-12", "thinking-binding-controls-2026-08-01"];
+
+/** Turns the model gets to deliver after it is told to. */
+const FINAL_TURNS = 2;
+/** Re-issues of a turn whose streamed tool input could not be parsed. */
+const PARSE_RETRIES = 2;
+/** An MCP result longer than this is kept in the transcript as its start and its hash. */
+const MCP_KEPT = 16_000;
+/** An MCP result longer than this costs every later turn, so the model is asked for narrower ones. */
+const MCP_LARGE = 100_000;
+const ONLY_DELIVER = "This task is out of budget, so only deliver is accepted now. Call deliver with what you have.";
+
+const ENDINGS: Record<Outcome["stop"], string> = {
+  delivered: "The agent delivered the result.",
+  end_turn: "The model stopped without delivering, after it was asked to deliver.",
+  budget: "The task used its model budget, and the model did not deliver when asked.",
+  deadline: "The run reached its cutoff before a delivery.",
+  aborted: "The runtime stopped. The run resumes from its checkpoint.",
+  refusal: "The model declined to continue.",
+};
+
+let calls = 0;
+
+/**
+ * Every tool call and result is written to the transcript before the model sees the result. A refused call comes back
+ * as an error the model can read; the refusal itself is the policy working, so it is not retried.
+ */
+export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcript, id = `call-${++calls}`): Promise<{ ok: boolean; output: unknown }> {
+  transcript.add({ type: "tool_call", id, name: spec.name, input });
+  const parsed = spec.input.safeParse(input);
+  let result: { ok: boolean; output: unknown };
+  if (!parsed.success) result = { ok: false, output: { error: "bad_input", detail: `${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}. Fix the input and call again.` } };
+  else {
+    try {
+      result = { ok: true, output: await spec.run(parsed.data as never, { id }) };
+    } catch (error) {
+      const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
+      result = { ok: false, output: { error: code, detail: (error as Error).message.slice(0, 600) } };
+    }
+  }
+  transcript.add({ type: "tool_result", id, name: spec.name, ok: result.ok, output: result.output });
+  return result;
+}
+
+export const toolsFor = (specs: ToolSpec[], research: boolean): BetaToolUnion[] => [
+  ...specs.map((spec) => ({ name: spec.name, description: spec.description, input_schema: z.toJSONSchema(spec.input, { io: "input" }) as { type: "object" }, eager_input_streaming: true })),
+  ...(research
+    ? [
+        { type: "web_search_20260209" as const, name: "web_search" as const, max_uses: 20 },
+        { type: "web_fetch_20260209" as const, name: "web_fetch" as const, max_uses: 20 },
+      ]
+    : []),
+];
+
+/**
+ * The request a run keeps for its whole life. Only servers that can connect now are kept: one whose secret is not
+ * stored stays out, as the skill's text tells the model, rather than joining halfway and changing the tool set.
+ */
+function freeze(run: Run): FrozenRequest {
+  const resolve = run.mcp?.resolve ?? (() => null);
+  const mcp = (run.mcp?.connectors ?? []).filter((c) => c.ready && (c.secret === null || resolve(c.skill, c.secret) !== null));
+  return { system: run.system, tools: toolsFor(run.tools, run.research), mcp: mcp.map((c) => ({ ...c })) };
+}
+
+const fresh = (run: Run, now: number): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run), dropped: [] });
+
+/** An assistant turn the server paused in the middle of its own tool use; sending it back resumes it. */
+const pausedOn = (message: BetaMessageParam) => Array.isArray(message.content) && ["server_tool_use", "mcp_tool_use"].includes((message.content.at(-1) as { type?: string } | undefined)?.type ?? "");
+
+const toolUses = (content: unknown) => (Array.isArray(content) ? (content as BetaContentBlock[]).filter((b): b is Extract<BetaContentBlock, { type: "tool_use" }> => b.type === "tool_use") : []);
+
+const textOf = (content: string | readonly { text: string }[]) => (typeof content === "string" ? content : content.map((b) => b.text).join("\n"));
+
+/**
+ * The agent loop. Written by hand rather than with the SDK's tool runner because a run has to survive a restart at
+ * any point: the conversation is checkpointed after the model's reply and again after each tool's result, so a call
+ * that started and never finished can be told apart from one that never started, and is reported, never repeated.
+ * The runtime's own notices (time, budget) go in as mid-conversation system messages, and the cutoff can stop a model
+ * call between tools; the runner exposes neither point.
+ *
+ * The request is frozen at the first turn and replayed from the checkpoint, so nothing outside the conversation can
+ * change it mid-run. MCP servers are the exception: one that fails or loses its token is dropped, once, and the model
+ * is told.
+ */
+export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
+  return {
+    async run(run) {
+      try {
+        const outcome = await loop(run);
+        run.transcript.add({ type: "end", stop: outcome.stop, detail: outcome.refusal ? `${ENDINGS.refusal} Category: ${outcome.refusal}.` : ENDINGS[outcome.stop] });
+        return outcome;
+      } catch (error) {
+        run.transcript.add({ type: "end", stop: "error", detail: `The run stopped on an error: ${(error as Error).message.slice(0, 300)}` });
+        throw error;
+      }
+    },
+
+    async summarize(instructions, text) {
+      const message = await api
+        .stream({
+          model: settings.model,
+          max_tokens: 8_000,
+          system: instructions,
+          messages: [{ role: "user", content: text }],
+          thinking: { type: "adaptive" },
+          output_config: { effort: "low" },
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+        })
+        .finalMessage();
+      if (message.stop_reason === "refusal") throw new Error("The model declined to summarize.");
+      return message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
+    },
+  };
+
+  async function loop(run: Run): Promise<Outcome> {
+    const now = run.now ?? (() => Math.floor(Date.now() / 1000));
+    const scrub = run.redact ?? ((value: unknown) => value);
+    const reply = (output: unknown, isError: boolean) => ({ content: scrub(JSON.stringify(output)) as string, isError });
+    const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
+    const limits = run.limits;
+    const state = run.checkpoint?.load() ?? fresh(run, now());
+    // A checkpoint written before requests were frozen: freeze what this process would send.
+    state.request ??= freeze(run);
+    state.dropped ??= [];
+    const frozen = state.request;
+    const save = () => {
+      run.checkpoint?.save(state);
+      run.onState?.(state);
+    };
+    const delivered = () => run.delivered?.() ?? false;
+    const waiting: { key: string; text: string }[] = [];
+    const notify = (key: string, text: string) => {
+      if (state.notices.includes(key)) return;
+      state.notices.push(key);
+      // Two system messages in a row are not allowed; one that has not been answered yet is extended instead.
+      const last = state.messages.at(-1);
+      if (last?.role === "system" && typeof last.content === "string") last.content = `${last.content}\n\n${text}`;
+      else state.messages.push({ role: "system", content: text });
+    };
+    // A notice found while reading a reply waits until the conversation is at a point a system message may follow.
+    const later = (key: string, text: string) => {
+      if (!state.notices.includes(key) && !waiting.some((w) => w.key === key)) waiting.push({ key, text });
+    };
+    const flush = () => {
+      const last = state.messages.at(-1);
+      if (!last || last.role === "assistant") return;
+      for (const { key, text } of waiting.splice(0)) notify(key, text);
+    };
+    const final = () => state.notices.includes("final");
+    const isDropped = (server: string) => state.dropped!.some((d) => d.server === server);
+    const live = () => frozen.mcp.filter((c) => !isDropped(c.server));
+    let parseFailures = 0;
+
+    save();
+    if (await finishRound()) return { text: "", stop: "delivered", refusal: null };
+    const tail = state.messages.at(-1);
+    // A restart right after a reply with no tool calls: the API takes no assistant turn last, so it is answered first.
+    if (tail?.role === "assistant" && !pausedOn(tail)) {
+      const ended = idle("", null);
+      if (ended) return ended;
+    }
+
+    for (;;) {
+      if (delivered()) return { text: "", stop: "delivered", refusal: null };
+      if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
+      const at = now();
+      if (limits && at >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
+      flush();
+      if (limits) budgetNotices(at);
+      if (final() && state.finalTurns >= FINAL_TURNS) return { text: "", stop: "budget", refusal: null };
+      if (final()) state.finalTurns++;
+
+      const params = request();
+      const signals = [run.signal, limits ? AbortSignal.timeout(Math.max(1, limits.cutoff - at) * 1000) : undefined].filter((s): s is AbortSignal => s !== undefined);
+      let message: BetaMessage;
+      try {
+        message = await api.stream(params, { signal: signals.length ? AbortSignal.any(signals) : undefined }).finalMessage();
+        parseFailures = 0;
+      } catch (error) {
+        if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
+        if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
+        const server = failedServer(error);
+        if (server) {
+          drop(server, "the connection to it failed");
+          continue;
+        }
+        // A tool input streamed eagerly that the SDK could not parse: re-issue the turn. API errors go up.
+        if (error instanceof Anthropic.APIError || error instanceof Anthropic.APIUserAbortError || ++parseFailures > PARSE_RETRIES) throw error;
+        continue;
+      }
+
+      state.turns++;
+      const used = usageOf(message, settings.model);
+      state.input += used.input + used.cacheRead + used.write5m + used.write1h;
+      state.output += used.output;
+      // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
+      const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
+      state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
+      save();
+      run.onTurn?.(state.turns, message);
+      logBlocks(message, content);
+
+      const text = content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
+      if (message.stop_reason === "refusal") return { text, stop: "refusal", refusal: message.stop_details?.category ?? "unspecified" };
+      if (message.stop_reason === "pause_turn") continue;
+
+      if (toolUses(content).length === 0) {
+        const ended = idle(text, message.stop_reason);
+        if (ended) return ended;
+        continue;
+      }
+      if (await finishRound(message.stop_reason === "max_tokens")) return { text, stop: "delivered", refusal: null };
+    }
+
+    /** A reply with no tool calls: the model is asked once to deliver, and the run ends if it still does not. */
+    function idle(text: string, stop: string | null): Outcome | null {
+      const overflow = stop === "model_context_window_exceeded";
+      if (!overflow && (final() || state.notices.includes("nudge"))) return { text, stop: "end_turn", refusal: null };
+      state.messages.push({ role: "user", content: "Continue the task." });
+      if (overflow) goFinal("The conversation has reached the model's context limit.");
+      else notify("nudge", "Your turn ended without a delivery, and the task stays open until deliver is called. If the work is done, call deliver with the full result. If you are blocked, call deliver with what you have and list in stuck what is missing.");
+      save();
+      return null;
+    }
+
+    function budgetNotices(at: number) {
+      const l = limits!;
+      if (final()) return;
+      if (state.turns >= l.turns || state.input >= l.inputTokens || state.output >= l.outputTokens) {
+        const which = state.turns >= l.turns ? `its ${l.turns} model turns` : state.input >= l.inputTokens ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
+        goFinal(`This task has used ${which}.`);
+      } else if (l.cutoff - at <= 120) {
+        goFinal("This task is about to reach its cutoff.");
+      } else if (at >= l.wrapUpAt) {
+        const minutes = Math.max(1, Math.round((l.cutoff - at) / 60));
+        notify("wrap_up", `Most of the time for this task is gone: about ${minutes} minutes are left before the run is cut off at ${new Date(l.cutoff * 1000).toISOString()}${l.deadline ? ` (the client's deadline is ${new Date(l.deadline * 1000).toISOString()})` : ""}. Wrap up: finish the step you are on, then call deliver. Whatever is not delivered by the cutoff is lost.`);
+      } else if (state.input >= l.inputTokens * 0.8 || state.output >= l.outputTokens * 0.8 || state.turns >= l.turns * 0.8) {
+        notify("budget_80", "Four fifths of this task's model budget is used. Plan to deliver within the next few turns; time_left shows what remains.");
+      }
+    }
+
+    function goFinal(why: string) {
+      notify("final", `${why} Call deliver now with what you have: the full result so far in body and, in stuck, everything that is unfinished. Only deliver is accepted from here on; other calls are refused.`);
+    }
+
+    /**
+     * Takes an MCP server out of the request for the rest of the run. The tool set changes, so thinking blocks before
+     * this point are dropped by the API (the binding setting); the alternative is a run that cannot go on.
+     */
+    function drop(server: Connector, reason: string) {
+      state.dropped!.push({ server: server.server, reason });
+      run.transcript.add({ type: "server_tool", name: "mcp_unavailable", input: { server: server.server, url: server.url }, output: { reason } });
+      later(`mcp_down:${server.server}`, `The ${server.name} connector of the ${server.skill} skill is not available any more: ${reason}. Its tools are gone for the rest of this task. Do the work another way, or list it under stuck.`);
+      flush();
+      save();
+    }
+
+    /** The live MCP server a 400 names: the API answers that way when it cannot reach a server or list its tools. */
+    function failedServer(error: unknown): Connector | null {
+      if (!(error instanceof Anthropic.BadRequestError) || !/mcp/i.test(error.message)) return null;
+      return live().find((c) => error.message.includes(c.server)) ?? null;
+    }
+
+    function request(): MessageCreateParamsBase {
+      let mcp = mcpRequest(live(), run.mcp?.resolve ?? (() => null));
+      for (const skipped of mcp.skipped) {
+        const server = live().find((c) => c.server === skipped.server);
+        if (server) drop(server, `its secret is no longer stored (${skipped.reason})`);
+      }
+      if (mcp.skipped.length > 0) mcp = mcpRequest(live(), run.mcp?.resolve ?? (() => null));
+      const room = limits ? Math.max(4_096, Math.min(settings.maxTokens, limits.outputTokens - state.output)) : settings.maxTokens;
+      return {
+        model: settings.model,
+        max_tokens: room,
+        system: [{ type: "text", text: frozen.system, cache_control: { type: "ephemeral" } }],
+        messages: state.messages,
+        tools: [...frozen.tools, ...mcp.tools],
+        ...(mcp.mcp_servers.length > 0 ? { mcp_servers: mcp.mcp_servers } : {}),
+        thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+        output_config: { effort: settings.effort },
+        cache_control: { type: "ephemeral" },
+        context_management: { edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: settings.compactAt }, instructions: COMPACTION }] },
+        betas: [...BETAS, ...mcp.betas],
+        fallbacks: "default",
+      };
+    }
+
+    /**
+     * Runs, or after a restart finishes, the tool calls of the last assistant turn, then appends their results.
+     * True when the task was delivered in this round.
+     */
+    async function finishRound(truncated = false): Promise<boolean> {
+      const last = state.messages.at(-1);
+      if (!last || last.role !== "assistant") return false;
+      const uses = toolUses(last.content);
+      if (uses.length === 0) return false;
+      for (const use of uses) {
+        if (state.results[use.id]) continue;
+        if (state.started.includes(use.id)) {
+          state.results[use.id] = await recovered(use);
+          save();
+          continue;
+        }
+        state.started.push(use.id);
+        save();
+        state.results[use.id] = await execute(use, truncated);
+        save();
+      }
+      const content: BetaToolResultBlockParam[] = uses.map((use) => ({ type: "tool_result", tool_use_id: use.id, content: state.results[use.id]!.content, is_error: state.results[use.id]!.isError }));
+      state.messages.push({ role: "user", content });
+      state.started = [];
+      state.results = {};
+      save();
+      return delivered();
+    }
+
+    async function execute(use: { id: string; name: string; input: unknown }, truncated: boolean) {
+      const spec = specs.get(use.name);
+      const refuse = (error: string, detail: string) => {
+        run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: false, output: { error, detail } });
+        return reply({ error, detail }, true);
+      };
+      if (truncated) return refuse("cut_off", "Your reply hit the output limit, so this call's input was cut off and it was not run. Make the call smaller (split long bodies across notes, for example) and call again.");
+      if (!spec) return refuse("unknown_tool", `There is no tool called ${use.name} in this task. Use one of the tools you were given.`);
+      if (delivered() && use.name !== "deliver") return refuse("delivered", "This task is delivered. Stop now.");
+      if (final() && use.name !== "deliver") return refuse("budget_exhausted", ONLY_DELIVER);
+      const { ok, output } = await invoke(spec, use.input, run.transcript, use.id);
+      return reply(output, !ok);
+    }
+
+    /** A call the last process started and never saw finish: what the transcript or the tool can tell, never a rerun. */
+    async function recovered(use: { id: string; name: string; input: unknown }) {
+      const logged = run.transcript.lines().findLast((l) => l.type === "tool_result" && l.id === use.id);
+      if (logged && logged.type === "tool_result") return reply(logged.output, !logged.ok);
+      const spec = specs.get(use.name);
+      const parsed = spec?.input.safeParse(use.input);
+      let output: unknown = { interrupted: true, note: "This call was cut off by a restart and was not repeated. It may or may not have taken effect: check before doing it again." };
+      if (spec?.recover && parsed?.success) {
+        try {
+          output = await spec.recover(parsed.data as never, { id: use.id });
+        } catch (error) {
+          output = { interrupted: true, note: `This call was cut off by a restart and was not repeated. Its outcome could not be checked (${(error as Error).message.slice(0, 160)}): check before doing it again.` };
+        }
+      }
+      run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: true, output });
+      return reply(output, false);
+    }
+
+    /** Which server an MCP result came from: its call is in the same reply, or in a paused one before it. */
+    function serverOf(id: string, content: readonly BetaContentBlock[]): string {
+      const here = content.find((b) => b.type === "mcp_tool_use" && b.id === id);
+      if (here?.type === "mcp_tool_use") return here.server_name;
+      for (const m of [...state.messages].reverse()) {
+        if (!Array.isArray(m.content)) continue;
+        const use = (m.content as { type: string; id?: string; server_name?: string }[]).find((b) => b.type === "mcp_tool_use" && b.id === id);
+        if (use?.server_name) return use.server_name;
+      }
+      return "unknown";
+    }
+
+    function logBlocks(message: BetaMessage, content: readonly BetaContentBlock[]) {
+      for (const block of content) {
+        if (block.type === "text" && block.text.trim()) run.transcript.add({ type: "model", text: block.text, stop: message.stop_reason ?? "" });
+        if (block.type === "server_tool_use") run.transcript.add({ type: "server_tool", name: block.name, input: block.input, output: null });
+        if (block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result") run.transcript.add({ type: "server_tool", name: block.type, input: null, output: summarizeServerResult(block) });
+        if (block.type === "compaction") run.transcript.add({ type: "server_tool", name: "compaction", input: null, output: { summarized: block.content !== null } });
+        if (block.type === "fallback") run.transcript.add({ type: "server_tool", name: "fallback", input: null, output: { from: block.from, to: block.to } });
+        if (block.type === "mcp_tool_listing") run.transcript.add({ type: "server_tool", name: "mcp_tool_listing", input: { server: block.mcp_server_name }, output: { tools: block.tools.map((t) => t.name) } });
+        if (block.type === "mcp_tool_use") run.transcript.add({ type: "mcp_call", id: block.id, server: block.server_name, name: block.name, input: block.input });
+        if (block.type === "mcp_tool_result") {
+          const server = serverOf(block.tool_use_id, content);
+          const text = textOf(block.content);
+          const output = text.length <= MCP_KEPT ? { text } : { text: text.slice(0, MCP_KEPT), truncated: true, chars: text.length, sha256: createHash("sha256").update(text).digest("hex") };
+          run.transcript.add({ type: "mcp_result", id: block.tool_use_id, server, ok: !block.is_error, output });
+          if (text.length > MCP_LARGE) later(`mcp_large:${server}`, `A result from the ${server} MCP server was about ${Math.round(text.length / 1000)} KB, and every later turn reads it again. Ask its tools for narrower results: a filter, a page or fewer fields.`);
+        }
+      }
+      const dropped = (message.input_transformations ?? []).filter((t) => t.type === "thinking_dropped");
+      if (dropped.length > 0) run.transcript.add({ type: "server_tool", name: "thinking_dropped", input: null, output: dropped.map((t) => ({ path: t.path, reason: t.reason })) });
+    }
+  }
+}
+
+export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
+  const { maxTokens, compactAt } = modelSettings();
+  return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt });
+}
+
+/** Search results and fetched pages are kept as their sources, not their full text, so a transcript stays readable. */
+function summarizeServerResult(block: { type: string; content?: unknown }) {
+  const content = block.content as unknown;
+  if (Array.isArray(content)) return content.map((r) => ({ url: (r as { url?: string }).url, title: (r as { title?: string }).title }));
+  if (content && typeof content === "object" && "url" in content) return { url: (content as { url: string }).url };
+  return content;
+}
+
+export interface Step {
+  tool: string;
+  input: unknown;
+}
+
+/**
+ * Plays a fixed list of tool calls as the model, one call a turn, through the same loop the model runs in: the same
+ * gate, checkpoints, budgets and resume. Used in tests and rehearsals.
+ */
+export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), final = "Done."): Driver {
+  const api: MessagesApi = {
+    stream(params) {
+      const first = params.messages[0];
+      const prompt = typeof first?.content === "string" ? first.content : "";
+      const steps = typeof script === "function" ? script(prompt) : script;
+      const turn = params.messages.filter((m) => m.role === "assistant").length;
+      const step = steps[turn];
+      const content = step ? [{ type: "tool_use", id: `toolu_scripted_${turn}`, name: step.tool, input: step.input }] : [{ type: "text", text: final, citations: null }];
+      const message = { id: `msg_scripted_${turn}`, type: "message", role: "assistant", model: "scripted", content, stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
+      return { finalMessage: async () => message };
+    },
+  };
+  return { run: loopDriver(api, { model: "scripted", effort: "high", maxTokens: 64_000, compactAt: 150_000 }).run };
+}

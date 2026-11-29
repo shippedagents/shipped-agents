@@ -1,0 +1,69 @@
+import { erc20Abi, formatEther, formatUnits, type Address } from "viem";
+import type { AgentPool } from "./agents.ts";
+import { MIN_GAS } from "./agents.ts";
+import { USDG, type Chains } from "./chain.ts";
+import { chainName } from "./chains.ts";
+import type { Config } from "./config.ts";
+import type { Store } from "./store.ts";
+import type { SeatUsage } from "./usage.ts";
+
+export const DESK_MIN_GAS = 100_000_000_000_000n;
+
+export interface Need {
+  address: Address;
+  /** Null when the balance could not be read, as on a chain that is not connected. */
+  amount: string | null;
+  token: string;
+  chain: string;
+  why: string;
+}
+
+/**
+ * The least each wallet needs to do its next piece of work: gas for the desk and every agent, and for the pool agent
+ * the worker bond on the largest job the desk will quote. Purchases inside a job are paid from what is left; the floor
+ * does not pre-fund them. A seat agent that a client holds needs what it may still spend: the month's spending
+ * allowance left at cost, and never more than one day of its caps. Agents hold gas only on chains where the registry
+ * says they send transactions, at that chain's `minGas`; on Base they buy by signed authorizations and need none.
+ * `extra` adds needs other modules know, such as the card wallet's.
+ */
+export async function fundingNeeds({ config, chains, pool, desk, store, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
+  const needs: Need[] = [...extra];
+  const home = chainName(chains.registry ?? { chains: new Map(), pay: [] }, config.chainId);
+  const homeGas = async (address: Address, floor: bigint, why: string) => {
+    const balance = await chains.reads.getBalance({ address });
+    if (balance < floor) needs.push({ address, amount: formatEther(floor - balance), token: "ETH", chain: home, why });
+  };
+  /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
+  const gas = async (address: Address, floor: bigint, why: string) => {
+    await homeGas(address, floor, why);
+    for (const [id, net] of chains.networks ?? []) {
+      if (id === config.chainId || !net.spec?.gas) continue;
+      const balance = await net.reads.getBalance({ address });
+      if (balance < net.spec.minGas) needs.push({ address, amount: formatEther(net.spec.minGas - balance), token: "ETH", chain: net.spec.name, why: `${why} on ${net.spec.name}` });
+    }
+  };
+  await homeGas(desk, DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
+  for (const { wallet, kind } of pool.waiting()) await homeGas(wallet, MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
+  const bond = (config.prices.jobMax * BigInt(config.workerBondBps)) / 10_000n;
+  for (const agent of pool.all()) {
+    if (agent.row.status === "retired") continue;
+    await gas(agent.account.address, MIN_GAS, `agent ${agent.id}: gas`);
+    if (agent.row.kind === "seat" && store && usage) {
+      const h = store.seats.live(agent.row.agent_id);
+      const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;
+      if (!h || !period) continue;
+      const caps = usage.caps(h, period);
+      const left = caps.spend.cap > caps.spend.used ? caps.spend.cap - caps.spend.used : 0n;
+      const atCost = (left * 10_000n) / BigInt(10_000 + config.seats.markupBps);
+      const day = config.caps.find((c) => c.asset === USDG)?.perDay ?? atCost;
+      const floor = atCost < day ? atCost : day;
+      const usdg = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
+      if (usdg < floor) needs.push({ address: agent.account.address, amount: formatUnits(floor - usdg, 6), token: "USDG", chain: home, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
+      continue;
+    }
+    if (agent.row.kind !== "pool") continue;
+    const usdg = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
+    if (usdg < bond) needs.push({ address: agent.account.address, amount: formatUnits(bond - usdg, 6), token: "USDG", chain: home, why: `agent ${agent.id}: worker bond on a ${formatUnits(config.prices.jobMax, 6)} USDG job` });
+  }
+  return needs;
+}

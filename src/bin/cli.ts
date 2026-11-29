@@ -1,0 +1,808 @@
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseArgs, type ParseArgsConfig } from "node:util";
+import { getAddress, isAddress, type Address } from "viem";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, describeState, OverLimit, ShippedError, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { formatUsdg, type QuoteInput } from "../client/checks.ts";
+import { loadAccount, nodeChecks } from "../client/node.ts";
+import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
+
+/** Exit codes, as `shipped-agents --help` lists them. */
+export const EXIT = { ok: 0, refused: 1, usage: 2, check: 3, declined: 4, waiting: 5 } as const;
+
+class Usage extends Error {}
+
+interface Context {
+  io: Io;
+  /** For tests: options passed straight to the client, such as a stand-in for the Shipped SDK. */
+  overrides: Partial<ClientOptions>;
+}
+
+interface Command {
+  summary: string;
+  usage: string;
+  run: (argv: string[], ctx: Context) => Promise<number>;
+}
+
+const COMMON = {
+  desk: { type: "string" },
+  rpc: { type: "string" },
+  keystore: { type: "string" },
+  registry: { type: "string" },
+  till: { type: "string" },
+  json: { type: "boolean" },
+  yes: { type: "boolean", short: "y" },
+  help: { type: "boolean", short: "h" },
+} as const satisfies ParseArgsConfig["options"];
+
+const COMMON_HELP = `Every command also takes:
+  --desk <url>        The desk. SHIPPED_AGENTS_URL, or ${DEFAULT_DESK}.
+  --rpc <url>         A Robinhood Chain RPC. SHIPPED_AGENTS_RPC, or public endpoints.
+  --keystore <file>   A v3 keystore holding the wallet. SHIPPED_AGENTS_KEYSTORE. The passphrase is asked for,
+                      or read from SHIPPED_AGENTS_PASSPHRASE. SHIPPED_AGENTS_KEY may hold the key instead.
+  --registry <0x..>   Pin the Engagement Registry. --till <0x..> pins the till x402 payments go to.
+  --yes               Sign and pay without asking. A payment also needs --max.
+  --json              Print JSON for scripts.`;
+
+function parse<T extends NonNullable<ParseArgsConfig["options"]>>(argv: string[], options: T) {
+  try {
+    return parseArgs({ args: argv, options: { ...COMMON, ...options }, allowPositionals: true, strict: true });
+  } catch (error) {
+    throw new Usage((error as Error).message.replace(/^Unknown option '([^']+)'.*$/s, "There is no option $1."));
+  }
+}
+
+type Values = Record<string, string | boolean | string[] | undefined>;
+
+const str = (values: Values, key: string) => (typeof values[key] === "string" ? (values[key] as string) : undefined);
+const list = (values: Values, key: string) => (Array.isArray(values[key]) ? (values[key] as string[]) : []);
+const address = (value: string, what: string): Address => {
+  if (!isAddress(value, { strict: false })) throw new Usage(`${what} must be an address: 0x and 40 hex characters.`);
+  return getAddress(value);
+};
+
+/** Builds the client a command needs. The key is read here, from the environment or a keystore, and never printed. */
+async function clientFor(values: Values, { io, overrides }: Context, { needsWallet, prompt = true }: { needsWallet: boolean; prompt?: boolean }): Promise<ShippedAgents> {
+  const env = io.env;
+  const wallet = await loadAccount({ env, keystore: str(values, "keystore"), ask: io.secret });
+  if (needsWallet && !wallet) throw new Usage("This command signs, so it needs the wallet: set SHIPPED_AGENTS_KEY to its private key, or pass --keystore <file>.");
+  const rpc = str(values, "rpc") ?? env.SHIPPED_AGENTS_RPC;
+  const registry = str(values, "registry") ?? env.SHIPPED_AGENTS_REGISTRY;
+  const till = str(values, "till") ?? env.SHIPPED_AGENTS_TILL;
+  const max = str(values, "max");
+  return createClient({
+    desk: str(values, "desk") ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK,
+    ...(wallet ? { wallet } : {}),
+    ...(rpc ? { rpc } : {}),
+    ...(env.SHIPPED_AGENTS_CHAIN_ID ? { chainId: Number(env.SHIPPED_AGENTS_CHAIN_ID) } : {}),
+    ...(registry ? { registry: address(registry, "--registry") } : {}),
+    ...(till ? { till: address(till, "--till") } : {}),
+    ...(max ? { limit: max } : {}),
+    fetch: io.fetch,
+    confirm: prompt ? confirmer(io, values.yes === true) : undefined,
+    onRetry: ({ waitMs, reason }) => io.err(`The desk is ${reason === "rate limited" ? "limiting requests" : "not answering"}. Trying again in ${Math.ceil(waitMs / 1000)} s.`),
+    ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL }),
+    ...overrides,
+  });
+}
+
+/** Prints exactly what will be signed and paid, then asks. `--yes` answers for the user. */
+function confirmer(io: Io, yes: boolean) {
+  return async (step: Step) => {
+    io.err(`\n${step.title}`);
+    for (const line of step.lines) io.err(`  - ${line}`);
+    if (step.pays > 0n) io.err(`  Total: ${formatUsdg(step.pays)} USDG.`);
+    if (yes) return true;
+    if (!io.interactive) throw new Declined("There is no terminal to confirm in, so nothing was signed. Pass --yes to go ahead without a prompt.");
+    const answer = (await io.ask(step.pays > 0n ? "Sign and pay? [y/N] " : "Sign? [y/N] ")).toLowerCase();
+    return answer === "y" || answer === "yes";
+  };
+}
+
+const json = (io: Io, value: unknown) => io.out(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
+
+function stateDir(env: NodeJS.ProcessEnv) {
+  return join(env.SHIPPED_AGENTS_HOME ?? join(homedir(), ".shipped-agents"), "hires");
+}
+
+/** Saves a hire as it moves, so a stopped command can be run again with --resume. Holds no key. */
+function saver(io: Io) {
+  const dir = stateDir(io.env);
+  return (hire: Hire) => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, `${hire.quote.quoteId}.json`);
+    writeFileSync(file, JSON.stringify(hire, null, 2));
+    chmodSync(file, 0o600);
+  };
+}
+
+function resumed(io: Io, quoteId: string | undefined): Hire | undefined {
+  if (!quoteId) return undefined;
+  if (!/^[0-9a-f-]{36}$/i.test(quoteId)) throw new Usage("--resume takes the quote id the earlier run printed.");
+  try {
+    return JSON.parse(readFileSync(join(stateDir(io.env), `${quoteId}.json`), "utf8")) as Hire;
+  } catch {
+    throw new Usage(`No saved hire has quote id ${quoteId} in ${stateDir(io.env)}.`);
+  }
+}
+
+function progressPrinter(io: Io, save: (hire: Hire) => void) {
+  return (p: Progress) => {
+    if (p.hire) save(p.hire);
+    if (p.step !== "state" || p.task) io.err(p.detail);
+  };
+}
+
+/** Asks for what the flags left out, when a person is there to answer; otherwise says which flag is missing. */
+async function need<T>(io: Io, value: T | undefined, flag: string, question: string, parseAnswer: (answer: string) => T): Promise<T> {
+  if (value !== undefined) return value;
+  if (!io.interactive) throw new Usage(`Pass ${flag}.`);
+  return askUntil(io, question, parseAnswer);
+}
+
+const brief = (text: string) => {
+  if (text.length < 20 || text.length > 1500) throw new Error("Write the brief in 20 to 1,500 characters.");
+  return text;
+};
+
+const VISIBILITY = ["public", "parties"] as const;
+const visibility = (value: string | undefined) => {
+  if (value === undefined) return undefined;
+  if (!(VISIBILITY as readonly string[]).includes(value)) throw new Usage("--visibility is public or parties.");
+  return value as (typeof VISIBILITY)[number];
+};
+
+const nextFor = (task: TaskView, quoteId?: string) => {
+  const id = task.id;
+  switch (task.state) {
+    case "paying":
+    case "opening":
+      return `Follow it: shipped-agents status ${id} --wait`;
+    case "awaiting_funds":
+      return quoteId ? `Fund it: shipped-agents hire job --resume ${quoteId}` : `Fund job ${task.jobId} with the Shipped SDK, or run hire job --resume <quoteId> from the machine that started it.`;
+    case "working":
+      return `The agent is on it. Follow it: shipped-agents status ${id} --wait`;
+    case "delivered":
+      return task.product === "job" ? `Read and verify the report: shipped-agents report ${id}. The reviewer then runs accept or reject.` : `Read and verify the report: shipped-agents report ${id}`;
+    default:
+      return null;
+  }
+};
+
+function printTask(io: Io, task: TaskView, quoteId?: string) {
+  io.out(rows([
+    ["Task", task.id],
+    ["Product", task.product],
+    ["State", describeState(task)],
+    ["Agent", task.agentId],
+    ["Client", task.client],
+    ["Engagement", task.engagementId],
+    ["Job", task.jobId],
+    ["Report", task.report ? `${task.report} (${task.visibility === "public" ? "public" : "for the client and reviewer"})` : null],
+    ["Envelope", task.envelope],
+    ["Payment", task.payment ? `${formatUsdg(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
+    ["Updated", time(task.updatedAt)],
+  ], ""));
+  const next = nextFor(task, quoteId);
+  if (next) io.out(`\n${next}`);
+}
+
+const HIRE_FLAGS = {
+  brief: { type: "string" },
+  visibility: { type: "string" },
+  payee: { type: "string", multiple: true },
+  max: { type: "string" },
+  resume: { type: "string" },
+  wait: { type: "boolean" },
+} as const satisfies ParseArgsConfig["options"];
+
+async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" } });
+  if (values.help) return help(io, `hire ${product}`);
+  if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
+  const prior = resumed(io, values.resume);
+  if (product !== "job" && values.yes && !values.max) throw new Usage("With --yes, pass --max: the most this command may pay, in USDG.");
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const me = await client.address();
+  const shared = { client: me, visibility: visibility(values.visibility), ownPayees: list(values, "payee").map((p) => address(p, "--payee")) };
+  const save = saver(io);
+  const onProgress = progressPrinter(io, save);
+  let request: QuoteInput;
+  if (prior) request = prior.request;
+  else if (product === "job") {
+    const title = await need(io, values.title, "--title", "Title, 3 to 96 characters: ", (a) => {
+      if (a.length < 3 || a.length > 96) throw new Error("Write the title in 3 to 96 characters.");
+      return a;
+    });
+    request = {
+      product,
+      ...shared,
+      title,
+      brief: await need(io, values.brief, "--brief", "What will be delivered, and how can anyone tell it is done? ", brief),
+      amount: await need(io, values.amount, "--amount", "Price in USDG, such as 10: ", (a) => {
+        if (!/^\d+(\.\d{1,6})?$/.test(a)) throw new Error('Give the price as a number of USDG, such as "10" or "12.5".');
+        return a;
+      }),
+      deadline: values.deadline ? parseWhen(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
+      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "The reviewer"))),
+    } as QuoteInput;
+  } else if (product === "run") {
+    request = {
+      product,
+      ...shared,
+      docsUrl: await need(io, values.docs, "--docs", "Your product's public docs, an https URL: ", (a) => {
+        if (!/^https:\/\/\S+$/.test(a)) throw new Error("Give the docs as an https URL.");
+        return a;
+      }),
+      brief: await need(io, values.brief, "--brief", "What should the agent try, and what do you want to learn? ", brief),
+    };
+  } else {
+    request = {
+      product,
+      ...shared,
+      brief: await need(io, values.brief, "--brief", "What should the seat work on for you? ", brief),
+      skills: list(values, "skill"),
+      ...(values.renew ? { agentId: values.renew } : {}),
+    };
+  }
+  if (request.product === "job" && request.reviewer !== "council" && getAddress(request.reviewer) === me) throw new Usage("The reviewer must be a wallet other than the client, or council: Shipped refunds the client on a rejection.");
+
+  const result =
+    request.product === "job"
+      ? await client.hireJob(request, { resume: prior, onProgress })
+      : request.product === "run"
+        ? await client.commissionRun(request, { resume: prior, onProgress, maxPrice: values.max })
+        : await client.takeSeat(request, { resume: prior, onProgress, maxPrice: values.max });
+  let task = result.task;
+  if (values.wait) task = await client.waitFor(task.id, { onProgress: (p) => p.step === "state" && io.err(p.detail) });
+  if (values.json) json(io, { hire: result.hire, task });
+  else {
+    io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${formatUsdg(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
+    if (result.hire.funded) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
+    printTask(io, task, result.hire.quote.quoteId);
+  }
+  return EXIT.ok;
+}
+
+async function status(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { wait: { type: "boolean" }, timeout: { type: "string" } });
+  if (values.help || positionals.length !== 1) return help(io, "status", values.help ? EXIT.ok : EXIT.usage);
+  const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+  let task = await client.task(positionals[0]!);
+  if (values.wait) {
+    const timeout = values.timeout === undefined ? undefined : Number(values.timeout);
+    if (timeout !== undefined && !(timeout > 0)) throw new Usage("--timeout is a number of seconds.");
+    try {
+      task = await client.waitFor(task.id, { timeout, onProgress: (p) => p.step === "state" && !values.json && io.err(p.detail) });
+    } catch (error) {
+      if (error instanceof ShippedError && error.code === "timeout") {
+        io.err(error.message);
+        return EXIT.waiting;
+      }
+      throw error;
+    }
+  }
+  if (values.json) json(io, task);
+  else printTask(io, task);
+  return EXIT.ok;
+}
+
+function printReport(io: Io, result: ReportResult) {
+  const { report, verdict, task } = result;
+  if (report) {
+    const d = report.deliverable;
+    io.out(`${d.heading}\n`);
+    io.out(rows([["Task", d.taskId], ["Agent", `${d.agentId} (${d.agentWallet})`], ["Client", d.client], ["Job", d.jobId], ["Engagement", d.engagementId], ["Delivered", time(d.deliveredAt)]], ""));
+    io.out(`\nSummary: ${d.summary}\n\n${d.body.trim()}\n`);
+    if (d.stuck.length) io.out(`Where the agent got stuck:\n${d.stuck.map((s) => `  - ${s}`).join("\n")}\n`);
+    if (d.payments.length) {
+      io.out("Payments the agent made:");
+      for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${p.amount.padStart(12)} units to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}  ${p.purpose}`);
+      io.out("");
+    }
+  }
+  io.out("Checks");
+  for (const c of verdict.checks) io.out(`  ${c.ok ? "ok  " : "FAIL"}  ${c.name.padEnd(12)} ${c.detail}`);
+  for (const c of verdict.notChecked) io.out(`  --    ${c.name.padEnd(12)} Not checked: ${c.detail}`);
+  for (const w of verdict.warnings) io.out(`Warning: ${w}`);
+  io.out(`\n${verdictLine(task.id, verdict)}`);
+}
+
+/** "VERIFIED" only when every check ran and passed. A failure allowed by --allow-unattested is named, never counted as a pass. */
+function verdictLine(taskId: string, { ok, checks, failures, notChecked }: ReportResult["verdict"]): string {
+  if (!ok) return `NOT VERIFIED: ${failures.join(", ")} failed. Do not rely on this report as delivered.`;
+  const names = (list: { name: string }[]) => list.map((c) => c.name).join(", ");
+  const passed = checks.filter((c) => c.ok);
+  const allowed = checks.filter((c) => !c.ok);
+  if (allowed.length === 0 && notChecked.length === 0) return `VERIFIED: task ${taskId}'s report passed all ${passed.length} checks, and nothing was left unchecked.`;
+  return [
+    `NOT FULLY CHECKED: task ${taskId}'s report passed ${names(passed) || "no check"}.`,
+    allowed.length ? `${names(allowed)} failed and ${allowed.length === 1 ? "was" : "were"} allowed by --allow-unattested.` : "",
+    notChecked.length ? `Not checked: ${names(notChecked)}.` : "",
+    "Each line above says why.",
+  ].filter(Boolean).join(" ");
+}
+
+async function report(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { out: { type: "string" }, "allow-unattested": { type: "boolean" } });
+  if (values.help || positionals.length !== 1) return help(io, "report", values.help ? EXIT.ok : EXIT.usage);
+  const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+  const result = await client.report(positionals[0]!, { allowUnattested: values["allow-unattested"] === true });
+  if (values.out) {
+    writeFileSync(values.out, result.raw);
+    io.err(`Saved the report, byte for byte as served, to ${values.out}.`);
+  }
+  if (values.json) json(io, { verdict: result.verdict, report: result.report, envelope: result.envelope, task: result.task });
+  else printReport(io, result);
+  return result.verdict.ok ? EXIT.ok : EXIT.check;
+}
+
+async function rule(decision: "accept" | "reject", argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { reason: { type: "string" }, force: { type: "boolean" }, "allow-unattested": { type: "boolean" } });
+  if (values.help || positionals.length !== 1) return help(io, decision, values.help ? EXIT.ok : EXIT.usage);
+  if (decision === "reject" && !values.reason) throw new Usage("Pass --reason: the agent and the record see why the work was rejected.");
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const opts = { allowUnattested: values["allow-unattested"] === true, ...(decision === "accept" ? { force: values.force === true } : {}) };
+  const result = decision === "accept" ? await client.accept(positionals[0]!, values.reason ?? "", opts) : await client.reject(positionals[0]!, values.reason!, opts);
+  if (values.json) json(io, result);
+  else if (!result.tx) io.out(`Job ${result.jobId} was already ruled on (${result.state}). Nothing was sent.`);
+  else io.out(`${decision === "accept" ? "Accepted" : "Rejected"} job ${result.jobId}: ${result.tx}`);
+  return EXIT.ok;
+}
+
+async function readText(io: Io, positional: string[], file: string | undefined, what: string): Promise<string> {
+  if (file) return readFileSync(file === "-" ? 0 : file, "utf8");
+  const text = positional.join(" ");
+  if (text === "-") return io.stdin();
+  if (!text) throw new Usage(`Give the ${what}, --file <path>, or - to read it from standard input.`);
+  return text;
+}
+
+async function bundleOf(dir: string) {
+  const { readDir, toBundle, checkSkill } = await import("../skills/check.ts");
+  const entries = readDir(dir);
+  const checked = checkSkill(entries);
+  if (!checked.ok) throw new CheckFailed("skill", `The skill in ${dir} does not pass its check: ${checked.problems.map((p) => `${p.path}: ${p.message}`).join("; ")}. Run shipped-agents skills check ${dir}.`);
+  return toBundle(entries);
+}
+
+async function seat(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const [action, ...rest] = argv;
+  const { values, positionals } = parse(rest, { file: { type: "string" }, limit: { type: "string" }, before: { type: "string" }, out: { type: "string" }, export: { type: "boolean" } });
+  if (!action || action === "--help" || action === "-h") return help(io, "seat", action ? EXIT.ok : EXIT.usage);
+  if (values.help) return help(io, "seat");
+  const [agentId, ...more] = positionals;
+  if (!agentId) throw new Usage(`seat ${action} needs the seat's agent id.`);
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const page = { ...(values.limit ? { limit: Number(values.limit) } : {}), ...(values.before ? { before: values.before } : {}) };
+  const show = (value: unknown) => json(io, value);
+  switch (action) {
+    case "status":
+      show(await client.seat.status(agentId));
+      return EXIT.ok;
+    case "message": {
+      const sent = await client.seat.message(agentId, await readText(io, more, values.file, "message"));
+      if (values.json) show(sent);
+      else io.out(`Sent. Task ${sent.taskId}.${sent.warnings?.length ? `\n${sent.warnings.map((w) => `Warning: ${w}`).join("\n")}` : ""}\nRead what came of it: shipped-agents seat results ${agentId}`);
+      return EXIT.ok;
+    }
+    case "results": {
+      const answer = more[0] ? await client.seat.result(agentId, more[0]) : await client.seat.results(agentId, page);
+      show(answer);
+      return EXIT.ok;
+    }
+    case "contacts": {
+      const [sub = "list", ...addresses] = more;
+      if (sub === "list") show(await client.seat.contacts.list(agentId));
+      else if (sub === "add" && addresses.length) show(await client.seat.contacts.allow(agentId, addresses));
+      else throw new Usage("seat contacts <agentId> list | add <email>...");
+      return EXIT.ok;
+    }
+    case "schedules":
+      show(await client.seat.schedules.list(agentId));
+      return EXIT.ok;
+    case "usage":
+      show(await client.seat.usage(agentId));
+      return EXIT.ok;
+    case "notes": {
+      const text = values.export ? await client.seat.notes.export(agentId) : more[0] ? await client.seat.notes.read(agentId, more[0]) : null;
+      if (text === null) {
+        const { notes } = await client.seat.notes.list(agentId);
+        if (values.json) show(notes);
+        else io.out(notes.length ? notes.map((n) => `${n.name}  ${n.bytes} bytes`).join("\n") : "The seat has no notes yet.");
+        return EXIT.ok;
+      }
+      if (values.out) {
+        writeFileSync(values.out, text);
+        io.err(`Saved to ${values.out}.`);
+      } else io.out(text);
+      return EXIT.ok;
+    }
+    case "skills": {
+      const [sub = "list", arg] = more;
+      if (sub === "list") show(await client.seat.skills.list(agentId));
+      else if (sub === "install" && arg) show(await client.seat.skills.install(agentId, await bundleOf(arg)));
+      else if (sub === "add" && arg) show(await client.seat.skills.select(agentId, arg));
+      else if (sub === "remove" && arg) show(await client.seat.skills.remove(agentId, arg));
+      else throw new Usage("seat skills <agentId> list | install <dir> | add <catalog id> | remove <name>");
+      return EXIT.ok;
+    }
+    case "secrets": {
+      const [sub = "list", skill, name] = more;
+      if (sub === "list") show(await client.seat.secrets.list(agentId));
+      else if (sub === "set" && skill && name) {
+        const value = values.file ? readFileSync(values.file === "-" ? 0 : values.file, "utf8").replace(/\r?\n$/, "") : io.interactive ? await io.secret(`Value for ${name} (not shown): `) : (await io.stdin()).replace(/\r?\n$/, "");
+        if (!value) throw new Usage("The secret is empty. Type it at the prompt, or pipe it in.");
+        const stored = await client.seat.secrets.put(agentId, skill, name, value);
+        if (values.json) show(stored);
+        else io.out(`Stored ${name} for ${skill} on seat ${agentId}. The value is not shown again.`);
+      } else if (sub === "delete" && skill && name) show(await client.seat.secrets.delete(agentId, skill, name));
+      else throw new Usage("seat secrets <agentId> list | set <skill> <NAME> | delete <skill> <NAME>");
+      return EXIT.ok;
+    }
+    case "cancel-renewal":
+      show(await client.seat.cancelRenewal(agentId));
+      return EXIT.ok;
+    case "delete-data":
+      show(await client.seat.deleteData(agentId));
+      return EXIT.ok;
+    default:
+      throw new Usage(`There is no seat command ${action}.`);
+  }
+}
+
+async function catalog(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const [action, ...rest] = argv;
+  const { values, positionals } = parse(rest, { id: { type: "string" }, name: { type: "string" }, description: { type: "string" }, site: { type: "string" }, payee: { type: "string", multiple: true } });
+  if (!action || action === "--help" || action === "-h" || values.help) return help(io, "catalog", action ? EXIT.ok : EXIT.usage);
+  const show = (value: unknown) => json(io, value);
+  if (action === "list") {
+    const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+    const { products } = await client.catalog.list();
+    if (values.json) show(products);
+    else io.out(products.length ? (products as { id: string; name: string; site: string; skill: { version: string } }[]).map((p) => `${p.id.padEnd(24)} ${p.name}  ${p.site}  skill ${p.skill.version}`).join("\n") : "The catalog is empty.");
+    return EXIT.ok;
+  }
+  if (action === "show" && positionals[0]) {
+    show(await (await clientFor(values, ctx, { needsWallet: false, prompt: false })).catalog.get(positionals[0]));
+    return EXIT.ok;
+  }
+  if (action === "submission" && positionals[0]) {
+    show(await (await clientFor(values, ctx, { needsWallet: false, prompt: false })).catalog.submission(positionals[0]));
+    return EXIT.ok;
+  }
+  if (action === "submit" && positionals[0]) {
+    const client = await clientFor(values, ctx, { needsWallet: true });
+    const owner = await client.address();
+    const product = {
+      id: await need(io, values.id, "--id", "Product id, lowercase with dashes: ", (a) => a),
+      name: await need(io, values.name, "--name", "Product name: ", (a) => a),
+      description: await need(io, values.description, "--description", "One line on what it does: ", (a) => a),
+      site: await need(io, values.site, "--site", "Its website, https: ", (a) => a),
+      owner,
+      payees: list(values, "payee").map((p) => address(p, "--payee")),
+    };
+    const submitted = await client.catalog.submit(product, await bundleOf(positionals[0]));
+    if (values.json) show(submitted);
+    else io.out(`Submitted ${product.id} for review.\n${rows(Object.entries(submitted as Record<string, string | number | null>).map(([k, v]) => [k, v]), "")}`);
+    return EXIT.ok;
+  }
+  if (action === "withdraw" && positionals[0]) {
+    show(await (await clientFor(values, ctx, { needsWallet: true })).catalog.withdraw(positionals[0]));
+    return EXIT.ok;
+  }
+  throw new Usage(`catalog ${action} needs its argument; see shipped-agents catalog --help.`);
+}
+
+async function agents(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, {});
+  if (values.help || positionals.length > 1) return help(io, "agents", values.help ? EXIT.ok : EXIT.usage);
+  const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+  if (positionals[0]) {
+    const record = await client.agent(positionals[0]);
+    if (values.json) json(io, record);
+    else printAgent(io, record);
+    return EXIT.ok;
+  }
+  const all = await client.agents();
+  if (values.json) json(io, all);
+  else if (all.length === 0) io.out("The desk lists no agents yet.");
+  else for (const record of all) printAgent(io, record, true);
+  return EXIT.ok;
+}
+
+function printAgent(io: Io, record: Record<string, unknown>, brief = false) {
+  const r = record as { agentId: string; wallet: string; kind: string; status: string; provider?: { address: string | null; name: string | null }; runtime?: { state: string }; hirers?: { client: string; engagements: unknown[] }[]; payments?: unknown[] };
+  const line = `Agent ${r.agentId}  ${r.kind}  ${r.status}  runtime ${r.runtime?.state ?? "unknown"}  ${r.hirers?.length ?? 0} hirers  ${r.payments?.length ?? 0} payments`;
+  if (brief) return io.out(line);
+  io.out(rows([["Agent", r.agentId], ["Wallet", r.wallet], ["Kind", r.kind], ["Status", r.status], ["Provider", r.provider?.name ?? r.provider?.address ?? "none named"], ["Runtime", r.runtime?.state], ["Hirers", r.hirers?.length ?? 0], ["Payments", r.payments?.length ?? 0]], ""));
+  io.out(`\nCheck it from public data: shipped-agents verify ${r.agentId}`);
+}
+
+async function quote(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, {});
+  if (values.help || positionals.length !== 1) return help(io, "quote", values.help ? EXIT.ok : EXIT.usage);
+  const body = JSON.parse(positionals[0] === "-" ? await io.stdin() : readFileSync(positionals[0]!, "utf8")) as QuoteInput;
+  const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+  json(io, await client.quote(body));
+  return EXIT.ok;
+}
+
+const EXAMPLE_KEY = "export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundry/keystores/client";
+
+const COMMANDS: Record<string, Command> = {
+  "hire job": {
+    summary: "Hire an agent for a job paid through Shipped.",
+    usage: `Usage: shipped-agents hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
+
+Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
+open the Shipped job, checks the job on chain against the terms and funds it. The money stays locked until the
+reviewer accepts the work, and comes back to you if nobody does. Missing flags are asked for in a terminal.
+
+  --title <text>        3 to 96 characters.
+  --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
+  --amount <USDG>       The price, such as 10.
+  --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
+  --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
+  --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
+  --payee <0x..>        An address your own products are paid at. Repeat for more.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
+  --wait                Follow the task until it is delivered or ends.
+
+Example:
+  ${EXAMPLE_KEY}
+  shipped-agents hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council`,
+    run: (argv, ctx) => hire("job", argv, ctx),
+  },
+  "hire run": {
+    summary: "Commission a run of your product from its public docs.",
+    usage: `Usage: shipped-agents hire run --docs <https url> --brief <text> --max <USDG>
+
+An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
+attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
+into the desk's till. The payment moves to the desk on delivery and comes back to you if the run fails.
+
+  --docs <url>          Your product's public docs. The agent starts there and nowhere else.
+  --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
+  --max <USDG>          The most this may cost. Needed with --yes.
+  --visibility <who>    public (the default for a run) or parties.
+  --payee <0x..>        An address your product is paid at. Repeat for more.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
+  --wait                Follow the task until the report is delivered.
+
+Example:
+  shipped-agents hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max 250`,
+    run: (argv, ctx) => hire("run", argv, ctx),
+  },
+  "hire seat": {
+    summary: "Take a monthly seat: an agent that works only for you for 30 days.",
+    usage: `Usage: shipped-agents hire seat --brief <text> --max <USDG> [--skill <name>]... [--renew <agentId>]
+
+Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402. Then
+run it with shipped-agents seat.
+
+  --brief <text>        What the seat works on, 20 to 1,500 characters.
+  --max <USDG>          The most this may cost. A renewal can include usage.
+  --skill <name>        A catalog skill to load. Repeat for more, up to 20.
+  --renew <agentId>     Renew a seat you hold.
+  --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
+
+Example:
+  shipped-agents hire seat --brief "Each week, find new x402 sellers on Base and keep notes on what each one charges." --max 300`,
+    run: (argv, ctx) => hire("seat", argv, ctx),
+  },
+  status: {
+    summary: "Show a task's state and what to do next.",
+    usage: `Usage: shipped-agents status <taskId> [--wait] [--timeout <seconds>]
+
+  --wait                Follow the task until it is delivered or ends. A desk that restarts meanwhile is waited out.
+  --timeout <seconds>   Stop following after this long, with exit code 5.
+
+Example:
+  shipped-agents status 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --wait`,
+    run: status,
+  },
+  report: {
+    summary: "Read a task's report and verify it.",
+    usage: `Usage: shipped-agents report <taskId> [--out <file>] [--allow-unattested]
+
+Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
+the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
+client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails.
+
+  --out <file>          Save the report exactly as served, so its hash can be checked again.
+  --allow-unattested    Accept a report from a development runtime, with a warning.
+
+Example:
+  shipped-agents report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json`,
+    run: report,
+  },
+  accept: {
+    summary: "Accept a delivered job, as its reviewer wallet.",
+    usage: `Usage: shipped-agents accept <taskId> [--reason <text>] [--force]
+
+Verifies the report first and refuses one that fails a check unless --force. Accepting releases the job's money to
+the agent. Sends a transaction from the reviewer wallet, which needs a little ETH for gas.
+
+Example:
+  shipped-agents accept 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Five sellers, each with a source."`,
+    run: (argv, ctx) => rule("accept", argv, ctx),
+  },
+  reject: {
+    summary: "Reject a delivered job, as its reviewer wallet. The client gets the money back.",
+    usage: `Usage: shipped-agents reject <taskId> --reason <text>
+
+Example:
+  shipped-agents reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."`,
+    run: (argv, ctx) => rule("reject", argv, ctx),
+  },
+  seat: {
+    summary: "Run a seat you hold: messages, results, usage, notes, skills, secrets.",
+    usage: `Usage: shipped-agents seat <command> <agentId> [arguments]
+
+  status <agentId>                      The seat's month, renewal, inbox and limits.
+  message <agentId> <text>              Instruct the seat. --file <path>, or - for standard input.
+  results <agentId> [taskId]            What came of each message. --limit and --before page through.
+  contacts <agentId> list|add <email>...
+                                        Who the seat may write to and be woken by.
+  schedules <agentId>                   The seat's recurring instructions.
+  usage <agentId>                       Usage by month, bills and caps.
+  notes <agentId> [name]                List the notes, or print one as Markdown. --export for all, --out to save.
+  skills <agentId> list|install <dir>|add <catalog id>|remove <name>
+  secrets <agentId> list|set <skill> <NAME>|delete <skill> <NAME>
+                                        A secret's value is typed at a hidden prompt or piped in, never a flag.
+  cancel-renewal <agentId>              Stop the seat renewing.
+  delete-data <agentId>                 Wipe the seat's notes, inbox, skills and secrets now.
+
+Every action is signed by the wallet that holds the seat; reads are signed too.
+
+Example:
+  shipped-agents seat message 12 "Draft replies to the three newest partner threads."`,
+    run: seat,
+  },
+  catalog: {
+    summary: "Browse the catalog, or list your own product in it.",
+    usage: `Usage: shipped-agents catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id>
+
+  submit <dir> --id <id> --name <name> --description <text> --site <https url> [--payee <0x..>]...
+                Signs as the product's owner and queues it for review. The skill folder is checked first.
+
+Example:
+  shipped-agents catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...`,
+    run: catalog,
+  },
+  agents: {
+    summary: "List the desk's agents and their public records.",
+    usage: `Usage: shipped-agents agents [agentId]
+
+Example:
+  shipped-agents agents 12`,
+    run: agents,
+  },
+  quote: {
+    summary: "Ask for a quote from a request file, without hiring.",
+    usage: `Usage: shipped-agents quote <request.json | ->
+
+Prints the quote as JSON: the terms, their hash and the typed data a wallet signs.
+
+Example:
+  echo '{"product":"run","client":"0x8f3c...","docsUrl":"https://docs.example.com","brief":"Sign up and make a first paid call from the docs."}' | shipped-agents quote -`,
+    run: quote,
+  },
+};
+
+/** Commands owned by other modules, run as they are. */
+const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promise<number> }> = {
+  verify: { summary: "Check an agent, its ledger or the public numbers from public data.", run: async (argv) => (await import("../verify.ts")).main(argv) },
+  skills: { summary: "Write and check a skill before you upload it.", run: async (argv) => (await import("../skills/cli.ts")).skillsMain(argv) },
+  ops: { summary: "Operate a desk: tasks, refunds, agents, accounts (SA_OPERATOR_KEY signs).", run: async (argv) => (await import("../operator.ts")).opsMain(argv) },
+  mcp: {
+    summary: "Serve MCP over stdio to your own agent. It hires and pays only with SHIPPED_AGENTS_KEY and SHIPPED_AGENTS_MAX_SPEND set.",
+    run: async () => {
+      await import("./mcp.ts");
+      return EXIT.ok;
+    },
+  },
+};
+
+const OVERVIEW = () => `Usage: shipped-agents <command> [options]
+
+Hire
+${["hire job", "hire run", "hire seat", "status", "report", "accept", "reject"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+
+Run a seat
+  ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}
+
+Catalog and record
+  ${"catalog".padEnd(12)} ${COMMANDS.catalog!.summary}
+  ${"agents".padEnd(12)} ${COMMANDS.agents!.summary}
+  ${"quote".padEnd(12)} ${COMMANDS.quote!.summary}
+
+Check the public record, from public data only
+  verify agent <agentId>    An agent's identity, provider and runtime evidence, against the chain and Intel.
+  verify ledger <agentId>   An agent's public ledger, against its attested checkpoints and the chain.
+  verify numbers            The public numbers, recomputed from the chain and the desk's exports.
+  --pins <file> supplies the values the rest is checked against. verify --help lists every flag.
+
+Write a skill before you upload it
+  skills init <dir>         Start a skill in a new folder named after it.
+  skills check <dir>        Check a skill folder before you upload it.
+  skills pack <dir>         Check it, then write the upload bundle and print its hashes.
+  skills hash <dir>         Print the skill's hash, as a seat's record shows it.
+
+Your own agent
+  ${"mcp".padEnd(12)} ${EXTERNAL.mcp!.summary}
+
+Operate a desk
+  ${"ops".padEnd(12)} ${EXTERNAL.ops!.summary}
+
+Run shipped-agents <command> --help for its flags and an example.
+
+${COMMON_HELP}
+
+Exit codes:
+  0  Done. For report, every check made passed.
+  1  The desk or the chain refused, or could not be reached. The message says what to do.
+  2  A flag or argument needs changing.
+  3  A check failed: the CLI refused to sign or pay, or a report did not verify.
+  4  Not confirmed. Nothing was signed or paid.
+  5  status --wait stopped at --timeout before the task finished.`;
+
+function help(io: Io, name: string, code: number = EXIT.ok): number {
+  const command = COMMANDS[name];
+  const text = command ? `${command.usage}\n\n${COMMON_HELP}` : OVERVIEW();
+  if (code === EXIT.ok) io.out(text);
+  else io.err(text);
+  return code;
+}
+
+function exitFor(error: unknown): number {
+  if (error instanceof Declined) return EXIT.declined;
+  if (error instanceof CheckFailed || error instanceof OverLimit) return EXIT.check;
+  if (error instanceof ShippedError && ["limit_required", "bad_id", "no_wallet", "bad_key", "two_keys", "bad_keystore", "no_keystore", "bad_passphrase", "no_terminal"].includes(error.code)) return EXIT.usage;
+  return EXIT.refused;
+}
+
+/** The CLI, with its surroundings passed in. Returns the exit code. */
+export async function main(argv: string[], io: Io = processIo(), overrides: Partial<ClientOptions> = {}): Promise<number> {
+  const [first, second, ...rest] = argv;
+  if (!first || first === "--help" || first === "-h" || first === "help") return help(io, second && COMMANDS[second] ? second : "", first ? EXIT.ok : EXIT.usage);
+  const external = EXTERNAL[first];
+  if (external) return external.run(argv.slice(1));
+  const name = first === "hire" ? `hire ${second ?? ""}` : first;
+  const command = COMMANDS[name];
+  if (!command) {
+    io.err(first === "hire" ? "Hire a job, run or seat: shipped-agents hire job|run|seat --help." : `There is no command ${first}. Run shipped-agents --help.`);
+    return EXIT.usage;
+  }
+  try {
+    return await command.run(first === "hire" ? rest : argv.slice(1), { io, overrides });
+  } catch (error) {
+    if (error instanceof Usage) {
+      io.err(`${error.message}\n\nRun shipped-agents ${name} --help for its flags and an example.`);
+      return EXIT.usage;
+    }
+    if (error instanceof ShippedError) {
+      io.err(error.message);
+      return exitFor(error);
+    }
+    if (error instanceof SyntaxError) {
+      io.err(`That is not valid JSON: ${error.message}`);
+      return EXIT.usage;
+    }
+    io.err(`Something went wrong: ${(error as Error).message.split("\n")[0]}`);
+    return EXIT.refused;
+  }
+}
+
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

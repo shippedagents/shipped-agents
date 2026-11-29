@@ -1,0 +1,139 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { getAddress, zeroAddress, type Address, type Hash } from "viem";
+import { USDG } from "../src/chain.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { displayFor, figures, jobOutcome, keptOf, mountNumbers, numbers, share, shippedWallets, storeHires, type Hire, type JobFacts } from "../src/numbers.ts";
+import { format } from "../src/policy.ts";
+import { openStore, type Store } from "../src/store.ts";
+
+const a = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
+const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
+const desk = a(0xde5c);
+const till = a(0x7111);
+const display = (x: { amount: string }) => format(BigInt(x.amount), { decimals: 6, symbol: "USDG" });
+
+const run = (id: string, client: Address, amount: bigint, refunded = 0n, payer = client): Hire => ({
+  engagementId: id, agentId: "1", agentWallet: a(0xa1), client, provider: desk, product: "run", openedAt: Number(id),
+  price: { chainId: 4663, asset: USDG, amount: amount.toString() },
+  payment: { payer, amount: amount.toString(), tx: tx(Number(id)) },
+  moves: [...(refunded ? [{ kind: "refund" as const, to: payer, amount: refunded.toString(), tx: tx(1000 + Number(id)) }] : []), { kind: "release" as const, to: a(0x8e7), amount: (amount - refunded).toString(), tx: tx(2000 + Number(id)) }],
+  job: null,
+});
+const job = (id: string, client: Address): Hire => ({ engagementId: id, agentId: "2", agentWallet: a(0xa2), client, provider: desk, product: "job", openedAt: Number(id), price: { chainId: 4663, asset: USDG, amount: "10000000" }, payment: null, moves: [], job: { id: `j${id}`, outcome: null } });
+const facts = (ruling: number, remainderBps: number, settled = true): JobFacts => ({ worker: a(0xa2), client: a(1), amount: 10_000_000n, remainderBps, ruling, ruledBy: zeroAddress, settled });
+
+test("each figure follows its method and leaves out wallets Shipped runs", () => {
+  const ours = a(0x5e1f);
+  const hires = [
+    run("1", a(1), 40_000_000n),
+    run("2", a(1), 40_000_000n, 8_000_000n),
+    run("3", a(2), 40_000_000n, 40_000_000n),
+    run("4", a(3), 60_000_000n),
+    run("5", ours, 40_000_000n),
+    run("6", a(4), 40_000_000n, 0n, ours),
+    job("7", a(9)),
+    job("8", a(5)),
+    job("9", a(6)),
+    job("10", a(7)),
+    job("11", a(8)),
+  ];
+  const jobs = new Map<string, JobFacts | null>([["j7", facts(1, 10_000)], ["j8", facts(2, 0)], ["j9", facts(0, 0)], ["j10", facts(0, 0, false)], ["j11", facts(6, 0)]]);
+  const payments = [
+    { kind: "payment" as const, status: "settled" as const, label: "earned" as const, client: a(1), chainId: 4663, asset: USDG, amount: "2000000" },
+    { kind: "payment" as const, status: "settled" as const, label: "earned" as const, client: ours, chainId: 4663, asset: USDG, amount: "7000000" },
+    { kind: "payment" as const, status: "sent" as const, label: "earned" as const, client: a(1), chainId: 4663, asset: USDG, amount: "9000000" },
+    { kind: "payment" as const, status: "settled" as const, label: "commissioned" as const, client: a(2), chainId: 4663, asset: USDG, amount: "3000000" },
+    { kind: "sweep" as const, status: "settled" as const, label: null, client: a(1), chainId: 4663, asset: USDG, amount: "100000000" },
+  ];
+  const out = Object.fromEntries(figures({ hires, jobs, payments, excluded: [{ address: ours, role: "operator" }], display }).map((f) => [f.id, f]));
+
+  assert.equal(out.paying_hirers!.value, 3, "a full refund, a Shipped client and a Shipped payer do not count");
+  assert.deepEqual(out.repeat_rate!.value, { repeat: 1, of: 3, percent: 33.3 });
+  assert.equal(out.repeat_rate!.display, "1 of 3 paying hirers (33.3%)");
+  assert.deepEqual(out.accepted_jobs!.value, { accepted: 1, of: 3, percent: 33.3 }, "accepted, rejected and silent count; unruled and open do not");
+  assert.equal(out.accepted_jobs!.display, "1 of 3 ended jobs (33.3%)");
+  assert.deepEqual(out.fees!.value, [{ chainId: 4663, asset: USDG, amount: String(40_000_000 + 32_000_000 + 60_000_000 + 10_000_000) }]);
+  assert.equal(out.fees!.display, "142 USDG");
+  const labels = out.payments_by_label!.value as Record<string, { amount: string }[]>;
+  assert.deepEqual(labels.earned!.map((x) => x.amount), ["2000000"], "pending and Shipped-client payments are left out");
+  assert.deepEqual(labels.commissioned!.map((x) => x.amount), ["3000000"]);
+  assert.deepEqual(Object.keys(labels), ["earned", "commissioned"]);
+  assert.equal(out.payments_by_label!.display, "Earned: 2 USDG. Commissioned: 3 USDG.");
+  for (const f of Object.values(out)) assert.ok(f.method.length > 40 && !f.method.includes("—"), f.id);
+});
+
+test("small numbers are shown as they are", () => {
+  assert.equal(share(2, 3), 66.6);
+  assert.equal(share(1, 3), 33.3);
+  assert.equal(share(0, 0), null);
+  const none = Object.fromEntries(figures({ hires: [], jobs: new Map(), payments: [], excluded: [], display }).map((f) => [f.id, f.display]));
+  assert.deepEqual(none, { paying_hirers: "0", repeat_rate: "None yet: no paying hirers", accepted_jobs: "None yet: no ended jobs", fees: "None yet", payments_by_label: "Earned: None yet. Commissioned: None yet." });
+  assert.equal(keptOf(job("1", a(1)), facts(7, 5_000)), 5_000_000n, "a partial ruling keeps its share");
+  assert.equal(jobOutcome(facts(0, 0)), "refunded_unruled");
+  const shown = displayFor({ caps: [{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 0n, perJob: 0n, perDay: 0n }] });
+  assert.equal(shown({ chainId: 4663, asset: USDG, amount: "1500000" }), "1.5 USDG");
+  assert.equal(shown({ chainId: 8453, asset: USDG, amount: "7" }), `7 units of ${USDG} on chain 8453`);
+  assert.equal(jobOutcome(facts(0, 0, false)), "open");
+  assert.equal(jobOutcome(facts(0, 10_000)), "accepted");
+});
+
+let dir: string;
+let store: Store;
+
+before(() => {
+  dir = mkdtempSync(join(tmpdir(), "sa-record-numbers-"));
+  store = openStore(dir);
+});
+
+after(() => {
+  store?.close();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+test("the hires export and the wallet list come from the desk's own records", async () => {
+  const config = { ...loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_ENGAGEMENT_REGISTRY: a(0xe9), SA_TREASURY: a(0x7e), SA_REVENUE_WALLET: a(0x8e7), SA_OPERATORS: a(0x0b), SA_BLOCKED_PAYEES: a(0xd1) }) };
+  store.agents.add({ agent_id: "1", wallet: a(0xa1), key_name: "agent-1", kind: "pool", status: "active" });
+  store.pending.add("agent-9", a(0xa9), "pool");
+  store.quotes.add({ id: "q1", product: "run", agent_id: "1", client: a(1), terms: "{}", terms_hash: tx(1), message: "", price: "40000000", expires_at: 2_000_000_000 });
+  store.quotes.add({ id: "q2", product: "run", agent_id: "1", client: a(2), terms: "{}", terms_hash: tx(2), message: "", price: "40000000", expires_at: 2_000_000_000 });
+  store.tasks.add({ id: "t1", product: "run", quote_id: "q1", engagement_id: "5", agent_id: "1", client: a(1), job_id: null, payment_key: "p1", signature: null, parent: null, brief: null, state: "delivered" });
+  store.tasks.add({ id: "t2", product: "run", quote_id: "q2", engagement_id: null, agent_id: "1", client: a(2), job_id: null, payment_key: "p2", signature: null, parent: null, brief: null, state: "failed" });
+  const fakeTill = {
+    address: till,
+    forTask: (id: string) => (id === "t1" ? [{ id: "pay1", payer: a(1), amount: "40000000", settle_tx: tx(77), state: "released" }] : []),
+    moves: () => [{ kind: "release" as const, to_address: a(0x8e7), value: "40000000", tx: tx(78), state: "done" }, { kind: "refund" as const, to_address: a(1), value: "1", tx: null, state: "signed" }],
+  };
+  const index = { allEngagements: () => [{ id: 5n, provider: desk, openedAt: 1_900_000_000 }], events: () => [] } as never;
+  const hires = storeHires({ config, store, till: fakeTill, index, desk })();
+  assert.equal(hires.length, 1, "a task with no engagement is not a hire");
+  assert.deepEqual(hires[0], { engagementId: "5", agentId: "1", agentWallet: a(0xa1), client: a(1), provider: desk, product: "run", openedAt: 1_900_000_000, price: { chainId: 4663, asset: USDG, amount: "40000000" }, payment: { payer: a(1), amount: "40000000", tx: tx(77) }, moves: [{ kind: "release", to: a(0x8e7), amount: "40000000", tx: tx(78) }], job: null });
+
+  const wallets = shippedWallets({ config, store, desk, till, card: a(0xca) })();
+  assert.deepEqual(wallets.map((w) => `${w.role}:${w.address}`).sort(), [`agent:${a(0xa1)}`, `agent:${a(0xa9)}`, `card:${a(0xca)}`, `desk:${desk}`, `operator:${a(0x0b)}`, `revenue:${a(0x8e7)}`, `till:${till}`, `treasury:${a(0x7e)}`].sort(), "only Shipped's own wallets, never a blocked payee");
+
+  let jobsRead = 0;
+  const live = numbers({ config, hires: () => hires, record: { syncAll: () => 0, allPayments: () => [] }, excluded: () => wallets, jobOf: async () => (jobsRead++, null), agents: () => ["1"], desk, till, display });
+  const app = new Hono();
+  mountNumbers(app, live);
+  const doc = (await (await app.request("/numbers.json")).json()) as { figures: { id: string; value: unknown }[]; excluded: unknown[]; ledgers: { export: string }[]; till: string };
+  assert.equal(doc.figures.find((f) => f.id === "paying_hirers")!.value, 1);
+  assert.equal(doc.excluded.length, 8);
+  assert.equal(doc.ledgers[0]!.export, "/agents/1/ledger.jsonl");
+  assert.equal(doc.till, till);
+  const exported = (await (await app.request("/numbers/hires.json")).json()) as { hires: Hire[] };
+  assert.equal(exported.hires.length, 1);
+  const page = await (await app.request("/numbers")).text();
+  assert.match(page, /shipped-agents verify numbers/);
+  assert.match(page, /Wallets left out of every figure/);
+  assert.match(page, /never counted as demand/);
+  for (const out of [page, JSON.stringify(doc), JSON.stringify(exported)]) assert.ok(!out.toLowerCase().includes(a(0xd1).slice(2).toLowerCase()), "a blocked payee is never listed");
+  assert.doesNotMatch(page, /Related|ecosystem|blocked/i);
+  assert.doesNotMatch(page, /independent|third-party|outside demand|growing|—|\bagents? count/i);
+  assert.equal((await app.request("/numbers")).headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
+  assert.equal(jobsRead, 0);
+});

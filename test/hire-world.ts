@@ -1,0 +1,115 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, stringToBytes, toEventSelector, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { canonical, DEEDS } from "@shippedcalls/sdk";
+import { USDG } from "../src/chain.ts";
+import { openEnclave } from "../src/enclave.ts";
+import { envelopeOf } from "../src/envelope.ts";
+import { transcript } from "../src/transcript.ts";
+import { deskWorld, type DeskWorld, type Jobs } from "./desk-world.ts";
+import { usdg3009Abi } from "./fixtures/usdg3009.ts";
+
+/**
+ * Runtime code for Shipped's deeds address that only emits `EvidencePosted(deedId, msg.sender, uri, contentHash)`:
+ * the calldata is the deed id, then the ABI-encoded uri and hash. Enough for the client to find a job's evidence on chain.
+ */
+const evidenceEmitter = (): Hex =>
+  concat(["0x336000357f", toEventSelector("EvidencePosted(uint256,address,string,bytes32)"), "0x602036038060206000376000a300"]);
+
+export interface Payment {
+  mark: string | null;
+  product: string | null;
+  amount: string;
+  asset: string;
+  to: string;
+  purpose: string;
+  tx: string | null;
+  status: string;
+}
+
+/**
+ * The desk world with what a hire needs around it: an agent with its own key, Shipped's deeds address answering with
+ * evidence events, and the steps the worker takes (start, pay, deliver, post evidence) played by the test.
+ */
+export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
+  const d = await deskWorld(options);
+  const test = createTestClient({ mode: "anvil", chain: d.chains.chain, transport: http(d.w.url) });
+  await test.setCode({ address: DEEDS, bytecode: evidenceEmitter() });
+  const dir = mkdtempSync(join(tmpdir(), "sa-iface-hire-"));
+  const enclave = await openEnclave({ dataDir: dir, dev: true });
+
+  const agent = privateKeyToAccount(generatePrivateKey());
+  const agentId = await d.addAgent("pool", agent);
+  await d.mint(agent.address, 50_000_000n);
+  const opened: unknown[] = [];
+  let funded = false;
+  const jobs: Jobs = {
+    open: async (input: never) => {
+      opened.push(input);
+      return { id: String(100 + opened.length), tx: { hash: `0x${String(opened.length).padStart(64, "0")}` } };
+    },
+    get: async (id: never) => ({ id, state: funded ? "in_progress" : "awaiting_funds", funded }),
+  };
+  d.jobs.set(agentId, jobs);
+
+  const send = async (account: PrivateKeyAccount, to: Address, data: Hex) => {
+    const hash = await d.chains.writer(account).sendTransaction({ account, chain: d.chains.chain, to, data });
+    await d.w.reads.waitForTransactionReceipt({ hash });
+    return hash;
+  };
+
+  /** A payment the agent makes from its own wallet, as the worker books it. */
+  async function pay(to: Address, units: bigint, by: PrivateKeyAccount = agent): Promise<Payment> {
+    const hash = await d.chains.writer(by).writeContract({ account: by, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "transfer", args: [to, units] });
+    await d.w.reads.waitForTransactionReceipt({ hash });
+    return { mark: "earned", product: null, amount: units.toString(), asset: USDG, to, purpose: "Data the brief needed", tx: hash, status: "settled" };
+  }
+
+  /** Builds and stores the report for a working task, the way the worker does. Returns the report and its envelope. */
+  async function deliver(taskId: string, { payments = [] as Payment[], body = "# Result\n\nThe work, in full." } = {}) {
+    const task = d.store.tasks.get(taskId)!;
+    const quote = d.store.quotes.get(task.quote_id)!;
+    const terms = JSON.parse(quote.terms) as { agentWallet: string; brief: string };
+    const tx = transcript(join(dir, `${taskId}.jsonl`));
+    tx.add({ type: "brief", text: terms.brief });
+    tx.add({ type: "model", text: "Working through the brief.", stop: "tool_use" });
+    const deliverable = { format: "shipped-agents/deliverable/v1", heading: `Delivered for ${task.client}`, taskId, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: quote.terms_hash, summary: "The work is done, with sources.", body, stuck: [], payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000) };
+    const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
+    tx.add({ type: "deliver", deliverable: deliverableHash });
+    const reportData = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
+    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData } });
+    if (task.state !== "working") d.store.tasks.update(taskId, { state: "working" });
+    d.store.tasks.update(taskId, { state: "delivered", report });
+    return { report, envelope: envelopeOf(report) };
+  }
+
+  /** What the worker posts on a delivered job: the envelope's hash for a parties report, the report's otherwise. */
+  async function postEvidence(taskId: string, document: string, kind: "envelope" | "report") {
+    const task = d.store.tasks.get(taskId)!;
+    const data = encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [`${d.config.publicUrl}/v1/tasks/${taskId}/${kind}`, keccak256(stringToBytes(document)) as Hash]);
+    return send(agent, DEEDS, concat([pad(numberToHex(BigInt(task.job_id!)), { size: 32 }), data]));
+  }
+
+  return {
+    ...d,
+    agent,
+    agentId,
+    opened,
+    fundJob: () => {
+      funded = true;
+    },
+    pay,
+    deliver,
+    postEvidence,
+    stop: () => {
+      d.stop();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(d.config.dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+export type HireWorld = Awaited<ReturnType<typeof hireWorld>>;
+export type { DeskWorld };

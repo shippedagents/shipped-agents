@@ -1,0 +1,19 @@
+{
+  "release": "simulator",
+  "image": "shipped-agents.test/shipped-agents:simulator@sha256:08175a2573bef9538884be01d9b5c9a56f4af0724d40a7896c131bf6993f56bd",
+  "domain": "agents.shipped.bond",
+  "gatewayDomain": "gateway.dstack-pha-prod9.phala.network",
+  "settings": {
+    "SA_DATA_DIR": "/data",
+    "SA_PORT": "8080",
+    "SA_PUBLIC_URL": "https://agents.shipped.bond",
+    "SA_CHAIN_ID": "4663",
+    "SA_ENGAGEMENT_REGISTRY": "0x00000000000000000000000000000000000E1e01",
+    "SA_REGISTRY_FROM_BLOCK": "1",
+    "SA_REVENUE_WALLET": "0x00000000000000000000000000000000000E1e02",
+    "SA_TREASURY": "0x00000000000000000000000000000000000E1e03",
+    "SA_MODEL": "claude-opus-5-5",
+    "SA_EFFORT": "high",
+    "SA_IDLE_SEATS": "1"
+  }
+}

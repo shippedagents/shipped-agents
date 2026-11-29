@@ -1,0 +1,318 @@
+import { getAddress, isAddress, zeroAddress, type Address } from "viem";
+
+export const MANIFEST = "shipped.json";
+export const SCHEMA = 2;
+
+export const MAX_HOSTS = 20;
+export const MAX_SPEND = 10;
+export const MAX_PAYEES = 50;
+export const MAX_SECRETS = 10;
+export const MAX_MCP = 5;
+export const MAX_MCP_TOOLS = 50;
+export const MAX_REQUESTS = 10_000;
+
+/** Every tool the runtime gives the model. A skill's MCP tools cannot take these names. */
+export const RUNTIME_TOOLS = [
+  "pay_transfer",
+  "http_request",
+  "wallet_status",
+  "time_left",
+  "job_status",
+  "job_evidence",
+  "shipped_record",
+  "notes_list",
+  "notes_read",
+  "notes_write",
+  "deliver",
+  "skill_read",
+  "buy_card",
+  "card_status",
+  "email_send",
+  "email_reply",
+  "email_threads",
+  "email_read",
+  "web_search",
+  "web_fetch",
+] as const;
+
+export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const AMOUNT = /^\d{1,30}$/;
+const VERSION = /^[0-9][0-9A-Za-z.+-]{0,31}$/;
+const MCP_TOOL = /^[A-Za-z0-9_.-]{1,64}$/;
+const RESERVED_WORDS = ["anthropic", "claude"];
+
+export interface SpendLimit {
+  chainId: number;
+  asset: Address;
+  /** Amounts are whole numbers in the asset's smallest unit, as strings. */
+  perCall: string;
+  perJob: string;
+  /** The most the skill spends in any 24 hours across all of the agent's work. Null: only the agent's daily cap. */
+  perDay: string | null;
+}
+
+export interface McpServer {
+  name: string;
+  url: string;
+  /** The seat secret sent as the server's authorization token. */
+  secret: string | null;
+  /** The only tools of the server the agent may call. Null: every tool the server lists. */
+  tools: string[] | null;
+}
+
+export interface Manifest {
+  schema: typeof SCHEMA;
+  name: string;
+  version: string;
+  /** The only hosts the skill's calls may reach, through the built-in HTTP and x402 tools and its MCP servers. */
+  hosts: string[];
+  spend: SpendLimit[];
+  /** Every address the skill pays. A payment to any other address under this skill is refused. */
+  payees: Address[];
+  /** The wallet that publishes the skill. Its payees are marked commissioned when it hires. */
+  publisher: Address | null;
+  /** Names of seat secrets the skill may send, in a header, to its own hosts. */
+  secrets: string[];
+  mcp: McpServer[];
+  limits: { requests: number | null };
+}
+
+export interface ParsedManifest {
+  manifest: Manifest | null;
+  problems: string[];
+  warnings: string[];
+  /** The schema the file was written in, when it was older than the current one and was read through a migration. */
+  migratedFrom: number | null;
+}
+
+const FIELDS_1 = ["name", "version", "hosts", "spend", "payees", "publisher"];
+const FIELDS_2 = ["schema", ...FIELDS_1, "secrets", "mcp", "limits"];
+
+export function skillNameProblem(name: string, what = "name"): string | null {
+  if (name.length === 0) return `${what} is empty.`;
+  if (name.length > 64) return `${what} is at most 64 characters.`;
+  if (!SKILL_NAME.test(name)) return `${what} "${name}" is not a skill name. Use lowercase letters, digits and single hyphens, such as price-lookup.`;
+  const word = RESERVED_WORDS.find((w) => name.split("-").includes(w));
+  if (word) return `${what} cannot contain the word ${word}.`;
+  return null;
+}
+
+const quote = (value: unknown) => (typeof value === "string" ? `"${value.length > 60 ? `${value.slice(0, 60)}…` : value}"` : JSON.stringify(value));
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Reads `shipped.json` in any schema this runtime knows and returns it in the current one. Schema 1 (no `schema`
+ * field) is the first release's format; it reads as schema 2 with no secrets, MCP servers or limits. The file itself
+ * is never rewritten, so a skill's hash does not change when the runtime upgrades.
+ */
+export function parseManifest(raw: unknown): ParsedManifest {
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  const out: ParsedManifest = { manifest: null, problems, warnings, migratedFrom: null };
+  if (!isObject(raw)) {
+    problems.push("The manifest is a JSON object with name, version, hosts, spend and payees.");
+    return out;
+  }
+
+  let schema = 1;
+  if ("schema" in raw) {
+    if (!Number.isInteger(raw.schema) || (raw.schema as number) < 1) {
+      problems.push(`schema is ${quote(raw.schema)}. Write "schema": ${SCHEMA}.`);
+      return out;
+    }
+    schema = raw.schema as number;
+  }
+  if (schema > SCHEMA) {
+    problems.push(`This manifest uses schema ${schema}, which this version of Shipped Agents does not read yet. Update the skills tool, or write "schema": ${SCHEMA}.`);
+    return out;
+  }
+  if (schema < SCHEMA) {
+    out.migratedFrom = schema;
+    warnings.push(`The manifest has no "schema": ${SCHEMA} line, so it is read as the first format. Add "schema": ${SCHEMA} to use secrets, MCP servers and limits.`);
+  }
+  const known = schema === 1 ? FIELDS_1 : FIELDS_2;
+  for (const key of Object.keys(raw)) {
+    if (known.includes(key) || (schema === 1 && key === "schema")) continue;
+    if (schema === 1 && FIELDS_2.includes(key)) problems.push(`${key} needs "schema": ${SCHEMA} at the top of the manifest.`);
+    else problems.push(`${key} is not a manifest field. Remove it, or check the spelling. The fields are ${FIELDS_2.join(", ")}.`);
+  }
+
+  const name = typeof raw.name === "string" ? raw.name : null;
+  if (name === null) problems.push(raw.name === undefined ? "name is missing. Give the skill's name, the same as in SKILL.md." : "name is text, such as price-lookup.");
+  else {
+    const problem = skillNameProblem(name);
+    if (problem) problems.push(problem);
+  }
+
+  const version = typeof raw.version === "string" ? raw.version : null;
+  if (version === null) problems.push(raw.version === undefined ? `version is missing. Write "version": "1.0.0".` : `version is text, such as "1.0.0".`);
+  else if (!VERSION.test(version)) problems.push(`version ${quote(version)} is not a version. Start with a digit and use at most 32 letters, digits, dots and dashes, such as 1.0.0.`);
+
+  const list = (field: string, max: number): unknown[] => {
+    const value = raw[field];
+    if (value === undefined) {
+      problems.push(`${field} is missing. Write "${field}": [] if the skill has none.`);
+      return [];
+    }
+    if (!Array.isArray(value)) {
+      problems.push(`${field} is a list in square brackets.`);
+      return [];
+    }
+    if (value.length > max) problems.push(`${field} lists ${value.length} entries; the most is ${max}.`);
+    return value;
+  };
+  const optionalList = (field: string, max: number): unknown[] => (raw[field] === undefined ? [] : list(field, max));
+
+  const hosts: string[] = [];
+  for (const [i, host] of list("hosts", MAX_HOSTS).entries()) {
+    const at = `hosts ${i + 1}`;
+    if (typeof host !== "string") problems.push(`${at} is text, such as api.example.com.`);
+    else if (host.startsWith("*.")) problems.push(`${at}: ${quote(host)} uses a wildcard. List each host the skill calls, such as api.example.com.`);
+    else if (!HOST.test(host.toLowerCase())) problems.push(`${at}: ${quote(host)} is not a host name. Write the host alone, without https:// or a path, such as api.example.com.`);
+    else if (hosts.includes(host.toLowerCase())) problems.push(`${at}: ${host} is listed twice.`);
+    else hosts.push(host.toLowerCase());
+  }
+
+  const address = (value: unknown, at: string): Address | null => {
+    if (typeof value !== "string" || !isAddress(value, { strict: false })) {
+      problems.push(`${at}: ${quote(value)} is not an address. Write a 0x address of 40 hexadecimal digits.`);
+      return null;
+    }
+    return getAddress(value);
+  };
+
+  const spend: SpendLimit[] = [];
+  for (const [i, entry] of list("spend", MAX_SPEND).entries()) {
+    const at = `spend ${i + 1}`;
+    if (!isObject(entry)) {
+      problems.push(`${at} is an object with chainId, asset, perCall and perJob.`);
+      continue;
+    }
+    const extra = Object.keys(entry).filter((k) => !["chainId", "asset", "perCall", "perJob", "perDay"].includes(k));
+    if (extra.length > 0) problems.push(`${at}: ${extra.join(", ")} is not a spend field. The fields are chainId, asset, perCall, perJob and perDay.`);
+    if (!Number.isInteger(entry.chainId) || (entry.chainId as number) <= 0) problems.push(`${at}: chainId is the chain's number, such as 4663 for Robinhood Chain.`);
+    const asset = address(entry.asset, `${at}: asset`);
+    const amount = (field: string, required: boolean): bigint | null => {
+      const value = entry[field];
+      if (value === undefined && !required) return null;
+      if (typeof value !== "string" || !AMOUNT.test(value)) {
+        problems.push(`${at}: ${field} ${value === undefined ? "is missing" : `${quote(value)} is not a whole number`}. Amounts are text in the asset's smallest unit: 1 USDG is "1000000".`);
+        return null;
+      }
+      if (BigInt(value) === 0n) {
+        problems.push(`${at}: ${field} is zero. Leave the asset out of spend if the skill does not pay in it.`);
+        return null;
+      }
+      return BigInt(value);
+    };
+    const perCall = amount("perCall", true);
+    const perJob = amount("perJob", true);
+    const perDay = amount("perDay", false);
+    if (perCall !== null && perJob !== null && perCall > perJob) problems.push(`${at}: perCall is more than perJob, so no call could ever be paid in full.`);
+    if (perCall !== null && perDay !== null && perCall > perDay) problems.push(`${at}: perCall is more than perDay, so no call could ever be paid in full.`);
+    if (asset && spend.some((s) => s.chainId === entry.chainId && s.asset === asset)) problems.push(`${at}: chain ${String(entry.chainId)} and ${asset} are listed twice.`);
+    if (asset && perCall !== null && perJob !== null && Number.isInteger(entry.chainId) && (entry.chainId as number) > 0) {
+      spend.push({ chainId: entry.chainId as number, asset, perCall: perCall.toString(), perJob: perJob.toString(), perDay: perDay?.toString() ?? null });
+    }
+  }
+
+  const payees: Address[] = [];
+  for (const [i, value] of list("payees", MAX_PAYEES).entries()) {
+    const payee = address(value, `payees ${i + 1}`);
+    if (!payee) continue;
+    if (payee === zeroAddress) problems.push(`payees ${i + 1} is the zero address, which nobody can spend from.`);
+    else if (payees.includes(payee)) problems.push(`payees ${i + 1}: ${payee} is listed twice.`);
+    else payees.push(payee);
+  }
+
+  const publisher = raw.publisher === undefined || raw.publisher === null ? null : address(raw.publisher, "publisher");
+
+  const secrets: string[] = [];
+  for (const [i, value] of optionalList("secrets", MAX_SECRETS).entries()) {
+    if (typeof value !== "string" || !SECRET_NAME.test(value)) problems.push(`secrets ${i + 1}: ${quote(value)} is not a secret name. Use capital letters, digits and underscores, starting with a letter, such as ACME_API_KEY.`);
+    else if (secrets.includes(value)) problems.push(`secrets ${i + 1}: ${value} is listed twice.`);
+    else secrets.push(value);
+  }
+
+  const mcp: McpServer[] = [];
+  for (const [i, entry] of optionalList("mcp", MAX_MCP).entries()) {
+    const at = `mcp ${i + 1}`;
+    if (!isObject(entry)) {
+      problems.push(`${at} is an object with name and url, and optionally secret and tools.`);
+      continue;
+    }
+    const extra = Object.keys(entry).filter((k) => !["name", "url", "secret", "tools"].includes(k));
+    if (extra.length > 0) problems.push(`${at}: ${extra.join(", ")} is not an MCP field. The fields are name, url, secret and tools.`);
+    const serverName = typeof entry.name === "string" ? entry.name : null;
+    if (serverName === null || serverName.length > 32 || !SKILL_NAME.test(serverName)) problems.push(`${at}: name is lowercase letters, digits and single hyphens, at most 32 characters, such as search.`);
+    else if (mcp.some((m) => m.name === serverName)) problems.push(`${at}: the name ${serverName} is used twice.`);
+    const url = mcpUrl(entry.url, at, hosts, problems);
+    if (url && mcp.some((m) => m.url === url)) problems.push(`${at}: ${url} is listed twice.`);
+    let secret: string | null = null;
+    if (entry.secret !== undefined && entry.secret !== null) {
+      if (typeof entry.secret !== "string" || !SECRET_NAME.test(entry.secret)) problems.push(`${at}: secret is the name of a seat secret, such as ACME_MCP_TOKEN.`);
+      else if (!secrets.includes(entry.secret)) problems.push(`${at}: the server uses the secret ${entry.secret}. List it under secrets too.`);
+      else secret = entry.secret;
+    }
+    let tools: string[] | null = null;
+    if (entry.tools !== undefined && entry.tools !== null) {
+      if (!Array.isArray(entry.tools) || entry.tools.length === 0) problems.push(`${at}: tools is a list of the server's tool names the agent may call. Leave it out to allow every tool.`);
+      else if (entry.tools.length > MAX_MCP_TOOLS) problems.push(`${at}: tools lists ${entry.tools.length} names; the most is ${MAX_MCP_TOOLS}.`);
+      else {
+        tools = [];
+        for (const tool of entry.tools) {
+          if (typeof tool !== "string" || !MCP_TOOL.test(tool)) problems.push(`${at}: ${quote(tool)} is not a tool name.`);
+          else if ((RUNTIME_TOOLS as readonly string[]).includes(tool)) problems.push(`${at}: ${tool} is the name of a built-in tool. The server's tool would be confused with it.`);
+          else if (tools.includes(tool)) problems.push(`${at}: ${tool} is listed twice.`);
+          else tools.push(tool);
+        }
+      }
+    }
+    if (serverName && url) mcp.push({ name: serverName, url, secret, tools });
+  }
+
+  let requests: number | null = null;
+  if (raw.limits !== undefined) {
+    if (!isObject(raw.limits)) problems.push(`limits is an object, such as { "requests": 50 }.`);
+    else {
+      const extra = Object.keys(raw.limits).filter((k) => k !== "requests");
+      if (extra.length > 0) problems.push(`limits: ${extra.join(", ")} is not a limit. The one limit is requests.`);
+      const value = raw.limits.requests;
+      if (value !== undefined) {
+        if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > MAX_REQUESTS) problems.push(`limits: requests is a whole number from 1 to ${MAX_REQUESTS}, the most HTTP requests one task makes under this skill.`);
+        else requests = value as number;
+      }
+    }
+  }
+
+  if (spend.length > 0 && payees.length === 0) problems.push("A skill that spends has to name its payees. List every address it pays under payees.");
+  if (secrets.length > 0 && hosts.length === 0) problems.push("The skill names secrets but no hosts. A secret is only ever sent to the skill's own hosts, so list them under hosts.");
+
+  if (problems.length > 0 || name === null || version === null) return out;
+  out.manifest = { schema: SCHEMA, name, version, hosts, spend, payees, publisher, secrets, mcp, limits: { requests } };
+  return out;
+}
+
+function mcpUrl(value: unknown, at: string, hosts: string[], problems: string[]): string | null {
+  if (typeof value !== "string") {
+    problems.push(`${at}: url is the server's https address, such as https://mcp.example.com/mcp.`);
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    problems.push(`${at}: ${quote(value)} is not a URL. Write the full https address, such as https://mcp.example.com/mcp.`);
+    return null;
+  }
+  if (url.protocol !== "https:") problems.push(`${at}: the URL starts with ${url.protocol}//. MCP servers are reached over https only.`);
+  else if (url.username || url.password) problems.push(`${at}: the URL has a user name or password in it. Put the token in a secret and name it under secret.`);
+  else if (url.search || url.hash) problems.push(`${at}: the URL has a query or a fragment. Use the plain endpoint, and put any token in a secret.`);
+  else if (url.port) problems.push(`${at}: the URL names port ${url.port}. MCP servers are reached on the standard https port.`);
+  else if (!HOST.test(url.hostname)) problems.push(`${at}: ${url.hostname} is not a public host name.`);
+  else if (!hosts.includes(url.hostname)) problems.push(`${at}: ${url.hostname} is not in hosts. Add it to hosts, so every host the skill reaches is declared in one place.`);
+  else return url.href;
+  return null;
+}

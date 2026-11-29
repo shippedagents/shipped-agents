@@ -1,0 +1,211 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { operatorAuth, signOperator } from "../src/access.ts";
+import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
+import { opsMain } from "../src/operator.ts";
+import { restore } from "../src/seal.ts";
+import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+
+let d: DeskWorld;
+let poolId: string;
+
+before(async () => {
+  d = await deskWorld();
+  poolId = await d.addAgent("pool");
+});
+after(() => d.stop());
+
+const get = async (path: string, headers?: Record<string, string>) => d.request(path, { headers: headers ?? (await d.opsHeaders("GET", path)) });
+const post = async (path: string, body: unknown) => {
+  const text = JSON.stringify(body);
+  return d.request(path, { method: "POST", headers: { "content-type": "application/json", ...(await d.opsHeaders("POST", path, text)) }, body: text });
+};
+
+async function paidRun() {
+  const buyer = await d.client(10_000_000n);
+  const q = await d.quote({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." });
+  const res = await d.payer(buyer)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(buyer, q) }) });
+  const { task } = (await res.json()) as { task: { id: string } };
+  await until(() => d.store.tasks.get(task.id)!.state === "working", "the run to start");
+  return { buyer, taskId: task.id };
+}
+
+test("operator routes need a fresh signature from an operator wallet, used once", async () => {
+  assert.equal((await d.request("/v1/ops/tasks")).status, 401);
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  assert.equal((await d.request("/v1/ops/tasks", { headers: await d.opsHeaders("GET", "/v1/ops/tasks", "", stranger) })).status, 403);
+  const headers = await d.opsHeaders("GET", "/v1/ops/tasks");
+  assert.equal((await get("/v1/ops/tasks", headers)).status, 200);
+  const replay = await get("/v1/ops/tasks", headers);
+  assert.equal(replay.status, 401);
+  assert.equal(((await replay.json()) as { error: string }).error, "replayed");
+  const stale = await signOperator(d.operator, { desk: d.config.publicUrl, method: "GET", path: "/v1/ops/tasks", now: Math.floor(Date.now() / 1000) - 300 });
+  assert.equal((await get("/v1/ops/tasks", stale)).status, 401);
+  const elsewhere = await signOperator(d.operator, { desk: "https://staging.example", method: "GET", path: "/v1/ops/tasks" });
+  assert.equal((await get("/v1/ops/tasks", elsewhere)).status, 401, "a signature for another desk does not work here");
+  const forOther = await d.opsHeaders("GET", "/v1/ops/agents");
+  assert.equal((await get("/v1/ops/funding", forOther)).status, 401, "a signature covers one path");
+
+  const body = JSON.stringify({ reason: "testing" });
+  const signed = await d.opsHeaders("POST", "/v1/ops/agents/1/retire", body);
+  const tampered = await d.request("/v1/ops/agents/1/retire", { method: "POST", headers: { "content-type": "application/json", ...signed }, body: JSON.stringify({ reason: "something else" }) });
+  assert.equal(tampered.status, 401, "the body is covered by the signature");
+  assert.equal(d.store.agents.get("1")!.status !== "retired", true);
+
+  const restarted = operatorAuth({ db: d.store.db, reads: d.w.reads, operators: d.config.operators, desk: d.config.publicUrl });
+  await assert.rejects(restarted.check({ method: "GET", path: "/v1/ops/tasks", body: "", headers: new Headers(headers) }), { code: "replayed" }, "used nonces survive a restart");
+  assert.equal((await d.request("/v1/ops/funding")).status, 401, "funding needs are behind operator auth");
+  assert.equal((await d.request("/metrics")).status, 401, "so are metrics");
+});
+
+test("an operator lists and inspects tasks, refunds a held payment and reads the accounts", async () => {
+  const { buyer, taskId } = await paidRun();
+  const list = (await (await get("/v1/ops/tasks?state=working")).json()) as { tasks: { id: string }[] };
+  assert.ok(list.tasks.some((t) => t.id === taskId));
+  const one = (await (await get(`/v1/ops/tasks/${taskId}`)).json()) as { events: { to_state: string }[]; payments: { state: string; payer: string }[]; terms: { product: string } };
+  assert.deepEqual(one.events.map((e) => e.to_state), ["paying", "opening", "working"]);
+  assert.equal(one.payments[0]!.state, "held");
+  assert.equal(one.payments[0]!.payer, buyer.address);
+
+  const before = await d.balance(buyer.address);
+  const refunded = await post(`/v1/ops/tasks/${taskId}/refund`, { reason: "The client asked to cancel." });
+  assert.equal(refunded.status, 200);
+  await until(() => d.till.forTask(taskId)[0]!.state === "refunded", "the refund");
+  assert.equal((await d.balance(buyer.address)) - before, 2_000_000n);
+  const twice = await post(`/v1/ops/tasks/${taskId}/refund`, { reason: "Again." });
+  assert.equal(twice.status, 409, "money that left the till is not refunded twice");
+
+  const accounts = (await (await get(`/v1/ops/accounts?task=${taskId}`)).json()) as { till: { payments: { state: string; n: number }[] }; tasks: { taskId: string; price: string }[] };
+  assert.ok(accounts.till.payments.some((p) => p.state === "refunded"));
+  assert.equal(accounts.tasks[0]!.price, "2000000");
+  const metrics = await (await get("/metrics")).text();
+  assert.match(metrics, /^shipped_agents_http_requests_total\{/m);
+  assert.match(metrics, /^shipped_agents_tasks\{product="run",state="working"\} \d+$/m);
+});
+
+test("failing a working run refunds it, and a refunded task is not retried", async () => {
+  const { buyer, taskId } = await paidRun();
+  const before = await d.balance(buyer.address);
+  const failed = await post(`/v1/ops/tasks/${taskId}/fail`, { reason: "The product's docs are down." });
+  assert.equal(failed.status, 200);
+  assert.equal(((await failed.json()) as { task: { state: string } }).task.state, "failed");
+  await until(() => d.till.forTask(taskId)[0]!.state === "refunded", "the refund");
+  assert.equal((await d.balance(buyer.address)) - before, 2_000_000n);
+  assert.equal((await post(`/v1/ops/tasks/${taskId}/retry`, {})).status, 409, "a refunded task is not retried");
+});
+
+test("retiring an agent ends its seat and its finished engagements, and expires its quotes", async () => {
+  const seatId = await d.addAgent("seat");
+  const buyer = await d.client(10_000_000n);
+  const q = await d.quote({ product: "seat", client: buyer.address, brief: "Answer our partner inbox and keep notes on every thread." });
+  const res = await d.payer(buyer)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(buyer, q) }) });
+  const { task } = (await res.json()) as { task: { id: string } };
+  await until(() => d.store.tasks.get(task.id)!.state === "working", "the seat to start");
+  const other = await d.client();
+  const open = await d.quote({ product: "run", client: other.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  assert.equal(d.store.quotes.get(open.quoteId)!.agent_id, poolId);
+
+  const now = () => BigInt(Math.floor(Date.now() / 1000));
+  assert.ok(await d.w.reader.isEngaged(BigInt(seatId), buyer.address, now()));
+  const retired = (await (await post(`/v1/ops/agents/${seatId}/retire`, { reason: "Hardware swap." })).json()) as { ended: string[]; inFlight: string[] };
+  assert.equal(d.store.agents.get(seatId)!.status, "retired");
+  assert.equal(d.store.tasks.get(task.id)!.state, "ended");
+  assert.ok(retired.ended.includes(d.store.tasks.get(task.id)!.engagement_id!));
+  await d.later(2);
+  assert.equal(await d.w.reader.isEngaged(BigInt(seatId), buyer.address, now() + 2n), false, "the engagement ended on chain");
+  const again = await d.post("/v1/quotes", { product: "seat", client: other.address, brief: "Answer our partner inbox and keep notes on every thread." });
+  assert.equal(again.status, 503, "a retired seat is not offered");
+});
+
+test("an operator lists agents with their balances, re-attests one and reads funding needs", async () => {
+  const agents = (await (await get("/v1/ops/agents")).json()) as { agents: { agentId: string; kind: string; eth: string }[] };
+  assert.ok(agents.agents.some((a) => a.agentId === poolId && a.kind === "pool" && Number(a.eth) > 0));
+  const attested = await post(`/v1/ops/agents/${poolId}/attest`, {});
+  assert.equal(attested.status, 200);
+  assert.match(((await attested.json()) as { evidenceHash: string }).evidenceHash, /^0x[0-9a-f]{64}$/);
+  assert.equal((await post("/v1/ops/agents/999999/attest", {})).status, 404);
+  assert.deepEqual(await (await get("/v1/ops/funding")).json(), { needs: [] });
+});
+
+test("the ops CLI signs its requests from SA_OPERATOR_KEY and never prints the key", async () => {
+  const printed: string[] = [];
+  const out = (t: string) => printed.push(t);
+  const env = (key: string) => ({ SA_OPERATOR_KEY: key, SHIPPED_AGENTS_URL: "http://desk.test" });
+  assert.equal(await opsMain(["tasks", "--state", "working", "--limit", "5"], { env: env(d.operatorKey), fetcher: d.fetcher(), out, err: out }), 0);
+  assert.ok(Array.isArray(JSON.parse(printed.at(-1)!).tasks));
+  assert.equal(await opsMain(["agents"], { env: env(d.operatorKey), fetcher: d.fetcher(), out, err: out }), 0);
+  assert.equal(await opsMain(["metrics"], { env: env(d.operatorKey), fetcher: d.fetcher(), out, err: out }), 0);
+  assert.match(printed.at(-1)!, /shipped_agents_/);
+
+  const stranger = generatePrivateKey();
+  assert.equal(await opsMain(["tasks"], { env: env(stranger), fetcher: d.fetcher(), out, err: out }), 1, "a key that is not an operator's is refused by the desk");
+  assert.equal(await opsMain([], { env: {}, out, err: out }), 2);
+  assert.equal(await opsMain(["fail", "some-task"], { env: env(d.operatorKey), out, err: out }), 2, "fail needs a reason");
+  assert.equal(await opsMain(["tasks"], { env: env("0x1234"), out, err: out }), 2);
+  const all = printed.join("\n");
+  for (const key of [d.operatorKey, stranger]) assert.ok(!all.includes(key.slice(2)), "a key never reaches the output");
+});
+
+test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
+  const res = await d.request("/v1/ops/backup", { method: "POST", headers: await d.opsHeaders("POST", "/v1/ops/backup") });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "application/octet-stream");
+  const sealed = Buffer.from(await res.arrayBuffer());
+  assert.ok(!sealed.includes(Buffer.from("SQLite format 3")), "nothing in it reads outside the enclave");
+  const dir = join(mkdtempSync(join(tmpdir(), "sa-seats-restore-")), "data");
+  try {
+    const { files } = await restore(sealed, dir, d.enclave.sealer);
+    assert.ok(files.includes("desk.sqlite"));
+    assert.ok(!files.some((f) => /-wal$|-shm$|\.lock$/.test(f)));
+    const copy = new DatabaseSync(join(dir, "desk.sqlite"));
+    assert.equal((copy.prepare("select count(*) as n from tasks").get() as { n: number }).n, (d.store.db.prepare("select count(*) as n from tasks").get() as { n: number }).n);
+    copy.close();
+  } finally {
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+  }
+});
+
+test("seat and usage views for the operator, and a wallet rotation that waits for work in flight", async () => {
+  const seats = await get("/v1/ops/seats");
+  assert.equal(seats.status, 200);
+  assert.ok(Array.isArray(((await seats.json()) as { seats: unknown[] }).seats));
+  const usage = (await (await get("/v1/ops/usage")).json()) as { products: Record<string, { tasks: number; model: string }>; tasks: { taskId: string; model: string }[] };
+  assert.ok(usage.products.run!.tasks >= 1);
+  assert.ok(usage.tasks.every((t) => /^\d+$/.test(t.model)));
+  const rotate = await post(`/v1/ops/agents/${poolId}/rotate`, { reason: "Key hygiene." });
+  assert.equal(rotate.status, 503, "a desk without rotation says so");
+  assert.equal((await post("/v1/ops/seats/999/end", { reason: "No such seat." })).status, 404);
+});
+
+test("evidence is renewed when it is old or names other code than the CVM runs", () => {
+  const now = 1_900_000_000;
+  const doc = (createdAt: number, composeHash = "0xaa") => JSON.stringify({ createdAt, composeHash });
+  assert.equal(staleEvidence(doc(now - 60), "0xAA", now), false);
+  assert.equal(staleEvidence(doc(now - REATTEST_AFTER - 1), "0xaa", now), true);
+  assert.equal(staleEvidence(doc(now - 60, "0xbb"), "0xaa", now), true, "an upgraded CVM attests its agents again");
+});
+
+test("the ops CLI ends seats, retries releases and writes a sealed backup to a file", async () => {
+  const printed: string[] = [];
+  const out = (t: string) => printed.push(t);
+  const env = { SA_OPERATOR_KEY: d.operatorKey, SHIPPED_AGENTS_URL: "http://desk.test" };
+  const seen: Request[] = [];
+  assert.equal(await opsMain(["end-seat", "999", "The", "client", "asked", "to", "stop.", "--now"], { env, fetcher: d.fetcher(undefined, seen), out, err: out }), 1, "the desk answers that nobody holds seat 999");
+  const sent = seen.find((r) => r.url.endsWith("/v1/ops/seats/999/end"))!;
+  assert.deepEqual(await sent.json(), { reason: "The client asked to stop.", grace: false });
+  assert.equal(await opsMain(["end-seat", "999"], { env, out, err: out }), 2, "a seat is ended with a reason");
+  const dir = mkdtempSync(join(tmpdir(), "sa-seats-cli-"));
+  try {
+    const file = join(dir, "desk.sealed");
+    assert.equal(await opsMain(["backup", "--out", file], { env, fetcher: d.fetcher(), out, err: out }), 0);
+    assert.match(printed.at(-1)!, /Wrote a sealed backup of \d+ bytes/);
+    assert.equal(await opsMain(["backup"], { env, out, err: out }), 2, "a backup needs --out");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

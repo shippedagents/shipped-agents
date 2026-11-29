@@ -1,0 +1,219 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Hono } from "hono";
+import { getAddress, type Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { hashJson } from "@shippedcalls/sdk";
+import { openCatalog, submitHash, type ProductInput } from "../src/catalog.ts";
+import { sealer } from "../src/seal.ts";
+import { vault } from "../src/secrets.ts";
+import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
+import { skillRead } from "../src/skills/read.ts";
+import { mountSeatSkills, SeatSkillError, seatSkills, skillRecord } from "../src/skills/seat.ts";
+import { catalogMessage, seatMessage } from "../src/skills/signed.ts";
+
+const P2 = getAddress("0x2222222222222222222222222222222222222222");
+const SEALER = sealer(randomBytes(32));
+
+const made: string[] = [];
+const dir = () => {
+  const path = mkdtempSync(join(tmpdir(), "sa-seat-"));
+  made.push(path);
+  return path;
+};
+after(() => {
+  for (const path of made) rmSync(path, { recursive: true, force: true });
+});
+
+let clock = 1_800_000_000;
+const now = () => clock;
+const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+const entries = (id: string, { body = `Use ${id}.`, version = "1.0.0", payees = [] as Address[], manifest = {} as Record<string, unknown> } = {}) => [
+  file("SKILL.md", `---\nname: ${id}\ndescription: Works with ${id} for the brief.\n---\n\n# ${id}\n\n${body}\n`),
+  file("shipped.json", JSON.stringify({ schema: 2, name: id, version, hosts: [`${id}.example.com`], spend: [], payees, ...manifest })),
+];
+
+async function listed(catalog: ReturnType<typeof openCatalog>, owner: PrivateKeyAccount, id: string, options: Parameters<typeof entries>[1] = {}) {
+  const bundle = toBundle(entries(id, options));
+  const product: ProductInput = { id, name: id.toUpperCase(), description: `${id} is a product agents can use while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: options.payees ?? [] };
+  clock += 1;
+  const at = clock;
+  const queued = await catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, at, submitHash(product, bundle)) }) });
+  return catalog.approve(queued.id);
+}
+
+function setup() {
+  const db = new DatabaseSync(":memory:");
+  const dataDir = dir();
+  const catalog = openCatalog({ db, dataDir, now });
+  const secrets = vault(dataDir, sealer(randomBytes(32)), { now });
+  const skills = seatSkills({ db, dataDir, catalog, vault: secrets, sealer: SEALER, now });
+  return { db, dataDir, catalog, secrets, skills };
+}
+
+const seat = { product: "seat" as const, agent_id: "7" };
+const job = { product: "job" as const, agent_id: "3" };
+
+test("a seat loads its uploads and its picks whole; the pool offers the catalog by name", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills, secrets } = setup();
+  await listed(catalog, owner, "acme", { body: "ACME-BODY", manifest: { hosts: ["acme.example.com", "mcp.acme.example.com"], secrets: ["ACME_MCP"], mcp: [{ name: "search", url: "https://mcp.acme.example.com/mcp", secret: "ACME_MCP", tools: ["find"] }] } });
+  await listed(catalog, owner, "zeta", { body: "ZETA-BODY", payees: [P2], manifest: { spend: [{ chainId: 4663, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", perCall: "1", perJob: "2" }] } });
+  skills.install("7", entries("mine", { body: "MINE-BODY" }));
+  skills.select("7", "acme");
+  secrets.put("7", "acme", "ACME_MCP", "token-0123456789");
+
+  const forSeat = skills.load(seat, { skills: [] });
+  assert.match(forSeat.prompt, /ACME-BODY/);
+  assert.match(forSeat.prompt, /MINE-BODY/);
+  assert.doesNotMatch(forSeat.prompt, /ZETA-BODY|catalog-index/);
+  assert.deepEqual(forSeat.active.filter((s) => !s.builtIn).map((s) => [s.name, s.source, s.mode]), [["mine", "upload", "full"], ["acme", "catalog", "full"]]);
+  assert.match(forSeat.prompt, /ACME_MCP \(stored\)/);
+  assert.deepEqual(forSeat.mcp.map((m) => [m.server, m.ready]), [["acme_search", true]]);
+
+  const forJob = skills.load(job, { skills: [] });
+  assert.doesNotMatch(forJob.prompt, /ACME-BODY|ZETA-BODY|MINE-BODY/);
+  assert.deepEqual(forJob.active.filter((s) => !s.builtIn).map((s) => [s.name, s.mode]), [["acme", "index"], ["zeta", "index"]]);
+  assert.deepEqual(forJob.mcp, []);
+  assert.ok(forJob.hosts.includes("zeta.example.com"));
+  assert.equal(typeof skills.source(), "function");
+});
+
+test("a pick stays on the version picked until the client moves it, and a withdrawn pick stops loading", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme", { body: "VERSION-ONE" });
+  assert.deepEqual(skills.select("7", "acme"), { name: "acme", version: 1, hash: catalog.get("acme")!.skill.hash, changed: true });
+  assert.equal(skills.select("7", "acme").changed, false);
+  await listed(catalog, owner, "acme", { body: "VERSION-TWO", version: "2.0.0" });
+  assert.match(skills.load(seat, null).prompt, /VERSION-ONE/);
+  assert.deepEqual(skills.list("7").catalog.map((c) => [c.name, c.version, c.latest, c.loads]), [["acme", 1, 2, true]]);
+  assert.equal(skills.select("7", "acme").version, 2);
+  assert.match(skills.load(seat, null).prompt, /VERSION-TWO/);
+
+  clock += 1;
+  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
+  const loaded = skills.load(seat, null);
+  assert.doesNotMatch(loaded.prompt, /VERSION-TWO/);
+  assert.deepEqual(loaded.skipped, [{ name: "acme", reason: "Its publisher withdrew it from the catalog, so it no longer loads." }]);
+  assert.throws(() => skills.select("7", "acme"), (e: unknown) => e instanceof SeatSkillError && e.code === "not_listed");
+});
+
+test("names cannot clash between a seat's uploads, its picks and the built-ins", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme");
+  skills.select("7", "acme");
+  assert.throws(() => skills.install("7", entries("acme")), (e: unknown) => e instanceof SeatSkillError && e.code === "name_taken");
+  await listed(catalog, owner, "beta");
+  skills.install("7", entries("beta"));
+  assert.throws(() => skills.select("7", "beta"), /has its own skill named beta/);
+  assert.throws(() => skills.install("7", entries("pay")), (e: unknown) => e instanceof SeatSkillError && e.code === "skill_refused" && e.problems.some((p) => /built-in/.test(p.message)));
+  assert.throws(() => skills.install("7", [...entries("bad"), file("run.sh", "x\n")]), (e: unknown) => e instanceof SeatSkillError && e.status === 422);
+  assert.throws(() => skills.remove("7", "nothing"), (e: unknown) => e instanceof SeatSkillError && e.status === 404);
+});
+
+test("catalog skills in the seat's quote are picked once, at the start", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme");
+  skills.load(seat, { skills: ["acme", "unlisted"] });
+  assert.deepEqual(skills.list("7").catalog.map((c) => c.name), ["acme"]);
+  skills.remove("7", "acme");
+  skills.load(seat, { skills: ["acme"] });
+  assert.deepEqual(skills.list("7").catalog, []);
+});
+
+test("the record shows every skill's hash and version with the time, and what loads now", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills, secrets } = setup();
+  await listed(catalog, owner, "acme");
+  skills.load(seat, null);
+  const builtins = skillRecord(skills)("7").current.filter((r) => r.source === "built-in");
+  assert.equal(builtins.length, 7);
+  assert.ok(builtins.every((r) => /^0x[0-9a-f]{64}$/.test(r.hash) && r.version === (r.name === "notes" ? "1.1.0" : "1.2.0")), JSON.stringify(builtins.map((r) => [r.name, r.version])));
+  skills.load(seat, null);
+  assert.equal(skills.record("7").history.filter((r) => r.action === "loaded").length, 7);
+
+  clock += 10;
+  const first = skills.install("7", entries("mine"));
+  clock += 10;
+  const second = skills.install("7", entries("mine", { version: "1.1.0", body: "Changed." }));
+  clock += 10;
+  skills.select("7", "acme");
+  const record = skills.record("7");
+  assert.deepEqual(record.history.slice(0, 3).map((r) => [r.action, r.source, r.name, r.version, r.at]), [["selected", "catalog", "acme", "1.0.0", clock], ["updated", "upload", "mine", "1.1.0", clock - 10], ["installed", "upload", "mine", "1.0.0", clock - 20]]);
+  assert.equal(record.history[1]!.hash, second.hash);
+  assert.equal(record.history[2]!.hash, first.hash);
+  assert.deepEqual(record.current.filter((r) => r.source !== "built-in").map((r) => [r.source, r.name, r.hash, r.productVersion]), [["catalog", "acme", catalog.get("acme")!.skill.hash, 1], ["upload", "mine", second.hash, null]]);
+
+  clock += 10;
+  skills.remove("7", "mine");
+  assert.deepEqual(skills.record("7").current.filter((r) => r.source === "upload"), []);
+  assert.equal(skills.record("7").history[0]!.action, "removed");
+
+  secrets.put("7", "acme", "ACME_KEY", "key-0123456789");
+  skills.install("7", entries("again"));
+  clock += 10;
+  assert.deepEqual(skills.release("7"), { secrets: 1 });
+  const released = skills.record("7");
+  assert.equal(released.history[0]!.action, "released");
+  assert.deepEqual(released.current.filter((r) => r.source !== "built-in"), []);
+  assert.equal(released.current.length, 7);
+  assert.deepEqual(skills.list("7"), { builtIn: ["buy", "deliver", "email", "notes", "pay", "research", "shipped"], uploads: [], catalog: [] });
+  assert.deepEqual(secrets.list("7"), []);
+});
+
+test("a pool agent's record counts each catalog skill it read, once per version", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme");
+  for (let i = 0; i < 2; i++) {
+    const loaded = skills.load(job, null);
+    await skillRead(loaded.library).run({ skill: "acme", path: "SKILL.md", offset: 0 } as never);
+    await skillRead(loaded.library).run({ skill: "pay", path: "SKILL.md", offset: 0 } as never);
+  }
+  const used = skills.record("3").history.filter((r) => r.action === "used");
+  assert.deepEqual(used.map((r) => [r.name, r.source, r.productVersion]), [["acme", "catalog", 1]]);
+  assert.equal(used[0]!.hash, catalog.get("acme")!.skill.hash);
+  assert.ok(skills.record("3").current.every((r) => r.source === "built-in"));
+});
+
+test("the seat's skill routes take the seat client's signature and serve the public record", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const client = privateKeyToAccount(generatePrivateKey());
+  const { db, catalog, skills } = setup();
+  await listed(catalog, owner, "acme");
+  const app = new Hono();
+  mountSeatSkills(app, { skills, db, seatClient: async () => client.address, now });
+  const sign = async (hash: string, signer = client) => ({ at: clock, signature: await signer.signMessage({ message: seatMessage("7", clock, hash) }) });
+  const post = (path: string, payload: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+
+  const bundle = toBundle(entries("mine"));
+  let res = await post("/v1/seats/7/skills", { bundle, ...(await sign(hashJson(bundle))) });
+  assert.equal(res.status, 201);
+  const installed = (await res.json()) as { name: string; hash: string };
+  assert.deepEqual([installed.name, installed.hash], ["mine", checkSkill(entries("mine")).hash]);
+
+  res = await post("/v1/seats/7/skills", { bundle, ...(await sign(hashJson(bundle), privateKeyToAccount(generatePrivateKey()))) });
+  assert.equal(res.status, 401);
+  const bad = toBundle([...entries("bad"), file("run.sh", "x\n")]);
+  res = await post("/v1/seats/7/skills", { bundle: bad, ...(await sign(hashJson(bad))) });
+  assert.equal(res.status, 422);
+  assert.ok(((await res.json()) as { problems: { path: string }[] }).problems.some((p) => p.path === "run.sh"));
+
+  res = await post("/v1/seats/7/skills/catalog", { product: "acme", ...(await sign(hashJson({ action: "skill.select", product: "acme" }))) });
+  assert.deepEqual(((await res.json()) as { name: string }).name, "acme");
+  res = await post("/v1/seats/7/skills/mine/remove", await sign(hashJson({ action: "skill.remove", name: "mine" })));
+  assert.deepEqual(await res.json(), { removed: "mine" });
+
+  const current = ((await (await app.request("/v1/seats/7/skills")).json()) as { skills: { name: string }[] }).skills.map((s) => s.name);
+  assert.ok(current.includes("acme") && !current.includes("mine"));
+  const record = (await (await app.request("/v1/agents/7/skills")).json()) as { history: { action: string }[] };
+  assert.deepEqual(record.history.slice(0, 3).map((r) => r.action), ["removed", "selected", "installed"]);
+});

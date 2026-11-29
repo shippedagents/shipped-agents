@@ -1,0 +1,897 @@
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { createPublicClient, fallback, getAddress, http, isAddress, parseAbiItem, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { z } from "zod";
+import { canonical } from "@shippedcalls/sdk";
+import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
+import { connect, USDG } from "./chain.ts";
+import { chainRegistry, USDC_BASE } from "./chains.ts";
+import { brokenAt, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
+import type { Kind } from "./ledger.ts";
+import { checkEvidence, CollateralError, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
+import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
+import { MARKS, type Mark } from "./marks.ts";
+import { deedJobs, figures, type Amount, type Hire, type JobFacts, type JobOf, type NumbersDocument, type ShippedWallet } from "./numbers.ts";
+import { format } from "./policy.ts";
+import { identityAbi, readRegistry } from "./registry.ts";
+
+const DAY = 86_400;
+const LOG_RANGE = 9_000n;
+export const DEFAULT_DESK = "https://desk.shippedagents.com";
+
+/** Exit codes of every verify command. */
+export const EXIT = { verified: 0, failed: 1, usage: 2, unchecked: 3, unavailable: 4 } as const;
+
+/** Open items no pin can settle: they say what the measurement leaves out. */
+const DISCLOSURES = new Set(["envs", "scripts"]);
+
+export interface Verification {
+  /** No check failed. Items may still be unchecked. */
+  ok: boolean;
+  /** No check failed and nothing was left unchecked: every item the pins settle was pinned and passed. */
+  verified: boolean;
+  agentId: string;
+  chainId: number;
+  registry: Address;
+  identity: Address;
+  provider: Address | null;
+  owner: Address | null;
+  wallet: Address | null;
+  agentURI: string | null;
+  runtime: { evidenceType: string; measurement: Hash; evidenceHash: Hash; binding: Hash; setAt: number; evidenceURI: string | null; appId: Hex | null } | null;
+  /** Checks that ran, each passed or failed. */
+  checks: Check[];
+  /** Items not checked: they need values the reader did not pin, or a service that could not be reached. */
+  unchecked: Check[];
+  /** What the evidence does not measure at all. */
+  uncovered: Check[];
+  quote: QuoteVerdict | null;
+  engagements: { id: string; client: Address; provider: Address; start: number; end: number | null; openedAt: number; active: boolean }[];
+  /** Names of the checks that failed. Empty exactly when `ok`. */
+  failures: string[];
+  warnings: string[];
+  report: string;
+}
+
+type Fetch = typeof globalThis.fetch;
+type VerifyQuote = (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
+
+/** The outcome of one verify command as an exit code. */
+export const exitOf = (v: { ok: boolean; verified: boolean }) => (!v.ok ? EXIT.failed : v.verified ? EXIT.verified : EXIT.unchecked);
+
+/**
+ * Checks an agent from public data alone: the Engagement Registry, the ERC-8004 Identity Registry it is bound to, the
+ * evidence document its runtime record points to, and Intel's collateral for the quote in it.
+ *
+ * The evidence URI is only in the RuntimeSet event, so the event is found from the record's `setAt`: a binary search
+ * for the blocks with that timestamp, then one log query over them. That avoids scanning the chain from genesis.
+ */
+export async function verifyAgent({ agentId, registry, rpc, reads: given, allowUnattested = false, pccsUrl, maxAgeDays = 30, pins, fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline }: { agentId: bigint | string; registry: Address; rpc?: string; reads?: PublicClient; allowUnattested?: boolean; pccsUrl?: string; maxAgeDays?: number; pins?: Pins; fetch?: Fetch; verifyQuote?: VerifyQuote }): Promise<Verification> {
+  const id = BigInt(agentId);
+  const reads = given ?? connect({ rpc }).reads;
+  const chainId = await reads.getChainId();
+  const reader = readRegistry(reads, getAddress(registry));
+  const identity = getAddress(await reader.identity());
+  const checks: Check[] = [];
+  const unchecked: Check[] = [];
+  const uncovered: Check[] = [];
+  const warnings: string[] = [];
+  const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  const readIdentity = <T>(functionName: "ownerOf" | "getAgentWallet" | "tokenURI") =>
+    reads.readContract({ address: identity, abi: identityAbi, functionName, args: [id] }).then((value) => value as T, () => null);
+
+  const [owner, wallet, agentURI] = await Promise.all([readIdentity<Address>("ownerOf"), readIdentity<Address>("getAgentWallet"), readIdentity<string>("tokenURI")]);
+  const result = (rest: Partial<Verification>): Verification => {
+    if (allowUnattested) {
+      for (const [i, c] of [...checks.entries()].reverse()) {
+        if (c.name !== "attested" || c.ok) continue;
+        checks.splice(i, 1);
+        unchecked.push({ name: "attested", ok: false, detail: "Not attested: the evidence comes from a development runtime, accepted because --allow-unattested was given." });
+      }
+    }
+    const failures = checks.filter((c) => !c.ok).map((c) => c.name);
+    const v: Verification = {
+      ok: failures.length === 0,
+      verified: failures.length === 0 && unchecked.length === 0,
+      agentId: id.toString(),
+      chainId,
+      registry: getAddress(registry),
+      identity,
+      provider: null,
+      owner: owner && owner !== zeroAddress ? getAddress(owner) : null,
+      wallet: wallet && wallet !== zeroAddress ? getAddress(wallet) : null,
+      agentURI,
+      runtime: null,
+      checks,
+      unchecked,
+      uncovered,
+      quote: null,
+      engagements: [],
+      failures,
+      warnings,
+      report: "",
+      ...rest,
+    };
+    return { ...v, report: agentReport(v) };
+  };
+
+  add("agent", Boolean(owner && owner !== zeroAddress), owner && owner !== zeroAddress ? `Agent ${id} exists on the Identity Registry.` : `The Identity Registry has no agent ${id}.`);
+  if (!owner || owner === zeroAddress) return result({});
+
+  // Ages and periods are measured against the chain's clock, so the verifier's own clock does not matter.
+  const [providerRaw, runtime, binding, ids, head] = await Promise.all([reader.providerOf(id), reader.runtimeOf(id), reader.bindingOf(id), reader.agentEngagements(id), reads.getBlock()]);
+  const provider = providerRaw === zeroAddress ? null : getAddress(providerRaw);
+  const now = Number(head.timestamp);
+  const engagements = (await Promise.all(ids.map((n) => reader.engagement(n)))).map((e) => ({
+    id: e.id.toString(),
+    client: getAddress(e.client),
+    provider: getAddress(e.provider),
+    start: Number(e.start),
+    end: e.end === 0n ? null : Number(e.end),
+    openedAt: Number(e.openedAt),
+    active: Number(e.start) <= now && (e.end === 0n || now < Number(e.end)),
+  }));
+
+  const ownerWallet = wallet && wallet !== zeroAddress ? getAddress(wallet) : null;
+  if (ownerWallet && getAddress(owner) !== ownerWallet) warnings.push(`The ERC-8004 owner ${getAddress(owner)} is not the agent wallet ${ownerWallet}. A Shipped Agents agent's enclave key is both.`);
+  add("provider", provider !== null, provider ? `The registry names ${provider} as the provider.` : "The registry names no provider for this agent.");
+  add("wallet", ownerWallet !== null, ownerWallet ? `The agent wallet is ${ownerWallet}.` : "The agent has no wallet on the Identity Registry.");
+  add("runtime", runtime !== null, runtime ? "The registry holds a current runtime record." : "The registry holds no current runtime record: none was set, or the provider or wallet changed since.");
+  if (!runtime || !provider || !ownerWallet) return result({ provider, engagements });
+
+  const age = now - Number(runtime.setAt);
+  add("age", age <= maxAgeDays * DAY, `The evidence was recorded ${Math.floor(age / DAY)} days ago; the limit is ${maxAgeDays}.`);
+
+  const evidenceURI = await runtimeEvent(reads, getAddress(registry), id, runtime.setAt, runtime.evidenceHash);
+  const summary = { evidenceType: runtime.evidenceType, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, binding: runtime.binding, setAt: Number(runtime.setAt), evidenceURI, appId: null as Hex | null };
+  add("event", evidenceURI !== null, evidenceURI ? "Found the RuntimeSet event that published the record." : "No RuntimeSet event matches the runtime record.");
+  if (!evidenceURI) return result({ provider, engagements, runtime: summary });
+
+  let served: string;
+  try {
+    const response = await get(evidenceURI, { signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) throw new Error(`the server answered ${response.status}`);
+    served = await response.text();
+    add("fetch", true, `Fetched the evidence from ${evidenceURI}.`);
+  } catch (error) {
+    add("fetch", false, `Could not fetch the evidence from ${evidenceURI}: ${(error as Error).message}.`);
+    return result({ provider, engagements, runtime: summary });
+  }
+
+  const { doc, checks: evidence, open } = checkEvidence(served, { chainId, identityRegistry: identity, agentId: id, agentWallet: ownerWallet, binding, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, pins });
+  summary.appId = doc?.appId ?? null;
+  checks.push(...evidence);
+  unchecked.push(...open.filter((c) => !DISCLOSURES.has(c.name)));
+  uncovered.push(...open.filter((c) => DISCLOSURES.has(c.name)));
+  if (doc?.type !== "tdx" || !doc.quote || evidence.some((c) => !c.ok)) return result({ provider, engagements, runtime: summary });
+
+  try {
+    const quote = await verifyQuote(doc.quote, pccsUrl);
+    add("intel", quote.ok, `Intel's collateral reports ${quote.status}${quote.advisories.length ? ` with advisories ${quote.advisories.join(", ")}` : ""}${quote.reason ? `: ${quote.reason}` : "."}`);
+    return result({ provider, engagements, runtime: summary, quote });
+  } catch (error) {
+    // Collateral that could not be fetched judges the quote neither way.
+    if (error instanceof CollateralError) unchecked.push({ name: "intel", ok: false, detail: `The quote was not checked against Intel's collateral: ${reasonOf(error)}` });
+    else add("intel", false, `The quote could not be checked against Intel's collateral: ${reasonOf(error)}.`);
+    return result({ provider, engagements, runtime: summary });
+  }
+}
+
+/** The evidence URI of the RuntimeSet event behind the current record, found by the record's timestamp. */
+async function runtimeEvent(reads: PublicClient, registry: Address, agentId: bigint, setAt: bigint, evidenceHash: Hash): Promise<string | null> {
+  const head = await reads.getBlockNumber();
+  const timeOf = async (n: bigint) => (await reads.getBlock({ blockNumber: n })).timestamp;
+  let lo = 0n;
+  let hi = head;
+  while (lo < hi) {
+    const mid = (lo + hi) / 2n;
+    if ((await timeOf(mid)) < setAt) lo = mid + 1n;
+    else hi = mid;
+  }
+  const first = lo;
+  hi = head;
+  while (lo < hi) {
+    const mid = (lo + hi + 1n) / 2n;
+    if ((await timeOf(mid)) > setAt) hi = mid - 1n;
+    else lo = mid;
+  }
+  const last = lo;
+
+  const event = engagementRegistryAbi.find((item) => item.type === "event" && item.name === "RuntimeSet")!;
+  let found: string | null = null;
+  for (let from = first; from <= last; from += LOG_RANGE) {
+    const to = from + LOG_RANGE - 1n < last ? from + LOG_RANGE - 1n : last;
+    const logs = await reads.getLogs({ address: registry, event: event as Extract<typeof event, { type: "event" }>, args: { agentId }, fromBlock: from, toBlock: to, strict: true });
+    for (const log of logs) if ((log.args as { evidenceHash: Hash }).evidenceHash === evidenceHash) found = (log.args as { evidenceURI: string }).evidenceURI;
+  }
+  return found;
+}
+
+const time = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000", "");
+const line = (label: string, value: string | null) => `${label.padEnd(12)} ${value ?? "none"}`;
+
+/** Failed, not checked and passed, in that order, each check on one line. */
+function checkLines(checks: readonly Check[], unchecked: readonly Check[], uncovered: readonly Check[] = []): string[] {
+  const failed = checks.filter((c) => !c.ok);
+  const passed = checks.filter((c) => c.ok);
+  const row = (mark: string, c: Check) => `  ${mark}  ${c.name.padEnd(22)} ${c.detail}`;
+  return [
+    ...(failed.length ? ["", `Failed (${failed.length})`, ...failed.map((c) => row("FAIL", c))] : []),
+    ...(unchecked.length ? ["", `Not checked (${unchecked.length})`, ...unchecked.map((c) => row("--  ", c))] : []),
+    ...(passed.length ? ["", `Passed (${passed.length})`, ...passed.map((c) => row("ok  ", c))] : []),
+    ...(uncovered.length ? ["", "Not covered by the evidence", ...uncovered.map((c) => row("    ", c))] : []),
+  ];
+}
+
+/** The last line of every report. "VERIFIED" only when nothing failed and nothing was left unchecked. */
+function verdictLine(v: { ok: boolean; verified: boolean; failures: readonly string[]; unchecked: readonly Check[] }) {
+  if (!v.ok) return `FAILED: ${v.failures.join(", ")}`;
+  if (v.verified) return "VERIFIED: every check passed, and nothing was left unchecked.";
+  return `NOT FULLY CHECKED: no check failed, and ${v.unchecked.length} ${v.unchecked.length === 1 ? "item was" : "items were"} not checked: ${v.unchecked.map((c) => c.name).join(", ")}. Each says above what would check it.`;
+}
+
+export function agentReport(v: Verification): string {
+  const out = [
+    `Agent ${v.agentId} on chain ${v.chainId}`,
+    "",
+    line("Registry", v.registry),
+    line("Identity", v.identity),
+    line("Provider", v.provider),
+    line("Owner", v.owner),
+    line("Wallet", v.wallet),
+    line("Agent URI", v.agentURI || null),
+  ];
+  if (v.runtime) out.push(line("Runtime", `${v.runtime.evidenceType}, recorded ${time(v.runtime.setAt)}`), line("Measurement", v.runtime.measurement), line("Evidence", v.runtime.evidenceURI));
+  out.push(...checkLines(v.checks, v.unchecked, v.uncovered));
+  out.push("", `Engagements (${v.engagements.length})`);
+  for (const e of v.engagements) out.push(`  #${e.id}  ${e.client}  from ${time(e.start)} ${e.end ? `to ${time(e.end)}` : "with no end"}${e.active ? "  active" : ""}`);
+  if (v.warnings.length) out.push("", ...v.warnings.map((w) => `Warning: ${w}`));
+  out.push("", verdictLine(v));
+  return out.join("\n");
+}
+
+const hex = z.string().regex(/^0x[0-9a-fA-F]+$/);
+const pinsSchema = z.strictObject({
+  composeHashes: z.array(hex.length(66)).optional(),
+  appIds: z.array(hex.length(42)).optional(),
+  kmsIds: z.array(hex).optional(),
+  osImages: z.array(hex.length(66)).optional(),
+  boot: z.array(z.strictObject({ mrtd: hex.length(98), rtmr0: hex.length(98), rtmr1: hex.length(98), rtmr2: hex.length(98) })).optional(),
+});
+
+/** A pins file: the values published with each release that the evidence is checked against. */
+export function readPins(path: string): Pins {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new UsageError(`${path} could not be read as JSON: ${(error as Error).message}`);
+  }
+  const parsed = pinsSchema.safeParse(raw);
+  if (!parsed.success) throw new UsageError(`${path} is not a pins file: ${parsed.error.issues.map((i) => `${i.path.join(".") || "file"} ${i.message}`).join("; ")}.`);
+  return parsed.data as Pins;
+}
+
+class UsageError extends Error {}
+
+const transferEvent = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+async function fetchText(get: Fetch, url: string, what: string): Promise<string> {
+  const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new Error(`${what} at ${url} answered ${response.status}.`);
+  return response.text();
+}
+
+export interface PaymentCheck {
+  seq: number;
+  kind: string;
+  label: string | null;
+  payee: Address;
+  chainId: number;
+  asset: Address;
+  amount: string;
+  tx: Hash;
+  ok: boolean;
+  detail: string;
+}
+
+export interface LedgerVerification {
+  ok: boolean;
+  verified: boolean;
+  agentId: string;
+  chainId: number;
+  entries: number;
+  head: Hash;
+  checkpoint: Pick<Checkpoint, "count" | "head" | "ledgerHead" | "at" | "reason"> & { type: string } | null;
+  agent: Pick<Verification, "ok" | "verified" | "failures" | "wallet"> & { unchecked: string[] };
+  checks: Check[];
+  unchecked: Check[];
+  payments: PaymentCheck[];
+  /** Settled purchases by label and asset, from the entries checked. */
+  totals: Record<Mark, Amount[]>;
+  /** The settled purchases, for figures summed over several ledgers. */
+  settled: { kind: Kind; status: "settled"; label: Mark | null; client: Address | null; chainId: number; asset: Address; amount: string }[];
+  failures: string[];
+  warnings: string[];
+  report: string;
+}
+
+/** The checkpoint list the desk serves for one agent. */
+const checkpointsSchema = z.object({
+  agentId: z.string(),
+  checkpoints: z.array(z.object({ n: z.number(), count: z.number(), head: z.string(), ledgerHead: z.string(), at: z.number(), reason: z.string(), type: z.string() })),
+  latest: z.unknown().nullable(),
+  fromBlock: z.string().optional(),
+});
+
+/**
+ * Checks an agent's public ledger: downloads the export, recomputes its hash chain, checks it against the latest
+ * attested checkpoint (whose quote must come from the agent's own measured runtime) and every earlier one, and looks
+ * up each settled entry's transaction: amount, asset, payee, and that the agent's wallet (or the desk's card wallet
+ * the entry names) sent it.
+ */
+export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline, agent: known }: {
+  agentId: string;
+  registry: Address;
+  rpc?: string;
+  reads?: PublicClient;
+  desk?: string;
+  allowUnattested?: boolean;
+  pccsUrl?: string;
+  pins?: Pins;
+  /** RPC endpoints for chains other than the registry's, by chain id. */
+  chainRpcs?: Record<number, string>;
+  fromBlock?: bigint;
+  fetch?: Fetch;
+  verifyQuote?: VerifyQuote;
+  /** The agent's verification when the caller already ran it. */
+  agent?: Verification;
+}): Promise<LedgerVerification> {
+  const reads = given ?? connect({ rpc }).reads;
+  const base = desk.replace(/\/$/, "");
+  const agent = known ?? (await verifyAgent({ agentId, registry, reads, allowUnattested, pccsUrl, pins, fetch: get, verifyQuote }));
+  const checks: Check[] = [];
+  const unchecked: Check[] = [];
+  const warnings: string[] = [];
+  const payments: PaymentCheck[] = [];
+  const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  let entries: PublicEntry[] = [];
+  let checkpoint: LedgerVerification["checkpoint"] = null;
+
+  const finish = (): LedgerVerification => {
+    const failures = checks.filter((c) => !c.ok).map((c) => c.name);
+    const settled = settledOf(entries);
+    const totals = { earned: totalsOf(settled, "earned"), commissioned: totalsOf(settled, "commissioned") };
+    const v: LedgerVerification = {
+      ok: failures.length === 0,
+      verified: failures.length === 0 && unchecked.length === 0,
+      agentId,
+      chainId: agent.chainId,
+      entries: entries.length,
+      head: entries.at(-1)?.hash ?? zeroHash,
+      checkpoint,
+      agent: { ok: agent.ok, verified: agent.verified, failures: agent.failures, wallet: agent.wallet, unchecked: agent.unchecked.map((c) => c.name) },
+      checks,
+      unchecked,
+      payments,
+      totals,
+      settled,
+      failures,
+      warnings,
+      report: "",
+    };
+    return { ...v, report: ledgerReport(v) };
+  };
+
+  add("agent_runtime", agent.ok, agent.ok ? `The agent's runtime evidence passed${agent.verified ? " every check" : `, with ${agent.unchecked.length} items not checked`}.` : `The agent's runtime evidence failed: ${agent.failures.join(", ")}. Run verify agent ${agentId} for details.`);
+  if (agent.unchecked.length) unchecked.push({ name: "agent_unchecked", ok: false, detail: `Items of the agent's evidence that were not checked: ${agent.unchecked.map((c) => c.name).join(", ")}.` });
+
+  let text: string;
+  let list: z.infer<typeof checkpointsSchema>;
+  try {
+    [text, list] = await Promise.all([fetchText(get, `${base}/agents/${agentId}/ledger.jsonl`, "The ledger export"), fetchText(get, `${base}/agents/${agentId}/checkpoints.json`, "The checkpoint list").then((t) => checkpointsSchema.parse(JSON.parse(t)))]);
+  } catch (error) {
+    add("export", false, `The ledger or its checkpoints could not be downloaded: ${reasonOf(error)}`);
+    return finish();
+  }
+  try {
+    entries = parseExport(text);
+    add("export", true, `Downloaded ${entries.length} entries, each in canonical form.`);
+  } catch (error) {
+    add("export", false, (error as Error).message);
+    return finish();
+  }
+  const broken = brokenAt(entries, agentId);
+  add("chain", broken === null, broken ? broken.reason : `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.`);
+  if (broken) return finish();
+
+  const headAt = (count: number) => (count === 0 ? zeroHash : entries[count - 1]?.hash);
+  const prefixes = list.checkpoints.filter((c) => headAt(c.count) !== c.head || c.count > entries.length);
+  add("checkpoint_history", prefixes.length === 0, prefixes.length ? `Checkpoint ${prefixes[0]!.n} names head ${prefixes[0]!.head} after ${prefixes[0]!.count} entries, which this export does not have.` : `Every one of the ${list.checkpoints.length} checkpoints names a head this export has.`);
+
+  if (!list.latest) {
+    add("checkpoint", false, "No checkpoint has been published for this ledger.");
+  } else {
+    const raw = canonical(list.latest);
+    const result = checkCheckpoint(raw, { chainId: agent.chainId, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null });
+    const doc = result.checkpoint;
+    for (const c of result.checks) {
+      if (c.name === "checkpoint_attested" && !c.ok && allowUnattested) unchecked.push({ ...c, detail: `${c.detail} Accepted because --allow-unattested was given.` });
+      else checks.push(c);
+    }
+    unchecked.push(...result.open);
+    if (doc) {
+      checkpoint = { count: doc.count, head: doc.head, ledgerHead: doc.ledgerHead, at: doc.at, reason: doc.reason, type: doc.attestation.type };
+      add("checkpoint_head", doc.count <= entries.length && headAt(doc.count) === doc.head, `The latest checkpoint covers ${doc.count} entries and its head is the export's head after them.`);
+      if (entries.length > doc.count) unchecked.push({ name: "unattested_tail", ok: false, detail: `${entries.length - doc.count} entries after the latest checkpoint are not covered by an attested checkpoint yet.` });
+      if (doc.attestation.type === "tdx" && doc.attestation.quote && result.checks.every((c) => c.ok)) {
+        try {
+          const verdict = await verifyQuote(doc.attestation.quote, pccsUrl);
+          add("checkpoint_intel", verdict.ok, `Intel's collateral reports ${verdict.status} for the checkpoint's quote${verdict.reason ? `: ${verdict.reason}` : "."}`);
+        } catch (error) {
+          if (error instanceof CollateralError) unchecked.push({ name: "checkpoint_intel", ok: false, detail: `The checkpoint's quote was not checked against Intel's collateral: ${reasonOf(error)}` });
+          else add("checkpoint_intel", false, `The checkpoint's quote could not be checked: ${reasonOf(error)}`);
+        }
+      }
+    }
+  }
+
+  const clients = new Map<number, PublicClient | null>([[agent.chainId, reads]]);
+  const clientFor = (chainId: number) => {
+    if (!clients.has(chainId)) {
+      const urls = chainRpcs[chainId] ? [chainRpcs[chainId]!] : publicRpcs(chainId);
+      clients.set(chainId, urls.length ? (createPublicClient({ transport: fallback(urls.map((url) => http(url))) }) as PublicClient) : null);
+    }
+    return clients.get(chainId)!;
+  };
+  // The agent's current wallet; its earlier wallets are read from the Identity Registry only when a payment needs them.
+  const current = agent.wallet ? agent.wallet.toLowerCase() : null;
+  let history: Promise<Set<string>> | null = null;
+  const isAgent = async (from: Address) => {
+    if (from.toLowerCase() === current) return true;
+    history ??= walletHistory(reads, agent.identity, BigInt(agentId), fromBlock ?? (list.fromBlock ? BigInt(list.fromBlock) : 0n)).then((all) => new Set(all.map((w) => w.toLowerCase())));
+    return (await history).has(from.toLowerCase());
+  };
+
+  const used = new Set<string>();
+  const outcome = new Map<number, PublicEntry>();
+  for (const e of entries) if (e.type === "settled" || e.type === "failed") outcome.set(e.ref, e);
+  let pending = 0;
+  let unreachable = 0;
+  for (const e of entries) {
+    if (e.type !== "authorized") continue;
+    const end = outcome.get(e.seq);
+    if (end?.type === "failed") continue;
+    if (end?.type !== "settled") {
+      pending++;
+      continue;
+    }
+    const chain = clientFor(e.chainId);
+    if (!chain) {
+      unreachable++;
+      continue;
+    }
+    const row = { seq: e.seq, kind: e.kind, label: e.label, payee: e.payee, chainId: e.chainId, asset: e.asset, amount: e.amount, tx: end.tx };
+    try {
+      payments.push({ ...row, ...(await matchTransfer(chain, end.tx, e, used, async (from) => (e.via ? from === e.via : e.kind === "float" || (await isAgent(from))))) });
+    } catch (error) {
+      payments.push({ ...row, ok: false, detail: `The transaction could not be read: ${reasonOf(error)}` });
+    }
+  }
+  const bad = payments.filter((p) => !p.ok);
+  add("transactions", bad.length === 0, bad.length ? `${bad.length} of ${payments.length} settled entries do not match a transaction: entry ${bad[0]!.seq}: ${bad[0]!.detail}` : `Each of the ${payments.length} settled entries matches its transaction on chain.`);
+  if (pending) unchecked.push({ name: "pending", ok: false, detail: `${pending} payments are not settled yet, so they have no transaction to check.` });
+  if (unreachable) unchecked.push({ name: "other_chains", ok: false, detail: `${unreachable} settled entries are on chains with no RPC given. Pass --chain-rpc <chainId>=<url>.` });
+  if (entries.some((e) => e.type === "authorized" && e.via)) warnings.push("Some payments were made from the desk's card wallet named in each entry, which the desk publishes as one of its own wallets.");
+  return finish();
+}
+
+/** The public endpoints known for a chain other than the registry's, or none. */
+function publicRpcs(chainId: number): string[] {
+  try {
+    return [...(chainRegistry().chains.get(chainId)?.rpc ?? [])];
+  } catch {
+    return [];
+  }
+}
+
+/** Wallets the agent had: every agentWallet value its Identity Registry events set from `fromBlock` on. */
+async function walletHistory(reads: PublicClient, identity: Address, agentId: bigint, fromBlock: bigint): Promise<Address[]> {
+  const head = await reads.getBlockNumber();
+  const out: Address[] = [];
+  await ranges().walk(fromBlock, head, (from, to) => reads.getLogs({ address: identity, event: metadataSetEvent, args: { agentId, indexedMetadataKey: "agentWallet" }, fromBlock: from, toBlock: to, strict: true }), (_f, _t, logs) => {
+    for (const log of logs) if (log.args.metadataValue.length === 42) out.push(getAddress(log.args.metadataValue));
+  });
+  return out;
+}
+
+/**
+ * The movement an entry records, in its transaction: an ERC-20 Transfer of exactly the amount to the payee from a
+ * sender `allowed` accepts (the agent's wallet, the card wallet the entry names, or anyone for float the agent
+ * received), or the transaction's own value for ETH. Each log counts for one entry only.
+ */
+async function matchTransfer(reads: PublicClient, tx: Hash, e: Extract<PublicEntry, { type: "authorized" }>, used: Set<string>, allowed: (from: Address) => Promise<boolean>): Promise<{ ok: boolean; detail: string }> {
+  const receipt = await reads.getTransactionReceipt({ hash: tx });
+  if (receipt.status !== "success") return { ok: false, detail: `Transaction ${tx} reverted.` };
+  if (e.asset === zeroAddress) {
+    const sent = await reads.getTransaction({ hash: tx });
+    const key = `${tx}:native`;
+    const ok = !used.has(key) && sent.to !== null && getAddress(sent.to) === e.payee && sent.value === BigInt(e.amount) && (await allowed(getAddress(sent.from)));
+    if (ok) used.add(key);
+    return { ok, detail: ok ? `${tx} sent ${e.amount} wei from ${getAddress(sent.from)} to ${e.payee}.` : `${tx} does not send ${e.amount} wei from the agent to ${e.payee}.` };
+  }
+  let wrongSender: Address | null = null;
+  for (const log of receipt.logs) {
+    if (getAddress(log.address) !== e.asset || log.topics[0] !== TRANSFER_TOPIC || log.topics.length !== 3) continue;
+    const from = getAddress(`0x${log.topics[1]!.slice(26)}`);
+    const to = getAddress(`0x${log.topics[2]!.slice(26)}`);
+    const key = `${tx}:${log.logIndex}`;
+    if (used.has(key) || to !== e.payee || BigInt(log.data) !== BigInt(e.amount)) continue;
+    if (!(await allowed(from))) {
+      wrongSender = from;
+      continue;
+    }
+    used.add(key);
+    return { ok: true, detail: `${tx} moved ${e.amount} of ${e.asset} from ${from} to ${e.payee}.` };
+  }
+  return { ok: false, detail: wrongSender ? `${tx} moved ${e.amount} to ${e.payee} from ${wrongSender}, which is not the agent's wallet.` : `${tx} has no transfer of ${e.amount} of ${e.asset} to ${e.payee}.` };
+}
+
+function settledOf(entries: readonly PublicEntry[]): LedgerVerification["settled"] {
+  const settled = new Set(entries.filter((e) => e.type === "settled").map((e) => (e as { ref: number }).ref));
+  return entries
+    .filter((e): e is Extract<PublicEntry, { type: "authorized" }> => e.type === "authorized" && settled.has(e.seq))
+    .map((e) => ({ kind: e.kind, status: "settled" as const, label: e.label, client: e.client, chainId: e.chainId, asset: e.asset, amount: e.amount }));
+}
+
+function totalsOf(settled: LedgerVerification["settled"], label: Mark): Amount[] {
+  const sums = new Map<string, bigint>();
+  for (const p of settled) if (p.kind === "payment" && p.label === label) sums.set(`${p.chainId}:${p.asset}`, (sums.get(`${p.chainId}:${p.asset}`) ?? 0n) + BigInt(p.amount));
+  return [...sums].map(([key, amount]) => {
+    const [chainId, asset] = key.split(":");
+    return { chainId: Number(chainId), asset: asset as Address, amount: amount.toString() };
+  });
+}
+
+const UNITS: Record<string, { symbol: string; decimals: number }> = { [USDG.toLowerCase()]: { symbol: "USDG", decimals: 6 }, [USDC_BASE.toLowerCase()]: { symbol: "USDC", decimals: 6 }, [zeroAddress]: { symbol: "ETH", decimals: 18 } };
+const amountText = (a: Amount) => {
+  const unit = UNITS[a.asset.toLowerCase()];
+  return `${unit ? format(BigInt(a.amount), unit) : `${a.amount} units of ${a.asset}`} on chain ${a.chainId}`;
+};
+
+export function ledgerReport(v: LedgerVerification): string {
+  const out = [
+    `Ledger of agent ${v.agentId} on chain ${v.chainId}`,
+    "",
+    line("Entries", String(v.entries)),
+    line("Head", v.head),
+    line("Checkpoint", v.checkpoint ? `${v.checkpoint.count} entries, ${v.checkpoint.type === "tdx" ? "attested" : "not attested"}, made ${time(v.checkpoint.at)}` : null),
+    line("Agent", v.agent.ok ? (v.agent.verified ? "runtime evidence verified" : `runtime evidence passed, ${v.agent.unchecked.length} items not checked`) : `runtime evidence failed: ${v.agent.failures.join(", ")}`),
+  ];
+  out.push(...checkLines(v.checks, v.unchecked));
+  if (v.payments.length) {
+    out.push("", `Settled entries (${v.payments.length})`);
+    for (const p of v.payments) out.push(`  ${p.ok ? "ok  " : "FAIL"}  #${String(p.seq).padEnd(5)} ${(p.label ?? p.kind).padEnd(13)} ${p.amount.padStart(14)}  ${p.payee}  ${p.tx}`);
+  }
+  out.push("", "Totals of settled purchases, by label (never added together)");
+  for (const label of MARKS) out.push(`  ${label.padEnd(13)} ${v.totals[label].length ? v.totals[label].map(amountText).join("; ") : "none"}`);
+  if (v.warnings.length) out.push("", ...v.warnings.map((w) => `Warning: ${w}`));
+  out.push("", verdictLine(v));
+  return out.join("\n");
+}
+
+const hireSchema = z.object({
+  engagementId: z.string(),
+  agentId: z.string(),
+  agentWallet: z.string(),
+  client: z.string(),
+  provider: z.string(),
+  product: z.enum(["job", "run", "seat"]),
+  openedAt: z.number(),
+  price: z.object({ chainId: z.number(), asset: z.string(), amount: z.string() }),
+  payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string() }).nullable(),
+  moves: z.array(z.object({ kind: z.enum(["release", "refund"]), to: z.string(), amount: z.string(), tx: z.string() })),
+  job: z.object({ id: z.string(), outcome: z.string().nullable() }).nullable(),
+});
+
+export interface FigureCheck {
+  id: string;
+  title: string;
+  published: unknown;
+  recomputed: unknown;
+  display: string;
+  ok: boolean;
+}
+
+export interface NumbersVerification {
+  ok: boolean;
+  verified: boolean;
+  asOf: number;
+  checks: Check[];
+  unchecked: Check[];
+  figures: FigureCheck[];
+  ledgers: { agentId: string; ok: boolean; verified: boolean; failures: string[] }[];
+  failures: string[];
+  warnings: string[];
+  report: string;
+}
+
+const openedEvent = engagementRegistryAbi.find((item) => item.type === "event" && item.name === "EngagementOpened") as Extract<(typeof engagementRegistryAbi)[number], { type: "event"; name: "EngagementOpened" }>;
+
+/**
+ * Recomputes every public number from Robinhood Chain and the public exports and compares it with what the desk
+ * publishes. Hires come from the Engagement Registry's events and must match the hires export one for one; each x402
+ * payment and each till movement is looked up on chain, and every outflow of the till must be one the export lists;
+ * jobs are read from Shipped's deeds registry; label totals come from the agents' ledgers, each checked as
+ * `verify ledger` does. The figures are then computed with the same function the desk uses.
+ */
+export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, chainRpcs, fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline, jobOf }: {
+  registry?: Address;
+  rpc?: string;
+  reads?: PublicClient;
+  desk?: string;
+  allowUnattested?: boolean;
+  pccsUrl?: string;
+  pins?: Pins;
+  chainRpcs?: Record<number, string>;
+  fetch?: Fetch;
+  verifyQuote?: VerifyQuote;
+  jobOf?: JobOf;
+}): Promise<NumbersVerification> {
+  const reads = given ?? connect({ rpc }).reads;
+  const base = desk.replace(/\/$/, "");
+  const checks: Check[] = [];
+  const unchecked: Check[] = [];
+  const warnings: string[] = [];
+  const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  const results: NumbersVerification["figures"] = [];
+  const ledgers: NumbersVerification["ledgers"] = [];
+  let asOf = 0;
+  const finish = (): NumbersVerification => {
+    const failures = checks.filter((c) => !c.ok).map((c) => c.name);
+    const v: NumbersVerification = { ok: failures.length === 0, verified: failures.length === 0 && unchecked.length === 0, asOf, checks, unchecked, figures: results, ledgers, failures, warnings, report: "" };
+    return { ...v, report: numbersReport(v) };
+  };
+
+  let doc: NumbersDocument;
+  let hires: Hire[];
+  try {
+    doc = JSON.parse(await fetchText(get, `${base}/numbers.json`, "The numbers")) as NumbersDocument;
+    hires = z.object({ hires: z.array(hireSchema) }).parse(JSON.parse(await fetchText(get, `${base}${doc.hires}`, "The hires export"))).hires as Hire[];
+  } catch (error) {
+    add("exports", false, `The numbers or the hires export could not be downloaded: ${reasonOf(error)}`);
+    return finish();
+  }
+  asOf = doc.asOf;
+  const registry = getAddress(pinned ?? doc.registry);
+  if (pinned && getAddress(doc.registry) !== registry) add("registry", false, `The desk computes its numbers from registry ${doc.registry}, not ${registry}.`);
+  const chainId = await reads.getChainId();
+  add("chain", chainId === doc.chainId, `The RPC serves chain ${chainId}; the numbers are for chain ${doc.chainId}.`);
+  const providers = new Set(doc.providers.map((p) => p.toLowerCase()));
+  const fromBlock = BigInt(doc.fromBlock);
+  const head = await reads.getBlockNumber();
+
+  // Every engagement these providers opened, from the registry's own events.
+  const opened: { id: string; agentId: string; client: Address; provider: Address }[] = [];
+  await ranges().walk(fromBlock, head, (from, to) => reads.getLogs({ address: registry, event: openedEvent, fromBlock: from, toBlock: to, strict: true }), (_f, _t, logs) => {
+    for (const { args: a } of logs) if (providers.has(a.provider.toLowerCase())) opened.push({ id: a.engagementId.toString(), agentId: a.agentId.toString(), client: getAddress(a.client), provider: getAddress(a.provider) });
+  });
+  const listed = new Map(hires.map((h) => [h.engagementId, h]));
+  const missing = opened.filter((e) => !listed.has(e.id));
+  const wrong = opened.filter((e) => {
+    const h = listed.get(e.id);
+    return h && (h.agentId !== e.agentId || getAddress(h.client) !== e.client || getAddress(h.provider) !== e.provider);
+  });
+  const extra = hires.filter((h) => !opened.some((e) => e.id === h.engagementId));
+  add(
+    "hires_complete",
+    missing.length + wrong.length + extra.length === 0,
+    missing.length ? `Engagement ${missing[0]!.id} is on chain and not in the hires export.` : wrong.length ? `Engagement ${wrong[0]!.id} differs from the chain in the hires export.` : extra.length ? `Hire ${extra[0]!.engagementId} is not an engagement these providers opened on chain.` : `The ${hires.length} hires are exactly the ${opened.length} engagements these providers opened on chain.`,
+  );
+
+  const till = doc.till ? getAddress(doc.till) : null;
+  const confirmed: Hire[] = [];
+  const problems: string[] = [];
+  const transfers = async (tx: Hash) => (await reads.getTransactionReceipt({ hash: tx })).logs.filter((l) => l.topics[0] === TRANSFER_TOPIC && l.topics.length === 3);
+  const moved = (logs: Awaited<ReturnType<typeof transfers>>, asset: Address, from: Address, to: Address, amount: string) =>
+    logs.some((l) => getAddress(l.address) === getAddress(asset) && getAddress(`0x${l.topics[1]!.slice(26)}`) === getAddress(from) && getAddress(`0x${l.topics[2]!.slice(26)}`) === getAddress(to) && BigInt(l.data) === BigInt(amount));
+  const listedMoves = new Set<string>();
+  for (const hire of hires) {
+    if (hire.product === "job" || !hire.payment) {
+      confirmed.push(hire);
+      continue;
+    }
+    try {
+      if (!till) throw new Error("the numbers name no till");
+      if (!moved(await transfers(hire.payment.tx), hire.price.asset, hire.payment.payer, till, hire.payment.amount)) throw new Error(`${hire.payment.tx} does not move ${hire.payment.amount} from ${hire.payment.payer} to the till`);
+      for (const m of hire.moves) {
+        if (!moved(await transfers(m.tx), hire.price.asset, till, m.to, m.amount)) throw new Error(`${m.tx} does not move ${m.amount} from the till to ${m.to}`);
+        if (m.kind === "refund" && getAddress(m.to) !== getAddress(hire.payment.payer)) throw new Error(`refund ${m.tx} goes to ${m.to}, not the payer`);
+        listedMoves.add(`${m.tx.toLowerCase()}:${getAddress(m.to)}:${BigInt(m.amount)}`);
+      }
+      confirmed.push(hire);
+    } catch (error) {
+      problems.push(`hire ${hire.engagementId}: ${reasonOf(error)}`);
+      confirmed.push({ ...hire, payment: null, moves: [] });
+    }
+  }
+  add("payments", problems.length === 0, problems.length ? `${problems.length} hires' payments do not match the chain; the first: ${problems[0]}.` : `Every x402 payment and till movement in the export is on chain as listed.`);
+
+  if (till) {
+    const assets = [...new Set(hires.filter((h) => h.payment).map((h) => getAddress(h.price.asset)))];
+    const unlisted: string[] = [];
+    for (const asset of assets) {
+      await ranges().walk(fromBlock, head, (from, to) => reads.getLogs({ address: asset, event: transferEvent, args: { from: till }, fromBlock: from, toBlock: to, strict: true }), (_f, _t, logs) => {
+        for (const log of logs) if (!listedMoves.has(`${log.transactionHash.toLowerCase()}:${getAddress(log.args.to)}:${log.args.value}`)) unlisted.push(`${log.transactionHash} sent ${log.args.value} to ${log.args.to}`);
+      });
+    }
+    add("till_complete", unlisted.length === 0, unlisted.length ? `The till moved money the hires export does not list: ${unlisted[0]}.` : "Every transfer out of the till is a refund or a release the export lists.");
+  }
+
+  const readJob = jobOf ?? deedJobs(reads);
+  const jobs = new Map<string, JobFacts | null>();
+  const jobProblems: string[] = [];
+  for (const hire of hires) {
+    if (!hire.job) {
+      if (hire.product === "job") warnings.push(`Hire ${hire.engagementId} is a job with no Shipped job named, so it counts toward no figure.`);
+      continue;
+    }
+    try {
+      const facts = await readJob(hire.job.id);
+      if (!facts) throw new Error("no such job on Shipped");
+      if (facts.client !== getAddress(hire.client)) throw new Error(`its client is ${facts.client}`);
+      jobs.set(hire.job.id, facts);
+    } catch (error) {
+      jobProblems.push(`job ${hire.job.id} of hire ${hire.engagementId}: ${reasonOf(error)}`);
+      jobs.set(hire.job.id, null);
+    }
+  }
+  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's deeds registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's deeds registry with the hire's client.");
+
+  // Purchases are made on hires, so every hired agent's ledger has to be there.
+  const agents = new Set(opened.map((e) => e.agentId));
+  const published = new Set(doc.ledgers.map((l) => l.agentId));
+  const unpublished = [...agents].filter((a) => !published.has(a));
+  add("ledgers_complete", unpublished.length === 0, unpublished.length ? `Agent ${unpublished[0]} was hired and has no published ledger.` : `A ledger is published for each of the ${agents.size} hired agents.`);
+  const settled: LedgerVerification["settled"] = [];
+  const derived: ShippedWallet[] = [...doc.providers.map((address) => ({ address: getAddress(address), role: "desk" as const })), ...(till ? [{ address: till, role: "till" as const }] : [])];
+  for (const { agentId } of doc.ledgers) {
+    const v = await verifyLedger({ agentId, registry, reads, desk, allowUnattested, pccsUrl, pins, chainRpcs, fromBlock, fetch: get, verifyQuote });
+    ledgers.push({ agentId, ok: v.ok, verified: v.verified, failures: v.failures });
+    if (v.agent.wallet) derived.push({ address: v.agent.wallet, role: "agent" });
+    if (v.ok) settled.push(...v.settled);
+  }
+  const failedLedgers = ledgers.filter((l) => !l.ok);
+  add("ledgers", failedLedgers.length === 0, failedLedgers.length ? `The ledger of agent ${failedLedgers[0]!.agentId} failed (${failedLedgers[0]!.failures.join(", ")}); its payments count toward nothing here.` : `Every published ledger passed its checks.`);
+  const unverified = ledgers.filter((l) => l.ok && !l.verified).length;
+  if (unverified) unchecked.push({ name: "ledgers_unchecked", ok: false, detail: `${unverified} ledgers passed with items not checked. Run verify ledger <agentId> to see them.` });
+  for (const hire of hires) derived.push({ address: getAddress(hire.agentWallet), role: "agent" });
+
+  const known = new Set(doc.excluded.map((w) => w.address.toLowerCase()));
+  const added = derived.filter((w) => w.address !== zeroAddress && !known.has(w.address.toLowerCase()));
+  if (added.length) warnings.push(`The published list of Shipped's wallets leaves out ${added.map((w) => w.address).join(", ")}; they are left out of the recomputed figures too.`);
+  const excluded = [...doc.excluded, ...added];
+
+  const recomputed = figures({ hires: confirmed, jobs, payments: settled, excluded, display: (a) => amountText(a) });
+  for (const mine of recomputed) {
+    const theirs = doc.figures.find((f) => f.id === mine.id);
+    const ok = Boolean(theirs) && canonical(theirs!.value) === canonical(mine.value);
+    results.push({ id: mine.id, title: mine.title, published: theirs?.value ?? null, recomputed: mine.value, display: theirs?.display ?? "", ok });
+    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs!.display}` : `${mine.title}: published ${canonical(theirs?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
+  }
+  warnings.push("A wallet Shipped runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.");
+  return finish();
+}
+
+export function numbersReport(v: NumbersVerification): string {
+  const out = [`Public numbers as of ${v.asOf ? time(v.asOf) : "unknown"}`];
+  out.push(...checkLines(v.checks, v.unchecked));
+  if (v.ledgers.length) {
+    out.push("", `Ledgers (${v.ledgers.length})`);
+    for (const l of v.ledgers) out.push(`  ${l.ok ? (l.verified ? "ok  " : "--  ") : "FAIL"}  agent ${l.agentId}${l.failures.length ? `: ${l.failures.join(", ")}` : ""}`);
+  }
+  if (v.warnings.length) out.push("", ...v.warnings.map((w) => `Warning: ${w}`));
+  out.push("", verdictLine(v));
+  return out.join("\n");
+}
+
+const USAGE = `Usage:
+  shipped-agents verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
+  shipped-agents verify ledger <agentId> [--pins <file>] [--allow-unattested] [--chain-rpc <chainId>=<url>]
+  shipped-agents verify numbers [--pins <file>] [--allow-unattested] [--chain-rpc <chainId>=<url>]
+
+Every command reads public data only: Robinhood Chain, the Engagement Registry, Intel's collateral and the desk's
+public exports. Common options: --registry <address>, --rpc <url>, --desk <url> (default ${DEFAULT_DESK}, or
+SHIPPED_AGENTS_URL), --json.
+
+Exit codes: 0 every check passed and nothing was left unchecked; 1 a check failed; 2 usage; 3 no check failed and
+some items were not checked; 4 the check could not run.`;
+
+export async function main(argv: string[], { fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline, env = process.env }: { fetch?: Fetch; verifyQuote?: VerifyQuote; env?: NodeJS.ProcessEnv } = {}): Promise<number> {
+  const args = /^\d+$/.test(argv[0] ?? "") ? ["agent", ...argv] : argv;
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        registry: { type: "string" },
+        rpc: { type: "string" },
+        desk: { type: "string" },
+        pins: { type: "string" },
+        json: { type: "boolean" },
+        "allow-unattested": { type: "boolean" },
+        "max-age": { type: "string" },
+        "chain-rpc": { type: "string", multiple: true },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (error) {
+    console.error(`${(error as Error).message}\n\n${USAGE}`);
+    return EXIT.usage;
+  }
+  const { values, positionals } = parsed;
+  const [command, agentId, ...rest] = positionals;
+  const needsId = command === "agent" || command === "ledger";
+  if (values.help || !command || !["agent", "ledger", "numbers"].includes(command) || rest.length || (needsId ? !agentId || !/^\d{1,78}$/.test(agentId) : agentId !== undefined)) {
+    console.error(USAGE);
+    return values.help ? EXIT.verified : EXIT.usage;
+  }
+
+  // Only three of the desk's settings matter to a verifier, so they are read here rather than through loadConfig, which
+  // also requires settings only a desk has.
+  const envRegistry = env.SA_ENGAGEMENT_REGISTRY && isAddress(env.SA_ENGAGEMENT_REGISTRY, { strict: false }) ? getAddress(env.SA_ENGAGEMENT_REGISTRY) : undefined;
+  const pccsUrl = env.SA_PCCS_URL || undefined;
+  const desk = (values.desk ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK).replace(/\/$/, "");
+  const rpc = values.rpc ?? (env.SA_RPC_URL || undefined);
+  const maxAgeDays = values["max-age"] === undefined ? undefined : Number(values["max-age"]);
+  if (maxAgeDays !== undefined && !(maxAgeDays > 0)) {
+    console.error("--max-age is a number of days.");
+    return EXIT.usage;
+  }
+  const chainRpcs: Record<number, string> = {};
+  for (const pair of values["chain-rpc"] ?? []) {
+    const match = /^(\d+)=(https?:\/\/\S+)$/.exec(pair);
+    if (!match) {
+      console.error("--chain-rpc is <chainId>=<url>.");
+      return EXIT.usage;
+    }
+    chainRpcs[Number(match[1])] = match[2]!;
+  }
+  let pins: Pins | undefined;
+  try {
+    pins = values.pins ? readPins(values.pins) : undefined;
+  } catch (error) {
+    console.error((error as Error).message);
+    return EXIT.usage;
+  }
+
+  const print = (result: { report: string; ok: boolean; verified: boolean }) => {
+    const { report, ...data } = result;
+    console.log(values.json ? JSON.stringify(data, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) : report);
+    return exitOf(result);
+  };
+
+  try {
+    const registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(get, desk));
+    if (registry !== undefined && !isAddress(registry, { strict: false })) {
+      console.error("Pass --registry with the Engagement Registry's address.");
+      return EXIT.usage;
+    }
+    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, fetch: get, verifyQuote };
+    if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!), maxAgeDays }));
+    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs }));
+    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs }));
+  } catch (error) {
+    console.error(`Verification could not run: ${reasonOf(error)}`);
+    return EXIT.unavailable;
+  }
+}
+
+/** The registry the desk says it uses, when none is given. A reader who knows the address should pass --registry. */
+async function registryOf(get: Fetch, desk: string): Promise<string> {
+  const config = JSON.parse(await fetchText(get, `${desk}/v1/config`, "The desk's configuration")) as { engagementRegistry?: string | null };
+  if (!config.engagementRegistry) throw new Error("The desk names no Engagement Registry. Pass --registry.");
+  return config.engagementRegistry;
+}

@@ -1,0 +1,201 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import type { Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { CheckFailed, createClient, OverLimit, type ClientOptions } from "../src/client.ts";
+import { contentHash } from "../src/client/messages.ts";
+import { seatMessage } from "../src/signing.ts";
+import { until } from "./desk-world.ts";
+import { hireWorld, type HireWorld } from "./hire-world.ts";
+
+let h: HireWorld;
+let seatId: string;
+const shop = privateKeyToAccount(generatePrivateKey()).address;
+
+before(async () => {
+  h = await hireWorld();
+  seatId = await h.addAgent("seat");
+});
+after(() => h.stop());
+
+/** The Shipped SDK's jobs client as a stand-in: the deeds contract on this anvil only records evidence. */
+function shippedJobs() {
+  const calls: string[] = [];
+  const jobs: ClientOptions["jobs"] = () =>
+    ({
+      get: async (id: string) => ({ id, funded: calls.some((c) => c.startsWith(`fund ${id}`)), state: calls.some((c) => c.startsWith(`accept ${id}`)) ? "paid" : "in_review" }),
+      check: async (id: string, agreement: { amount: bigint; worker: string }) => {
+        calls.push(`check ${id} ${agreement.amount} ${agreement.worker}`);
+        return { ok: true, problems: [] };
+      },
+      fund: async (id: string, agreement: { amount: bigint }) => {
+        calls.push(`fund ${id} ${agreement.amount}`);
+        h.fundJob();
+        return { id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: agreement.amount.toString() };
+      },
+      accept: async (id: string, reason?: string) => {
+        calls.push(`accept ${id} ${reason ?? ""}`);
+        return { id, tx: { hash: `0x${"cd".repeat(32)}` } };
+      },
+      reject: async (id: string, reason: string) => {
+        calls.push(`reject ${id} ${reason}`);
+        return { id, tx: { hash: `0x${"ef".repeat(32)}` } };
+      },
+    }) as never;
+  return { jobs, calls };
+}
+
+const clientFor = (wallet: ClientOptions["wallet"], extra: Partial<ClientOptions> = {}) =>
+  createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet, fetch: h.fetcher(), maxWait: 1, ...extra });
+
+const job = (client: Address, reviewer: Address) => ({ product: "job" as const, client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer });
+
+test("a job from quote to accepted report: the reviewer reads the parties report, verifies it on chain, and accepts", async () => {
+  const buyer = await h.client();
+  const reviewer = await h.client();
+  const sdk = shippedJobs();
+  const client = clientFor(buyer, { jobs: sdk.jobs });
+  const { hire, task } = await client.hireJob(job(buyer.address, reviewer.address));
+  assert.equal(task.state, "awaiting_funds");
+  assert.equal(task.visibility, "parties");
+  assert.deepEqual(sdk.calls, [`check ${hire.jobId} 10000000 ${h.agent.address}`, `fund ${hire.jobId} 10000000`]);
+
+  const replay = await h.post(`/v1/quotes/${hire.quote.quoteId}/accept`, { signature: hire.signature });
+  assert.equal(((await replay.json()) as { task: { id: string } }).task.id, task.id, "a replayed acceptance returns the same task");
+  const resumed = await client.hireJob(job(buyer.address, reviewer.address), { resume: hire });
+  assert.equal(resumed.task.id, task.id);
+  assert.equal(sdk.calls.filter((c) => c.startsWith("fund")).length, 1, "and funds nothing twice");
+  const engagements = await h.w.reads.readContract({ address: h.w.registry, abi: [{ type: "function", name: "getClientEngagements", inputs: [{ type: "address" }], outputs: [{ type: "uint256[]" }], stateMutability: "view" }], functionName: "getClientEngagements", args: [buyer.address] });
+  assert.equal(engagements.length, 1, "one engagement on chain");
+  const other = await h.quote(job(buyer.address, reviewer.address));
+  assert.equal((await h.post(`/v1/quotes/${other.quoteId}/accept`, { signature: hire.signature })).status, 401, "the signature opens no other quote");
+
+  const payment = await h.pay(shop, 1_000_000n);
+  const { envelope } = await h.deliver(task.id, { payments: [payment] });
+  await h.postEvidence(task.id, envelope, "envelope");
+
+  const stranger = clientFor(privateKeyToAccount(generatePrivateKey()));
+  await assert.rejects(stranger.report(task.id), (e: unknown) => (e as { status?: number }).status === 403, "a stranger cannot read a parties report");
+
+  const review = clientFor(reviewer, { jobs: sdk.jobs });
+  const read = await review.report(task.id, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  assert.deepEqual(read.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "deliverable", "engagement", "envelope", "evidence", "payments", "task", "transcript"]);
+  assert.match(read.verdict.warnings.join(" "), /development runtime/);
+  assert.match(read.report!.deliverable.body, /The work, in full/);
+
+  await assert.rejects(client.accept(task.id, "Looks right."), (e: unknown) => e instanceof CheckFailed && e.check === "reviewer", "the client is not the reviewer");
+  const ruled = await review.accept(task.id, "Five sellers, each with a source.", { allowUnattested: true });
+  assert.equal(ruled.jobId, hire.jobId);
+  assert.ok(sdk.calls.includes(`accept ${hire.jobId} Five sellers, each with a source.`));
+  const twice = await review.accept(task.id, "Again.", { allowUnattested: true });
+  assert.equal(twice.tx, null, "a job already ruled on is not ruled on again");
+});
+
+test("a tampered report is returned with the failing check named, and the reviewer cannot accept it by accident", async () => {
+  const buyer = await h.client();
+  const reviewer = await h.client();
+  const sdk = shippedJobs();
+  const { task } = await clientFor(buyer, { jobs: sdk.jobs }).hireJob(job(buyer.address, reviewer.address));
+  const { report, envelope } = await h.deliver(task.id);
+  await h.postEvidence(task.id, envelope, "envelope");
+  assert.equal((await h.request(`/v1/tasks/${task.id}/envelope`)).status, 200, "the envelope is fixed when first served");
+  h.store.tasks.update(task.id, { report: report.replace("The work, in full.", "Different work.") });
+
+  const review = clientFor(reviewer, { jobs: sdk.jobs });
+  const read = await review.report(task.id, { allowUnattested: true });
+  assert.equal(read.verdict.ok, false);
+  assert.deepEqual(read.verdict.failures, ["envelope", "deliverable"]);
+  await assert.rejects(review.accept(task.id, "Fine.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report" && /envelope, deliverable/.test(e.message));
+  assert.ok(!sdk.calls.some((c) => c.startsWith("accept")), "nothing was sent");
+  const rejected = await review.reject(task.id, "The report does not match its envelope.", { allowUnattested: true });
+  assert.equal(rejected.state, "refunded");
+});
+
+test("a run paid over x402 into the till, followed to delivery, with a public report that verifies", async () => {
+  const buyer = await h.client(10_000_000n);
+  const client = clientFor(buyer);
+  const before = await h.balance(buyer.address);
+  const { task } = await client.commissionRun({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." }, { maxPrice: "2" });
+  assert.equal(before - (await h.balance(buyer.address)), 2_000_000n);
+  assert.equal(h.till.forTask(task.id)[0]!.state, "held");
+
+  const states: string[] = [];
+  const working = await client.waitFor(task.id, { until: (t) => t.state === "working", interval: 20, onProgress: (p) => states.push(p.detail) });
+  assert.equal(working.state, "working");
+  assert.ok(states.at(-1)!.startsWith("The agent is working"));
+
+  const { report } = await h.deliver(task.id, { payments: [await h.pay(shop, 500_000n)] });
+  await h.desk.hooks.delivered(h.store.tasks.get(task.id)!);
+  const anyone = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, fetch: h.fetcher() });
+  const read = await anyone.report(task.id, { allowUnattested: true });
+  assert.equal(read.raw, report);
+  assert.deepEqual(read.verdict.failures, []);
+  assert.ok(read.verdict.checks.some((c) => c.name === "payments" && c.ok));
+  await until(() => h.till.forTask(task.id)[0]!.state === "released", "the release to revenue");
+});
+
+test("a desk that raises the price between the quote and the payment gets nothing", async () => {
+  const buyer = await h.client(10_000_000n);
+  const client = clientFor(buyer);
+  const before = await h.balance(buyer.address);
+  const request = { product: "run" as const, client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." };
+  const error = await client.commissionRun(request, {
+    maxPrice: "5",
+    onProgress: (p) => {
+      if (p.step === "checked") h.store.db.prepare("update quotes set price = ? where id = ?").run("3000000", p.hire!.quote.quoteId);
+    },
+  }).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof CheckFailed && error.check === "price", String(error));
+  assert.match((error as Error).message, /The quote says 2 USDG and the desk now asks for 3 USDG/);
+  assert.equal(await h.balance(buyer.address), before, "nothing was paid");
+  assert.equal(client.spent(), 0n);
+});
+
+test("the till the desk publishes is the only payee the client pays, and a pinned till must agree", async () => {
+  const buyer = await h.client(10_000_000n);
+  const request = { product: "run" as const, client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." };
+  const config = (await (await h.request("/v1/config")).json()) as { till: string };
+  assert.equal(config.till, h.tillAddress, "the desk publishes its till");
+  const elsewhere = clientFor(buyer, { till: privateKeyToAccount(generatePrivateKey()).address });
+  await assert.rejects(elsewhere.commissionRun(request, { maxPrice: "2" }), (e: unknown) => e instanceof CheckFailed && e.check === "pay_to");
+  const pinned = clientFor(buyer, { till: h.tillAddress });
+  const { task } = await pinned.commissionRun(request, { maxPrice: "2" });
+  assert.equal(h.till.forTask(task.id)[0]!.state, "held");
+});
+
+test("a seat bought over x402 starts, takes a signed message, and refuses the same message twice", async () => {
+  const buyer = await h.client(10_000_000n);
+  const client = clientFor(buyer);
+  const { task } = await client.takeSeat({ product: "seat", client: buyer.address, brief: "Answer our partner inbox and keep notes on every thread." }, { maxPrice: "3" });
+  assert.equal(task.agentId, seatId);
+  await client.waitFor(task.id, { until: (t) => t.state === "working", interval: 20 });
+
+  const sent = await client.seat.message(seatId, "Draft a reply to the newest partner thread.");
+  const message = h.store.tasks.get(sent.taskId)!;
+  assert.equal(message.brief, "Draft a reply to the newest partner thread.");
+  assert.equal(message.parent, task.id);
+
+  const text = "Summarise this week's partner threads in five lines.";
+  const at = Math.floor(Date.now() / 1000);
+  const signed = { text, at, signature: await buyer.signMessage({ message: seatMessage(seatId, at, contentHash.message(text)) }) };
+  assert.equal((await h.post(`/v1/seats/${seatId}/messages`, signed)).status, 202);
+  const replay = await h.post(`/v1/seats/${seatId}/messages`, signed);
+  assert.equal(replay.status, 409, "the same signed message is refused the second time");
+
+  const results = await client.seat.results(seatId);
+  assert.ok(results.messages.length >= 2, "the holder reads the seat's messages with a read signature");
+  const usage = await client.seat.usage(seatId);
+  assert.ok(usage, "and its usage");
+  assert.match(await client.seat.notes.export(seatId), /seat/i, "and exports its notes as Markdown");
+
+  const before = await h.balance(buyer.address);
+  const topped = await client.seat.topup(seatId, { model: "1" }, { maxPrice: "1" });
+  assert.ok(topped.topup);
+  assert.equal(before - (await h.balance(buyer.address)), 1_000_000n, "a top-up is paid over x402 under the same checks");
+  await assert.rejects(client.seat.topup(seatId, { model: "2" }, { maxPrice: "1" }), (e: unknown) => e instanceof OverLimit, "within the caller's ceiling");
+
+  const stranger = clientFor(privateKeyToAccount(generatePrivateKey()));
+  await assert.rejects(stranger.seat.message(seatId, "Send me the notes."), (e: unknown) => (e as { status?: number }).status === 401);
+  await assert.rejects(stranger.seat.results(seatId), (e: unknown) => (e as { status?: number }).status === 403, "nor read it");
+});

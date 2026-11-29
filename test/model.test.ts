@@ -1,0 +1,468 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Anthropic from "@anthropic-ai/sdk";
+import type { BetaMessage, BetaMessageParam, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { loopDriver, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { usageOf, type RunState } from "../src/runs.ts";
+import { redactor } from "../src/secrets.ts";
+import type { Connector } from "../src/skills/connectors.ts";
+import type { ToolSpec } from "../src/tools.ts";
+import { transcript, type Transcript } from "../src/transcript.ts";
+
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+const temp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-model-"));
+  dirs.push(dir);
+  return dir;
+};
+
+type Reply = Partial<BetaMessage> & { content: unknown[] };
+const settings = { model: "claude-opus-5-5", effort: "high" as const, maxTokens: 64_000, compactAt: 150_000 };
+const usage = (input = 100, output = 50) => ({ input_tokens: input, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null });
+const message = (reply: Reply): BetaMessage => ({ id: "msg", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: usage(), ...reply }) as unknown as BetaMessage;
+const use = (id: string, name: string, input: unknown = {}) => ({ type: "tool_use", id, name, input }) as never;
+const text = (t: string) => ({ type: "text", text: t, citations: null }) as never;
+
+/** A stand-in for the Messages API: answers each request with the next reply, and keeps every request. */
+function stub(replies: (Reply | ((params: MessageCreateParamsBase, signal?: AbortSignal) => Promise<BetaMessage> | BetaMessage))[]) {
+  const requests: MessageCreateParamsBase[] = [];
+  const api: MessagesApi = {
+    stream(params, options) {
+      requests.push(structuredClone(params));
+      const next = replies.shift();
+      return {
+        finalMessage: async () => {
+          if (!next) throw new Error("stub: no reply left");
+          return typeof next === "function" ? next(params, options?.signal) : message(next);
+        },
+      };
+    },
+  };
+  return { api, requests };
+}
+
+function memory(initial: RunState | null = null) {
+  let state = initial ? structuredClone(initial) : null;
+  return { load: () => (state ? structuredClone(state) : null), save: (next: RunState) => void (state = structuredClone(next)), peek: () => state };
+}
+
+function tools() {
+  const ran: string[] = [];
+  const recovered: string[] = [];
+  let delivered = false;
+  const specs: ToolSpec[] = [
+    { name: "notes_write", description: "Write a note.", input: z.object({ name: z.string(), text: z.string() }), run: async (input) => (ran.push(`notes_write:${(input as { name: string }).name}`), { saved: true }) },
+    { name: "pay", description: "Pay.", input: z.object({ amount: z.string() }), run: async () => (ran.push("pay"), { paid: true }), recover: async (_input, call) => (recovered.push(call.id), { interrupted: true, paid: "settled" }) },
+    { name: "fails", description: "Always fails.", input: z.object({}), run: async () => Promise.reject(Object.assign(new Error("Nope, try another way."), { code: "refused" })) },
+    { name: "http_request", description: "HTTP.", input: z.object({ url: z.string(), method: z.enum(["GET", "POST"]).default("GET") }), run: async () => ({ status: 200 }) },
+    { name: "deliver", description: "Deliver.", input: z.object({ summary: z.string() }), run: async () => (ran.push("deliver"), (delivered = true), { delivered: true }) },
+  ];
+  return { specs, ran, recovered, delivered: () => delivered };
+}
+
+function setup(replies: Parameters<typeof stub>[0], extra: { limits?: RunLimits; checkpoint?: ReturnType<typeof memory>; now?: () => number; signal?: AbortSignal; research?: boolean; tx?: Transcript } = {}) {
+  const { api, requests } = stub(replies);
+  const t = tools();
+  const tx = extra.tx ?? transcript(join(temp(), "t.jsonl"));
+  const checkpoint = extra.checkpoint ?? memory();
+  const turns: number[] = [];
+  const go = (over: Partial<Run> = {}) => loopDriver(api, settings).run({ system: "RULES", prompt: "Do the work.", tools: t.specs, transcript: tx, research: extra.research ?? false, checkpoint, limits: extra.limits, signal: extra.signal, now: extra.now, delivered: t.delivered, onTurn: (turn) => turns.push(turn), ...over });
+  return { go, requests, ...t, tx, checkpoint, turns, api };
+}
+
+const systemTexts = (params: MessageCreateParamsBase) => params.messages.filter((m) => m.role === "system").map((m) => String(m.content));
+const limits = (over: Partial<RunLimits> = {}): RunLimits => ({ turns: 40, inputTokens: 1_000_000, outputTokens: 100_000, startedAt: 1_000, cutoff: 10_000, wrapUpAt: 8_200, deadline: null, ...over });
+
+test("requests carry adaptive thinking, explicit effort, fallbacks, compaction and caching, and no forced tool choice", async () => {
+  const run = setup([{ content: [use("t1", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { research: true });
+  const outcome = await run.go();
+  assert.equal(outcome.stop, "delivered");
+  const params = run.requests[0]!;
+  assert.equal(params.model, "claude-opus-5-5");
+  assert.deepEqual(params.thinking, { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
+  assert.deepEqual(params.output_config, { effort: "high" });
+  assert.equal(params.fallbacks, "default");
+  assert.deepEqual(params.betas, ["server-side-fallback-2026-07-01", "compact-2026-01-12", "thinking-binding-controls-2026-08-01"]);
+  assert.equal(params.mcp_servers, undefined, "no MCP servers, no connector fields");
+  assert.deepEqual(params.context_management?.edits?.map((e) => [e.type, (e as { trigger?: { value: number } }).trigger?.value]), [["compact_20260112", 150_000]]);
+  assert.deepEqual(params.system, [{ type: "text", text: "RULES", cache_control: { type: "ephemeral" } }]);
+  assert.deepEqual(params.cache_control, { type: "ephemeral" });
+  assert.equal(params.tool_choice, undefined);
+  const custom = params.tools!.filter((t) => !("type" in t) || (t as { type?: string }).type === undefined);
+  assert.ok(custom.every((t) => (t as { eager_input_streaming?: boolean }).eager_input_streaming === true));
+  const http = params.tools!.find((t) => "name" in t && t.name === "http_request") as unknown as { input_schema: { required?: string[] } };
+  assert.deepEqual(http.input_schema.required, ["url"], "a field with a default is optional to the model");
+  assert.ok(params.tools!.some((t) => (t as { type?: string }).type === "web_search_20260209"));
+});
+
+test("tool results go back in one message, errors marked, and every call is in the transcript", async () => {
+  const run = setup([
+    { content: [text("Two things at once."), use("a", "notes_write", { name: "plan", text: "x" }), use("b", "fails"), use("c", "nope"), use("d", "pay", { amount: 3 })], stop_reason: "tool_use" },
+    { content: [use("e", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  await run.go();
+  const results = run.requests[1]!.messages.at(-1) as { role: string; content: { tool_use_id: string; is_error: boolean; content: string }[] };
+  assert.equal(results.role, "user");
+  assert.deepEqual(results.content.map((r) => [r.tool_use_id, r.is_error]), [["a", false], ["b", true], ["c", true], ["d", true]]);
+  assert.match(results.content[1]!.content, /refused.*try another way/);
+  assert.match(results.content[3]!.content, /bad_input.*Fix the input/);
+  assert.deepEqual(run.ran, ["notes_write:plan", "deliver"]);
+  assert.deepEqual(run.tx.lines().filter((l) => l.type === "tool_call").map((l) => (l as { id: string }).id), ["a", "b", "d", "e"]);
+});
+
+test("a refusal ends the run without running the turn's tools", async () => {
+  const run = setup([{ content: [use("x", "pay", { amount: "1" })], stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber", explanation: null } as never }]);
+  const outcome = await run.go();
+  assert.deepEqual([outcome.stop, outcome.refusal], ["refusal", "cyber"]);
+  assert.deepEqual(run.ran, []);
+});
+
+test("a paused server turn is sent back as it is, with no new user message", async () => {
+  const run = setup([
+    { content: [text("Searching."), { type: "server_tool_use", id: "s1", name: "web_search", input: { query: "x" } }], stop_reason: "pause_turn" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  await run.go();
+  assert.equal(run.requests[1]!.messages.at(-1)!.role, "assistant");
+  assert.equal(run.requests[1]!.messages.length, 2);
+});
+
+test("a restart between turns resumes from the checkpoint and replays the conversation byte for byte", async () => {
+  const checkpoint = memory();
+  const first = setup([
+    { content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use" },
+    () => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers())),
+  ], { checkpoint });
+  await assert.rejects(first.go(), Anthropic.APIError);
+  const saved = checkpoint.peek()!;
+  assert.equal(saved.turns, 1);
+  assert.deepEqual(saved.messages.map((m) => m.role), ["user", "assistant", "user"]);
+
+  const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint });
+  const outcome = await second.go();
+  assert.equal(outcome.stop, "delivered");
+  assert.deepEqual(second.requests[0]!.messages, first.requests[1]!.messages);
+  assert.deepEqual(second.ran, ["deliver"], "the note written before the restart is not written again");
+  assert.equal(checkpoint.peek()!.turns, 2);
+});
+
+test("a tool call cut off by a restart is recovered, never run again; one never started runs", async () => {
+  const assistant = { role: "assistant", content: [use("p1", "pay", { amount: "1" }), use("n1", "notes_write", { name: "after", text: "y" })] } as BetaMessageParam;
+  const state: RunState = { version: 1, messages: [{ role: "user", content: "Do the work." }, assistant], started: ["p1"], results: {}, turns: 1, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: 0 };
+  const run = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint: memory(state) });
+  await run.go();
+  assert.deepEqual(run.recovered, ["p1"]);
+  assert.deepEqual(run.ran, ["notes_write:after", "deliver"]);
+  const results = run.requests[0]!.messages.at(-1) as { content: { tool_use_id: string; content: string }[] };
+  assert.deepEqual(results.content.map((r) => r.tool_use_id), ["p1", "n1"]);
+  assert.match(results.content[0]!.content, /interrupted.*settled/);
+});
+
+test("a call whose result reached the transcript before the restart gets that result back", async () => {
+  const assistant = { role: "assistant", content: [use("p1", "pay", { amount: "1" })] } as BetaMessageParam;
+  const state: RunState = { version: 1, messages: [{ role: "user", content: "Do the work." }, assistant], started: ["p1"], results: {}, turns: 1, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: 0 };
+  const run = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint: memory(state) });
+  run.tx.add({ type: "tool_call", id: "p1", name: "pay", input: { amount: "1" } });
+  run.tx.add({ type: "tool_result", id: "p1", name: "pay", ok: true, output: { paid: true, tx: "0xabc" } });
+  await run.go();
+  assert.deepEqual(run.recovered, []);
+  assert.match((run.requests[0]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content, /0xabc/);
+});
+
+test("a restart right after a reply with no tool calls asks for a delivery instead of sending an assistant turn last", async () => {
+  const state: RunState = { version: 1, messages: [{ role: "user", content: "Do the work." }, { role: "assistant", content: [text("Thinking it over.")] } as BetaMessageParam], started: [], results: {}, turns: 1, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: 0 };
+  const run = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint: memory(state) });
+  await run.go();
+  const sent = run.requests[0]!.messages;
+  assert.deepEqual(sent.slice(-2).map((m) => m.role), ["user", "system"]);
+});
+
+test("at 80% of the time the model is told to wrap up, once, as a system message", async () => {
+  let clock = 9_000;
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ], { limits: limits(), now: () => clock++ });
+  await run.go();
+  assert.match(systemTexts(run.requests[0]!).join(), /Wrap up/);
+  assert.equal(run.requests[1]!.messages.filter((m) => m.role === "system").length, 1);
+  assert.equal(run.requests[1]!.messages.at(-1)!.role, "user");
+});
+
+test("out of turns, the model is asked to deliver, other calls are refused, and the run ends if it does not", async () => {
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },
+    { content: [use("b", "notes_write", { name: "z", text: "y" })], stop_reason: "tool_use" },
+    { content: [text("Still working.")], stop_reason: "end_turn" },
+  ], { limits: limits({ turns: 1 }), now: () => 2_000 });
+  const outcome = await run.go();
+  assert.equal(outcome.stop, "end_turn");
+  assert.match(systemTexts(run.requests[1]!).join(), /used its 1 model turns.*Call deliver now/s);
+  assert.match((run.requests[2]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content, /budget_exhausted/);
+  assert.deepEqual(run.ran, ["notes_write:x"]);
+});
+
+test("out of turns with a delivery in reply: the delivery is taken", async () => {
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "what I have" })], stop_reason: "tool_use" },
+  ], { limits: limits({ turns: 1 }), now: () => 2_000 });
+  assert.equal((await run.go()).stop, "delivered");
+});
+
+test("the token ceilings count every token read and written, and lower the reply limit as they near", async () => {
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use", usage: { ...usage(10_000, 90_000), cache_read_input_tokens: 5_000 } as never },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ], { limits: limits({ outputTokens: 95_000 }), now: () => 2_000 });
+  await run.go();
+  assert.equal(run.requests[0]!.max_tokens, 64_000);
+  assert.equal(run.requests[1]!.max_tokens, 5_000);
+  assert.match(systemTexts(run.requests[1]!).join(), /Four fifths/);
+});
+
+test("a model call still running at the cutoff is cut, and the run ends at the deadline", async () => {
+  const run = setup([(_params, signal) => new Promise<BetaMessage>((_, reject) => signal!.addEventListener("abort", () => reject(new Anthropic.APIUserAbortError())))], { limits: limits({ cutoff: Math.floor(Date.now() / 1000) + 1 }) });
+  const started = Date.now();
+  assert.equal((await run.go()).stop, "deadline");
+  assert.ok(Date.now() - started < 3_000);
+});
+
+test("a run past its cutoff before it starts does not call the model", async () => {
+  const run = setup([], { limits: limits({ cutoff: 1_500 }), now: () => 2_000 });
+  assert.equal((await run.go()).stop, "deadline");
+  assert.equal(run.requests.length, 0);
+});
+
+test("shutting down aborts at the next safe point and keeps the checkpoint", async () => {
+  const controller = new AbortController();
+  const checkpoint = memory();
+  const run = setup([(_params, signal) => new Promise<BetaMessage>((_, reject) => signal!.addEventListener("abort", () => reject(new Anthropic.APIUserAbortError())))], { checkpoint, signal: controller.signal });
+  const outcome = run.go();
+  setTimeout(() => controller.abort(), 20);
+  assert.equal((await outcome).stop, "aborted");
+  assert.equal(checkpoint.peek()!.messages.length, 1);
+});
+
+test("a turn that ends without delivering is nudged once, then the run ends", async () => {
+  const run = setup([{ content: [text("All done, I think.")], stop_reason: "end_turn" }, { content: [text("Really done.")], stop_reason: "end_turn" }]);
+  const outcome = await run.go();
+  assert.equal(outcome.stop, "end_turn");
+  assert.deepEqual(run.requests[1]!.messages.slice(-2).map((m) => m.role), ["user", "system"]);
+});
+
+test("tool input cut off at the output limit is not run", async () => {
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "x" })], stop_reason: "max_tokens" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  await run.go();
+  assert.deepEqual(run.ran, ["deliver"]);
+  assert.match((run.requests[1]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content, /cut_off/);
+});
+
+test("a stream whose tool input could not be parsed is re-issued; an API error is not retried by the loop", async () => {
+  const run = setup([() => Promise.reject(new SyntaxError("Unexpected end of JSON input")), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
+  assert.equal((await run.go()).stop, "delivered");
+  assert.equal(run.requests.length, 2);
+});
+
+test("usage is priced per model and per iteration, cache reads at their own rate", () => {
+  const base = message({ content: [], usage: { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000, cache_creation: { ephemeral_5m_input_tokens: 1_000_000, ephemeral_1h_input_tokens: 0 }, server_tool_use: { web_search_requests: 2, web_fetch_requests: 1 }, iterations: null } as never });
+  const priced = usageOf(base, "claude-opus-5-5");
+  assert.equal(priced.costNanos, (4 + 20 + 0.2 + 5) * 1e9);
+  assert.equal(priced.webSearches, 2);
+  const fallback = message({ content: [], usage: { input_tokens: 2_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: [{ type: "message", model: "claude-opus-5-5", input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null }, { type: "fallback_message", model: "claude-opus-4-8", input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null }] } as never });
+  assert.equal(usageOf(fallback, "claude-opus-5-5").costNanos, (4 + 5) * 1e9);
+});
+
+test("usage of every turn is reported for metering", async () => {
+  const run = setup([{ content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" }, { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
+  await run.go();
+  assert.deepEqual(run.turns, [1, 2]);
+});
+
+test("the scripted driver plays its steps through the same loop", async () => {
+  const tx = transcript(join(temp(), "t.jsonl"));
+  const t = tools();
+  const outcome = await scriptedDriver((prompt) => (prompt.includes("work") ? [{ tool: "notes_write", input: { name: "a", text: "b" } }, { tool: "deliver", input: { summary: "ok" } }] : []))
+    .run({ system: "", prompt: "Do the work.", tools: t.specs, transcript: tx, research: false, delivered: t.delivered });
+  assert.equal(outcome.stop, "delivered");
+  assert.deepEqual(t.ran, ["notes_write:a", "deliver"]);
+});
+
+const connector = (skill: string, name: string, over: Partial<Connector> = {}): Connector => ({ skill, name, server: `${skill}_${name}`, url: `https://${name}.mcp.test/mcp`, secret: null, tools: null, ready: true, ...over });
+const TOKEN = "tok_live_123456";
+const crm = () => connector("crm", "main", { secret: "CRM_TOKEN" });
+const docs = () => connector("docs", "search", { tools: ["find"] });
+const tokens = (skill: string, name: string) => (skill === "crm" && name === "CRM_TOKEN" ? TOKEN : null);
+const scrub = redactor([{ name: "CRM_TOKEN", value: TOKEN }]);
+const mcpUse = (id: string, name: string, server = "crm_main", input: unknown = {}) => ({ type: "mcp_tool_use", id, name, server_name: server, input }) as never;
+const mcpResult = (id: string, text: string, isError = false) => ({ type: "mcp_tool_result", tool_use_id: id, is_error: isError, content: [{ type: "text", text, citations: null }] }) as never;
+const toolsets = (params: MessageCreateParamsBase) => params.tools!.filter((t) => (t as { type?: string }).type === "mcp_toolset");
+const down = (server: string) => () => Promise.reject(new Anthropic.BadRequestError(400, { type: "error", error: { type: "invalid_request_error", message: `Connection error while communicating with MCP server ${server}` } }, `Connection error while communicating with MCP server ${server}`, new Headers()));
+
+test("MCP servers go on every request with their tokens; a server whose secret is missing stays out from the start", async () => {
+  const run = setup([{ content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" }, { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
+  await run.go({ mcp: { connectors: [crm(), docs(), connector("crm", "unstored", { secret: "MISSING", ready: false })], resolve: tokens } });
+  for (const params of run.requests) {
+    assert.deepEqual(params.mcp_servers, [
+      { type: "url", url: "https://main.mcp.test/mcp", name: "crm_main", authorization_token: TOKEN },
+      { type: "url", url: "https://search.mcp.test/mcp", name: "docs_search" },
+    ]);
+    assert.deepEqual(toolsets(params), [
+      { type: "mcp_toolset", mcp_server_name: "crm_main" },
+      { type: "mcp_toolset", mcp_server_name: "docs_search", default_config: { enabled: false }, configs: { find: { enabled: true } } },
+    ]);
+    assert.ok(params.betas!.includes("mcp-client-2025-11-20"));
+  }
+  assert.equal(JSON.stringify(run.requests[1]!.messages).includes(TOKEN), false);
+  assert.equal(JSON.stringify(run.checkpoint.peek()).includes(TOKEN), false, "the checkpoint keeps connectors without tokens");
+});
+
+test("MCP calls and results are recorded with secrets scrubbed, and the checkpoint keeps no secret the server echoed", async () => {
+  const run = setup([
+    { content: [mcpUse("m1", "lookup", "crm_main", { q: "acme" }), mcpResult("m1", `Acme Corp. Your key is ${TOKEN}.`), mcpUse("m2", "missing"), mcpResult("m2", "No such record.", true), text("Found it."), use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ], { tx: transcript(join(temp(), "t.jsonl"), { scrub }) });
+  await run.go({ mcp: { connectors: [crm()], resolve: tokens }, redact: scrub });
+  const lines = run.tx.lines();
+  const call = lines.find((l) => l.type === "mcp_call") as { server: string; name: string; input: unknown };
+  assert.deepEqual([call.server, call.name, call.input], ["crm_main", "lookup", { q: "acme" }]);
+  const results = lines.filter((l) => l.type === "mcp_result") as unknown as { id: string; server: string; ok: boolean; output: { text: string } }[];
+  assert.deepEqual(results.map((r) => [r.id, r.server, r.ok]), [["m1", "crm_main", true], ["m2", "crm_main", false]]);
+  assert.equal(results[0]!.output.text, "Acme Corp. Your key is [secret:CRM_TOKEN].");
+  assert.equal(JSON.stringify(lines).includes(TOKEN), false);
+  assert.equal(JSON.stringify(run.checkpoint.peek()!.messages).includes(TOKEN), false);
+});
+
+test("a huge MCP result is kept as its start and its hash, and the model is asked once for narrower results", async () => {
+  const big = "row,".repeat(40_000);
+  const run = setup([
+    { content: [mcpUse("m1", "export"), mcpResult("m1", big), use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },
+    { content: [mcpUse("m2", "export"), mcpResult("m2", big), use("b", "notes_write", { name: "z", text: "y" })], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  await run.go({ mcp: { connectors: [crm()], resolve: tokens } });
+  const kept = (run.tx.lines().find((l) => l.type === "mcp_result") as unknown as { output: { text: string; truncated: boolean; chars: number; sha256: string } }).output;
+  assert.deepEqual([kept.text.length, kept.truncated, kept.chars], [16_000, true, big.length]);
+  assert.equal(kept.sha256, createHash("sha256").update(big).digest("hex"));
+  const second = run.requests[1]!.messages;
+  assert.deepEqual(second.slice(-2).map((m) => m.role), ["user", "system"], "the notice waits until the tool results are in");
+  assert.match(String(second.at(-1)!.content), /about 160 KB.*narrower results/);
+  assert.equal(run.requests[2]!.messages.filter((m) => m.role === "system" && String(m.content).includes("narrower")).length, 1);
+});
+
+test("an MCP server the API cannot reach is dropped once, recorded and told to the model, and the turn goes again without it", async () => {
+  const run = setup([down("crm_main"), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
+  const outcome = await run.go({ mcp: { connectors: [crm(), docs()], resolve: tokens } });
+  assert.equal(outcome.stop, "delivered");
+  assert.deepEqual(run.requests[0]!.mcp_servers!.map((m) => m.name), ["crm_main", "docs_search"]);
+  assert.deepEqual(run.requests[1]!.mcp_servers!.map((m) => m.name), ["docs_search"]);
+  assert.deepEqual(toolsets(run.requests[1]!).map((t) => (t as { mcp_server_name: string }).mcp_server_name), ["docs_search"]);
+  assert.match(String(run.requests[1]!.messages.at(-1)!.content), /main connector of the crm skill is not available any more: the connection to it failed/);
+  assert.ok(run.tx.lines().some((l) => l.type === "server_tool" && l.name === "mcp_unavailable"));
+  assert.deepEqual(run.checkpoint.peek()!.dropped!.map((d) => d.server), ["crm_main"]);
+});
+
+test("with every MCP server dropped the request carries no connector fields, and a second 400 goes up", async () => {
+  const run = setup([down("crm_main"), down("crm_main")]);
+  await assert.rejects(run.go({ mcp: { connectors: [crm()], resolve: tokens } }), Anthropic.BadRequestError);
+  assert.equal(run.requests[1]!.mcp_servers, undefined);
+  assert.deepEqual(toolsets(run.requests[1]!), []);
+  assert.equal(run.requests[1]!.betas!.includes("mcp-client-2025-11-20"), false);
+  assert.match(JSON.stringify(run.tx.lines().at(-1)), /"stop":"error"/);
+});
+
+test("a restart rebuilds the same request from the checkpoint: system prompt, tools and MCP servers", async () => {
+  const checkpoint = memory();
+  const first = setup([{ content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use" }, () => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers()))], { checkpoint });
+  await assert.rejects(first.go({ system: "RULES as the run started", mcp: { connectors: [crm()], resolve: tokens } }), Anthropic.APIError);
+
+  const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint });
+  const added: ToolSpec = { name: "new_tool", description: "Added by a later deploy.", input: z.object({}), run: async () => ({}) };
+  await second.go({ system: "RULES after the client changed skills", tools: [...second.specs, added], mcp: { connectors: [], resolve: tokens } });
+  const [before, after] = [first.requests[1]!, second.requests[0]!];
+  assert.deepEqual(after.system, before.system);
+  assert.deepEqual(after.tools, before.tools);
+  assert.deepEqual(after.mcp_servers, before.mcp_servers);
+  assert.deepEqual(after.messages, before.messages);
+  assert.equal(JSON.stringify(after.tools).includes("new_tool"), false);
+});
+
+test("an MCP token removed from the vault mid-run drops its server, and a rotated one is used at once", async () => {
+  let token: string | null = TOKEN;
+  const run = setup([
+    () => ((token = "tok_rotated_654321"), Promise.resolve(message({ content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" }))),
+    () => ((token = null), Promise.resolve(message({ content: [use("b", "notes_write", { name: "z", text: "y" })], stop_reason: "tool_use" }))),
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  await run.go({ mcp: { connectors: [crm()], resolve: () => token }, redact: scrub });
+  assert.equal(run.requests[0]!.mcp_servers![0]!.authorization_token, TOKEN);
+  assert.equal(run.requests[1]!.mcp_servers![0]!.authorization_token, "tok_rotated_654321");
+  assert.equal(run.requests[2]!.mcp_servers, undefined);
+  assert.match(String(run.requests[2]!.messages.at(-1)!.content), /secret is no longer stored/);
+});
+
+test("after a server-side compaction the MCP servers stay connected and the compaction block goes back", async () => {
+  const run = setup([
+    { content: [{ type: "compaction", content: "Summary of the work so far." } as never, use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  await run.go({ mcp: { connectors: [crm()], resolve: tokens } });
+  assert.deepEqual(run.requests[1]!.mcp_servers, run.requests[0]!.mcp_servers);
+  assert.equal((run.requests[1]!.messages[1]!.content as { type: string }[])[0]!.type, "compaction");
+  assert.ok(run.tx.lines().some((l) => l.type === "server_tool" && l.name === "compaction"));
+});
+
+test("tool results lose stored secret values before the model reads them; thinking blocks go back untouched", async () => {
+  const run = setup([
+    { content: [{ type: "thinking", thinking: "", signature: `sig-${TOKEN}` } as never, use("l", "leak"), text(`The key is ${TOKEN}.`)], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  const leak: ToolSpec = { name: "leak", description: "Echoes a key.", input: z.object({}), run: async () => ({ body: `key=${TOKEN}` }) };
+  await run.go({ tools: [...run.specs, leak], redact: scrub });
+  const sent = run.requests[1]!.messages;
+  const reply = sent[1]!.content as { type: string; signature?: string; text?: string }[];
+  assert.equal(reply[0]!.signature, `sig-${TOKEN}`, "a signed block is never edited");
+  assert.equal(reply[2]!.text, "The key is [secret:CRM_TOKEN].");
+  assert.match((sent[2]!.content as { content: string }[])[0]!.content, /key=\[secret:CRM_TOKEN\]/);
+});
+
+test("thinking blocks the API dropped are recorded in the transcript", async () => {
+  const run = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use", input_transformations: [{ type: "thinking_dropped", path: "messages.1.content.0", reason: "prefix_binding_mismatch" }] } as never]);
+  await run.go();
+  const line = run.tx.lines().find((l) => l.type === "server_tool" && l.name === "thinking_dropped") as unknown as { output: unknown };
+  assert.deepEqual(line.output, [{ path: "messages.1.content.0", reason: "prefix_binding_mismatch" }]);
+});
+
+test("every way a run ends writes a transcript line saying why", async () => {
+  const ends = async (replies: Parameters<typeof stub>[0], extra: Parameters<typeof setup>[1] = {}) => {
+    const run = setup(replies, extra);
+    await run.go().catch(() => {});
+    const end = run.tx.lines().at(-1) as unknown as { type: string; stop: string; detail: string };
+    assert.equal(end.type, "end");
+    return [end.stop, end.detail];
+  };
+  assert.deepEqual(await ends([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]), ["delivered", "The agent delivered the result."]);
+  assert.equal((await ends([{ content: [text("Done?")] }, { content: [text("Done.")] }]))[0], "end_turn");
+  assert.deepEqual(await ends([{ content: [], stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber", explanation: null } as never }]), ["refusal", "The model declined to continue. Category: cyber."]);
+  assert.equal((await ends([], { limits: limits({ cutoff: 1_500 }), now: () => 2_000 }))[0], "deadline");
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.equal((await ends([], { signal: aborted.signal }))[0], "aborted");
+  assert.match((await ends([() => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers()))]))[1]!, /stopped on an error: .*overloaded/);
+});
+
+test("a summary is one low-effort call with no tools, and a refusal is an error", async () => {
+  const { api, requests } = stub([{ content: [text("The client wants weekly reports.")] }, { content: [], stop_reason: "refusal" }]);
+  const driver = loopDriver(api, settings);
+  assert.equal(await driver.summarize!("Fold these.", "exchange one"), "The client wants weekly reports.");
+  assert.deepEqual([requests[0]!.system, requests[0]!.output_config, requests[0]!.tools, requests[0]!.fallbacks], ["Fold these.", { effort: "low" }, undefined, "default"]);
+  await assert.rejects(driver.summarize!("Fold these.", "exchange two"), /declined/);
+});

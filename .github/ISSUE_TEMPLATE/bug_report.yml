@@ -1,0 +1,63 @@
+name: Bug report
+description: Something in this repository does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. If it is a security issue, stop here and follow SECURITY.md instead: never post a vulnerability in a public issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include error codes and messages as they were printed.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The commands or code that show the problem, ideally against a local anvil, a fork or a development desk.
+      placeholder: |
+        1. npm ci
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Desk and API
+        - Agent runtime, payments and ledger
+        - Seats
+        - Enclave, evidence and verify
+        - Engagement Registry contract
+        - Client library and CLI
+        - MCP or A2A
+        - Web app
+        - Skills
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit you tested (git rev-parse --short HEAD).
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Node version, operating system, and the Foundry version if the contracts or anvil are involved.
+      placeholder: |
+        Node 24.x, macOS 15, forge 1.8.1
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant output. Remove keys, RPC URLs with credentials, and anything private before you paste.
+      render: shell

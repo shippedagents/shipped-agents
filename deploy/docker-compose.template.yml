@@ -1,0 +1,61 @@
+# The one Phala CVM that runs the desk and the agent pool. This is a template: never deploy it. `ops/release-compose.ts`
+# writes the image digest and every setting from a release file into deploy/releases/<release>/docker-compose.yml, and
+# that file is what gets deployed and measured. dstack hashes the app compose built from it, and every agent's
+# evidence names that hash, so anything written here is fixed by the attestation. Only the secrets stay ${...}: they
+# arrive as encrypted environment variables, which are not measured, and the desk refuses to boot if any other setting
+# arrives that way.
+services:
+  shipped-agents:
+    image: {{IMAGE}}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - shipped-agents-data:/data
+    environment:
+{{SETTINGS}}
+      SA_ANTHROPIC_API_KEY: ${SA_ANTHROPIC_API_KEY}
+      SA_RPC_URL: ${SA_RPC_URL}
+      SA_EMAIL_API_KEY: ${SA_EMAIL_API_KEY}
+      SA_EMAIL_WEBHOOK_SECRET: ${SA_EMAIL_WEBHOOK_SECRET}
+      SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES}
+{{CHAIN_RPCS}}
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+  dstack-ingress:
+    image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    environment:
+      DOMAIN: "{{DOMAIN}}"
+      GATEWAY_DOMAIN: "{{GATEWAY_DOMAIN}}"
+      TARGET_ENDPOINT: "shipped-agents:8080"
+      DNS_PROVIDER: "cloudflare"
+      SET_CAA: "true"
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - /var/run/tappd.sock:/var/run/tappd.sock
+      - cert-data:/etc/letsencrypt
+      - evidences:/evidences
+volumes:
+  shipped-agents-data:
+  cert-data:
+  evidences:

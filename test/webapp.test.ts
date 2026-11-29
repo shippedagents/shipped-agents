@@ -1,0 +1,123 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
+import { Hono } from "hono";
+import { buildWeb, type Built } from "../ops/build-web.ts";
+import { contentSecurityPolicy, mountWebapp, webTree } from "../src/webapp.ts";
+
+const root = mkdtempSync(join(tmpdir(), "sa-webapp-"));
+let first: Built;
+let second: Built;
+const RPC = ["https://rpc.mainnet.chain.robinhood.com", "https://robinhood.drpc.org/path"];
+
+before(async () => {
+  first = await buildWeb({ out: join(root, "a") });
+  second = await buildWeb({ out: join(root, "b") });
+});
+after(() => rmSync(root, { recursive: true, force: true }));
+
+const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
+
+test("the build is byte for byte reproducible, with nothing from the machine that built it", () => {
+  assert.equal(first.tree, second.tree);
+  const a = walk(first.out).map((f) => relative(first.out, f)).sort();
+  assert.deepEqual(a, walk(second.out).map((f) => relative(second.out, f)).sort());
+  for (const file of a) assert.ok(readFileSync(join(first.out, file)).equals(readFileSync(join(second.out, file))), `${file} differs between two builds`);
+  for (const file of a) {
+    const text = readFileSync(join(first.out, file)).toString("latin1");
+    assert.doesNotMatch(text, /\/Users\/|\/home\/|sourceMappingURL|node_modules\//, file);
+  }
+  const manifest = JSON.parse(readFileSync(join(first.out, "manifest.json"), "utf8")) as { tree: string; files: { path: string; sha256: string }[] };
+  for (const f of manifest.files) assert.equal(createHash("sha256").update(readFileSync(join(first.out, f.path))).digest("hex"), f.sha256, f.path);
+  assert.equal(webTree(first.out), first.tree);
+});
+
+test("index.html runs no inline code and loads only its own hashed files, each pinned by integrity", () => {
+  const html = readFileSync(join(first.out, "index.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0]![2], "", "no inline script");
+  assert.doesNotMatch(html, /\son[a-z]+=|style=|javascript:/i, "no inline handlers or styles");
+  for (const [, url] of html.matchAll(/(?:src|href)="([^"]+)"/g)) assert.match(url!, /^\/web\/[\w./-]+$/, `${url} is the desk's own`);
+  for (const [, path, sri] of html.matchAll(/(?:src|href)="\/web\/([^"]+)" integrity="(sha384-[^"]+)"/g)) {
+    assert.equal(`sha384-${createHash("sha384").update(readFileSync(join(first.out, path!))).digest("base64")}`, sri);
+  }
+});
+
+test("the policy forbids inline script, eval and every foreign origin but the RPC endpoints", () => {
+  const csp = contentSecurityPolicy({ rpc: RPC, publicUrl: "https://desk.shippedagents.com" });
+  const directives = new Map(csp.split("; ").map((d) => [d.split(" ")[0]!, d.split(" ").slice(1)]));
+  assert.deepEqual(directives.get("default-src"), ["'none'"]);
+  assert.deepEqual(directives.get("script-src"), ["'self'"]);
+  assert.deepEqual(directives.get("style-src"), ["'self'"]);
+  assert.deepEqual(directives.get("connect-src"), ["'self'", "https://robinhood.drpc.org", "https://rpc.mainnet.chain.robinhood.com"]);
+  assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
+  assert.deepEqual(directives.get("img-src"), ["'self'", "data:"]);
+  assert.ok(directives.has("upgrade-insecure-requests"));
+  assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|\*|https:(?!\/\/)/);
+  assert.doesNotMatch(contentSecurityPolicy({ rpc: [], publicUrl: "http://localhost:8080" }), /upgrade-insecure-requests/);
+  assert.throws(() => contentSecurityPolicy({ rpc: ["wss://x.example"], publicUrl: "https://d.example" }), /http\(s\) URL/);
+});
+
+function desk(dir: string, publicUrl = "https://desk.shippedagents.com") {
+  const app = new Hono();
+  app.get("/seats/:agentId/usage", (c) => c.text("statement"));
+  app.get("/v1/config", (c) => c.json({ chainId: 4663 }));
+  app.notFound((c) => c.json({ error: "not_found" }, 404));
+  const mounted = mountWebapp(app, { dir, rpc: RPC, publicUrl });
+  return { app, mounted, get: (path: string, headers: Record<string, string> = {}) => app.request(path, { headers }) };
+}
+
+test("the desk serves the app's pages with the policy and headers, and leaves its own paths alone", async () => {
+  const { get, mounted } = desk(first.out);
+  assert.equal(mounted, true);
+  for (const path of ["/", "/hire/run", "/quotes/6f1c0b8e-2d4a-4c3b-9e1f-0a2b3c4d5e6f", "/tasks/6f1c0b8e-2d4a-4c3b-9e1f-0a2b3c4d5e6f/report", "/seats/12", "/seats/12/billing", "/list", "/work"]) {
+    const res = await get(path);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get("content-type")!, /^text\/html/);
+    assert.match(res.headers.get("content-security-policy")!, /script-src 'self'/);
+    assert.equal(res.headers.get("x-frame-options"), "DENY");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("cache-control"), "no-cache");
+    assert.match(res.headers.get("strict-transport-security")!, /max-age=63072000/);
+    assert.match(await res.text(), /<div id="app">/);
+  }
+  assert.equal(await (await get("/seats/12/usage")).text(), "statement");
+  for (const path of ["/seats/12/usage2", "/hire/other", "/tasks/not-a-task", "/v1/nothing", "/index.html"]) assert.equal((await get(path)).status, 404, path);
+  assert.equal((await get("/v1/config")).status, 200);
+});
+
+test("assets are content-hashed, cached for a year, and served compressed when the browser asks", async () => {
+  const { get } = desk(first.out);
+  const js = `/web/${first.entry.js}`;
+  const plain = await get(js);
+  assert.equal(plain.headers.get("content-encoding"), null);
+  assert.equal(plain.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.match(plain.headers.get("content-type")!, /^text\/javascript/);
+  const bytes = Buffer.from(await plain.arrayBuffer());
+  assert.ok(bytes.equals(readFileSync(join(first.out, first.entry.js))));
+  const br = await get(js, { "accept-encoding": "gzip, deflate, br" });
+  assert.equal(br.headers.get("content-encoding"), "br");
+  assert.equal(br.headers.get("vary"), "accept-encoding");
+  assert.ok(brotliDecompressSync(Buffer.from(await br.arrayBuffer())).equals(bytes));
+  assert.equal((await get(js, { "accept-encoding": "gzip" })).headers.get("content-encoding"), "gzip");
+  assert.deepEqual(await (await get("/web/settings.json")).json(), { rpc: RPC });
+  assert.equal((await get("/web/index.html")).status, 404, "the page itself is only served at the app's paths");
+  assert.equal((await get("/web/nothing.js")).status, 404);
+});
+
+test("without a build the desk mounts nothing, and a build that claims a desk path is refused", () => {
+  const empty = mkdtempSync(join(root, "empty-"));
+  assert.equal(desk(empty).mounted, false);
+  const claim = mkdtempSync(join(root, "claim-"));
+  const manifest = JSON.parse(readFileSync(join(first.out, "manifest.json"), "utf8")) as { routes: string[] };
+  for (const f of walk(first.out)) writeFileSync(join(claim, relative(first.out, f).replaceAll("/", "_")), "");
+  writeFileSync(join(claim, "index.html"), "<!doctype html>");
+  writeFileSync(join(claim, "manifest.json"), JSON.stringify({ ...manifest, routes: [...manifest.routes, "/v1/quotes"], files: [{ path: "index.html", bytes: 15, sha256: "" }] }));
+  assert.throws(() => desk(claim), /belongs to the desk/);
+});

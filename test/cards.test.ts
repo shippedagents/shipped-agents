@@ -1,0 +1,131 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createCards } from "../src/cards.ts";
+import { USDG } from "../src/chain.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { openStore } from "../src/store.ts";
+
+const registry = "0x1111111111111111111111111111111111111111";
+const wallet = "0x00000000000000000000000000000000000000A1";
+
+function setup(env: Record<string, string> = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "sa-cards-"));
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dataDir, SA_PUBLIC_URL: "https://desk.shippedagents.com", SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: "0x2222222222222222222222222222222222222222", ...env });
+  const store = openStore(dataDir);
+  store.agents.add({ agent_id: "12", wallet, key_name: "a12", kind: "pool", status: "idle" });
+  store.agents.add({ agent_id: "13", wallet: "0x00000000000000000000000000000000000000a2", key_name: "a13", kind: "seat", status: "active" });
+  store.agents.add({ agent_id: "14", wallet: "0x00000000000000000000000000000000000000a3", key_name: "a14", kind: "pool", status: "retired" });
+  return { config, store, cards: createCards({ config, store }) };
+}
+
+test("registration follows ERC-8004 and names the Engagement Registry", () => {
+  const { cards } = setup();
+  const file = cards.registration("12") as Record<string, any>;
+  assert.equal(file.type, "https://eips.ethereum.org/EIPS/eip-8004#registration-v1");
+  assert.equal(file.name, "Shipped Agent 12");
+  assert.match(file.image, /^data:image\/svg\+xml;base64,/);
+  assert.deepEqual(file.services.map((s: { name: string }) => s.name), ["web", "A2A", "MCP", "agentWallet"]);
+  assert.equal(file.services[0].endpoint, "https://desk.shippedagents.com/agents/12");
+  assert.equal(file.services[1].endpoint, "https://desk.shippedagents.com/.well-known/agent-card.json");
+  assert.equal(file.services[2].endpoint, "https://desk.shippedagents.com/mcp");
+  assert.equal(file.services[3].endpoint, `eip155:4663:${wallet}`);
+  assert.deepEqual(file.registrations, [{ agentId: 12, agentRegistry: "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" }]);
+  assert.deepEqual(file.supportedTrust, ["tee-attestation"]);
+  assert.equal(file.engagementRegistry, `eip155:4663:${registry}`);
+  assert.equal(file.x402Support, true);
+  assert.equal(file.active, true);
+  assert.match(file.description, /Intel TDX enclave/);
+});
+
+test("registration reflects the agent and the runtime", () => {
+  const { cards } = setup();
+  assert.equal(cards.registration("99"), null);
+  assert.equal((cards.registration("14") as { active: boolean }).active, false);
+  assert.match((cards.registration("13") as { description: string }).description, /monthly seat/);
+
+  const dev = setup({ SA_DEV: "1" }).cards.registration("12") as { supportedTrust: string[]; description: string };
+  assert.deepEqual(dev.supportedTrust, []);
+  assert.match(dev.description, /development mode/);
+  assert.doesNotMatch(dev.description, /Intel TDX/);
+
+  const bare = setup({ SA_ENGAGEMENT_REGISTRY: "", SA_REVENUE_WALLET: "" }).cards.registration("12") as Record<string, unknown>;
+  assert.equal("engagementRegistry" in bare, false);
+  assert.equal(bare.x402Support, false);
+});
+
+test("domain registration lists every agent still running", () => {
+  const { cards } = setup();
+  assert.deepEqual(cards.domainRegistration(), {
+    registrations: [
+      { agentId: 12, agentRegistry: "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" },
+      { agentId: 13, agentRegistry: "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" },
+    ],
+    engagementRegistry: `eip155:4663:${registry}`,
+  });
+});
+
+test("agent card has the A2A 1.0 required fields and the 0.3 ones", () => {
+  const card = setup().cards.agentCard() as Record<string, any>;
+  for (const field of ["name", "description", "supportedInterfaces", "version", "capabilities", "defaultInputModes", "defaultOutputModes", "skills"]) assert.ok(card[field] !== undefined, field);
+  assert.deepEqual(card.supportedInterfaces, [
+    { url: "https://desk.shippedagents.com/a2a", protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+    { url: "https://desk.shippedagents.com/a2a", protocolBinding: "JSONRPC", protocolVersion: "0.3" },
+  ]);
+  assert.equal(card.url, "https://desk.shippedagents.com/a2a");
+  assert.equal(card.protocolVersion, "0.3.0");
+  assert.deepEqual(card.skills.map((s: { id: string; name: string }) => [s.id, s.name]), [
+    ["hire-job", "Hire an agent"],
+    ["commission-run", "Commission a run"],
+    ["monthly-seat", "Take a monthly seat"],
+  ]);
+  for (const skill of card.skills) {
+    assert.ok(skill.tags.length > 0);
+    assert.doesNotThrow(() => JSON.parse(skill.examples[0]));
+  }
+  assert.match(card.skills[1].description, /\b2 USDG/);
+});
+
+test("llms.txt and skill.md give the real steps", () => {
+  const { cards } = setup();
+  for (const text of [cards.llmsTxt(), cards.skillMd()]) {
+    for (const needle of [
+      "POST https://desk.shippedagents.com/v1/quotes",
+      "https://desk.shippedagents.com/v1/quotes/{quoteId}/accept",
+      "https://desk.shippedagents.com/v1/quotes/{quoteId}/pay",
+      "GET https://desk.shippedagents.com/v1/tasks/{taskId}",
+      "typedData",
+      "jobs.check(",
+      "jobs.fund(",
+      "@shippedcalls/sdk",
+      "wrapFetchWithPaymentFromConfig",
+      `"eip155:4663"`,
+      USDG,
+      "**Earned:** bought on a paid job for another client.",
+      "**Commissioned:** paid for by the product's own team.",
+      "go to Anthropic's API",
+      "Each agent's wallet key is generated inside the enclave, sealed there, and never leaves it in the clear.",
+      "physical or side-channel attacks",
+      "shipped-agents verify <agentId>",
+      "shipped-agents hire job|run|seat",
+      "## Verify a report",
+      "Read seat {agentId}",
+      "/v1/config` names as `till`",
+      "a wallet of yours other than the client",
+    ])
+      assert.ok(text.includes(needle), needle);
+    assert.doesNotMatch(text, /keeps the operator out|us included/, "no claim the enclave keeps the operator out");
+    assert.doesNotMatch(text, /Related|ecosystem|unrelated|no ties|standalone/i, "two labels, and no claim about ownership");
+  }
+  assert.match(cards.skillMd(), /^---\nname: hire-shipped-agents\ndescription: .+\n---\n/);
+  assert.ok(cards.llmsTxt().startsWith("# Shipped Agents\n\n> "));
+});
+
+test("public copy keeps to the copy standard", () => {
+  const banned = ["—", "–", "delve", "seamless", "robust", "leverage", "unlock", "empower", "journey", "landscape", "harness", "independent", "unrelated", "no ties", "standalone", "third-party", "third party", "outside", "trustless", "guarantee", "unbreakable", "institutional", "secure", "canary", "rollout", "migration", "feature flag", "ticket", "/Users/"];
+  const { cards } = setup();
+  const copy = [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard()), JSON.stringify(cards.registration("12")), JSON.stringify(cards.registration("13"))].join("\n").toLowerCase();
+  for (const word of banned) assert.ok(!copy.includes(word.toLowerCase()), word);
+});

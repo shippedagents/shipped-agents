@@ -1,0 +1,250 @@
+import { z } from "zod";
+import pkg from "../package.json" with { type: "json" };
+import type { Config } from "./config.ts";
+import { submitBody } from "./catalog.ts";
+import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, wipeSchema } from "./hiring.ts";
+import { accountsQuery, endSeatBody, reasonBody, taskQuery, usageQuery } from "./operator.ts";
+import { quoteRequest } from "./quote.ts";
+import { contactsBody, pageQuery, scheduleBody, seatMessageBody, signedOnly, topupBody } from "./seats.ts";
+import { signedBody } from "./skills/signed.ts";
+
+/** The request bodies the routes validate with. Every one is a schema the handler parses, not a copy of it. */
+export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
+
+const uuid = z.uuid();
+const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
+const agentId = z.string().regex(/^\d+$/);
+
+const readySchema = z.strictObject({ ok: z.boolean(), checks: z.record(z.string(), z.strictObject({ ok: z.boolean(), detail: z.string() })) });
+const opsAny = z.looseObject({}).describe("Operator view. Shapes may grow; fields are not removed.");
+const owned = z.looseObject({}).describe("Served by the skills and catalog modules; docs/skills.md describes each field.");
+const name = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+const secretName = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/);
+// The bodies the skills, secrets and catalog modules parse, each with the seat's or owner's EIP-191 signature.
+const skillUpload = signedBody.extend({ bundle: z.unknown().describe("{ files: [{ path, content }] } with each file in base64, as skills pack writes it. Sign hashJson(bundle).") });
+const skillPick = signedBody.extend({ product: z.string().min(1).max(64).describe('Sign hashJson({ action: "skill.select", product }).') });
+const secretPut = signedBody.extend({ value: z.string().max(8_192).describe('Sign hashJson({ action: "secret.put", skill, name, value }).') });
+
+type Media = "json" | "text" | "html" | "markdown" | "prometheus" | "binary";
+interface Response {
+  description: string;
+  schema?: z.ZodType;
+  media?: Media;
+}
+export interface Route {
+  method: "get" | "post" | "put";
+  /** In Hono's form, with :params. */
+  path: string;
+  summary: string;
+  tag: "hire" | "tasks" | "seats" | "catalog" | "record" | "operations" | "operator";
+  /** `seat`: the holder's read proof. Actions on a seat carry their signature in the body instead. */
+  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook";
+  params?: Record<string, z.ZodType>;
+  query?: z.ZodObject;
+  body?: z.ZodType;
+  responses: Record<number, Response>;
+}
+
+const problem = (description: string): Response => ({ description, schema: errorSchema });
+const limited = { 429: problem("Too many requests. Wait for Retry-After seconds.") };
+const holderRead = { 401: problem("Sign the read with the wallet that holds the seat."), 403: problem("That wallet does not hold the seat."), 404: problem("No client holds that seat.") };
+const holderAct = { 400: problem("A field needs changing; detail names it."), 401: problem("Not the holder's signature, or the signed time is off."), 404: problem("No client holds that seat."), 409: problem("That signature was already used."), 410: problem("The seat's month ended. Renew to continue.") };
+
+export const ROUTES: Route[] = [
+  { method: "get", path: "/health", summary: "Liveness: the process answers.", tag: "operations", responses: { 200: { description: "Up.", schema: z.strictObject({ ok: z.literal(true) }) } } },
+  { method: "get", path: "/ready", summary: "Readiness: each dependency the desk needs, as a named check.", tag: "operations", responses: { 200: { description: "Every check passes.", schema: readySchema }, 503: { description: "At least one check fails.", schema: readySchema } } },
+  { method: "get", path: "/metrics", summary: "Prometheus metrics.", tag: "operator", auth: "operator", responses: { 200: { description: "Text exposition format.", media: "prometheus" }, 401: problem("Not signed by an operator."), 403: problem("Not an operator wallet.") } },
+  { method: "get", path: "/openapi.json", summary: "This document.", tag: "operations", responses: { 200: { description: "OpenAPI 3.1." } } },
+  { method: "get", path: "/v1/config", summary: "Prices, caps and addresses the desk works with, and the till x402 payments go to.", tag: "hire", responses: { 200: { description: "The public configuration.", schema: configSchema } } },
+  {
+    method: "post",
+    path: "/v1/quotes",
+    summary: "Ask for a quote: a job, a commissioned run or a monthly seat.",
+    tag: "hire",
+    body: quoteRequest,
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), ...limited, 503: problem("No agent is free. Ask again in a few minutes.") },
+  },
+  { method: "get", path: "/v1/quotes/:id", summary: "A quote as it was issued, where it stands, and the task it became: a hire picked up again after a restart.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The quote.", schema: quoteLookupSchema }, 404: problem("No quote has that id.") } },
+  { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },
+  {
+    method: "post",
+    path: "/v1/quotes/:id/accept",
+    summary: "Accept a job quote with the client's signature. Sending it again returns the same task.",
+    tag: "hire",
+    params: { id: uuid },
+    body: signatureBody,
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 409: problem("The quote was used."), 410: problem("The quote expired."), 503: problem("The agent cannot take the job right now.") },
+  },
+  {
+    method: "post",
+    path: "/v1/quotes/:id/pay",
+    summary: "Pay a run or seat quote over x402, with the client's signature. Sending it again returns the same task and charges nothing.",
+    tag: "hire",
+    auth: "x402",
+    params: { id: uuid },
+    body: signatureBody,
+    responses: {
+      202: { description: "Paid. The engagement opens once the payment settles.", schema: paidSchema },
+      200: { description: "This quote was already paid: the same task, nothing charged.", schema: paidSchema },
+      400: problem("Not a run or seat quote, or a bad body."),
+      401: problem("Not the client's signature."),
+      402: { description: "Pay over x402: the PAYMENT-REQUIRED header holds the requirements." },
+      409: problem("The quote was used, or another client took the seat first. Nothing was charged."),
+      410: problem("The quote expired."),
+    },
+  },
+  { method: "get", path: "/v1/tasks/:id", summary: "A task's state, links and payment.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The task.", schema: taskViewSchema }, 404: problem("No task has that id.") } },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/report",
+    summary: "The attested report. A parties report needs the client's or reviewer's signature in X-Wallet headers.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The report, exactly as hashed." }, 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report."), 404: problem("No report yet.") },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/evidence/:n",
+    summary: "Interim evidence the agent posted on its job, numbered from 1, exactly as hashed on chain. Same reading rule as the report.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid, n: z.string().regex(/^[1-9]\d{0,5}$/) },
+    responses: { 200: { description: "The evidence document." }, 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this task's evidence."), 404: problem("No evidence with that number.") },
+  },
+  { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as hashed on the job's evidence." }, 404: problem("No report yet.") } },
+  { method: "get", path: "/v1/seats/:agentId", summary: "Your seat: its months, what it used against this month's allowance, notices and what to do next.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "The seat.", schema: seatViewSchema }, ...holderRead } },
+  {
+    method: "post",
+    path: "/v1/seats/:agentId/messages",
+    summary: "Instruct a seat you hold. Sign the seat message over sha256 of the text.",
+    tag: "seats",
+    params: { agentId },
+    body: seatMessageBody,
+    responses: { 202: { description: "Queued as a task. Warnings say when an allowance is nearly used.", schema: sentSchema }, ...holderAct, 409: { description: "That message was already sent (taskId names its task), or the month's allowance is used: top up to continue.", schema: replayedSchema } },
+  },
+  { method: "get", path: "/v1/seats/:agentId/messages", summary: "Your messages and their results, newest first.", tag: "seats", auth: "seat", params: { agentId }, query: pageQuery, responses: { 200: { description: "One page.", schema: messagesSchema }, ...holderRead } },
+  { method: "get", path: "/v1/seats/:agentId/messages/:taskId", summary: "One message and its result.", tag: "seats", auth: "seat", params: { agentId, taskId: uuid }, responses: { 200: { description: "The message.", schema: messageSchema }, ...holderRead } },
+  { method: "get", path: "/v1/seats/:agentId/contacts", summary: "Who the seat may write to and be woken by, and how each came to be allowed.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "The contacts.", schema: contactsSchema }, ...holderRead } },
+  {
+    method: "post",
+    path: "/v1/seats/:agentId/contacts",
+    summary: 'Allow addresses the seat may write to and be woken by. Sign hashJson({ action: "contacts.allow", addresses }).',
+    tag: "seats",
+    params: { agentId },
+    body: contactsBody,
+    responses: { 200: { description: "How many were added, and the contacts now.", schema: contactsSchema.extend({ added: z.number().int() }) }, ...holderAct, 503: problem("This desk has no mail yet.") },
+  },
+  { method: "get", path: "/v1/seats/:agentId/schedules", summary: "Recurring instructions and when each runs next.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "Schedules and their limits.", schema: schedulesSchema }, ...holderRead } },
+  {
+    method: "post",
+    path: "/v1/seats/:agentId/schedules",
+    summary: 'Add a recurring instruction. Sign hashJson({ action: "schedule.add", text, days, times, timeZone }). Each run is a message and counts against the allowance.',
+    tag: "seats",
+    params: { agentId },
+    body: scheduleBody,
+    responses: { 201: { description: "Added.", schema: z.strictObject({ schedule: scheduleSchema }) }, ...holderAct, 409: problem("Over the limit on schedules or on runs a day.") },
+  },
+  { method: "post", path: "/v1/seats/:agentId/schedules/:id/delete", summary: 'Delete a schedule. Sign hashJson({ action: "schedule.delete", id }).', tag: "seats", params: { agentId, id: uuid }, body: signedOnly, responses: { 200: { description: "Deleted.", schema: z.strictObject({ deleted: z.string() }) }, ...holderAct } },
+  { method: "get", path: "/v1/seats/:agentId/usage", summary: "The usage statement: each month's model cost and spending against its allowance, bills, what is not billed yet, and credit.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "The statement. The same as a page at /seats/{agentId}/usage.", schema: statementSchema }, ...holderRead } },
+  { method: "post", path: "/v1/seats/:agentId/topups", summary: 'Ask to raise this month\'s allowance, paid in advance over x402. Sign hashJson({ action: "usage.topup", model, spend }).', tag: "seats", params: { agentId }, body: topupBody, responses: { 201: { description: "The top-up to pay within the hour.", schema: z.strictObject({ topup: topupSchema }) }, ...holderAct, 429: problem("Three top-ups already wait for payment.") } },
+  {
+    method: "post",
+    path: "/v1/seats/:agentId/topups/:id/pay",
+    summary: "Pay a top-up over x402. Paying again charges nothing.",
+    tag: "seats",
+    auth: "x402",
+    params: { agentId, id: uuid },
+    responses: { 202: { description: "Paid. The allowance rises once it settles.", schema: z.strictObject({ topup: topupSchema }) }, 200: { description: "Already paid.", schema: z.strictObject({ topup: topupSchema }) }, 402: { description: "Pay over x402: the PAYMENT-REQUIRED header holds the requirements." }, 404: problem("No such top-up."), 410: problem("The top-up expired or the seat is not active.") },
+  },
+  { method: "post", path: "/v1/seats/:agentId/renewal/cancel", summary: 'Cancel renewal. A renewal paid for a month that has not started is refunded in full. Sign hashJson({ action: "renewal.cancel" }).', tag: "seats", params: { agentId }, body: signedOnly, responses: { 200: { description: "The seat, and the renewals refunded.", schema: z.strictObject({ seat: seatViewSchema, refunded: z.array(z.string()) }) }, ...holderAct } },
+  { method: "post", path: "/v1/seats/:agentId/data/delete", summary: 'Delete the seat\'s data now: notes, memory, mail, skills, secrets, schedules and message contents. The seat runs on, empty. Sign hashJson({ action: "data.delete" }).', tag: "seats", params: { agentId }, body: signedOnly, responses: { 200: { description: "Every part is clean.", schema: wipeSchema }, ...holderAct, 409: problem("A message is still running. Try again once it finishes."), 500: { description: "A part could not be wiped. Shipped is told and retries.", schema: wipeSchema } } },
+  { method: "get", path: "/v1/seats/:agentId/notes", summary: "The seat's notebook: each note and where to download it.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "The notes.", schema: z.strictObject({ notes: z.array(z.strictObject({ name: z.string(), bytes: z.number().int(), markdown: z.string() })), notebook: z.string() }) }, ...holderRead } },
+  { method: "get", path: "/v1/seats/:agentId/notes/:name", summary: "One note as Markdown.", tag: "seats", auth: "seat", params: { agentId, name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/) }, responses: { 200: { description: "The note.", media: "markdown" }, ...holderRead } },
+  { method: "get", path: "/v1/seats/:agentId/notebook", summary: "The whole notebook as one Markdown document.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "Every note.", media: "markdown" }, ...holderRead } },
+  { method: "get", path: "/v1/seats/:agentId/skills", summary: "The skills the seat loads now, with their hashes.", tag: "seats", params: { agentId }, responses: { 200: { description: "Current skills.", schema: owned } } },
+  { method: "post", path: "/v1/seats/:agentId/skills", summary: "Install or replace one of your seat's own skills.", tag: "seats", params: { agentId }, body: skillUpload, responses: { 201: { description: "Installed, with its hash.", schema: owned }, ...holderAct, 422: problem("The skill check refused the bundle; problems lists each one.") } },
+  { method: "post", path: "/v1/seats/:agentId/skills/catalog", summary: "Pick a catalog skill for your seat, or move a pick to the version listed now.", tag: "seats", params: { agentId }, body: skillPick, responses: { 200: { description: "Picked.", schema: owned }, ...holderAct } },
+  { method: "post", path: "/v1/seats/:agentId/skills/:name/remove", summary: 'Remove one of your skills or a catalog pick. Sign hashJson({ action: "skill.remove", name }).', tag: "seats", params: { agentId, name }, body: signedBody, responses: { 200: { description: "Removed.", schema: owned }, ...holderAct } },
+  { method: "put", path: "/v1/seats/:agentId/secrets/:skill/:name", summary: "Store a secret for one of the seat's skills. The agent never sees it.", tag: "seats", params: { agentId, skill: name, name: secretName }, body: secretPut, responses: { 201: { description: "Stored: its name and times.", schema: owned }, ...holderAct } },
+  { method: "post", path: "/v1/seats/:agentId/secrets/list", summary: 'The seat\'s secrets, names and times only. Sign hashJson({ action: "secret.list" }).', tag: "seats", params: { agentId }, body: signedBody, responses: { 200: { description: "Names and times.", schema: owned }, ...holderAct } },
+  { method: "post", path: "/v1/seats/:agentId/secrets/:skill/:name/delete", summary: 'Delete a secret. Sign hashJson({ action: "secret.delete", skill, name }).', tag: "seats", params: { agentId, skill: name, name: secretName }, body: signedBody, responses: { 200: { description: "Deleted.", schema: owned }, ...holderAct } },
+  { method: "get", path: "/v1/agents/:agentId/skills", summary: "An agent's skill record: what it loads now and every change, with hashes.", tag: "record", params: { agentId }, responses: { 200: { description: "The record.", schema: owned } } },
+  { method: "post", path: "/v1/inbound/email", summary: "The mail provider's webhook for seat inboxes: Resend (Svix signatures) or Mailgun.", tag: "seats", auth: "webhook", responses: { 200: { description: "Received. Mail to an address nobody holds is dropped and still acknowledged.", schema: z.strictObject({ ok: z.literal(true), stored: z.number().int(), dropped: z.number().int(), events: z.number().int(), duplicate: z.boolean() }) }, 401: problem("Not signed by the provider."), 404: problem("No inbox is configured."), 413: problem("The body is too large.") } },
+  { method: "post", path: "/v1/mail/unsubscribe/:token", summary: "One-click unsubscribe from a seat's mail (RFC 8058). The address is never mailed by that seat again.", tag: "seats", params: { token: z.string().min(16).max(2_048) }, responses: { 200: { description: "Unsubscribed.", schema: z.strictObject({ unsubscribed: z.literal(true) }) }, 404: problem("Not a link this desk sent.") } },
+  { method: "get", path: "/v1/catalog", summary: "Listed products, in order of name. Placement is never sold.", tag: "catalog", responses: { 200: { description: "The catalog.", schema: owned } } },
+  { method: "post", path: "/v1/catalog/submissions", summary: "Submit a product, or an update, signed by its owner wallet. Every submission is reviewed.", tag: "catalog", body: submitBody, responses: { 202: { description: "Queued for review.", schema: owned }, 400: problem("A field needs changing."), 401: problem("Not the owner's signature."), 422: problem("The product or its skill was refused; problems lists each reason.") } },
+  { method: "get", path: "/v1/catalog/submissions/:id", summary: "A submission's review state, and the reason when it was rejected.", tag: "catalog", params: { id: uuid }, responses: { 200: { description: "The submission.", schema: owned }, 404: problem("No submission has that id.") } },
+  { method: "get", path: "/v1/catalog/:id", summary: "A listed product with every version and its hash.", tag: "catalog", params: { id: name }, responses: { 200: { description: "The product.", schema: owned }, 404: problem("Nothing is listed under that id.") } },
+  { method: "get", path: "/v1/catalog/:id/bundle", summary: "A listed version's files, to check against its hash.", tag: "catalog", params: { id: name }, query: z.object({ version: z.string().regex(/^\d+$/).optional() }), responses: { 200: { description: "The bundle.", schema: owned }, 404: problem("No listed version.") } },
+  { method: "post", path: "/v1/catalog/:id/withdraw", summary: 'Withdraw a product, signed by its owner over hashJson({ action: "catalog.withdraw", product }).', tag: "catalog", params: { id: name }, body: signedBody, responses: { 200: { description: "Withdrawn.", schema: owned }, 401: problem("Not the owner's signature."), 404: problem("Nothing is listed under that id.") } },
+  { method: "get", path: "/v1/ops/catalog/queue", summary: "Submissions waiting for review, with every file and the checker's warnings.", tag: "operator", auth: "operator", responses: { 200: { description: "The queue.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/catalog/submissions/:id/approve", summary: "List a submission as its product's next version.", tag: "operator", auth: "operator", params: { id: uuid }, responses: { 200: { description: "The product.", schema: opsAny }, 409: problem("Not pending."), 422: problem("It no longer passes.") } },
+  { method: "post", path: "/v1/ops/catalog/submissions/:id/reject", summary: "Reject a submission with a reason the publisher can act on.", tag: "operator", auth: "operator", params: { id: uuid }, body: z.object({ reason: z.string() }), responses: { 200: { description: "Rejected.", schema: opsAny }, 409: problem("Not pending.") } },
+  { method: "get", path: "/v1/ops/tasks", summary: "List tasks, newest first.", tag: "operator", auth: "operator", query: taskQuery, responses: { 200: { description: "Tasks and the cursor for the next page.", schema: z.strictObject({ tasks: z.array(taskViewSchema), next: z.number().int().nullable() }) } } },
+  { method: "get", path: "/v1/ops/tasks/:id", summary: "One task with its terms, events, payments, ledger and report.", tag: "operator", auth: "operator", params: { id: uuid }, responses: { 200: { description: "The task in full.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/tasks/:id/retry", summary: "Try a stuck step again now.", tag: "operator", auth: "operator", params: { id: uuid }, responses: { 200: { description: "What was retried.", schema: opsAny }, 409: problem("Nothing to retry.") } },
+  { method: "post", path: "/v1/ops/tasks/:id/fail", summary: "Fail a task with a reason; a job is conceded, a paid run refunded.", tag: "operator", auth: "operator", params: { id: uuid }, body: reasonBody, responses: { 200: { description: "The failed task.", schema: opsAny }, 409: problem("The task is finished or still settling.") } },
+  { method: "post", path: "/v1/ops/tasks/:id/refund", summary: "Refund a task's payment from the till to its payer.", tag: "operator", auth: "operator", params: { id: uuid }, body: reasonBody, responses: { 200: { description: "The payment.", schema: z.strictObject({ payment: paymentSchema }) }, 409: problem("The money is no longer in the till.") } },
+  { method: "get", path: "/v1/ops/agents", summary: "Agents with balances and work.", tag: "operator", auth: "operator", responses: { 200: { description: "Agents and wallets waiting for gas.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/agents/:id/retire", summary: "Retire an agent and end its engagements as its work finishes.", tag: "operator", auth: "operator", params: { id: agentId }, body: reasonBody, responses: { 200: { description: "What ended and what is still in flight.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/agents/:id/attest", summary: "Record fresh runtime evidence for an agent now.", tag: "operator", auth: "operator", params: { id: agentId }, responses: { 200: { description: "The new evidence hash.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/agents/:id/rotate", summary: "Move an agent to a fresh enclave key: identity, balances, agent wallet, provider and evidence. A rotation cut short carries on when asked again.", tag: "operator", auth: "operator", params: { id: agentId }, body: reasonBody, responses: { 200: { description: "The old and new wallets and the steps taken.", schema: opsAny }, 409: problem("The agent has work in flight."), 502: problem("A step failed; run it again.") } },
+  { method: "post", path: "/v1/ops/backup", summary: "A sealed archive of the data directory, with a consistent copy of the store. It opens only in a CVM of the same app.", tag: "operator", auth: "operator", responses: { 200: { description: "The archive.", media: "binary" } } },
+  { method: "get", path: "/v1/ops/seats", summary: "Every seat held, in grace or being released, with stuck releases.", tag: "operator", auth: "operator", responses: { 200: { description: "Seats.", schema: opsAny } } },
+  { method: "get", path: "/v1/ops/seats/:agentId", summary: "One seat with its months, the till's plan for each payment, and top-ups.", tag: "operator", auth: "operator", params: { agentId }, responses: { 200: { description: "The seat.", schema: opsAny }, 404: problem("No client holds that seat.") } },
+  { method: "post", path: "/v1/ops/seats/:agentId/end", summary: "End a seat early: its months are cut, the till refunds the unused part to the second, its engagements end on chain.", tag: "operator", auth: "operator", params: { agentId }, body: endSeatBody, responses: { 200: { description: "The seat.", schema: opsAny }, 409: problem("Already being released.") } },
+  { method: "post", path: "/v1/ops/seats/:agentId/release", summary: "Try a stuck release again now.", tag: "operator", auth: "operator", params: { agentId }, responses: { 200: { description: "The seat and its wipe state.", schema: opsAny }, 409: problem("Not being released.") } },
+  { method: "get", path: "/v1/ops/usage", summary: "Model cost and spend of every task created in a window, by product.", tag: "operator", auth: "operator", query: usageQuery, responses: { 200: { description: "Usage.", schema: opsAny } } },
+  { method: "get", path: "/v1/ops/funding", summary: "What each wallet needs to reach its floor.", tag: "operator", auth: "operator", responses: { 200: { description: "Funding needs.", schema: opsAny } } },
+  { method: "get", path: "/v1/ops/accounts", summary: "Revenue, the till, and spend per task by label.", tag: "operator", auth: "operator", query: accountsQuery, responses: { 200: { description: "Accounts.", schema: opsAny } } },
+];
+
+const MEDIA: Record<Media, string> = { json: "application/json", text: "text/plain", html: "text/html", markdown: "text/markdown", prometheus: "text/plain; version=0.0.4", binary: "application/octet-stream" };
+
+const schemaOf = (schema: z.ZodType, io: "input" | "output") => {
+  const { $schema: _, ...rest } = z.toJSONSchema(schema, { io, unrepresentable: "any" }) as Record<string, unknown>;
+  return rest;
+};
+
+export const openapiPath = (path: string) => path.replace(/:(\w+)/g, "{$1}");
+
+const SECURITY = {
+  wallet: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At." },
+  seat: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the wallet that holds the seat over \"Shipped Agents\\nRead seat {agentId}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over \"Shipped Agents seat {agentId}\\n{at}\\n{content hash}\", each signature used once." },
+  operator: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by a wallet in SA_OPERATORS over the method, path, time, nonce and body hash; see src/access.ts. Each signature works once, within a minute." },
+  x402: { type: "apiKey", in: "header", name: "PAYMENT-SIGNATURE", description: "An x402 v2 exact payment in USDG." },
+  webhook: { type: "apiKey", in: "header", name: "svix-signature", description: "The mail provider's Svix signature." },
+};
+
+/** OpenAPI 3.1, built from ROUTES and the zod schemas the handlers parse with. */
+export function openapi(config: Pick<Config, "publicUrl">) {
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const route of ROUTES) {
+    const parameters = [
+      ...Object.entries(route.params ?? {}).map(([name, schema]) => ({ name, in: "path", required: true, schema: schemaOf(schema, "input") })),
+      ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: false, schema: schemaOf(schema as z.ZodType, "input") })),
+      ...(route.auth === "wallet" || route.auth === "seat" || route.auth === "operator" ? ["X-Wallet", "X-Wallet-At", ...(route.auth === "operator" ? ["X-Wallet-Nonce"] : [])].map((name) => ({ name, in: "header", required: route.auth === "operator", schema: { type: "string" } })) : []),
+    ];
+    paths[openapiPath(route.path)] = {
+      ...paths[openapiPath(route.path)],
+      [route.method]: {
+        summary: route.summary,
+        tags: [route.tag],
+        ...(route.auth ? { security: [{ [route.auth]: [] }] } : {}),
+        ...(parameters.length ? { parameters } : {}),
+        ...(route.body ? { requestBody: { required: true, content: { "application/json": { schema: schemaOf(route.body, "input") } } } } : {}),
+        responses: Object.fromEntries(
+          Object.entries(route.responses).map(([status, r]) => [status, { description: r.description, ...(r.schema || r.media ? { content: { [MEDIA[r.media ?? "json"]]: r.schema ? { schema: schemaOf(r.schema, "output") } : {} } } : {}) }]),
+        ),
+      },
+    };
+  }
+  return {
+    openapi: "3.1.0",
+    info: { title: "Shipped Agents", version: pkg.version, description: "Hire Shipped agents for a job, a commissioned run of your product or a monthly seat, paid in USDG on Robinhood Chain. Errors are { error, detail }: detail says what to change. Amounts are strings of USDG units: 6 decimals, so 1 USDG is \"1000000\"." },
+    servers: [{ url: config.publicUrl }],
+    paths,
+    components: { securitySchemes: SECURITY, schemas: { Error: schemaOf(errorSchema, "output"), Task: schemaOf(taskViewSchema, "output"), Quote: schemaOf(quoteViewSchema, "output"), QuoteRequest: schemaOf(quoteRequest, "input"), Seat: schemaOf(seatViewSchema, "output"), UsageStatement: schemaOf(statementSchema, "output") } },
+  };
+}

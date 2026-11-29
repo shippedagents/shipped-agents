@@ -1,0 +1,550 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getAddress, type Address, type PrivateKeyAccount } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { hashJson } from "@shippedcalls/sdk";
+import { signSeatRead } from "../src/access.ts";
+import { USDG } from "../src/chain.ts";
+import { policyOf } from "../src/policy.ts";
+import { submitHash, type ProductInput } from "../src/catalog.ts";
+import { contactsSchema, messageSchema, messagesSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, termsSchema, wipeSchema } from "../src/hiring.ts";
+import { messageHash, nextDue, notebookMarkdown, seatMessage } from "../src/seats.ts";
+import { seatUsage } from "../src/usage.ts";
+import { toBundle, type Entry } from "../src/skills/check.ts";
+import { catalogMessage } from "../src/skills/signed.ts";
+import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
+import { filesUnder } from "../src/seal.ts";
+import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+
+const DAY = 86_400;
+const SEAT = 3_000_000n;
+let d: DeskWorld;
+let failing = 0;
+const flaky: Wiper = {
+  name: "flaky",
+  wipe: () => {
+    if (failing > 0) {
+      failing--;
+      throw new Error("disk busy");
+    }
+  },
+  left: () => [],
+};
+
+before(async () => {
+  d = await deskWorld({ env: { SA_SEAT_RELEASE_EVERY: "3600", SA_SEAT_MODEL_CAP: "2", SA_SEAT_SPEND_CAP: "2", SA_EMAIL_DOMAIN: "mail.agents.test" }, wipers: [flaky] });
+});
+after(() => d.stop());
+
+const now = () => Math.floor(Date.now() / 1000);
+const brief = "Answer our partner inbox and keep notes on every thread.";
+const act = async (account: PrivateKeyAccount, agentId: string, contentHash: string) => {
+  const at = now();
+  return { at, signature: await account.signMessage({ message: seatMessage(agentId, at, contentHash) }) };
+};
+const read = async (account: PrivateKeyAccount, agentId: string, path: string) => d.request(path, { headers: await signSeatRead(account, agentId) });
+const send = async (account: PrivateKeyAccount, agentId: string, text: string) => d.post(`/v1/seats/${agentId}/messages`, { text, ...(await act(account, agentId, messageHash(text))) });
+const pay = (account: PrivateKeyAccount, path: string, body?: unknown) => d.payer(account)(`http://desk.test${path}`, { method: "POST", headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+
+async function buy(account?: PrivateKeyAccount, extra: Record<string, unknown> = {}) {
+  await d.addAgent("seat");
+  const client = account ?? (await d.client(20_000_000n));
+  const q = await d.quote({ product: "seat", client: client.address, brief, ...extra });
+  const res = await pay(client, `/v1/quotes/${q.quoteId}/pay`, { signature: await d.sign(client, q) });
+  const body = (await res.json()) as { task: { id: string } };
+  assert.equal(res.status, 202, JSON.stringify(body));
+  await until(() => d.store.tasks.get(body.task.id)!.state === "working", "the seat to start");
+  const agentId = (q.terms as { agentId: string }).agentId;
+  return { client, agentId, taskId: body.task.id, holding: () => d.store.seats.live(agentId)! };
+}
+
+async function renew(client: PrivateKeyAccount, agentId: string) {
+  const q = await d.quote({ product: "seat", client: client.address, brief, agentId });
+  const res = await pay(client, `/v1/quotes/${q.quoteId}/pay`, { signature: await d.sign(client, q) });
+  const body = (await res.json()) as { task: { id: string } };
+  assert.equal(res.status, 202, JSON.stringify(body));
+  await until(() => d.store.tasks.get(body.task.id)!.state === "working", "the renewal to open");
+  return { q, taskId: body.task.id };
+}
+
+/** Model cost for the seat agent, recorded as the worker does for one turn of a message. */
+let turn = 0;
+const spendModel = (agentId: string, taskId: string, usdg: number) =>
+  d.runUsage.record(taskId, agentId, ++turn, { model: "claude-opus-5-5", input: 1000, output: 100, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: Math.round(usdg * 1e9) });
+const finish = (taskId: string, summary = "Done.") => d.store.tasks.update(taskId, { state: "delivered", deliverable: JSON.stringify({ summary, body: "# Result", stuck: [], payments: [] }), report: "{}" });
+
+test("a seat's month opens a holding, keeps the fee in the till, and moves it to revenue as the month is used", async () => {
+  const { client, agentId, taskId, holding } = await buy();
+  const h = holding();
+  assert.equal(h.state, "active");
+  assert.equal(d.store.agents.get(agentId)!.status, "active");
+  const period = d.store.seats.periods(h.id)[0]!;
+  const engagement = await d.w.reader.engagement(BigInt(d.store.tasks.get(taskId)!.engagement_id!));
+  assert.equal(period.start_at, Number(engagement.start));
+  assert.equal(period.end_at, Number(engagement.end));
+  assert.equal(d.till.forTask(taskId)[0]!.state, "held");
+
+  const view = seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json());
+  assert.equal(view.state, "active");
+  assert.equal(view.inbox, null, "no inbox while this desk has no mail provider");
+  assert.equal((await d.request(`/v1/seats/${agentId}`)).status, 401, "a seat is read only by its holder");
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  assert.equal((await read(stranger, agentId, `/v1/seats/${agentId}`)).status, 403);
+
+  const revenue = await d.balance(d.revenue);
+  await d.travel(2 * 3_600 + 60);
+  await d.holdings.tick();
+  const length = BigInt(period.end_at - period.start_at);
+  const earned = (SEAT * 7_200n) / length;
+  await until(() => d.till.forTask(taskId)[0]!.released === earned.toString(), "the first part to move");
+  assert.equal((await d.balance(d.revenue)) - revenue, earned, "two whole steps of the month, in arrears");
+  await d.holdings.tick();
+  assert.equal(d.till.moves(d.till.forTask(taskId)[0]!.id).filter((m) => m.state === "done").length, 1, "nothing moves twice for the same step");
+});
+
+test("messages go to the month they are sent in, are listed by page and read with their result", async () => {
+  const { client, agentId } = await buy();
+  const ids: string[] = [];
+  for (const text of ["Summarise the partner thread from Monday.", "Draft a reply to the newest partner email.", "List open questions for the call."]) {
+    const res = await send(client, agentId, text);
+    const sent = sentSchema.parse(await res.json());
+    assert.equal(res.status, 202);
+    ids.push(sent.taskId);
+  }
+  const replayBody = { text: "Once", ...(await act(client, agentId, messageHash("Once"))) };
+  const once = sentSchema.parse(await (await d.post(`/v1/seats/${agentId}/messages`, replayBody)).json());
+  const replayed = await d.post(`/v1/seats/${agentId}/messages`, replayBody);
+  assert.equal(replayed.status, 409, "a signed message runs once");
+  assert.equal(((await replayed.json()) as { taskId: string }).taskId, once.taskId, "and the answer names its task");
+  finish(ids[0]!, "Monday's thread, summarised.");
+
+  const first = messagesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/messages?limit=2`)).json());
+  assert.equal(first.messages.length, 2);
+  assert.ok(first.next);
+  const rest = messagesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/messages?limit=2&before=${first.next}`)).json());
+  const all = [...first.messages, ...rest.messages].map((m) => m.id);
+  assert.equal(new Set(all).size, all.length, "pages do not overlap");
+  assert.equal(all.length, 4, "three messages and the one sent once");
+  const one = messageSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/messages/${ids[0]}`)).json());
+  assert.equal(one.result?.summary, "Monday's thread, summarised.");
+  assert.equal(one.source, "client");
+  assert.equal((await read(client, agentId, `/v1/seats/${agentId}/messages?before=nonsense`)).status, 400);
+});
+
+test("usage warns at 80% of the month's allowance, refuses new messages at the cap, and a top-up raises it as credit", async () => {
+  const { client, agentId, holding } = await buy();
+  const first = sentSchema.parse(await (await send(client, agentId, "Check the partner inbox.")).json());
+  spendModel(agentId, first.taskId, 1.7);
+  const warned = sentSchema.parse(await (await send(client, agentId, "Check it again.")).json());
+  assert.equal(warned.warnings.length, 1);
+  assert.match(warned.warnings[0]!, /85% of its model usage allowance/);
+
+  spendModel(agentId, warned.taskId, 0.4);
+  const capped = await send(client, agentId, "And once more.");
+  assert.equal(capped.status, 409);
+  const refusal = (await capped.json()) as { error: string; detail: string };
+  assert.equal(refusal.error, "usage_cap");
+  assert.match(refusal.detail, /Top up with POST/);
+
+  const statement = statementSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/usage`)).json());
+  assert.equal(statement.months[0]!.model.charge, "2100000");
+  assert.equal(statement.unbilled.charge, "2100000");
+  assert.ok(statement.notices.length >= 2);
+
+  const order = await d.post(`/v1/seats/${agentId}/topups`, { model: "1000000", spend: "0", ...(await act(client, agentId, hashJson({ action: "usage.topup", model: "1000000", spend: "0" }))) });
+  assert.equal(order.status, 201);
+  const { topup } = (await order.json()) as { topup: { id: string; amount: string; pay: string } };
+  assert.equal(topup.amount, "1000000");
+  const paid = await pay(client, `/v1/seats/${agentId}/topups/${topup.id}/pay`);
+  assert.equal(paid.status, 202, await paid.clone().text());
+  await until(() => d.usage.get(topup.id)!.state === "paid", "the top-up to settle");
+  assert.equal(d.usage.credit(holding().id), 1_000_000n);
+  assert.equal((await send(client, agentId, "And once more.")).status, 202, "the cap rose");
+  const again = await pay(client, `/v1/seats/${agentId}/topups/${topup.id}/pay`);
+  assert.equal(again.status, 200, "paying a top-up again charges nothing");
+  assert.equal((await d.request(`/seats/${agentId}/usage`)).status, 401);
+  const proof = await signSeatRead(client, agentId);
+  const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Usage of seat/);
+});
+
+test("a seat's spending allowance is what can still be paid before the charge for it passes the month's cap", async () => {
+  const { holding } = await buy();
+  const h = holding();
+  const period = d.holdings.covering(h, now())!;
+  assert.equal(d.usage.spendLeft(h, period), 2_000_000n, "nothing spent yet: the whole cap");
+  const marked = seatUsage({ store: d.store, books: d.books, runs: d.runUsage, till: d.till, settings: { ...d.config.seats, markupBps: 1_500 } });
+  const left = marked.spendLeft(h, period);
+  assert.ok(marked.charge(left) <= 2_000_000n && marked.charge(left + 1n) > 2_000_000n, String(left));
+});
+
+test("a renewal in the last week joins the month at its end, bills the usage itemised in its terms, and uses the credit", async () => {
+  const { client, agentId, taskId, holding } = await buy();
+  const early = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
+  assert.equal(early.status, 409);
+  assert.equal(((await early.json()) as { error: string }).error, "renewal_not_open");
+
+  const msg = sentSchema.parse(await (await send(client, agentId, "Work through the partner inbox.")).json());
+  spendModel(agentId, msg.taskId, 0.75);
+  const bought = d.books(agentId).authorize(policyOf(d.config.caps), d.store.agents.get(agentId)!.wallet as Address, { kind: "payment", agentId, scope: `task:${msg.taskId}`, client: client.address, mark: "earned", product: null, skill: null, purpose: "A dataset", chainId: 31337, asset: USDG, amount: 250_000n, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") });
+  d.books(agentId).settle(bought.seq, `0x${"ab".repeat(32)}`);
+  finish(msg.taskId);
+
+  const end = holding().ends_at;
+  await d.travel(end - now() - 6 * DAY);
+  const { q, taskId: next } = await renew(client, agentId);
+  const terms = termsSchema.parse(q.terms);
+  const bill = terms.bill!;
+  assert.equal(bill.fee, SEAT.toString());
+  assert.equal(bill.usage!.model.cost, "750000");
+  assert.deepEqual(bill.usage!.spend.map((s) => [s.label, s.amount]), [["earned", "250000"]]);
+  assert.equal(bill.usage!.due, "1000000");
+  assert.equal(bill.total, (SEAT + 1_000_000n).toString());
+  assert.equal(terms.price.amount, bill.total);
+  assert.equal(terms.renews, d.store.tasks.get(taskId)!.engagement_id);
+
+  const engagement = await d.w.reader.engagement(BigInt(d.store.tasks.get(next)!.engagement_id!));
+  assert.equal(Number(engagement.start), end, "the new month starts where the old one ends: no gap, no overlap");
+  assert.equal(holding().ends_at, end + 30 * DAY);
+  assert.equal(holding().billed_through, bill.usage!.to);
+  await d.holdings.tick();
+  await until(() => d.till.forTask(next)[0]!.released === "1000000", "the billed usage to move to revenue");
+
+  const twice = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
+  assert.equal(((await twice.json()) as { error: string }).error, "renewal_not_open", "the next renewal opens a week before the new end");
+  await d.travel(end - now() + 60);
+  await d.holdings.tick();
+  assert.equal(holding().state, "active", "the renewed month carries on");
+  assert.equal(d.store.tasks.get(taskId)!.state, "delivered", "the first month ran out and was delivered");
+  assert.equal(d.holdings.current(agentId).period.task_id, next);
+  await until(() => d.till.forTask(taskId)[0]!.state === "released", "the first month's fee to move in full");
+});
+
+test("the month ends into grace, a late renewal starts when recorded, and the gap stays on the record", async () => {
+  const { client, agentId, holding } = await buy();
+  const end = holding().ends_at;
+  await d.travel(end - now() + 3_600);
+  await d.holdings.tick();
+  assert.equal(holding().state, "grace");
+  assert.equal(d.store.agents.get(agentId)!.status, "reserved", "a seat in grace is not offered");
+  const refused = await send(client, agentId, "Are you there?");
+  assert.equal(refused.status, 410);
+  assert.match(((await refused.json()) as { detail: string }).detail, /ask for a renewal quote/);
+  assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).state, "grace", "the data is still there to read");
+
+  const { taskId } = await renew(client, agentId);
+  const engagement = await d.w.reader.engagement(BigInt(d.store.tasks.get(taskId)!.engagement_id!));
+  assert.ok(Number(engagement.start) >= end + 3_600, "it starts when recorded, not back at the old end");
+  assert.equal(holding().state, "active");
+  assert.equal(d.store.agents.get(agentId)!.status, "active");
+  assert.equal((await send(client, agentId, "Back to work.")).status, 202);
+});
+
+test("after grace the release wipes every part, checks each one, ends the engagements and offers the agent clean", async () => {
+  const { client, agentId, holding } = await buy();
+  const h = holding();
+  d.notes(agentId).write("partners", "Acme prefers mail before noon.");
+  const bundle = toBundle(skillFiles("partner-desk"));
+  assert.equal((await d.post(`/v1/seats/${agentId}/skills`, { bundle, ...(await act(client, agentId, hashJson(bundle))) })).status, 201);
+  const put = await d.request(`/v1/seats/${agentId}/secrets/partner-desk/PARTNER_API_KEY`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: "sk-live-0123456789", ...(await act(client, agentId, hashJson({ action: "secret.put", skill: "partner-desk", name: "PARTNER_API_KEY", value: "sk-live-0123456789" }))) }) });
+  assert.equal(put.status, 201, await put.clone().text());
+  const addresses = ["partner@example.com", "ops@acme.example"];
+  const off = await d.post(`/v1/seats/${agentId}/contacts`, { addresses, ...(await act(client, agentId, hashJson({ action: "contacts.allow", addresses }))) });
+  assert.equal(off.status, 503, "no provider here, so the route says mail is off");
+  assert.equal(d.mail.allow({ agentId, client: h.client }, addresses), 2);
+  assert.equal(contactsSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/contacts`)).json()).contacts.length, 2);
+  const schedule = { text: "Every weekday morning, summarise new partner mail.", days: ["mon", "tue", "wed", "thu", "fri"], times: ["08:30"], timeZone: "Europe/Berlin" };
+  assert.equal((await d.post(`/v1/seats/${agentId}/schedules`, { ...schedule, ...(await act(client, agentId, hashJson({ action: "schedule.add", ...schedule }))) })).status, 201);
+  const msg = sentSchema.parse(await (await send(client, agentId, "Note what Acme wants.")).json());
+  mkdirSync(join(d.dataDir, "transcripts"), { recursive: true });
+  writeFileSync(join(d.dataDir, "transcripts", `${msg.taskId}.jsonl`), "{}\n");
+  d.runs.save(msg.taskId, { version: 1, messages: [{ role: "user", content: "Note what Acme wants." }], started: [], results: {}, turns: 1, input: 10, output: 5, notices: [], finalTurns: 0, startedAt: now() });
+  d.runs.deliver(msg.taskId, { summary: "Acme wants mail before noon.", body: "# Acme", stuck: [] });
+  finish(msg.taskId);
+  const plain = ["Acme prefers mail before noon", "Call the API at partner-desk.example.com", "sk-live-0123456789"];
+  const inTheClear = () => filesUnder(d.dataDir).filter((f) => plain.some((text) => readFileSync(f).includes(text)));
+  assert.deepEqual(inTheClear(), [], "notes, skills and secrets are sealed at rest");
+  assert.ok(filesUnder(join(d.dataDir, "seats", agentId)).every((f) => f.endsWith(".sealed")));
+
+  await d.travel(h.ends_at - now() + 60);
+  await d.holdings.tick();
+  await d.travel(d.config.seats.grace + 60);
+  await d.holdings.tick();
+  await d.holdings.tick();
+  const done = d.store.seats.get(h.id)!;
+  assert.equal(done.state, "released", done.wipe_error ?? "");
+  assert.equal(d.store.agents.get(agentId)!.status, "idle", "offered again");
+
+  for (const path of [join(d.dataDir, "notes", `seat-${agentId}`), join(d.dataDir, "seats", agentId), join(d.dataDir, "secrets", agentId), join(d.dataDir, "transcripts", `${msg.taskId}.jsonl`)]) assert.equal(existsSync(path), false, `${path} is gone`);
+  const count = (sql: string, ...args: string[]) => (d.store.db.prepare(sql).get(...args) as { n: number }).n;
+  assert.deepEqual(d.mail.held({ agentId, client: h.client }), { messages: 0, contacts: 0 });
+  assert.equal(count("select count(*) as n from seat_schedules where holding_id = ?", h.id), 0);
+  assert.equal(count("select count(*) as n from seat_catalog where agent_id = ?", agentId), 0);
+  assert.equal(count("select count(*) as n from tasks where id = ? and (brief is not null or deliverable is not null or report is not null)", msg.taskId), 0);
+  assert.equal(count("select count(*) as n from runs where task_id = ?", msg.taskId), 0, "the run's sealed checkpoint and delivery are gone");
+  assert.equal(d.runs.load(msg.taskId), null);
+  assert.equal(d.runs.delivery(msg.taskId), null);
+  assert.deepEqual(inTheClear(), []);
+  assert.equal(d.vault.list(agentId).length, 0);
+  assert.equal(d.notes(agentId).list().length, 0);
+  assert.equal(await d.w.reader.isEngaged(BigInt(agentId), client.address, BigInt(now())), false);
+  assert.equal(d.seatSkills.record(agentId).current.filter((s) => s.source !== "built-in").length, 0, "the record shows nothing of the old client's");
+
+  const next = await d.client(20_000_000n);
+  for (const row of d.store.agents.idle("seat")) if (row.agent_id !== agentId) d.store.agents.setStatus(row.agent_id, "reserved");
+  const q = await d.quote({ product: "seat", client: next.address, brief });
+  assert.equal((q.terms as { agentId: string }).agentId, agentId, "the released agent is offered to the next client");
+});
+
+test("mail wakes an active seat once per message, as a message under the caps, and never in grace", async () => {
+  const { agentId, holding } = await buy();
+  const h = holding();
+  const wake = { thread: "t-1", message: "m-1", from: "partner@example.com" };
+  const first = d.seats.wake({ agentId, client: h.client }, wake);
+  assert.ok("taskId" in first);
+  const task = d.store.tasks.get(first.taskId)!;
+  assert.equal(task.quote_id, "mail:m-1");
+  assert.match(task.brief!, /^New mail from partner@example\.com is in thread t-1/);
+  assert.equal(task.parent, d.holdings.current(agentId).period.task_id);
+  assert.deepEqual(d.seats.wake({ agentId, client: h.client }, wake), first, "the same message wakes it once");
+  assert.ok("refused" in d.seats.wake({ agentId, client: "0x0000000000000000000000000000000000000001" }, { ...wake, message: "m-2" }), "mail for an earlier holder wakes nothing");
+  await d.travel(h.ends_at - now() + 60);
+  await d.holdings.tick();
+  const late = d.seats.wake({ agentId, client: h.client }, { ...wake, message: "m-3" });
+  assert.ok("refused" in late && /month ended/.test(late.refused));
+});
+
+test("a wipe that fails holds the agent back and is retried until it is clean", async () => {
+  const { agentId, holding } = await buy();
+  const h = holding();
+  await d.holdings.end(agentId, { reason: "Test of a failing wipe.", grace: false });
+  failing = 2;
+  await d.holdings.tick();
+  let row = d.store.seats.get(h.id)!;
+  assert.equal(row.state, "releasing");
+  assert.match(row.wipe_error!, /flaky: the wipe failed: disk busy/);
+  assert.equal(d.store.agents.get(agentId)!.status, "reserved", "never offered while a part is not clean");
+  await d.holdings.tick();
+  assert.equal(d.store.seats.get(h.id)!.wipe_attempts, 1, "a retry waits its turn");
+  const retried = await d.post(`/v1/ops/seats/${agentId}/release`, {}, await d.opsHeaders("POST", `/v1/ops/seats/${agentId}/release`, "{}"));
+  assert.equal(retried.status, 200);
+  row = d.store.seats.get(h.id)!;
+  assert.equal(row.state, "releasing");
+  assert.equal(row.wipe_attempts, 2);
+  await d.travel(400);
+  await d.holdings.tick();
+  assert.equal(d.store.seats.get(h.id)!.state, "released");
+  assert.equal(d.store.agents.get(agentId)!.status, "idle");
+});
+
+test("a release cut off before its engagement ended on chain finishes after a restart, and ends it once", async () => {
+  const { client, agentId, taskId, holding } = await buy();
+  const h = holding();
+  d.notes(agentId).write("plan", "Keep this until the release.");
+  let calls = 0;
+  const restart = (endEngagement: (id: bigint) => Promise<unknown>) =>
+    openHoldings({ store: d.store, till: d.till, usage: d.usage, settings: d.config.seats, reads: d.w.reads, reader: d.w.reader, endEngagement, skills: d.seatSkills, wipers: [...deskWipers({ store: d.store, dataDir: d.dataDir, skills: d.seatSkills, vault: d.vault, runs: d.runs, notebook: d.notes }), d.seats.wiper] });
+  const down = restart(async () => {
+    calls++;
+    throw new Error("the process stopped before the transaction was sent");
+  });
+  await down.end(agentId, { reason: "Testing a crash during release.", grace: false });
+  await down.tick();
+  assert.equal(d.store.seats.get(h.id)!.state, "releasing");
+  assert.match(d.store.seats.get(h.id)!.wipe_error!, /could not be ended on chain/);
+  assert.equal(d.notes(agentId).list().length, 0, "the wipe ran and was checked before the chain step");
+  assert.ok(await d.w.reader.isEngaged(BigInt(agentId), client.address, BigInt(now())), "still open on chain");
+  assert.equal(d.store.agents.get(agentId)!.status, "reserved");
+
+  const up = restart((id) => d.w.deskWrites.endEngagement(id));
+  d.store.seats.set(h.id, { wipe_next: 0 });
+  await up.tick();
+  assert.equal(d.store.seats.get(h.id)!.state, "released");
+  assert.equal(await d.w.reader.isEngaged(BigInt(agentId), client.address, BigInt(now() + 1)), false);
+  assert.ok(d.store.tasks.get(taskId)!.engagement_ended_at);
+  assert.ok(calls >= 2, "the crashed instance tried, and tried again");
+  assert.equal(d.store.agents.get(agentId)!.status, "idle");
+  await up.tick();
+  assert.equal(d.store.seats.get(h.id)!.state, "released", "a second pass changes nothing");
+});
+
+test("a renewal quote replaced by a newer one, or made stale by another renewal, is refused before any payment", async () => {
+  const { client, agentId, holding } = await buy();
+  await d.travel(holding().ends_at - now() - 3 * DAY);
+  const first = await d.quote({ product: "seat", client: client.address, brief, agentId });
+  const second = await d.quote({ product: "seat", client: client.address, brief, agentId });
+  const seen: Request[] = [];
+  const stale = await d.payer(client, undefined, seen)(`http://desk.test/v1/quotes/${first.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, first) }) });
+  assert.equal(stale.status, 410, "only the newest renewal quote can be paid");
+  assert.equal(seen.length, 1, "no payment was asked for");
+  const res = await pay(client, `/v1/quotes/${second.quoteId}/pay`, { signature: await d.sign(client, second) });
+  assert.equal(res.status, 202);
+  const other = await d.client();
+  const notHers = await d.post("/v1/quotes", { product: "seat", client: other.address, brief, agentId });
+  assert.equal(notHers.status, 404, "only the holder renews");
+});
+
+test("an operator ends a seat early: the fee for the time used moves to revenue and the rest goes back, to the second", async () => {
+  const { client, agentId, taskId, holding } = await buy();
+  const period = d.store.seats.periods(holding().id)[0]!;
+  await d.travel(5 * DAY);
+  const before = { client: await d.balance(client.address) };
+  const path = `/v1/ops/seats/${agentId}/end`;
+  const body = JSON.stringify({ reason: "The client asked us to stop.", grace: true });
+  const res = await d.request(path, { method: "POST", headers: { "content-type": "application/json", ...(await d.opsHeaders("POST", path, body)) }, body });
+  assert.equal(res.status, 200, await res.clone().text());
+  const cut = d.store.seats.period(taskId)!;
+  const used = BigInt(cut.ended_at! - period.start_at);
+  const length = BigInt(period.end_at - period.start_at);
+  const released = (SEAT * used) / length;
+  await until(() => d.till.forTask(taskId)[0]!.state === "split", "the split");
+  const payment = d.till.forTask(taskId)[0]!;
+  assert.equal(payment.released, released.toString());
+  assert.equal(payment.refunded, (SEAT - released).toString(), "the payer gets the rest, rounding in its favour");
+  assert.equal((await d.balance(client.address)) - before.client, SEAT - released);
+  assert.equal(await d.w.reader.isEngaged(BigInt(agentId), client.address, BigInt(now() + 5)), false, "the engagement ended on chain");
+  assert.equal(holding().state, "grace");
+  assert.equal(d.store.tasks.get(taskId)!.state, "ended");
+  const renewal = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
+  assert.equal(((await renewal.json()) as { error: string }).error, "seat_closed");
+  assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).endedBy, "operator");
+});
+
+test("cancelling renewal refunds a renewal paid for a month that has not started, and keeps the usage it paid for", async () => {
+  const { client, agentId, holding } = await buy();
+  const msg = sentSchema.parse(await (await send(client, agentId, "One thing before the month ends.")).json());
+  spendModel(agentId, msg.taskId, 0.5);
+  finish(msg.taskId);
+  const end = holding().ends_at;
+  await d.travel(end - now() - 2 * DAY);
+  const { taskId: next } = await renew(client, agentId);
+  const before = await d.balance(client.address);
+  const res = await d.post(`/v1/seats/${agentId}/renewal/cancel`, await act(client, agentId, hashJson({ action: "renewal.cancel" })));
+  assert.equal(res.status, 200, await res.clone().text());
+  const body = (await res.json()) as { seat: { renews: boolean; endsAt: number }; refunded: string[] };
+  assert.deepEqual(body.refunded, [next]);
+  assert.equal(body.seat.renews, false);
+  assert.equal(body.seat.endsAt, end);
+  await until(() => ["split", "refunded"].includes(d.till.forTask(next)[0]!.state), "the refund");
+  const payment = d.till.forTask(next)[0]!;
+  assert.equal(payment.released, "500000", "the usage it billed stays paid");
+  assert.equal(payment.refunded, SEAT.toString(), "the whole fee goes back");
+  assert.equal((await d.balance(client.address)) - before, SEAT);
+  assert.equal(d.store.seats.period(next)!.ended_at, end, "cut at its start, never active");
+});
+
+test("the client deletes the seat's data before the end, and the seat runs on empty", async () => {
+  const { client, agentId, holding } = await buy();
+  d.notes(agentId).write("plan", "Call Acme on Tuesday.");
+  const msg = sentSchema.parse(await (await send(client, agentId, "Remember Acme's preferences.")).json());
+  const busy = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
+  assert.equal(busy.status, 409, "it waits for the message that is running");
+  finish(msg.taskId);
+  const res = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
+  const report = wipeSchema.parse(await res.json());
+  assert.equal(res.status, 200);
+  assert.ok(report.deleted && report.parts.every((p) => p.clean));
+  assert.equal(d.notes(agentId).list().length, 0);
+  assert.equal(d.store.tasks.get(msg.taskId)!.brief, null);
+  assert.equal(holding().state, "active");
+  assert.equal((await send(client, agentId, "Start fresh.")).status, 202);
+});
+
+test("the notebook exports as Markdown, one note at a time and as one document", async () => {
+  const { client, agentId } = await buy();
+  d.notes(agentId).write("partners", "Acme prefers mail before noon.");
+  d.notes(agentId).write("open-questions", "- Pricing for Q1\n- Who signs");
+  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: { name: string; markdown: string }[] };
+  assert.deepEqual(list.notes.map((n) => n.name), ["open-questions", "partners"]);
+  const one = await read(client, agentId, `/v1/seats/${agentId}/notes/partners`);
+  assert.equal(one.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(await one.text(), "# partners\n\nAcme prefers mail before noon.\n");
+  const all = await (await read(client, agentId, `/v1/seats/${agentId}/notebook`)).text();
+  assert.match(all, /^# Notebook of seat \d+/);
+  assert.match(all, /## open-questions\n\n- Pricing for Q1\n- Who signs/);
+  assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
+  assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/missing`)).status, 404);
+  assert.match(notebookMarkdown("1", client.address, [], 0), /The notebook is empty\./);
+});
+
+test("schedules are limited, run as ordinary messages under the caps, and a firing missed by downtime is skipped", async () => {
+  const { client, agentId, holding } = await buy();
+  const add = async (plan: Record<string, unknown>) => d.post(`/v1/seats/${agentId}/schedules`, { ...plan, ...(await act(client, agentId, hashJson({ action: "schedule.add", ...plan }))) });
+  const base = { text: "Summarise yesterday's partner mail for the team.", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], timeZone: "UTC" };
+  assert.equal((await add({ ...base, times: ["08:00", "08:30"] })).status, 400, "times at least an hour apart");
+  assert.equal((await add({ ...base, times: ["08:00"], timeZone: "Mars/Olympus" })).status, 400);
+  const at = new Date(Date.now() + 2 * 3_600_000);
+  const hh = String(at.getUTCHours()).padStart(2, "0");
+  const res = await add({ ...base, times: [`${hh}:00`] });
+  assert.equal(res.status, 201, await res.clone().text());
+  for (let i = 0; i < 4; i++) assert.equal((await add({ ...base, text: `${base.text} Number ${i}.`, times: [`${String((at.getUTCHours() + 2 + 2 * i) % 24).padStart(2, "0")}:00`] })).status, 201);
+  assert.equal((await add({ ...base, times: ["03:00"] })).status, 409, "five schedules at most");
+
+  const listed = schedulesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/schedules`)).json());
+  const first = listed.schedules.find((s) => s.times[0] === `${hh}:00`)!;
+  await d.travel(first.nextAt! - now() + 30);
+  d.seats.fire();
+  const fired = schedulesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/schedules`)).json()).schedules.find((s) => s.id === first.id)!;
+  assert.equal(fired.fired, 1);
+  const task = d.store.tasks.get(fired.recent[0]!.taskId!)!;
+  assert.equal(task.state, "working");
+  assert.equal(task.parent, d.holdings.current(agentId).period.task_id, "a firing is a message in the current month");
+  assert.match(task.brief!, /^Scheduled instruction/);
+  d.seats.fire();
+  assert.equal(d.store.tasks.page({ parents: [task.parent!], limit: 50 }).filter((t) => t.quote_id.startsWith(`sched:${first.id}`)).length, 1, "a due firing runs once");
+
+  await d.travel(fired.nextAt! - now() + 3 * 3_600);
+  d.seats.fire();
+  const missed = schedulesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/schedules`)).json()).schedules.find((s) => s.id === first.id)!;
+  assert.equal(missed.missed, 1, "after downtime the missed firing is skipped, not replayed");
+  assert.equal(missed.fired, 1);
+  assert.ok(missed.nextAt! > now());
+
+  spendModel(agentId, task.id, 2.5);
+  finish(task.id);
+  await d.travel(missed.nextAt! - now() + 10);
+  d.seats.fire();
+  assert.equal(schedulesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/schedules`)).json()).schedules.find((s) => s.id === first.id)!.recent[0]!.outcome, "cap", "a firing counts against the caps like any message");
+  assert.equal(holding().state, "active");
+});
+
+test("schedule times follow the time zone across a clock change", () => {
+  const plan = { days: ["mon", "tue", "wed", "thu", "fri"], times: ["08:30"], timeZone: "Europe/Berlin" };
+  // Friday 27 March 2026, 12:00 UTC: next is Monday 30 March, 08:30 summer time (06:30 UTC).
+  assert.equal(new Date(nextDue(plan, Date.UTC(2026, 2, 27, 12) / 1000) * 1000).toISOString(), "2026-03-30T06:30:00.000Z");
+  // Thursday 26 March: next is Friday 27 March, 08:30 winter time (07:30 UTC).
+  assert.equal(new Date(nextDue(plan, Date.UTC(2026, 2, 26, 12) / 1000) * 1000).toISOString(), "2026-03-27T07:30:00.000Z");
+  const daily = { days: ["sun"], times: ["02:30"], timeZone: "Europe/Berlin" };
+  // 02:30 does not exist on 29 March 2026 in Berlin; it runs an hour later on the clock, 01:30 UTC.
+  assert.equal(new Date(nextDue(daily, Date.UTC(2026, 2, 28, 12) / 1000) * 1000).toISOString(), "2026-03-29T01:30:00.000Z");
+  assert.equal(new Date(nextDue({ days: ["wed"], times: ["23:00"], timeZone: "America/New_York" }, Date.UTC(2026, 10, 25, 12) / 1000) * 1000).toISOString(), "2026-11-26T04:00:00.000Z");
+});
+
+test("a seat quote's catalog skills must be listed, and a pick made at purchase loads from the start", async () => {
+  const unknown = await d.post("/v1/quotes", { product: "seat", client: (await d.client()).address, brief, skills: ["no-such-skill"] });
+  assert.equal(unknown.status, 400);
+  assert.match(((await unknown.json()) as { detail: string }).detail, /Nothing is listed in the catalog as no-such-skill/);
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const files = skillFiles("acme-prices", { publisher: owner.address });
+  const bundle = toBundle(files);
+  const product: ProductInput = { id: "acme-prices", name: "Acme Prices", description: "Acme Prices sells daily closes for tokens and listed stocks.", site: "https://acme-prices.example.com", owner: owner.address, payees: [] };
+  const at = now();
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
+  const approved = await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) });
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.equal((await d.request(approve, { method: "POST" })).status, 401, "catalog review needs an operator");
+  const { agentId } = await buy(undefined, { skills: ["acme-prices"] });
+  assert.ok(d.seatSkills.list(agentId).catalog.some((c) => c.name === "acme-prices"));
+});
+
+function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): Entry[] {
+  const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+  return [
+    file("SKILL.md", `---\nname: ${id}\ndescription: Works with ${id} for the client's partner desk.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [], secrets: id === "partner-desk" ? ["PARTNER_API_KEY"] : [], ...(publisher ? { publisher } : {}) })),
+  ];
+}

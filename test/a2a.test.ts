@@ -1,0 +1,167 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Hono } from "hono";
+import type { Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { x402Client } from "@x402/core/client";
+import { toClientEvmSigner } from "@x402/evm";
+import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { A2A_PATH, mountA2a } from "../src/a2a.ts";
+import { DeskError } from "../src/desk.ts";
+import { remoteHiring, type Hiring } from "../src/hiring.ts";
+import { engagementTypedData } from "../src/registry.ts";
+import { fakeDesk, REGISTRY } from "./fake-desk.ts";
+
+const buyer = privateKeyToAccount(generatePrivateKey());
+const job = () => ({ product: "job", client: buyer.address, title: "Weekly gas report", brief: "A one-page report on median gas for the past week.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: "council" });
+const run = () => ({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs." });
+
+function setup() {
+  const desk = fakeDesk();
+  const remote = remoteHiring("https://desk.test", desk.fetch);
+  const hiring: Hiring = {
+    ...remote,
+    async quote(input) {
+      const product = (input as { product?: string }).product;
+      if (product === "boom") throw new Error("request to https://rpc.example/secret-key failed");
+      if (product === "seat") throw new DeskError(503, "no_agent", "No agent is free for this right now. Try again in a few minutes.");
+      return remote.quote(input);
+    },
+  };
+  const app = new Hono();
+  app.all("/v1/*", (c) => desk.fetch(c.req.raw));
+  mountA2a(app, { hiring, publicUrl: "https://desk.test" });
+  const rpc = async (body: unknown) => {
+    const response = await app.request(A2A_PATH, { method: "POST", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
+    assert.equal(response.status, 200);
+    return (await response.json()) as { id: unknown; result?: any; error?: { code: number; message: string } };
+  };
+  const send = (method: string, parts: unknown[], extra: Record<string, unknown> = {}) => rpc({ jsonrpc: "2.0", id: 7, method, params: { message: { messageId: crypto.randomUUID(), role: method === "SendMessage" ? "ROLE_USER" : "user", parts, ...extra } } });
+  return { desk, rpc, send };
+}
+
+const sign = (quote: { typedData: { message: Record<string, string> } }) => {
+  const m = quote.typedData.message;
+  return buyer.signTypedData(engagementTypedData(4663, REGISTRY, { agentId: BigInt(m.agentId!), client: m.client as Hex, provider: m.provider as Hex, start: BigInt(m.start!), end: BigInt(m.end!), termsHash: m.termsHash as Hex, nonce: BigInt(m.nonce!), deadline: BigInt(m.deadline!) }));
+};
+
+test("a quote request starts a task whose first artifact is the quote (A2A 1.0)", async () => {
+  const { send } = setup();
+  const { id, result } = await send("SendMessage", [{ data: job(), mediaType: "application/json" }], { contextId: "c1" });
+  assert.equal(id, 7);
+  const task = result.task;
+  assert.equal(task.contextId, "c1");
+  assert.equal(task.status.state, "TASK_STATE_INPUT_REQUIRED");
+  assert.equal("kind" in task, false);
+  const quote = task.artifacts[0].parts[0].data;
+  assert.equal(task.id, quote.quoteId);
+  assert.equal(task.artifacts[0].parts[0].mediaType, "application/json");
+  assert.equal(quote.typedData.primaryType, "Engagement");
+  assert.match(task.status.message.parts[0].text, /data part \{ "signature": "0x…" \}/);
+  assert.equal(task.status.message.role, "ROLE_AGENT");
+});
+
+test("a signed acceptance continues the job: the task waits for funding and carries the agreement", async () => {
+  const { send, rpc } = setup();
+  const started = (await send("SendMessage", [{ data: job() }], { contextId: "c2" })).result.task;
+  const quote = started.artifacts[0].parts[0].data;
+  const signature = await sign(quote);
+  const { result } = await send("SendMessage", [{ data: { signature } }], { taskId: started.id, contextId: "c2" });
+  assert.equal(result.task.id, started.id, "the same task");
+  assert.equal(result.task.status.state, "TASK_STATE_INPUT_REQUIRED");
+  assert.match(result.task.status.message.parts[0].text, /Job 77 is open/);
+  const funding = result.task.artifacts.find((a: { artifactId: string }) => a.artifactId === "funding").parts[0].data;
+  assert.equal(funding.jobId, "77");
+  assert.equal(funding.agreement.amount, "10000000");
+  assert.match(result.task.metadata.shippedTaskId, /^[0-9a-f-]{36}$/);
+
+  const again = await send("SendMessage", [{ data: { signature } }], { taskId: started.id });
+  assert.equal(again.result.task.metadata.shippedTaskId, result.task.metadata.shippedTaskId, "a replayed acceptance is the same hire");
+
+  const got = await rpc({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: started.id } });
+  assert.equal(got.result.task.status.state, "TASK_STATE_INPUT_REQUIRED");
+  const byDeskId = await rpc({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: result.task.metadata.shippedTaskId } });
+  assert.equal(byDeskId.result.task.metadata.shippedTaskId, result.task.metadata.shippedTaskId, "readable by its desk id after a restart");
+
+  const forged = await send("SendMessage", [{ data: { signature: await privateKeyToAccount(generatePrivateKey()).signMessage({ message: "no" }) } }], { taskId: started.id });
+  assert.equal(forged.result.task.status.state, "TASK_STATE_INPUT_REQUIRED");
+  assert.match(forged.result.task.status.message.parts[0].text, /not the client's/);
+});
+
+test("a run is paid through the task: the requirement comes back as an artifact, the payment in a data part (A2A 0.3)", async () => {
+  const { send, rpc, desk } = setup();
+  const started = (await send("message/send", [{ kind: "data", data: run() }])).result;
+  assert.equal(started.kind, "task");
+  assert.equal(started.status.state, "input-required");
+  const quote = started.artifacts[0].parts[0].data;
+  const signature = await sign(quote);
+
+  const asked = (await send("message/send", [{ kind: "data", data: { signature } }], { taskId: started.id })).result;
+  assert.equal(asked.status.state, "input-required");
+  const required = asked.artifacts.find((a: { artifactId: string }) => a.artifactId === "payment").parts[0].data;
+  assert.equal(required.x402Version, 2);
+  assert.equal(required.accepts[0].amount, "2000000");
+
+  const payer = new x402Client();
+  registerExactEvmScheme(payer, { signer: toClientEvmSigner(buyer as never), networks: ["eip155:4663"] });
+  payer.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network: "eip155:4663", asset: required.accepts[0].asset, maxAmountPerPayment: "2000000" }] });
+  const payment = await payer.createPaymentPayload(required);
+  const paid = (await send("message/send", [{ kind: "data", data: { signature, payment } }], { taskId: started.id })).result;
+  assert.equal(paid.status.state, "working");
+  assert.equal(desk.payments.length, 1);
+  assert.equal(desk.payments[0]!.authorization.value, "2000000");
+
+  const deskId = paid.metadata.shippedTaskId as string;
+  const view = desk.tasks.get(deskId)!;
+  Object.assign(view, { state: "delivered", report: `https://desk.test/v1/tasks/${deskId}/report`, envelope: `https://desk.test/v1/tasks/${deskId}/envelope` });
+  desk.envelopes.set(deskId, JSON.stringify({ format: "shipped-agents/report-envelope/v1", taskId: deskId, summary: "Signed up and paid once." }));
+  const delivered = (await rpc({ jsonrpc: "2.0", id: 2, method: "tasks/get", params: { id: started.id } })).result;
+  assert.equal(delivered.status.state, "completed");
+  const envelope = delivered.artifacts.find((a: { artifactId: string }) => a.artifactId === "envelope");
+  assert.equal(envelope.parts[0].kind, "data");
+  assert.equal(envelope.parts[0].data.summary, "Signed up and paid once.");
+  assert.match(envelope.parts[1].text, /\/report$/);
+});
+
+test("anything else gets told how to ask for a quote", async () => {
+  const { send } = setup();
+  for (const parts of [[{ text: "Can you build me a website?" }], [{ data: { hello: "world" } }], []]) {
+    const { result } = await send("SendMessage", parts);
+    assert.equal(result.message.parts.length, 1);
+    assert.match(result.message.parts[0].text, /^To get a quote, send a data part/);
+    assert.match(result.message.parts[0].text, /https:\/\/desk\.test\/llms\.txt/);
+  }
+});
+
+test("a refused quote request says why", async () => {
+  const { send } = setup();
+  const bad = await send("SendMessage", [{ data: { ...job(), amount: "ten" } }]);
+  assert.match(bad.result.message.parts[0].text, /^amount: /);
+  assert.match(bad.result.message.parts[0].text, /To get a quote/);
+  const busy = await send("SendMessage", [{ data: { product: "seat", client: buyer.address, brief: "Keep notes on new x402 sellers." } }]);
+  assert.equal(busy.result.message.parts[0].text, "No agent is free for this right now. Try again in a few minutes.");
+});
+
+test("JSON-RPC errors, unknown tasks and cancelling", async () => {
+  const { rpc, send } = setup();
+  assert.equal((await rpc("{not json")).error?.code, -32700);
+  assert.equal((await rpc({ id: 1, method: "SendMessage" })).error?.code, -32600);
+  for (const method of ["tasks/resubscribe", "constructor", "__proto__"]) assert.equal((await rpc({ jsonrpc: "2.0", id: 1, method, params: {} })).error?.code, -32601);
+  const noParts = await rpc({ jsonrpc: "2.0", id: "x", method: "SendMessage", params: { message: { role: "ROLE_USER" } } });
+  assert.deepEqual([noParts.id, noParts.error?.code], ["x", -32602]);
+  assert.equal((await rpc({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: crypto.randomUUID() } })).error?.code, -32001);
+  assert.equal((await rpc({ jsonrpc: "2.0", id: 1, method: "tasks/get", params: { id: "nope" } })).error?.code, -32001);
+  assert.equal((await send("SendMessage", [{ data: { signature: "0x12" } }], { taskId: crypto.randomUUID() })).error?.code, -32001);
+  const started = (await send("SendMessage", [{ data: job() }])).result.task;
+  assert.equal((await rpc({ jsonrpc: "2.0", id: 1, method: "CancelTask", params: { id: started.id } })).error?.code, -32002);
+
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const boom = await send("SendMessage", [{ data: { product: "boom" } }]);
+    assert.equal(boom.error?.code, -32603);
+    assert.doesNotMatch(JSON.stringify(boom), /secret-key/);
+  } finally {
+    console.error = original;
+  }
+});

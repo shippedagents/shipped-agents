@@ -1,0 +1,206 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { canonical } from "@shippedcalls/sdk";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
+import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
+
+/**
+ * Real flows in Chromium against the desk on anvil: the page signs with an injected EIP-1193 wallet backed by a
+ * local account, pays over x402 into the desk's till, and checks reports in the page. Skipped when Playwright's
+ * Chromium is not in the local cache.
+ */
+const browser = await launch();
+let world: WebWorld;
+const jobs: JobCall[] = [];
+
+before(async () => {
+  if (browser) world = await webWorld({ browser, jobs });
+});
+after(async () => {
+  await browser?.close();
+  world?.stop();
+});
+
+/** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
+const it = (name: string, run: () => Promise<void>) =>
+  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache", timeout: 120_000 }, async () => {
+    try {
+      await run();
+    } catch (error) {
+      const dir = process.env.WEB_FAIL_SHOTS;
+      if (dir && browser) {
+        let n = 0;
+        for (const context of browser.contexts()) for (const page of context.pages()) await page.screenshot({ path: `${dir}/${name.slice(0, 24).replace(/\W+/g, "-")}-${n++}.png`, fullPage: true }).catch(() => undefined);
+      }
+      throw error;
+    }
+  });
+
+it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = await world.wallet();
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillJob(page, { reviewer: reviewer.account.address });
+  const quoteId = await getQuote(page);
+  assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}, its record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
+
+  await page.getByRole("button", { name: "Review what you sign" }).click();
+  await heading(page, "Review what you sign");
+  await page.getByText("The engagement your wallet signs, as typed data").click();
+  assert.match(await page.locator("pre.raw").first().textContent() ?? "", /"primaryType": "Engagement"/);
+  await page.getByRole("button", { name: "Sign in your wallet" }).click();
+  const id = await taskId(page);
+  await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
+  assert.equal(world.store.tasks.get(id)!.state, "working");
+  assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
+  assert.ok(client.calls.includes("eth_signTypedData_v4"));
+
+  const { envelope } = await world.deliver(id);
+  await world.postEvidence(id, envelope, "envelope");
+  const reviewing = await world.open({ wallet: reviewer });
+  await reviewing.page.goto(`${DESK}/tasks/${id}`);
+  await heading(reviewing.page, "Market scan of x402 sellers");
+  await reviewing.page.getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(reviewing.page);
+  await reviewing.page.getByRole("heading", { name: "Your ruling" }).waitFor({ timeout: 20_000 }).catch(() => undefined);
+  await reviewing.page.getByRole("link", { name: "Read the report" }).click();
+  await heading(reviewing.page, "This report is private");
+  await reviewing.page.getByRole("button", { name: "Sign and read the report" }).click();
+  await reviewing.page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  await reviewing.page.getByRole("link", { name: "Back to the task to rule on it" }).click();
+  await reviewing.page.getByLabel("Reason").fill("Five sellers, each with a source.");
+  await reviewing.page.getByRole("button", { name: "Accept and pay the agent" }).click();
+  await reviewing.page.getByText("You accepted the work").waitFor({ timeout: 20_000 });
+  assert.deepEqual(jobs.filter((j) => j.op === "accept").map((j) => j.args[1]), ["Five sellers, each with a source."]);
+  assert.deepEqual(problems, []);
+  await context.close();
+  await reviewing.context.close();
+});
+
+it("a run paid over x402 to a report verified in the page", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillRun(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  assert.equal((await world.balance(client.account.address)).toString(), "8000000", "exactly the quoted 2 USDG left the wallet");
+  await reaches(world, id, "working");
+  const shop = privateKeyToAccount(generatePrivateKey()).address;
+  const own = privateKeyToAccount(generatePrivateKey()).address;
+  const earned = await world.pay(shop, 1_000_000n);
+  const commissioned = { ...(await world.pay(own, 500_000n)), mark: "commissioned" };
+  await world.deliver(id, { payments: [earned, commissioned], body: "# Result\n\nSigned up and paid. See <https://docs.example.com> and **step 3**.\n\n<script>alert(1)</script>\n\n![chart](https://evil.example/x.png)" });
+  await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
+  await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  const panel = await page.locator(".verdict").textContent();
+  assert.match(panel ?? "", /Each payment is on chain/);
+  assert.match(panel ?? "", /Not attested: development desk/);
+  assert.equal(await page.locator(".prose script").count(), 0, "markup in a report is shown as text");
+  assert.match(await page.locator(".prose").textContent() ?? "", /<script>alert\(1\)<\/script>/);
+  assert.equal(await page.locator(".prose img").count(), 0, "a remote image is never loaded by itself");
+  assert.equal(await page.getByRole("link", { name: "Open the image from evil.example" }).getAttribute("rel"), "noopener noreferrer nofollow ugc");
+  assert.deepEqual(await page.locator(".mark-chip").allTextContents(), ["Earned", "Commissioned"]);
+  const legend = await page.locator(".legend").first().textContent();
+  assert.match(legend ?? "", /Earned: bought on a paid job for another client\./);
+  assert.match(legend ?? "", /Commissioned: paid for by the product's own team\./);
+  assert.doesNotMatch(await page.content(), /Related/);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a seat bought, opened and messaged, with a skill folder checked before it is sent", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  await page.getByRole("link", { name: "Open the seat console" }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.getByLabel("Send the seat a message").fill("Draft replies to the three newest partner threads.");
+  await page.getByRole("button", { name: "Sign and send" }).click();
+  await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
+  assert.match(await page.locator(".thread").textContent() ?? "", /Draft replies to the three newest partner threads\./);
+
+  await page.getByRole("link", { name: "Skills" }).click();
+  const { dir } = skillFolder(client.account.address, "price-notes");
+  await page.locator("#seat-skill-folder").setInputFiles(dir);
+  await page.getByText("price-notes passes the check").waitFor();
+  await page.getByRole("button", { name: "Sign and upload price-notes" }).click();
+  await page.getByText("Installed price-notes").waitFor({ timeout: 20_000 });
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a signature declined in the wallet stops the hire with nothing signed", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  await fillRun(page);
+  const quoteId = await getQuote(page);
+  client.refuse.add("eth_signTypedData_v4");
+  await reviewAndSign(page);
+  await page.getByText("You declined in your wallet").waitFor();
+  assert.equal(world.store.quotes.get(quoteId)!.status, "open", "the quote was not used");
+  assert.equal((await world.balance(client.account.address)).toString(), "10000000");
+  await page.getByRole("button", { name: "Review what you sign" }).waitFor();
+  await context.close();
+});
+
+it("a wallet on the wrong chain is offered the switch, and adds the chain when it does not know it", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n, chainId: 1 });
+  const { page, context } = await world.open({ wallet: client });
+  await fillRun(page);
+  await getQuote(page);
+  await page.locator("#main").getByText("Your wallet is on Chain 1").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Review what you sign" }).isDisabled(), true);
+  await page.getByRole("button", { name: "Switch to Local test chain" }).first().click();
+  await page.getByRole("button", { name: "Review what you sign" }).and(page.locator(":enabled")).waitFor();
+  assert.ok(client.calls.includes("wallet_addEthereumChain"));
+  assert.equal(client.chainId, 31337);
+  await context.close();
+});
+
+it("a tampered report is shown as failing, prominently", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  await fillRun(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  const { report, envelope } = await world.deliver(id);
+  const parsed = JSON.parse(report) as { deliverable: { body: string } };
+  parsed.deliverable.body = "# Result\n\nA different result than the one attested.";
+  world.store.tasks.update(id, { report: canonical(parsed), envelope });
+  await page.goto(`${DESK}/tasks/${id}/report`);
+  await page.getByRole("heading", { level: 2, name: /checks? failed/ }).waitFor({ timeout: 20_000 });
+  assert.match(await page.getByRole("alert").first().textContent() ?? "", /This report failed/);
+  assert.equal(await page.locator('.verdict[data-ok="false"]').count(), 1);
+  assert.ok((await page.locator('.checks [data-status="failed"]').count()) >= 2);
+  await context.close();
+});
+
+it("a reload mid-flow resumes from the quote and then from the task", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+  const { page, context } = await world.open({ wallet: client });
+  await fillJob(page, { reviewer, title: "Reload check" });
+  const quoteId = await getQuote(page);
+  await page.reload();
+  await heading(page, "Your quote");
+  world.failJobs.add("check");
+  await reviewAndSign(page);
+  await page.getByRole("alert").filter({ hasText: /stopped|went wrong|check/i }).first().waitFor({ timeout: 20_000 });
+  await page.reload();
+  const id = await taskId(page);
+  assert.equal(world.store.tasks.get(id)!.state, "awaiting_funds");
+  assert.equal(world.store.quotes.get(quoteId)!.status, "accepted");
+  await page.getByRole("button", { name: /Fund the job with 10 USDG/ }).click();
+  await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
+  assert.equal(client.calls.filter((c) => c === "eth_signTypedData_v4").length, 1, "the engagement was signed once");
+  await context.close();
+});

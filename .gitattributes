@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+*.ttf binary
+
+# Recorded attestations: compared byte for byte.
+test/fixtures/dstack/** -diff linguist-generated
+
+# Generated from sources in this repository.
+docs/api.md linguist-generated
+src/abi/** linguist-generated
+contracts/.gas-snapshot linguist-generated
+package-lock.json linguist-generated -diff
+
+contracts/lib/** linguist-vendored

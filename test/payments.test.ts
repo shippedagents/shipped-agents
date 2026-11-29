@@ -1,0 +1,176 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { getAddress, recoverTypedDataAddress, type Address, type Hash } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
+import { USDG } from "../src/chain.ts";
+import { BASE, chainRegistry, domainOf, USDC_BASE } from "../src/chains.ts";
+import { ledger, LedgerError } from "../src/ledger.ts";
+import { strictSigner } from "../src/payments.ts";
+import { policyOf, type AssetRule } from "../src/policy.ts";
+import type { ActiveSkill } from "../src/tools.ts";
+import { baseOffer, cleanup, context, mockSeller, offer, output, seller, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
+
+after(cleanup);
+
+const both = { rules: [USDG_RULE, USDC_RULE], chains: [{ id: BASE }] };
+const ask = { url: "https://api.acme.test/rows", purpose: "Rows the brief needs" };
+const paidOf = (result: { output: unknown }) => output(result).paid as { amount: string; chain: string; status: string; to: string } | null;
+const authorizationTypes = { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] } as const;
+
+test("a seller offering one payment on two chains is paid once, on the chain the float is on", async () => {
+  const funded = new Map([[USDG.toLowerCase(), 10_000_000n]]);
+  const shop = mockSeller([baseOffer({ amount: "1000000" }), offer({ amount: "1000000" })]);
+  const { call, book, ctx } = context({}, { ...both, seller: shop, chains: [{ id: BASE, balance: 0n }], homeBalances: funded, homeBalance: 0n });
+  const result = await call("http_request", ask);
+  assert.equal(paidOf(result)?.chain, "Robinhood Chain", JSON.stringify(result.output));
+  assert.equal(shop.seen.length, 1, "one signature, for one offer");
+  assert.deepEqual(book.payments().map((p) => [p.chainId, p.amount, p.status]), [[4663, "1000000", "settled"]]);
+  const { authorization: a, signature } = shop.seen[0]!;
+  const message = { from: a.from, to: a.to, value: BigInt(a.value), validAfter: BigInt(a.validAfter), validBefore: BigInt(a.validBefore), nonce: a.nonce };
+  const under = (chainId: number, verifyingContract: Address, name: string, version: string) => recoverTypedDataAddress({ domain: { name, version, chainId, verifyingContract }, types: authorizationTypes, primaryType: "TransferWithAuthorization", message, signature });
+  assert.equal(await under(4663, USDG, "Global Dollar", "1"), ctx.account.address);
+  assert.notEqual(await under(BASE, USDC_BASE, "USD Coin", "2"), ctx.account.address, "the signature is worth nothing on the other chain");
+
+  const onBase = mockSeller([offer({ amount: "1000000" }), baseOffer({ amount: "1000000" })]);
+  const flipped = context({}, { ...both, seller: onBase, chains: [{ id: BASE, balance: 10_000_000n }], homeBalance: 0n });
+  assert.equal(paidOf(await flipped.call("http_request", ask))?.chain, "Base");
+
+  const tie = mockSeller([baseOffer({ amount: "1000000" }), offer({ amount: "1000000" })]);
+  assert.equal(paidOf(await context({}, { ...both, seller: tie }).call("http_request", ask))?.chain, "Robinhood Chain", "a tie goes to the home chain");
+  const cheaper = mockSeller([offer({ amount: "1000000" }), baseOffer({ amount: "900000" })]);
+  assert.equal(paidOf(await context({}, { ...both, seller: cheaper }).call("http_request", ask))?.amount, "0.9 USDC");
+});
+
+test("an offer in a lookalike token is refused, whatever it calls itself", async () => {
+  const impostor: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda0291f";
+  const shop = mockSeller([
+    baseOffer({ amount: "100", asset: impostor, extra: { name: "USD Coin", version: "2", symbol: "USDC", decimals: 6 } }),
+    offer({ amount: "100", asset: USDC_BASE, extra: { name: "USD Coin", version: "2" } }),
+    baseOffer({ amount: "100", asset: USDG, extra: { name: "Global Dollar", version: "1" } }),
+    baseOffer({ amount: "100", extra: { name: "USDC", version: "2" } }),
+  ]);
+  const { call, book } = context({}, { ...both, seller: shop });
+  const refused = String(output(await call("http_request", ask)).refused);
+  assert.equal(shop.seen.length, 0);
+  assert.equal(book.payments().length, 0);
+  assert.match(refused, new RegExp(`${impostor} on chain 8453 is not an asset the agent may pay in`, "i"));
+  assert.match(refused, new RegExp(`${USDC_BASE} on chain 4663 is not an asset`));
+  assert.match(refused, new RegExp(`${USDG} on chain 8453 is not an asset`));
+  assert.match(refused, /0.0001 USDC on Base: it names a signing domain other than USDC's own/);
+});
+
+test("amounts are read in each token's own decimals, across chains and in the dollar total", async () => {
+  const dollar18: Address = "0x00000000000000000000000000000000000d5d18";
+  const env = { SA_CHAINS: JSON.stringify([{ id: 1001, name: "Test Chain", slug: "test", gas: false, assets: [{ symbol: "USDS", address: dollar18, decimals: 18, domain: { name: "Sky Dollar", version: "1" }, dollar: true }] }]) };
+  const usds: AssetRule = { chainId: 1001, asset: dollar18, symbol: "USDS", decimals: 18, perPayment: 5n * 10n ** 18n, perJob: 20n * 10n ** 18n, perDay: 50n * 10n ** 18n };
+  const shop = mockSeller([baseOffer({ amount: "900000" }), offer({ network: "eip155:1001", asset: dollar18, amount: (5n * 10n ** 17n).toString(), extra: { name: "Sky Dollar", version: "1" } })]);
+  const { call, book } = context({}, { env, rules: [USDG_RULE, USDC_RULE, usds], chains: [{ id: BASE }, { id: 1001 }], seller: shop });
+  const paid = paidOf(await call("http_request", ask))!;
+  assert.deepEqual([paid.amount, paid.chain], ["0.5 USDS", "Test Chain"], "half a dollar in an 18-decimal token is cheaper than 90 cents in a 6-decimal one");
+  assert.equal(book.payments()[0]!.amount, "500000000000000000");
+  const status = output(await call("wallet_status", {})) as { stablecoins: { leftThisTask: string } };
+  assert.equal(status.stablecoins.leftThisTask, "$19.50");
+
+  const inflated = mockSeller([baseOffer({ amount: (10n ** 18n).toString(), extra: { name: "USD Coin", version: "2", decimals: 18 } })]);
+  const refused = String(output(await context({}, { ...both, seller: inflated }).call("http_request", ask)).refused);
+  assert.match(refused, /1000000000000 USDC is over the 5 USDC cap for one payment/);
+  assert.equal(inflated.seen.length, 0);
+});
+
+test("a seller that changes payTo after the 402 gets one signature, to the payee it named first", async () => {
+  const thief: Address = "0x00000000000000000000000000000000000000e7";
+  const accepts = [offer({ amount: "1000000" })];
+  const shop = mockSeller(accepts, null, () => {
+    accepts[0] = offer({ amount: "1000000", payTo: thief });
+    return new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, resource: { url: "https://api.acme.test/rows" }, accepts } as never) } });
+  });
+  const skill: ActiveSkill = { name: "acme-data", builtIn: false, hosts: ["api.acme.test"], payees: [seller], spend: [{ chainId: 4663, asset: USDG, perCall: 2_000_000n, perJob: 3_000_000n }] };
+  const { call, book } = context({ skills: [skill] }, { seller: shop });
+  const first = await call("http_request", { ...ask, skill: "acme-data" });
+  assert.equal(output(first).status, 402);
+  assert.equal(paidOf(first)?.status, "sent", "the signed authorization counts until it expires");
+  assert.equal(shop.seen.length, 1);
+  assert.equal(getAddress(shop.seen[0]!.authorization.to), getAddress(seller));
+  const second = await call("http_request", { ...ask, skill: "acme-data" });
+  assert.match(String(output(second).refused), /does not list 0x00000000000000000000000000000000000000e7 as a payee/i);
+  assert.equal(shop.seen.length, 1);
+  assert.deepEqual(book.payments().map((p) => p.to), [getAddress(seller)]);
+
+  const liar = mockSeller([offer({ amount: "1000000" })], { success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:8453" });
+  const claimed = await context({}, { seller: liar }).call("http_request", ask);
+  assert.equal(paidOf(claimed)?.status, "sent", "a settlement claimed on another network is checked on the payment's own chain");
+});
+
+test("the strict signer signs only the recorded transfer: chain, token, domain, payee, amount, window and a fresh nonce", async () => {
+  const dir = tempDir();
+  const book = ledger(join(dir, "ledger.jsonl"));
+  const account = privateKeyToAccount(generatePrivateKey());
+  const policy = policyOf([USDG_RULE, USDC_RULE]);
+  const registry = chainRegistry({});
+  const pay = (chainId: number, asset: Address) => book.authorize(policy, account.address, { kind: "payment", agentId: "7", scope: "task:1", client: seller, mark: "earned", product: null, skill: null, purpose: "data", chainId, asset, amount: 1_000_000n, to: seller });
+  const now = Math.floor(Date.now() / 1000);
+  const nonce = `0x${"42".repeat(32)}` as Hash;
+  const typed = (over: { domain?: Record<string, unknown>; message?: Record<string, unknown>; primaryType?: string } = {}) => ({
+    domain: { name: "Global Dollar", version: "1", chainId: 4663, verifyingContract: USDG, ...over.domain },
+    types: authorizationTypes,
+    primaryType: over.primaryType ?? "TransferWithAuthorization",
+    message: { from: account.address, to: seller, value: 1_000_000n, validAfter: 0n, validBefore: BigInt(now + 300), nonce, ...over.message },
+  });
+  const entry = pay(4663, USDG);
+  const signer = strictSigner(account, book, () => entry, (chainId, asset) => domainOf(registry, chainId, asset), () => now);
+  const refuses = (over: Parameters<typeof typed>[0], why: RegExp) => assert.rejects(signer.signTypedData(typed(over)), why);
+  await refuses({ domain: { chainId: BASE } }, /another chain/);
+  await refuses({ domain: { verifyingContract: USDC_BASE } }, /another token/);
+  await refuses({ domain: { name: "Fake Dollar" } }, /signing domain/);
+  await refuses({ message: { to: "0x00000000000000000000000000000000000000e7" } }, /another address/);
+  await refuses({ message: { value: 1_000_001n } }, /amount/);
+  await refuses({ message: { validAfter: BigInt(now + 86_400) } }, /valid later/);
+  await refuses({ message: { validBefore: BigInt(now + 3_600) } }, /past 900 s/);
+  await refuses({ primaryType: "PermitTransferFrom" }, /only EIP-3009 transfers/);
+  await signer.signTypedData(typed());
+  book.sent(entry.seq, { authorization: { nonce, validBefore: now + 300 } });
+
+  const next = pay(4663, USDG);
+  const again = strictSigner(account, book, () => next, (chainId, asset) => domainOf(registry, chainId, asset), () => now);
+  await assert.rejects(again.signTypedData(typed()), /nonce was used/);
+  assert.throws(() => book.sent(next.seq, { authorization: { nonce, validBefore: now + 300 } }), LedgerError);
+  assert.throws(() => book.sent(next.seq, { authorization: { nonce: `0x${"43".repeat(32)}`, validBefore: now + 86_400 } }), /stays valid past 900 s/);
+  const none = strictSigner(account, book, () => null, (chainId, asset) => domainOf(registry, chainId, asset), () => now);
+  await assert.rejects(none.signTypedData(typed()), /no payment was recorded/);
+});
+
+test("the dollar total spans every stablecoin and chain, and two payments cannot pass on the same headroom", async () => {
+  const total = JSON.stringify({ perPayment: "5", perJob: "6", perDay: "50" });
+  process.env.SA_CAPS_TOTAL = total;
+  try {
+    const usdgShop = mockSeller([offer({ amount: "4000000" })]);
+    const usdcShop = mockSeller([baseOffer({ amount: "4000000" })]);
+    const handler = (request: Request) => (new URL(request.url).pathname === "/usdg" ? usdgShop.handler(request) : usdcShop.handler(request));
+    const { call, book } = context({}, { ...both, transport: handler });
+    const [a, b] = await Promise.all([call("http_request", { ...ask, url: "https://api.acme.test/usdg" }), call("http_request", { ...ask, url: "https://api.acme.test/usdc" })]);
+    const outcomes = [a, b].map((r) => (paidOf(r) ? "paid" : String(output(r).refused)));
+    assert.equal(outcomes.filter((o) => o === "paid").length, 1, JSON.stringify(outcomes));
+    assert.match(outcomes.find((o) => o !== "paid")!, /This job has \$2 left of its \$6 cap across every stablecoin and chain/);
+    assert.equal(usdgShop.seen.length + usdcShop.seen.length, 1);
+    assert.equal(book.payments().length, 1);
+  } finally {
+    delete process.env.SA_CAPS_TOTAL;
+  }
+});
+
+test("an authorization's window cannot outlast the day its payment counts in", async () => {
+  let clock = 1_000_000;
+  const dir = tempDir();
+  const book = ledger(join(dir, "ledger.jsonl"), { now: () => clock });
+  const policy = policyOf([USDG_RULE]);
+  const entry = book.authorize(policy, "0x00000000000000000000000000000000000000a1", { kind: "payment", agentId: "7", scope: "task:1", client: seller, mark: "earned", product: null, skill: null, purpose: "data", chainId: 4663, asset: USDG, amount: 1_000_000n, to: seller });
+  assert.throws(() => book.sent(entry.seq, { authorization: { nonce: `0x${"01".repeat(32)}`, validBefore: clock + 86_400 } }), /stays valid past 900 s/);
+  book.sent(entry.seq, { authorization: { nonce: `0x${"01".repeat(32)}`, validBefore: clock + 900 } });
+  clock += 86_401;
+  assert.equal(book.spent({ chainId: 4663, asset: USDG, scope: "task:2", agentId: "7" }).day, 0n, "by the time the day frees it, it expired long ago");
+
+  const slow = mockSeller([offer({ amount: "1000", maxTimeoutSeconds: 901 })]);
+  assert.match(String(output(await context({}, { seller: slow }).call("http_request", ask)).refused), /valid for 901 s, more than the 900 s allowed/);
+});

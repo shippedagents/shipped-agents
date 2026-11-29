@@ -1,0 +1,199 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { posix } from "node:path";
+import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { readDir, toBundle } from "../src/skills/check.ts";
+import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreachable } from "../src/client/errors.ts";
+import { headerHtml, footerHtml } from "../web/chrome.ts";
+import { problemOf, walletCode } from "../web/errors.ts";
+import { dateTime, span, usdg } from "../web/format.ts";
+import { addresses, checkJob, checkRun, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
+import { inline, parse, safeHref, type Block } from "../web/markdown.ts";
+import { APP_PATHS, href, match } from "../web/routes.ts";
+import { posix as shim } from "../web/shims/path.ts";
+import { createHash as shimHash } from "../web/shims/crypto.ts";
+import { createHash } from "node:crypto";
+import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
+import { phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
+import { summarize } from "../web/verdict.ts";
+import { skillFolder } from "./web-flows.ts";
+import type { TaskView } from "../src/client.ts";
+
+const config = { prices: { jobMin: "5000000", jobMax: "25000000", run: "250000000", seat: "300000000" } };
+const client = privateKeyToAccount(generatePrivateKey()).address;
+const other = privateKeyToAccount(generatePrivateKey()).address;
+const NOW = 1_800_000_000;
+
+test("routes: every app page matches, and no API, record or statement path does", () => {
+  const id = "6f1c0b8e-2d4a-4c3b-9e1f-0a2b3c4d5e6f";
+  assert.deepEqual(match("/"), { page: "start" });
+  assert.deepEqual(match("/hire/seat", "?renew=12"), { page: "hire", product: "seat", renew: "12" });
+  assert.deepEqual(match("/hire/job", "?renew=12"), { page: "hire", product: "job", renew: null });
+  assert.deepEqual(match(`/quotes/${id.toUpperCase()}`), { page: "quote", quoteId: id });
+  assert.deepEqual(match(`/tasks/${id}/report/`), { page: "report", taskId: id });
+  assert.deepEqual(match("/seats/12/billing"), { page: "seat", agentId: "12", tab: "billing" });
+  assert.deepEqual(match("/seats/12"), { page: "seat", agentId: "12", tab: "messages" });
+  assert.equal(match("/seats/12/usage").page, "missing", "the desk's own statement page is never shadowed");
+  assert.equal(match("/agents/12").page, "missing");
+  assert.equal(match("/v1/tasks/x").page, "missing");
+  assert.equal(APP_PATHS.length, 12);
+  for (const path of [href.start(), href.hire("run"), href.quote(id), href.task(id), href.report(id), href.work(), href.seats(), href.seat("3", "notes"), href.list(), href.submission(id)]) assert.notEqual(match(path.split("?")[0]!).page, "missing", path);
+});
+
+test("chrome: the header and footer for the record pages carry the product names and escape nothing they should not", () => {
+  const header = headerHtml("catalog");
+  for (const name of ["Hire an agent", "Commission a run", "List your product", "Agents", "Catalog", "Numbers", "Your work"]) assert.match(header, new RegExp(name));
+  assert.match(header, /href="\/catalog" aria-current="page"/);
+  assert.doesNotMatch(header + footerHtml(), /Related|independent/i);
+});
+
+test("format: amounts in USDG, spans in two units, times in UTC", () => {
+  assert.equal(usdg("12500000"), "12.5 USDG");
+  assert.equal(usdg(250000n), "0.25 USDG");
+  assert.equal(usdg("x"), "—");
+  assert.equal(span(59), "under a minute");
+  assert.equal(span(3 * 86_400 + 4 * 3_600 + 5 * 60), "3 days 4 hours");
+  assert.equal(span(3_600), "1 hour");
+  assert.equal(dateTime(1_800_000_000), "15 Jan 2027, 08:00 UTC");
+});
+
+test("job form: price within the desk's range, a future deadline, and a reviewer that is not the paying wallet", () => {
+  const form = { ...emptyJob(), title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "30", deadline: NOW - 10, reviewer: "wallet" as const, reviewerWallet: client };
+  const errors = checkJob(form, { config, client, now: NOW });
+  assert.match(errors.amount!, /between 5 USDG and 25 USDG/);
+  assert.match(errors.deadline!, /future/);
+  assert.match(errors.reviewerWallet!, /wallet that pays/);
+  assert.equal(checkJob({ ...form, amount: "1.2345678" }, { config, client, now: NOW }).amount, "Write the price as a number, such as 10 or 12.5, with at most six decimals.");
+  assert.match(checkJob({ ...form, title: "ab" }, { config, client, now: NOW }).title!, /at least 3 characters: 1 more/);
+  const ok = { ...form, amount: "12.5", deadline: NOW + 86_400, reviewerWallet: other };
+  assert.deepEqual(checkJob(ok, { config, client, now: NOW }), {});
+  assert.deepEqual(jobRequest(ok, client), { product: "job", client, title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "12.5", deadline: NOW + 86_400, reviewer: other, visibility: "parties" });
+  assert.equal(jobRequest({ ...ok, reviewer: "council", visibility: "parties" }, client).visibility, "public", "the council reads a public report");
+});
+
+test("run and seat forms: an https docs address, payees that are addresses, and the request each becomes", () => {
+  assert.match(checkRun({ ...emptyRun(), docsUrl: "http://docs.example.com", brief: "x".repeat(30) }, { client }).docsUrl!, /https/);
+  assert.match(checkRun({ ...emptyRun(), docsUrl: "https://docs.example.com", brief: "x".repeat(30), payees: "nope" }, { client }).payees!, /not a wallet address/);
+  assert.match(checkRun({ ...emptyRun(), docsUrl: "https://docs.example.com", brief: "x".repeat(30), payees: client }, { client }).payees!, /Leave out the wallet that pays/);
+  assert.deepEqual(addresses(`${other.toLowerCase()}\n${other}, x`), { valid: [other], invalid: ["x"] });
+  assert.deepEqual(runRequest({ docsUrl: " https://docs.example.com ", brief: "x".repeat(30), visibility: "public", payees: other }, client), { product: "run", client, docsUrl: "https://docs.example.com", brief: "x".repeat(30), visibility: "public", ownPayees: [other] });
+  assert.match(checkSeat({ brief: "short", skills: [] }).brief!, /at least 20/);
+  assert.deepEqual(seatRequest({ brief: "y".repeat(25), skills: ["acme"] }, client, "12"), { product: "seat", client, brief: "y".repeat(25), skills: ["acme"], agentId: "12" });
+  assert.equal(fieldOf("job", "bad_deadline", "A job is due between one hour and fourteen days from now."), "deadline");
+  assert.equal(fieldOf("run", "bad_request", "docsUrl: Give the docs as an https URL."), "docsUrl");
+  assert.equal(fieldOf("job", "bad_request", "reviewer: Name council"), "reviewerWallet");
+  assert.equal(fieldOf("job", "no_agent", "No agent is free"), null);
+});
+
+function memory(): Store {
+  const map = new Map<string, string>();
+  return { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => void map.set(k, v), removeItem: (k) => void map.delete(k), get length() { return map.size; }, key: (i) => [...map.keys()][i] ?? null };
+}
+
+test("saved hires: a quote is kept for resume, found again by its task, and dropped once it expires unsigned", () => {
+  const store = saved(memory());
+  const hire = (id: string, validUntil: number, extra = {}) => ({ product: "run" as const, request: { product: "run" as const, client, docsUrl: "https://d.example", brief: "b" }, quote: { quoteId: id, terms: { validUntil } } as never, signature: null, taskId: null, jobId: null, funded: null, ...extra });
+  store.keep(hire("q1", NOW + 100));
+  store.keep(hire("q2", NOW - 7_200));
+  store.keep(hire("q3", NOW - 7_200, { signature: "0x01", taskId: "t3" }));
+  assert.equal(store.hire("q1")?.quote.quoteId, "q1");
+  assert.equal(store.hireOfTask("t3")?.quote.quoteId, "q3");
+  store.prune(NOW);
+  assert.equal(store.hire("q2"), null, "an expired, unsigned quote is dropped");
+  assert.ok(store.hire("q1") && store.hire("q3"), "an open quote and a signed one stay");
+  store.note({ kind: "task", id: "t3", product: "run", title: "A", at: 1 });
+  store.note({ kind: "task", id: "t3", product: "run", title: "B", at: 2 });
+  assert.deepEqual(store.work().map((w) => w.title), ["B"], "noting again moves an item up instead of repeating it");
+});
+
+const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
+const terms = { product: "job", deadline: NOW + 3_600, review: { reviewer: other, reviewerFee: "0", window: 86_400, workerBond: "1000000" }, price: { amount: "10000000", asset: "", symbol: "USDG", decimals: 6 }, visibility: "parties", client, seatDays: null } as never;
+
+test("task phases: who acts next, the strip, and what a stop says about the money", () => {
+  assert.equal(viewerOf(task({}), terms, client), "client");
+  assert.equal(viewerOf(task({}), terms, other.toLowerCase()), "reviewer");
+  assert.equal(viewerOf(task({}), terms, null), "other");
+  const funding = phaseOf(task({ state: "awaiting_funds" }), { terms, viewer: "client" });
+  assert.equal(funding.actor, "you");
+  assert.match(funding.next!, /Fund it with 10 USDG/);
+  assert.deepEqual(funding.steps.map((s) => s.state), ["done", "done", "now", "todo", "todo"]);
+  const delivered = phaseOf(task({ state: "delivered" }), { terms, viewer: "reviewer" });
+  assert.equal(delivered.who, "You, as the reviewer");
+  assert.equal(delivered.due?.at, NOW + 3_600 + 86_400);
+  assert.deepEqual(phaseOf(task({ state: "paid" }), { terms, viewer: "client" }).steps.map((s) => s.state), ["done", "done", "done", "done", "done"]);
+  const stopped = phaseOf(task({ product: "run", state: "failed", error: "The docs could not be reached.", payment: { id: "p", amount: "1", payer: client, state: "refunded", released: "0", refunded: "1", settledTx: "0x1", movedTx: "0x2" } }), { terms: null, viewer: "client" });
+  assert.equal(stopped.stamp.tone, "stopped");
+  assert.match(stopped.line, /The docs could not be reached\./);
+  assert.match(stopped.next!, /went back to the wallet that paid/);
+  assert.deepEqual(stopped.steps.map((s) => s.state), ["done", "stopped", "todo"]);
+  assert.deepEqual(quoteLeft(NOW + 100, NOW), { left: 100, open: false, words: "Open for 1 minute" });
+});
+
+test("verdict: a failed check is never softened, and nothing unchecked reads as passed", () => {
+  const verdict = { ok: false, checks: [{ name: "transcript", ok: false, detail: "breaks at line 2" }, { name: "envelope", ok: true, detail: "same" }, { name: "enclave", ok: false, detail: "dev" }], failures: ["transcript"], notChecked: [{ name: "intel", detail: "Run shipped-agents report from Node, or pass verifyQuote." }], warnings: [] };
+  const s = summarize(verdict);
+  assert.equal(s.ok, false);
+  assert.equal(s.headline, "1 check failed");
+  assert.deepEqual(s.rows.map((r) => [r.name, r.status]), [["envelope", "passed"], ["transcript", "failed"], ["enclave", "allowed"], ["intel", "not checked"]]);
+  assert.match(s.rows.at(-1)!.detail, /cannot fetch Intel's certificates/);
+  const passing = summarize({ ...verdict, ok: true, checks: [{ name: "envelope", ok: true, detail: "" }], failures: [] });
+  assert.equal(passing.headline, "1 check passed");
+  assert.match(passing.sub, /1 item could not be checked here/);
+});
+
+test("errors: wallet refusals by code through any wrapping, and the client's refusals in words to act on", () => {
+  assert.equal(walletCode({ cause: { cause: { code: 4001 } } }), 4001);
+  assert.equal(problemOf({ name: "UserRejectedRequestError", code: 4001 }).kind, "declined");
+  assert.equal(problemOf(new Declined()).kind, "declined");
+  assert.equal(problemOf({ code: -32002 }).title, "Your wallet has a request waiting");
+  assert.equal(problemOf(new CheckFailed("price", "The quote says 2 USDG. Nothing was paid.")).detail, "The quote says 2 USDG. Nothing was paid.");
+  assert.equal(problemOf(new RateLimited(429, "rate_limited", "slow down", 30)).wait, 30);
+  assert.equal(problemOf(new DeskRefusal(503, "no_agent", "No agent is free.", 300)).kind, "busy");
+  assert.equal(problemOf(new QuoteExpired("quote_expired", "gone")).kind, "expired");
+  assert.equal(problemOf(new Unreachable("unreachable", "x")).kind, "network");
+  assert.equal(problemOf({ shortMessage: "HTTP request failed", name: "HttpRequestError" }).kind, "network");
+  assert.equal(problemOf(null).kind, "bug");
+});
+
+test("markdown: no raw HTML, only safe links, images kept as references", () => {
+  const blocks = parse("# Title\n\n<img src=x onerror=alert(1)> and [x](javascript:alert(1)) and [ok](https://a.example/p?q=1).\n\n![c](https://img.example/c.png)\n\n- one\n- two\n  - nested\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```js\nconst x = '<b>';\n```");
+  const types = blocks.map((b) => b.type);
+  assert.deepEqual(types, ["heading", "paragraph", "paragraph", "list", "table", "code"]);
+  const para = blocks[1] as Extract<Block, { type: "paragraph" }>;
+  assert.equal(para.children[0]!.type, "text");
+  assert.match((para.children[0] as { text: string }).text, /<img src=x onerror=alert\(1\)>/);
+  assert.equal(para.children.filter((n) => n.type === "link").length, 1, "the javascript: link is dropped to its text");
+  assert.equal((para.children.find((n) => n.type === "link") as { href: string }).href, "https://a.example/p?q=1");
+  assert.deepEqual((blocks[2] as Extract<Block, { type: "paragraph" }>).children[0], { type: "image", src: "https://img.example/c.png", alt: "c" });
+  assert.equal((blocks[4] as Extract<Block, { type: "table" }>).align[1], "right");
+  for (const bad of ["javascript:alert(1)", "data:text/html,x", "//evil.example", "vbscript:x", "/\\evil"]) assert.equal(safeHref(bad), null, bad);
+  assert.equal(safeHref("mailto:a@b.example"), "mailto:a@b.example");
+  assert.deepEqual(inline("**bold** and _em_ and `code` and snake_case_word"), [{ type: "strong", children: [{ type: "text", text: "bold" }] }, { type: "text", text: " and " }, { type: "em", children: [{ type: "text", text: "em" }] }, { type: "text", text: " and " }, { type: "code", text: "code" }, { type: "text", text: " and snake_case_word" }]);
+  assert.deepEqual(inline("see https://x.example/a_(b)."), [{ type: "text", text: "see " }, { type: "link", href: "https://x.example/a_(b)", children: [{ type: "text", text: "https://x.example/a_(b)" }] }, { type: "text", text: "." }]);
+  assert.ok(parse("> ".repeat(500) + "deep").length === 1, "deep nesting stops instead of overflowing");
+});
+
+test("shims: the path and hash functions give node's answers for the paths a folder upload produces", () => {
+  for (const p of ["SKILL.md", "a/b/../c.md", "./x", "a//b", "../up", "/abs/x", "a/", "", ".", "references/api.md", "a/./b/"]) assert.equal(shim.normalize(p), posix.normalize(p), p);
+  for (const p of ["a/b.md", "a/b", ".hidden", "a/b.tar.gz", "noext."]) assert.equal(shim.extname(p), posix.extname(p), p);
+  for (const p of ["a/b.md", "b.md", "/a"]) assert.equal(shim.dirname(p), posix.dirname(p), p);
+  assert.equal(shim.join("a/b", "../c.md"), posix.join("a/b", "../c.md"));
+  const bytes = new TextEncoder().encode("hello skills");
+  assert.equal(shimHash("sha256").update(bytes).digest("hex"), createHash("sha256").update(bytes).digest("hex"));
+});
+
+test("skill folders: checked in the page with the desk's own checker, packed exactly as the CLI packs them", async () => {
+  const { dir } = skillFolder(client, "price-notes");
+  const entries = readDir(dir);
+  const files = entries.filter((e) => e.kind === "file").map((e) => ({ path: `price-notes/${e.path}`, size: e.bytes!.length, read: async () => new Uint8Array(e.bytes!) }));
+  const picked = await readPicked([...files, { path: "price-notes/.DS_Store", size: 3, read: async () => new Uint8Array([1, 2, 3]) }]);
+  assert.equal(picked.folder, "price-notes");
+  assert.deepEqual(picked.skipped, [".DS_Store"]);
+  const report = checkPicked(picked);
+  assert.equal(report.checked.ok, true, JSON.stringify(report.checked.problems));
+  assert.deepEqual(bundleOf(report.entries), toBundle(entries), "the same bundle, so the same signed hash");
+  const bad = checkPicked(await readPicked([{ path: "x/run.sh", size: 2, read: async () => new TextEncoder().encode("#!") }]));
+  assert.equal(bad.checked.ok, false);
+  assert.ok(bad.files.find((f) => f.path === "run.sh")!.problems.some((p) => /runs no code/.test(p)));
+  assert.ok(bad.files.find((f) => f.path === "SKILL.md")!.problems.length > 0, "a missing SKILL.md is listed against its own path");
+});

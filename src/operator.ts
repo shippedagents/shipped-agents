@@ -1,0 +1,391 @@
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { erc20Abi, formatEther, formatUnits, getAddress, type Address } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { z } from "zod";
+import { signOperator, type OperatorAuth } from "./access.ts";
+import type { AgentPool } from "./agents.ts";
+import { USDG, type Chains } from "./chain.ts";
+import type { Config } from "./config.ts";
+import type { Desk } from "./desk.ts";
+import { DeskError } from "./errors.ts";
+import type { Need } from "./funding.ts";
+import { taskView, type Sources } from "./hiring.ts";
+import type { Books } from "./ledger.ts";
+import type { Logger } from "./log.ts";
+import type { Holdings } from "./lifecycle.ts";
+import { backup, type Sealer } from "./seal.ts";
+import { paymentView, type Till } from "./settlement.ts";
+import { TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
+import type { SeatUsage } from "./usage.ts";
+
+export const reasonBody = z.strictObject({ reason: z.string().trim().min(3, "Give a reason of 3 to 300 characters.").max(300, "Give a reason of 3 to 300 characters.") });
+export const taskQuery = z.strictObject({
+  state: z.enum(TASK_STATES).optional(),
+  product: z.enum(["job", "run", "seat"]).optional(),
+  client: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
+  agent: z.string().regex(/^\d+$/).optional(),
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+export const accountsQuery = z.strictObject({ task: z.uuid().optional(), limit: z.coerce.number().int().min(1).max(500).optional() });
+export const endSeatBody = reasonBody.extend({ grace: z.boolean().default(true).describe("Keep the seat's data for the grace period so the client can take it. False starts the wipe now.") });
+export const usageQuery = z.strictObject({ from: z.coerce.number().int().nonnegative().optional(), to: z.coerce.number().int().positive().optional() });
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface OpsDeps {
+  config: Config;
+  chains: Chains;
+  store: Store;
+  desk: Desk;
+  till: Till;
+  pool: Pick<AgentPool, "all" | "get" | "attest" | "waiting"> & Partial<Pick<AgentPool, "rotate">>;
+  books: Books;
+  auth: OperatorAuth;
+  funding: () => Promise<Need[]>;
+  holdings: Holdings;
+  usage: SeatUsage;
+  /** A sealed archive of the data directory, as `backup` in src/seal.ts makes it. */
+  backup?: () => Buffer;
+  log: Logger;
+}
+
+/**
+ * The operator check as middleware, run once per request however many routers apply it: the ops routes and the
+ * catalog's review routes share it, and a second check of the same signature would read as a replay.
+ */
+export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler {
+  const seen = new WeakMap<Request, Address>();
+  return async (c, next) => {
+    if (!seen.has(c.req.raw)) {
+      const url = new URL(c.req.url);
+      const operator = await auth.check({ method: c.req.method, path: `${url.pathname}${url.search}`, body: await c.req.text(), headers: c.req.raw.headers });
+      seen.set(c.req.raw, operator);
+      log.info("ops: request", { operator, method: c.req.method, path: url.pathname });
+    }
+    await next();
+  };
+}
+
+/**
+ * A consistent copy of the data directory, sealed: the files as they are and the store through sqlite's VACUUM INTO,
+ * so the archive never holds a store caught mid-write. Restore it with `restore` in src/seal.ts.
+ */
+export function archive({ dataDir, db, sealer }: { dataDir: string; db: DatabaseSync; sealer: Sealer }): Buffer {
+  const staging = mkdtempSync(join(tmpdir(), "sa-backup-"));
+  try {
+    cpSync(dataDir, staging, { recursive: true, filter: (source) => !/desk\.sqlite(-wal|-shm|-journal)?$|\.lock$|\.tmp$/.test(source) });
+    db.exec(`vacuum into '${join(staging, "desk.sqlite").replaceAll("'", "''")}'`);
+    return backup(staging, sealer);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+/** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+  const app = new Hono();
+  const sources: Sources = { config, store, payments: till.forTask };
+  const view = (task: TaskRow) => taskView(task, sources);
+  const taskOf = (id: string) => {
+    const task = UUID.test(id) ? store.tasks.get(id) : undefined;
+    if (!task) throw new DeskError(404, "not_found", "No task has that id.");
+    return task;
+  };
+  const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+    return parsed.data;
+  };
+  const bodyOf = <T>(schema: z.ZodType<T>, text: string): T => {
+    let json: unknown;
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      throw new DeskError(400, "bad_request", "The body is not JSON.");
+    }
+    return parse(schema, json);
+  };
+  app.use("*", gate);
+  const body = (c: Context) => c.req.text();
+
+  app.get("/tasks", (c) => {
+    const q = parse(taskQuery, c.req.query());
+    const rows = store.tasks.list({ state: q.state as TaskRow["state"] | undefined, product: q.product, client: q.client, agentId: q.agent, before: q.before, limit: q.limit ?? 50 });
+    return c.json({ tasks: rows.map(view), next: rows.length === (q.limit ?? 50) ? (rows.at(-1)?.created_at ?? null) : null });
+  });
+
+  app.get("/tasks/:id", (c) => {
+    const task = taskOf(c.req.param("id"));
+    const agent = pool.get(task.agent_id);
+    const quote = store.quotes.get((task.parent ? store.tasks.get(task.parent) : task)?.quote_id ?? task.quote_id);
+    return c.json({
+      task: view(task),
+      terms: quote ? JSON.parse(quote.terms) : null,
+      events: store.tasks.events(task.id),
+      payments: till.forTask(task.id).map((p) => ({ ...paymentView(p), want: p.want, reason: p.reason, moves: till.moves(p.id) })),
+      ledger: agent ? books(agent.id).payments((e) => e.scope === `task:${task.id}`) : [],
+      children: store.tasks.children(task.id).map(view),
+      report: task.report ? JSON.parse(task.report) : null,
+    });
+  });
+
+  app.post("/tasks/:id/retry", async (c) => {
+    const { task, did } = await desk.retry(taskOf(c.req.param("id")).id);
+    return c.json({ task: view(task), did });
+  });
+
+  app.post("/tasks/:id/fail", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    return c.json({ task: view(await desk.fail(taskOf(c.req.param("id")).id, reason)) });
+  });
+
+  app.post("/tasks/:id/refund", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    return c.json({ payment: paymentView(desk.refund(taskOf(c.req.param("id")).id, reason)) });
+  });
+
+  app.get("/agents", async (c) => {
+    const agents = await Promise.all(
+      pool.all().map(async (agent) => {
+        const [eth, usdg] = await Promise.all([chains.reads.getBalance({ address: agent.account.address }), chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] })]);
+        const tasks = store.tasks.forAgent(agent.row.agent_id);
+        return {
+          agentId: agent.row.agent_id,
+          wallet: agent.account.address,
+          kind: agent.row.kind,
+          status: agent.row.status,
+          evidenceAt: agent.row.evidence ? (JSON.parse(agent.row.evidence) as { createdAt: number }).createdAt : null,
+          eth: formatEther(eth),
+          usdg: formatUnits(usdg, 6),
+          openQuotes: store.quotes.openFor(agent.row.agent_id).length,
+          tasks: { total: tasks.length, live: tasks.filter((t) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state)).length },
+        };
+      }),
+    );
+    return c.json({ agents, waiting: pool.waiting() });
+  });
+
+  app.post("/agents/:id/retire", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    return c.json(await desk.retire(c.req.param("id"), reason));
+  });
+
+  app.post("/agents/:id/rotate", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    const agent = /^\d+$/.test(c.req.param("id")) ? pool.get(c.req.param("id")) : null;
+    if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
+    if (agent.row.status === "retired") throw new DeskError(409, "retired", "A retired agent's wallet is not rotated.");
+    if (!pool.rotate) throw new DeskError(503, "unavailable", "Wallet rotation is not available on this desk.");
+    log.warn("ops: rotating an agent's wallet", { agent: agent.row.agent_id, reason });
+    try {
+      const rotation = await pool.rotate(agent.row.agent_id);
+      return c.json({ agentId: agent.row.agent_id, from: rotation.from, to: rotation.to, keyName: rotation.keyName, steps: rotation.steps });
+    } catch (error) {
+      if ((error as { code?: string }).code === "busy") throw new DeskError(409, "busy", (error as Error).message);
+      throw new DeskError(502, "rotation_incomplete", `The rotation stopped: ${(error as Error).message.slice(0, 300)} Run it again: it carries on from the step it reached.`);
+    }
+  });
+
+  app.post("/backup", (c) => {
+    if (!snapshot) throw new DeskError(503, "unavailable", "Backups are not available on this desk.");
+    const sealed = snapshot();
+    log.info("ops: backup taken", { bytes: sealed.length });
+    return c.body(new Uint8Array(sealed), 200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="shipped-agents-${Math.floor(Date.now() / 1000)}.sealed"`, "cache-control": "no-store" });
+  });
+
+  app.get("/seats", (c) => {
+    const rows = store.seats.inState("active", "grace", "releasing");
+    return c.json({ seats: rows.map((h) => ({ ...holdings.view(h, null), wipe: { attempts: h.wipe_attempts, error: h.wipe_error, next: h.wipe_next || null }, reason: h.reason, retire: h.retire === 1 })) });
+  });
+
+  app.get("/seats/:agentId", (c) => {
+    const h = holdings.live(c.req.param("agentId"));
+    if (!h) throw new DeskError(404, "not_found", "No client holds that seat.");
+    return c.json({
+      seat: holdings.view(h, null),
+      wipe: { attempts: h.wipe_attempts, error: h.wipe_error, next: h.wipe_next || null },
+      reason: h.reason,
+      payments: store.seats.periods(h.id).map((p) => ({ taskId: p.task_id, plan: { ...holdings.plan(p, Math.floor(Date.now() / 1000)), release: holdings.plan(p, Math.floor(Date.now() / 1000)).release.toString() }, payments: till.forTask(p.task_id).map((x) => ({ ...paymentView(x), moves: till.moves(x.id) })) })),
+      topups: usage.topups(h.id),
+    });
+  });
+
+  app.post("/seats/:agentId/end", async (c) => {
+    const { reason, grace } = bodyOf(endSeatBody, await body(c));
+    const h = await holdings.end(c.req.param("agentId"), { reason, grace });
+    return c.json({ seat: holdings.view(h, null) });
+  });
+
+  app.post("/seats/:agentId/release", async (c) => {
+    const h = await holdings.retryRelease(c.req.param("agentId"));
+    return c.json({ seat: holdings.view(h, null), wipe: { attempts: h.wipe_attempts, error: h.wipe_error } });
+  });
+
+  /** Model cost and spend for every task created in the window, by product, with each seat's billing. */
+  app.get("/usage", (c) => {
+    const q = parse(usageQuery, c.req.query());
+    const to = q.to ?? Math.floor(Date.now() / 1000) + 1;
+    const from = q.from ?? to - 30 * 86_400;
+    const rows = store.db.prepare("select * from tasks where created_at >= ? and created_at < ? order by created_at").all(from, to) as unknown as TaskRow[];
+    const products: Record<Product, { tasks: number; model: bigint; spend: Map<string, bigint> }> = { job: { tasks: 0, model: 0n, spend: new Map() }, run: { tasks: 0, model: 0n, spend: new Map() }, seat: { tasks: 0, model: 0n, spend: new Map() } };
+    const tasks = rows.map((task) => {
+      const used = usage.task(task);
+      const total = products[task.product];
+      total.tasks++;
+      total.model += BigInt(used.model);
+      for (const [key, amount] of Object.entries(used.spend)) total.spend.set(key, (total.spend.get(key) ?? 0n) + BigInt(amount));
+      return { taskId: task.id, product: task.product, parent: task.parent, agentId: task.agent_id, state: task.state, createdAt: task.created_at, ...used };
+    });
+    return c.json({
+      from,
+      to,
+      products: Object.fromEntries(Object.entries(products).map(([k, v]) => [k, { tasks: v.tasks, model: v.model.toString(), spend: Object.fromEntries([...v.spend].map(([key, amount]) => [key, amount.toString()])) }])),
+      tasks,
+    });
+  });
+
+  app.post("/agents/:id/attest", async (c) => {
+    const agent = /^\d+$/.test(c.req.param("id")) ? pool.get(c.req.param("id")) : null;
+    if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
+    if (agent.row.status === "retired") throw new DeskError(409, "retired", "A retired agent is not attested again.");
+    const evidenceHash = await pool.attest(agent.id, agent.account.address);
+    return c.json({ agentId: agent.row.agent_id, evidenceHash });
+  });
+
+  app.get("/funding", async (c) => c.json({ needs: await funding() }));
+
+  app.get("/accounts", async (c) => {
+    const q = parse(accountsQuery, c.req.query());
+    const balance = (address: Address) => chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+    const [revenue, held] = await Promise.all([config.revenueWallet ? balance(config.revenueWallet) : Promise.resolve(null), till.balance()]);
+    const tasks = q.task ? [taskOf(q.task)] : store.tasks.list({ limit: q.limit ?? 100 });
+    return c.json({
+      revenue: config.revenueWallet ? { address: config.revenueWallet, usdg: formatUnits(revenue!, 6) } : null,
+      till: { address: getAddress(till.address), usdg: formatUnits(held, 6), payments: till.totals() },
+      tasks: tasks.map((task) => ({ taskId: task.id, product: task.product, state: task.state, client: task.client, price: task.parent ? null : (JSON.parse(store.quotes.get(task.quote_id)!.terms) as { price: { amount: string } }).price.amount, spend: spendOf(task), model: usage.task(task).model })),
+    });
+  });
+
+  /** What an agent's ledger shows for one task, by label: earned and commissioned purchases, bonds, sweeps. */
+  function spendOf(task: TaskRow) {
+    const agent = pool.get(task.agent_id);
+    if (!agent) return {};
+    const totals: Record<string, string> = {};
+    for (const entry of books(agent.id).payments((e) => e.scope === `task:${task.id}`)) {
+      if (entry.status === "failed") continue;
+      const label = entry.kind === "payment" ? (entry.mark ?? "unmarked") : entry.kind;
+      const key = entry.asset === USDG ? label : `${label}:${entry.asset}`;
+      totals[key] = (BigInt(totals[key] ?? "0") + BigInt(entry.amount)).toString();
+    }
+    return totals;
+  }
+
+  return app;
+}
+
+const USAGE = `Usage: shipped-agents ops <command>
+
+Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL.
+
+Commands:
+  tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n]
+  task <taskId>
+  retry <taskId>
+  fail <taskId> <reason>
+  refund <taskId> <reason>
+  agents
+  retire <agentId> <reason>
+  attest <agentId>
+  funding
+  accounts [--task taskId]
+  usage [--from unix] [--to unix]
+  seats
+  seat <agentId>
+  end-seat <agentId> <reason> [--now]
+  release <agentId>
+  rotate <agentId> <reason>
+  backup --out <file>
+  catalog
+  approve <submissionId>
+  reject <submissionId> <reason>
+  metrics`;
+
+/** The `ops` subcommand. Prints the desk's JSON answer; exits 0 on success, 1 when the desk refuses, 2 on bad usage. */
+export async function opsMain(argv: string[], { env = process.env, fetcher = fetch, out = console.log, err = console.error }: { env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; out?: (text: string) => void; err?: (text: string) => void } = {}): Promise<number> {
+  const [command, ...rest] = argv;
+  const flags = new Map<string, string>();
+  const args: string[] = [];
+  const now = rest.includes("--now");
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (arg === "--now") continue;
+    if (arg.startsWith("--") && rest[i + 1] !== undefined) flags.set(arg.slice(2), rest[++i]!);
+    else args.push(arg);
+  }
+  const query = (keys: string[]) => {
+    const params = new URLSearchParams(keys.filter((k) => flags.has(k)).map((k): [string, string] => [k, flags.get(k)!]));
+    return params.size ? `?${params}` : "";
+  };
+  const reason = () => args.slice(1).join(" ");
+  const routes: Record<string, () => [string, string, unknown?] | null> = {
+    tasks: () => ["GET", `/v1/ops/tasks${query(["state", "product", "client", "agent", "limit", "before"])}`],
+    task: () => (args[0] ? ["GET", `/v1/ops/tasks/${args[0]}`] : null),
+    retry: () => (args[0] ? ["POST", `/v1/ops/tasks/${args[0]}/retry`, {}] : null),
+    fail: () => (args[0] && reason() ? ["POST", `/v1/ops/tasks/${args[0]}/fail`, { reason: reason() }] : null),
+    refund: () => (args[0] && reason() ? ["POST", `/v1/ops/tasks/${args[0]}/refund`, { reason: reason() }] : null),
+    agents: () => ["GET", "/v1/ops/agents"],
+    retire: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/retire`, { reason: reason() }] : null),
+    attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
+    funding: () => ["GET", "/v1/ops/funding"],
+    accounts: () => ["GET", `/v1/ops/accounts${query(["task", "limit"])}`],
+    usage: () => ["GET", `/v1/ops/usage${query(["from", "to"])}`],
+    seats: () => ["GET", "/v1/ops/seats"],
+    seat: () => (args[0] ? ["GET", `/v1/ops/seats/${args[0]}`] : null),
+    "end-seat": () => (args[0] && reason() ? ["POST", `/v1/ops/seats/${args[0]}/end`, { reason: reason(), grace: !now }] : null),
+    release: () => (args[0] ? ["POST", `/v1/ops/seats/${args[0]}/release`, {}] : null),
+    rotate: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/rotate`, { reason: reason() }] : null),
+    backup: () => (flags.has("out") ? ["POST", "/v1/ops/backup", {}] : null),
+    catalog: () => ["GET", "/v1/ops/catalog/queue"],
+    approve: () => (args[0] ? ["POST", `/v1/ops/catalog/submissions/${args[0]}/approve`, {}] : null),
+    reject: () => (args[0] && reason() ? ["POST", `/v1/ops/catalog/submissions/${args[0]}/reject`, { reason: reason() }] : null),
+    metrics: () => ["GET", "/metrics"],
+  };
+  const route = command ? routes[command]?.() : null;
+  if (!route) {
+    err(USAGE);
+    return 2;
+  }
+  const key = env.SA_OPERATOR_KEY;
+  if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) {
+    err("SA_OPERATOR_KEY must hold the operator wallet's private key: 0x and 64 hex characters.");
+    return 2;
+  }
+  const account = privateKeyToAccount(key as `0x${string}`);
+  const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
+  const [method, path, payload] = route;
+  try {
+    const desk = ((await (await fetcher(`${base}/v1/config`)).json()) as { publicUrl?: string }).publicUrl;
+    if (!desk) throw new Error("no publicUrl");
+    const body = payload === undefined ? "" : JSON.stringify(payload);
+    const headers = await signOperator(account, { desk, method, path, body });
+    const response = await fetcher(`${base}${path}`, { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body || undefined });
+    if (command === "backup" && response.ok) {
+      const bytes = Buffer.from(await response.arrayBuffer());
+      writeFileSync(flags.get("out")!, bytes, { mode: 0o600 });
+      out(`Wrote a sealed backup of ${bytes.length} bytes to ${flags.get("out")}.`);
+      return 0;
+    }
+    const text = await response.text();
+    if (path === "/metrics" && response.ok) out(text);
+    else out(JSON.stringify(JSON.parse(text || "null"), null, 2));
+    return response.ok ? 0 : 1;
+  } catch (error) {
+    err(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
+    return 1;
+  }
+}

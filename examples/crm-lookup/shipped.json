@@ -1,0 +1,19 @@
+{
+  // Reads the client's CRM through its MCP server and its REST API. It pays nothing.
+  "schema": 2,
+  "name": "crm-lookup",
+  "version": "1.0.0",
+  "hosts": ["api.crm.example.com", "mcp.crm.example.com"],
+  "spend": [],
+  "payees": [],
+  "secrets": ["CRM_API_KEY", "CRM_MCP_TOKEN"],
+  "mcp": [
+    {
+      "name": "crm",
+      "url": "https://mcp.crm.example.com/mcp",
+      "secret": "CRM_MCP_TOKEN",
+      "tools": ["search_contacts", "get_contact"]
+    }
+  ],
+  "limits": { "requests": 30 }
+}

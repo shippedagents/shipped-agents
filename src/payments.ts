@@ -1,0 +1,362 @@
+import { getAddress, isAddress, parseAbi, parseAbiItem, TransactionReceiptNotFoundError, zeroHash, type Address, type Hash, type LocalAccount, type PublicClient } from "viem";
+import { canonical } from "@shippedcalls/sdk";
+import { decodePaymentRequiredHeader } from "@x402/core/http";
+import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
+import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { on, type Chains } from "./chain.ts";
+import type { Domain } from "./chains.ts";
+import { MAX_AUTHORIZATION_SECONDS, type Authorized, type Ledger, type Status } from "./ledger.ts";
+import { NetError, type Net } from "./net.ts";
+
+const authorizationAbi = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
+const authorizationUsed = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
+
+/** How far back the log of a used authorization is looked for, to name its transaction. */
+const LOG_WINDOW = 20_000n;
+
+export interface Resolution {
+  status: Status;
+  tx: Hash | null;
+  /** One sentence for the model or an operator: what happened, and for an open payment what it waits on. */
+  detail: string;
+}
+
+/** The reads client for the chain a payment was made on. A client of another chain is never used in its place. */
+function readsOf(source: PublicClient | Chains, entry: Authorized): PublicClient {
+  const found = on(source, entry.chainId)?.reads;
+  if (found) return found;
+  // A client built by hand without a chain is taken to be the payment's own, as it always was before there were two.
+  if (!("writer" in source) && !source.chain) return source;
+  throw new Error(`Payment ${entry.seq} was made on chain ${entry.chainId}, and no client for that chain is connected. It stays open and counts against the caps.`);
+}
+
+/**
+ * Settles or fails a payment the ledger has no outcome for, from what its own chain says, and reports the rest as
+ * still open. Nothing here sends anything. A payment nothing was ever sent for is failed; one whose transaction or
+ * authorization could still land stays open, and keeps counting against the caps. `source` is the payment chain's
+ * client, or any client or `Chains` made by `connect`, which finds the chain itself. The payer is the agent, or the
+ * card wallet for a card purchase.
+ *
+ * Only call this for payments nothing in this process is still sending: after a restart, or for a finished task.
+ */
+export async function resolve(source: PublicClient | Chains, ledger: Ledger, entry: Authorized, agent: Address, now = Math.floor(Date.now() / 1000)): Promise<Resolution> {
+  // Two callers may resolve the same payment at once (a resumed run and the periodic sweep): whoever writes second
+  // finds it closed and leaves it.
+  const open = () => ["pending", "sent"].includes(ledger.status(entry.seq).status);
+  const settle = (tx: Hash) => open() && ledger.settle(entry.seq, tx);
+  const fail = (reason: string) => open() && ledger.fail(entry.seq, reason);
+  const known = ledger.status(entry.seq);
+  if (known.status === "settled") return { status: "settled", tx: known.tx, detail: `Paid in ${known.tx}.` };
+  if (known.status === "failed") return { status: "failed", tx: known.tx, detail: `Not paid: ${known.reason}.` };
+  const sent = known.sent;
+  if (!sent) {
+    fail("interrupted before anything was signed");
+    return { status: "failed", tx: null, detail: "Not paid: the run stopped before the payment was signed, so nothing left the wallet." };
+  }
+  const reads = readsOf(source, entry);
+  const payer = entry.via ?? agent;
+
+  if (!("authorization" in sent)) {
+    const receipt = await reads.getTransactionReceipt({ hash: sent.tx }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
+    if (receipt?.status === "success") {
+      settle(sent.tx);
+      return { status: "settled", tx: sent.tx, detail: `Paid in ${sent.tx}.` };
+    }
+    if (receipt) {
+      fail(`reverted in ${sent.tx}`);
+      return { status: "failed", tx: sent.tx, detail: `Not paid: ${sent.tx} reverted, so nothing moved.` };
+    }
+    if (sent.nonce !== undefined) {
+      const mined = await reads.getTransactionCount({ address: payer, blockTag: "latest" });
+      if (mined > sent.nonce) {
+        fail(`nonce ${sent.nonce} was used by another transaction`);
+        return { status: "failed", tx: sent.tx, detail: `Not paid: another transaction from the wallet took nonce ${sent.nonce}, so ${sent.tx} can never land.` };
+      }
+    }
+    return { status: "sent", tx: sent.tx, detail: `Sent in ${sent.tx}, not mined yet. It may still land, so it counts against the caps; do not pay for the same thing again.` };
+  }
+
+  const { nonce, validBefore } = sent.authorization;
+  const used = await reads.readContract({ address: entry.asset, abi: authorizationAbi, functionName: "authorizationState", args: [payer, nonce] });
+  if (used) {
+    const tx = sent.tx ?? (await usedIn(reads, entry.asset, payer, nonce));
+    settle(tx ?? zeroHash);
+    return { status: "settled", tx, detail: tx ? `Paid in ${tx}.` : "Paid: the seller used the signed authorization." };
+  }
+  if (now > validBefore) {
+    fail("the signed authorization expired unused");
+    return { status: "failed", tx: null, detail: "Not paid: the seller never used the signed authorization, and it has expired." };
+  }
+  return { status: "sent", tx: sent.tx ?? null, detail: `Signed and handed to the seller, not used yet. It can be used until ${new Date(validBefore * 1000).toISOString()}, so it counts against the caps until then; do not pay for the same thing again.` };
+}
+
+async function usedIn(reads: PublicClient, asset: Address, payer: Address, nonce: Hash): Promise<Hash | null> {
+  try {
+    const latest = await reads.getBlockNumber();
+    const logs = await reads.getLogs({ address: asset, event: authorizationUsed, args: { authorizer: payer, nonce }, fromBlock: latest > LOG_WINDOW ? latest - LOG_WINDOW : 0n, toBlock: latest });
+    return logs.at(-1)?.transactionHash ?? null;
+  } catch {
+    // The transaction is a label on a payment the chain already proved; an RPC that limits log ranges only loses it.
+    return null;
+  }
+}
+
+/** A refusal or failure of a payment step, with a code the model can act on. */
+export class PaymentError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** One entry of a seller's x402 `accepts`. */
+export interface Offer {
+  scheme: string;
+  network: string;
+  asset: string;
+  amount: string;
+  payTo: string;
+  maxTimeoutSeconds: number;
+  extra?: Record<string, unknown>;
+}
+
+const sentence = (text: string) => text.replace(/\.$/, "");
+
+export const chainOfOffer = (offer: Offer): number | null => {
+  const match = /^eip155:(\d+)$/.exec(offer.network);
+  return match ? Number(match[1]) : null;
+};
+
+export const offerKey = (offer: Offer) => canonical({ scheme: offer.scheme, network: offer.network, asset: offer.asset, amount: offer.amount, payTo: offer.payTo, maxTimeoutSeconds: offer.maxTimeoutSeconds, extra: offer.extra ?? null });
+
+/**
+ * Why an offer cannot be signed for whatever the caps say, or null: only `exact` over EIP-3009, on a chain and in a
+ * token `pinned` names a signing domain for, under exactly that domain, for a whole amount, within the window limit.
+ * The token is looked up by its address on that chain; a symbol, name or decimals the seller states count for nothing.
+ */
+export function shapeProblem(offer: Offer, pinned: (chainId: number, asset: Address) => (Domain & { symbol: string }) | null): string | null {
+  if (offer.scheme !== "exact") return `the ${offer.scheme} scheme is not accepted, only exact`;
+  const chainId = chainOfOffer(offer);
+  if (chainId === null) return `${offer.network} is not a network the agent pays on`;
+  if (!isAddress(offer.asset) || !isAddress(offer.payTo)) return "it names no valid asset or payee";
+  const method = offer.extra?.assetTransferMethod;
+  if (method !== undefined && method !== "eip3009") return `it asks for a ${String(method)} transfer, which can grant an allowance; only EIP-3009 authorizations are signed`;
+  const flow = offer.extra?.paymentFlow;
+  if (flow !== undefined && flow !== "authorization") return `the ${String(flow)} payment flow is not accepted`;
+  const domain = pinned(chainId, getAddress(offer.asset));
+  if (!domain) return `${offer.asset} on chain ${chainId} is not an asset the agent may pay in`;
+  if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return `it names a signing domain other than ${domain.symbol}'s own`;
+  if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || BigInt(offer.amount) === 0n) return "it asks for no valid amount";
+  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0 && offer.maxTimeoutSeconds <= MAX_AUTHORIZATION_SECONDS)) return `it wants an authorization valid for ${offer.maxTimeoutSeconds} s, more than the ${MAX_AUTHORIZATION_SECONDS} s allowed`;
+  return null;
+}
+
+interface TypedTransfer {
+  domain?: { name?: string; version?: string; chainId?: number | bigint; verifyingContract?: string };
+  primaryType?: string;
+  message?: Record<string, unknown>;
+}
+
+/**
+ * A signer that signs one thing: the EIP-3009 transfer the ledger recorded for the payment in flight, on its chain,
+ * in its token under the token's pinned domain, to its payee, for its amount, valid from now for at most
+ * `MAX_AUTHORIZATION_SECONDS`, with a nonce no payment in the ledger used. Whatever the x402 library or a seller
+ * does between the record and the signature, nothing else gets a signature. It has no way to sign a transaction.
+ */
+export function strictSigner(account: LocalAccount, book: Ledger, paying: () => Authorized | null, domainOf: (chainId: number, asset: Address) => Domain | null, now: () => number = () => Math.floor(Date.now() / 1000)) {
+  return {
+    address: account.address,
+    async signTypedData(typed: TypedTransfer) {
+      const refuse = (why: string): never => {
+        throw new PaymentError("signature_refused", `The runtime refused to sign: ${why}.`);
+      };
+      const entry = paying() ?? refuse("no payment was recorded for it");
+      if (typed.primaryType !== "TransferWithAuthorization") refuse(`it is a ${String(typed.primaryType)}, and only EIP-3009 transfers are signed`);
+      const d = typed.domain ?? {};
+      const m = typed.message ?? {};
+      if (Number(d.chainId) !== entry.chainId) refuse("it is for another chain than the payment recorded");
+      if (!isAddress(String(d.verifyingContract)) || getAddress(String(d.verifyingContract)) !== getAddress(entry.asset)) refuse("it is for another token than the payment recorded");
+      const pinned = domainOf(entry.chainId, entry.asset);
+      if (!pinned || d.name !== pinned.name || d.version !== pinned.version) refuse("its signing domain is not the token's own");
+      const address = (value: unknown) => (isAddress(String(value)) ? getAddress(String(value)) : null);
+      if (address(m.from) !== account.address) refuse("it moves money from another wallet");
+      if (address(m.to) !== getAddress(entry.to)) refuse("it pays another address than the payment recorded");
+      const whole = (value: unknown) => (typeof value === "bigint" ? value : /^\d+$/.test(String(value)) ? BigInt(String(value)) : -1n);
+      if (whole(m.value) !== BigInt(entry.amount)) refuse("its amount is not the amount recorded");
+      const at = BigInt(now());
+      if (whole(m.validAfter) < 0n || whole(m.validAfter) > at) refuse("it would only become valid later");
+      const before = whole(m.validBefore);
+      if (before <= at || before > at + BigInt(MAX_AUTHORIZATION_SECONDS)) refuse(`it stays valid past ${MAX_AUTHORIZATION_SECONDS} s`);
+      if (typeof m.nonce !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(m.nonce)) refuse("its nonce is not 32 bytes");
+      if (book.nonceUsed(m.nonce as Hash)) refuse("its nonce was used for another payment");
+      return account.signTypedData(typed as never);
+    },
+  };
+}
+
+export interface Buyer {
+  /** Signs the authorizations: the agent's wallet, or the desk's card wallet for a card. */
+  account: LocalAccount;
+  book: Ledger;
+  net: Net;
+  /** CAIP-2 networks the client signs for. */
+  networks: `eip155:${number}`[];
+  /** The reads client of a chain, or null when it is not connected. */
+  reads: (chainId: number) => PublicClient | null;
+  domainOf: (chainId: number, asset: Address) => Domain | null;
+  /** Why an offer cannot be paid now, its shape and the caps both, or null. Records nothing. */
+  refusal: (offer: Offer) => string | null;
+  /** Payable offers, best first. It may read balances; it runs once, when the seller first answers 402. */
+  rank: (offers: Offer[]) => Promise<Offer[]>;
+  /** Checks the caps and records the payment, or throws to refuse. Runs before anything is signed. */
+  authorize: (offer: Offer) => Authorized;
+  /** An offer as a refusal names it, such as "2 USDG on Robinhood Chain". */
+  describe?: (offer: Offer) => string;
+  now: () => number;
+}
+
+export interface Bought {
+  /** The seller's answer, or null when nothing was paid and nothing came back worth reading. */
+  res: Response | null;
+  entry: Authorized | null;
+  /** Why nothing was paid, when nothing was. */
+  refused: string | null;
+  /** What became of the payment, for the model, when one was made. */
+  detail: string | null;
+}
+
+interface Settlement {
+  success?: boolean;
+  transaction?: string;
+  errorReason?: string;
+  network?: string;
+}
+
+/** Guard refusals that come before a connection is opened, so a signed authorization they stop never left. */
+const UNSENT = ["bad_url", "blocked_host", "blocked_address", "dns_failed", "budget"];
+
+/**
+ * One request, paying at most once over x402 if the server asks. The offer is chosen by `rank` among those `refusal`
+ * lets through; the payment goes through the ledger before anything is signed, and the signature can only be for
+ * what was recorded. A settled payment is closed at once; anything short of that stays open until the chain says.
+ */
+export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<Bought> {
+  let entry: Authorized | null = null;
+  let refused: string | null = null;
+  let offered: Offer[] | null = null;
+  let order: string[] = [];
+  let unsigned: string | null = null;
+  const passed: string[] = [];
+  // @x402/core drops offers on networks and schemes nothing is registered for before any policy sees them, so the
+  // seller's full list is read here to explain a refusal, and ranked here, where reading a balance can wait.
+  const watched = (async (input: string | URL | Request, request?: RequestInit) => {
+    const res = await b.net.fetch(input, request);
+    const header = res.status === 402 && !offered ? res.headers.get("PAYMENT-REQUIRED") : null;
+    if (header) {
+      try {
+        offered = ((decodePaymentRequiredHeader(header) as unknown as { accepts?: Offer[] }).accepts ?? []).filter((o) => o && typeof o === "object");
+      } catch {
+        offered = [];
+      }
+      order = (await b.rank(offered.filter((o) => b.refusal(o) === null))).map(offerKey);
+    }
+    return res;
+  }) as typeof fetch;
+  const label = (o: Offer) => {
+    try {
+      return b.describe?.(o) ?? `${o.amount} of ${o.asset} on ${o.network}`;
+    } catch {
+      return `${o.amount} of ${o.asset} on ${o.network}`;
+    }
+  };
+  const pick = (accepts: Offer[]) => {
+    const ranked = accepts.map((o) => ({ o, at: order.indexOf(offerKey(o)) })).filter((r) => r.at >= 0).sort((x, y) => x.at - y.at);
+    return (ranked[0]?.o ?? accepts[0]) as never;
+  };
+  const client = new x402Client((_version, accepts) => pick(accepts as Offer[]));
+  // With no networks the library would register every EVM network, so none is registered instead.
+  if (b.networks.length > 0) registerExactEvmScheme(client, { signer: strictSigner(b.account, b.book, () => entry, b.domainOf, b.now) as never, networks: b.networks });
+  client.setSpendControls(false);
+  client.registerPolicy((version, accepts) =>
+    accepts.filter((offer) => {
+      const why = version !== 2 ? "x402 version 1 is not accepted" : b.refusal(offer as Offer);
+      if (why) passed.push(`${label(offer as Offer)}: ${why}`);
+      return why === null;
+    }),
+  );
+  client.onBeforePaymentCreation(async ({ selectedRequirements: r }) => {
+    try {
+      if (entry) throw new PaymentError("one_payment", "A request pays at most once.");
+      const why = b.refusal(r as Offer);
+      if (why) throw new PaymentError("offer_refused", `The seller's offer cannot be paid: ${why}.`);
+      entry = b.authorize(r as Offer);
+    } catch (error) {
+      refused = (error as Error).message;
+      return { abort: true as const, reason: refused };
+    }
+  });
+  client.onAfterPaymentCreation(async ({ paymentPayload }) => {
+    const auth = (paymentPayload.payload as { authorization?: { nonce: Hash; validBefore: string } }).authorization;
+    const paying = entry as Authorized | null;
+    if (paying && auth) b.book.sent(paying.seq, { authorization: { nonce: auth.nonce, validBefore: Number(auth.validBefore) } });
+  });
+  client.onPaymentCreationFailure(async ({ error }) => {
+    unsigned = (error as Error).message.slice(0, 300);
+    const paying = entry as Authorized | null;
+    if (paying && b.book.status(paying.seq).status === "pending") b.book.fail(paying.seq, "the payment could not be signed");
+    return undefined;
+  });
+
+  const unreadable = { detail: "The chain could not be read just now, so it counts against the caps until it can be." };
+  const resolved = (paying: Authorized) => {
+    const reads = b.reads(paying.chainId);
+    return reads ? resolve(reads, b.book, paying, b.account.address, b.now()).catch(() => unreadable) : Promise.resolve(unreadable);
+  };
+
+  let res: Response;
+  try {
+    res = await wrapFetchWithPayment(watched, client)(url, { ...init, redirect: "manual" });
+  } catch (error) {
+    const paying = entry as Authorized | null;
+    if (paying && b.book.status(paying.seq).status === "sent") {
+      if (!(error instanceof NetError && UNSENT.includes(error.code))) {
+        const outcome = await resolved(paying);
+        throw new PaymentError("payment_unknown", `The payment was signed and the request then failed (${(error as Error).message.slice(0, 160)}). ${outcome.detail}`);
+      }
+      b.book.fail(paying.seq, `the paid request was never sent: ${(error as Error).message.slice(0, 160)}`);
+      throw new PaymentError((error as NetError).code, `${(error as Error).message} The signed payment was never sent, so nothing was paid.`);
+    }
+    if (refused) return { res: null, entry: null, refused, detail: null };
+    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null };
+    const seen = offered as Offer[] | null;
+    const reasons = seen ? seen.map((o) => `${label(o)}: ${b.refusal(o) ?? "payable, but the payment could not be signed"}`) : passed;
+    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null };
+    if (error instanceof NetError) throw new PaymentError(error.code, `${error.message} Nothing was paid.`);
+    throw error;
+  }
+
+  const paying = entry as Authorized | null;
+  if (!paying) return { res, entry: null, refused, detail: null };
+  const header = res.headers.get("PAYMENT-RESPONSE") ?? res.headers.get("X-PAYMENT-RESPONSE");
+  let settled: Settlement | null = null;
+  try {
+    settled = header ? (decodePaymentResponseHeader(header) as unknown as Settlement) : null;
+  } catch {
+    settled = null;
+  }
+  const hash = settled?.transaction && /^0x[0-9a-fA-F]{64}$/.test(settled.transaction) ? (settled.transaction as Hash) : null;
+  // A seller's word that the payment settled on another network than it was signed for is not taken.
+  const sameNetwork = !settled?.network || settled.network === `eip155:${paying.chainId}`;
+  if (settled?.success && hash && sameNetwork) {
+    b.book.settle(paying.seq, hash);
+    return { res, entry: paying, refused, detail: "Settled." };
+  }
+  // Anything short of a settled payment leaves the signed authorization usable until it expires, so it stays spent
+  // until the chain says otherwise. A pending settlement names its transaction, which resolves it sooner.
+  const sent = b.book.status(paying.seq).sent;
+  if (hash && sameNetwork && sent && "authorization" in sent && !sent.tx) b.book.sent(paying.seq, { authorization: sent.authorization, tx: hash });
+  const outcome = await resolved(paying);
+  const detail = settled?.errorReason === "settlement_pending" ? `The seller is still settling. ${outcome.detail}` : settled ? `The seller reports the payment failed (${String(settled.errorReason ?? "no reason").slice(0, 80)}). ${outcome.detail}` : `The seller did not say whether it settled. ${outcome.detail}`;
+  return { res, entry: paying, refused, detail };
+}

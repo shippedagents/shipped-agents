@@ -1,0 +1,182 @@
+import { zeroAddress, type Address, type Hash, type PrivateKeyAccount, type Transport } from "viem";
+import { createClient, type CallsClient } from "@shippedcalls/sdk";
+import type { Chains } from "./chain.ts";
+import { IDENTITY_REGISTRY, USDG } from "./chain.ts";
+import type { Config } from "./config.ts";
+import type { Enclave } from "./enclave.ts";
+import { evidenceHashOf } from "./evidence.ts";
+import type { Keystore } from "./keystore.ts";
+import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
+import { LIVE, type AgentKind, type AgentRow, type Store } from "./store.ts";
+import { rotateWallet, type Rotation } from "./wallets.ts";
+
+export interface Agent {
+  id: bigint;
+  row: AgentRow;
+  account: PrivateKeyAccount;
+  /** The Shipped SDK as this agent's wallet: it opens jobs as worker and collects what they pay. */
+  shipped: CallsClient;
+}
+
+/** Enough for registering, naming the provider and opening a few jobs at Robinhood Chain's gas prices. */
+export const MIN_GAS = 50_000_000_000_000n;
+export const REATTEST_AFTER = 20 * 86_400;
+
+/** Evidence older than REATTEST_AFTER, or written by other code than the CVM runs now (an upgrade), is renewed. */
+export function staleEvidence(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)): boolean {
+  const doc = JSON.parse(evidence) as { createdAt: number; composeHash?: string };
+  if (doc.createdAt < now - REATTEST_AFTER) return true;
+  return doc.composeHash !== undefined && doc.composeHash.toLowerCase() !== composeHash.toLowerCase();
+}
+
+export const registrationUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/registration.json`;
+export const evidenceUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/evidence.json`;
+
+/**
+ * Agents are created by Shipped Agents and stay with it. Each one registers itself on ERC-8004 from a wallet generated
+ * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
+ * signature, and the desk records the runtime evidence bound to the wallet.
+ */
+export function agentPool({ config, chains, keys, enclave, store, desk, transport }: { config: Config; chains: Chains; keys: Keystore; enclave: Enclave; store: Store; desk: PrivateKeyAccount; transport?: Transport }) {
+  if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
+  const registry = config.engagementRegistry;
+  const reader = readRegistry(chains.reads, registry);
+  const deskWrites = writeRegistry(sender(chains.reads, chains.writer(desk), desk), registry);
+  const cache = new Map<string, Agent>();
+
+  function load(row: AgentRow): Agent {
+    const hit = cache.get(row.agent_id);
+    // A rotation gives the agent a new key: the cached account and SDK client belong to the old one.
+    if (hit && hit.row.key_name === row.key_name) return { ...hit, row };
+    const account = keys.load(row.key_name);
+    const shipped = createClient({ account, chainId: config.chainId, rpc: chains.urls, transport, maxJobFund: config.prices.jobMax });
+    const agent = { id: BigInt(row.agent_id), row, account, shipped };
+    cache.set(row.agent_id, agent);
+    return agent;
+  }
+
+  /** Writes fresh evidence for the agent's current wallet and records it on the registry. */
+  async function attest(agentId: bigint, wallet: Address): Promise<Hash> {
+    const binding = await reader.bindingOf(agentId);
+    const expected = bindingOf(config.chainId, IDENTITY_REGISTRY, agentId, wallet);
+    if (binding !== expected) throw new Error(`The registry's binding for agent ${agentId} is not the one computed for ${wallet}.`);
+    const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
+    store.agents.setEvidence(agentId.toString(), served);
+    const hash = evidenceHashOf(served);
+    await deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash);
+    return hash;
+  }
+
+  /**
+   * A new agent's wallet needs gas before it can register itself, and only the treasury sends it. So a wallet is made
+   * first and waits as pending; once it holds gas it registers, names the desk as provider and gets its evidence.
+   */
+  function pendingWallet(kind: AgentKind) {
+    const keyName = `agent-${Date.now().toString(36)}-${freshNonce().toString(36).slice(0, 6)}`;
+    const account = keys.create(keyName);
+    store.pending.add(keyName, account.address, kind);
+    return store.pending.list().find((p) => p.key_name === keyName)!;
+  }
+
+  async function provision(pending: { key_name: string; kind: AgentKind }): Promise<Agent> {
+    const account = keys.load(pending.key_name);
+    const send = sender(chains.reads, chains.writer(account), account);
+    // The URI names the registration file by id, which only exists after registering; it is set right after.
+    const { agentId } = await registerAgent(send, IDENTITY_REGISTRY, "");
+    store.agents.add({ agent_id: agentId.toString(), wallet: account.address, key_name: pending.key_name, kind: pending.kind, status: "idle" });
+    store.pending.remove(pending.key_name);
+    await send({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "setAgentURI", args: [agentId, registrationUri(config, agentId)] });
+
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 3_600);
+    const nonce = freshNonce();
+    const signature = await desk.signTypedData(providerTypedData(config.chainId, registry, { agentId, provider: desk.address, owner: account.address, nonce, deadline }));
+    await writeRegistry(send, registry).setProvider(agentId, desk.address, nonce, deadline, signature);
+    await attest(agentId, account.address);
+    return load(store.agents.get(agentId.toString())!);
+  }
+
+  /** Agents registered but not finished (a crash between steps): name the provider and record evidence if missing. */
+  async function finish(row: AgentRow) {
+    const agentId = BigInt(row.agent_id);
+    if ((await reader.providerOf(agentId)) === zeroAddress) {
+      const account = keys.load(row.key_name);
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 3_600);
+      const nonce = freshNonce();
+      const signature = await desk.signTypedData(providerTypedData(config.chainId, registry, { agentId, provider: desk.address, owner: account.address, nonce, deadline }));
+      await writeRegistry(sender(chains.reads, chains.writer(account), account), registry).setProvider(agentId, desk.address, nonce, deadline, signature);
+    }
+    if (!(await reader.runtimeOf(agentId))) await attest(agentId, row.wallet as Address);
+  }
+
+  store.db.exec("create table if not exists wallet_rotations (agent_id text primary key, from_key text not null, successor text not null, started_at integer not null)");
+
+  /**
+   * Moves an agent to a fresh enclave key (src/wallets.ts). The successor's name is recorded before anything moves, so
+   * a rotation cut short finishes with the same key when it is asked for again. Refused while the agent has work in
+   * flight or a job waiting for its reviewer: those are bound to the old wallet.
+   */
+  async function rotate(agentId: string): Promise<Rotation> {
+    const row = store.agents.get(agentId);
+    if (!row) throw new Error(`No agent ${agentId}.`);
+    const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
+    if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${busy.length} tasks in flight or waiting for a reviewer. Rotate it once they finish.`), { code: "busy" });
+    const at = Math.floor(Date.now() / 1000);
+    store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
+    const pending = store.db.prepare("select from_key, successor from wallet_rotations where agent_id = ?").get(agentId) as { from_key: string; successor: string };
+    const rotation = await rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [USDG], attest });
+    store.tx(() => {
+      store.agents.rekey(agentId, rotation.to, rotation.keyName);
+      store.db.prepare("delete from wallet_rotations where agent_id = ?").run(agentId);
+    });
+    cache.delete(agentId);
+    return rotation;
+  }
+
+  return {
+    registry,
+    reader,
+    deskWrites,
+    attest,
+    rotate,
+    get(agentId: bigint | string): Agent | null {
+      const row = store.agents.get(agentId.toString());
+      return row ? load(row) : null;
+    },
+    all: () => store.agents.list().map(load),
+    /**
+     * The agent a new quote names. Jobs and runs share the pool agent; a seat gets an agent of its own. Nothing is
+     * provisioned here: a quote is unauthenticated, so it must never spend gas. `keep` tops the pool up in the background.
+     */
+    pick(kind: AgentKind): Agent | null {
+      const rows = kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat");
+      return rows[0] ? load(rows[0]) : null;
+    },
+    /** Wallets waiting for gas from the treasury, as [address, kind]. */
+    waiting: () => store.pending.list().map((p) => ({ wallet: p.wallet as Address, kind: p.kind })),
+    /**
+     * Keeps one pool agent and `idleSeats` free seat agents. A wallet without gas waits; it is reported by `waiting`
+     * and picked up on a later call once the treasury has funded it.
+     */
+    async keep(): Promise<void> {
+      for (const row of store.agents.list()) {
+        if (row.status === "retired") continue;
+        if (!row.evidence) await finish(row);
+        // Readers reject evidence after 30 days, and evidence that names other code than the CVM runs, so both renew.
+        else if (staleEvidence(row.evidence, enclave.composeHash)) await attest(BigInt(row.agent_id), row.wallet as Address);
+      }
+      const wanted: AgentKind[] = [];
+      if (!store.agents.list().some((r) => r.kind === "pool" && r.status !== "retired")) wanted.push("pool");
+      for (let i = store.agents.idle("seat").length; i < config.idleSeats; i++) wanted.push("seat");
+      const seen = new Set<string>();
+      for (const kind of wanted) {
+        const pending = store.pending.list().find((p) => p.kind === kind && !seen.has(p.key_name)) ?? pendingWallet(kind);
+        seen.add(pending.key_name);
+        const balance = await chains.reads.getBalance({ address: pending.wallet as Address });
+        if (balance < MIN_GAS) continue;
+        await provision(pending);
+      }
+    },
+  };
+}
+
+export type AgentPool = ReturnType<typeof agentPool>;

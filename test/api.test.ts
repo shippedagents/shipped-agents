@@ -1,0 +1,265 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { keccak256, stringToBytes } from "viem";
+import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskViewSchema } from "../src/hiring.ts";
+import { openapi, openapiPath, ROUTES } from "../src/openapi.ts";
+import { messageFromJson } from "../src/quote.ts";
+import { loops, run } from "../src/server.ts";
+import { deskWorld, until, type DeskWorld, type Jobs } from "./desk-world.ts";
+
+let d: DeskWorld;
+let poolId: string;
+const opened: unknown[] = [];
+let failOpen = 0;
+
+before(async () => {
+  d = await deskWorld({ env: { SA_EMAIL_DOMAIN: "mail.agents.test", SA_EMAIL_WEBHOOK_SECRET: `whsec_${Buffer.from("k".repeat(24)).toString("base64")}` } });
+  poolId = await d.addAgent("pool");
+  await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 50_000_000n);
+  const jobs: Jobs = {
+    open: async (input: never) => {
+      if (failOpen > 0) {
+        failOpen--;
+        throw new Error("fetch failed");
+      }
+      opened.push(input);
+      return { id: String(100 + opened.length), tx: { hash: `0x${String(opened.length).padStart(64, "0")}` } };
+    },
+  };
+  d.jobs.set(poolId, jobs);
+});
+after(() => d.stop());
+
+const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer });
+
+test("every route the app serves is in the OpenAPI document, and nothing else is", () => {
+  const served = new Set(
+    (d.app.routes as { method: string; path: string }[])
+      .filter((r) => r.method !== "ALL" && (r.path.startsWith("/v1/") || ["/health", "/ready", "/metrics", "/openapi.json"].includes(r.path)))
+      .map((r) => `${r.method.toLowerCase()} ${openapiPath(r.path)}`),
+  );
+  const documented = new Set(ROUTES.map((r) => `${r.method} ${openapiPath(r.path)}`));
+  assert.deepEqual([...served].filter((r) => !documented.has(r)), [], "served but not documented");
+  assert.deepEqual([...documented].filter((r) => !served.has(r)), [], "documented but not served");
+  const doc = openapi(d.config) as { openapi: string; paths: Record<string, Record<string, { requestBody?: { content: Record<string, { schema: { oneOf?: unknown[] } }> } }>> };
+  assert.equal(doc.openapi, "3.1.0");
+  assert.equal(doc.paths["/v1/quotes"]!.post!.requestBody!.content["application/json"]!.schema.oneOf!.length, 3, "the quote body is the schema the desk parses");
+});
+
+test("answers match their schemas exactly, so the document cannot drift from them", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const quote = await d.quote(job(client.address, reviewer.address));
+  quoteViewSchema.parse(quote);
+  const res = await d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature: await d.sign(client, quote) });
+  const accepted = acceptedSchema.parse(await res.json());
+  taskViewSchema.parse(await (await d.request(`/v1/tasks/${accepted.task.id}`)).json());
+  const lookup = quoteLookupSchema.parse(await (await d.request(`/v1/quotes/${quote.quoteId}`)).json());
+  assert.equal(lookup.status, "accepted");
+  assert.equal(lookup.task?.id, accepted.task.id, "a hire can be picked up again from its quote id");
+  assert.deepEqual(lookup.quote.typedData, quote.typedData, "the same typed data the client signed");
+  assert.equal((await d.request(`/v1/quotes/${crypto.randomUUID()}`)).status, 404);
+  assert.equal(configSchema.parse(await (await d.request("/v1/config")).json()).till, d.tillAddress);
+  assert.equal((await d.request("/openapi.json")).status, 200);
+});
+
+test("accepting a job twice with the same signature returns the same task and opens one engagement and one job", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const quote = await d.quote(job(client.address, reviewer.address));
+  const signature = await d.sign(client, quote);
+  const before = opened.length;
+  const [first, second] = await Promise.all([d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature }), d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature })]);
+  const a = (await first.json()) as { task: { id: string; state: string }; fund: { jobId: string } | null };
+  const b = (await second.json()) as { task: { id: string } };
+  assert.equal(a.task.id, b.task.id);
+  await until(() => d.store.tasks.get(a.task.id)!.state === "awaiting_funds", "the job to open");
+  const third = (await (await d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature })).json()) as { task: { id: string }; fund: { jobId: string } };
+  assert.equal(third.task.id, a.task.id);
+  assert.match(third.fund.jobId, /^\d+$/);
+  assert.equal(opened.length - before, 1, "one job opened");
+  const ids = (await d.w.reads.readContract({ address: d.w.registry, abi: [{ type: "function", name: "getClientEngagements", inputs: [{ type: "address" }], outputs: [{ type: "uint256[]" }], stateMutability: "view" }], functionName: "getClientEngagements", args: [client.address] })) as readonly bigint[];
+  assert.equal(ids.length, 1, "one engagement on chain");
+  const stranger = await d.client();
+  assert.equal((await d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature: await d.sign(stranger, quote) })).status, 401, "only the client's signature finds the task");
+});
+
+test("a job whose opening hits a network error waits and opens on a later pass", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const quote = await d.quote(job(client.address, reviewer.address));
+  failOpen = 1;
+  const res = await d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature: await d.sign(client, quote) });
+  assert.equal(res.status, 202);
+  const { task } = (await res.json()) as { task: { id: string } };
+  const row = d.store.tasks.get(task.id)!;
+  assert.equal(row.state, "opening");
+  assert.ok(row.engagement_id, "the engagement opened; the job is what waits");
+  assert.ok(row.next_at > Date.now() / 1000);
+  d.store.tasks.update(task.id, { next_at: 0 });
+  await d.desk.tick();
+  assert.equal(d.store.tasks.get(task.id)!.state, "awaiting_funds");
+  assert.equal(d.store.tasks.get(task.id)!.engagement_id, row.engagement_id, "the engagement was not opened twice");
+});
+
+test("an engagement that landed before a crash is found by its nonce, never opened twice", async () => {
+  const buyer = await d.client(10_000_000n);
+  const quote = await d.quote({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const signature = await d.sign(buyer, quote);
+  const id = crypto.randomUUID();
+  d.store.quotes.accept(quote.quoteId);
+  d.store.tasks.add({ id, product: "run", quote_id: quote.quoteId, engagement_id: null, agent_id: poolId, client: buyer.address, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });
+  const row = d.store.quotes.get(quote.quoteId)!;
+  const { id: landed } = await d.w.deskWrites.openEngagement(messageFromJson(row.message), `http://desk.test/v1/terms/${row.terms_hash}`, signature);
+  await d.desk.tick();
+  const task = d.store.tasks.get(id)!;
+  assert.equal(task.engagement_id, landed.toString());
+  assert.equal(task.state, "working");
+});
+
+test("CORS is open on the public routes and closed on the operator's", async () => {
+  const preflight = await d.request("/v1/quotes", { method: "OPTIONS", headers: { origin: "https://hire.example", "access-control-request-method": "POST", "access-control-request-headers": "content-type, payment-signature" } });
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+  assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /payment-signature/);
+  const report = await d.request("/v1/tasks/x/report", { headers: { origin: "https://hire.example" } });
+  assert.equal(report.headers.get("access-control-allow-origin"), "*");
+  const ops = await d.request("/v1/ops/tasks", { method: "OPTIONS", headers: { origin: "https://hire.example", "access-control-request-method": "GET" } });
+  assert.equal(ops.headers.get("access-control-allow-origin"), null);
+});
+
+test("errors say what to do, and nothing private reaches the logs", async () => {
+  const bad = await d.post("/v1/quotes", { product: "job", client: "0x12" });
+  assert.equal(bad.status, 400);
+  const body = (await bad.json()) as { error: string; detail: string };
+  assert.equal(body.error, "bad_request");
+  assert.match(body.detail, /client: Expected an address/);
+  assert.equal((await d.request("/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: "{" })).status, 400);
+  assert.equal((await d.request("/v1/tasks/not-a-task")).status, 404);
+  const missing = await d.request("/v1/nothing");
+  assert.equal(missing.status, 404);
+  assert.match(((await missing.json()) as { detail: string }).detail, /openapi\.json/);
+
+  const res = await d.request("/v1/config", { headers: { "x-request-id": "req-12345678" } });
+  assert.equal(res.headers.get("x-request-id"), "req-12345678");
+  const line = d.lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.request === "req-12345678")!;
+  assert.equal(line.msg, "request");
+  assert.equal(line.status, 200);
+  const all = d.lines.join("\n");
+  assert.ok(!all.includes(d.w.url), "the RPC URL never reaches the logs");
+  assert.ok(!/0x[0-9a-f]{130}/i.test(all), "no signature reaches the logs");
+});
+
+test("while draining, requests get 503 and health still answers", async () => {
+  d.lifecycle.draining = true;
+  try {
+    const res = await d.request("/v1/config");
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("connection"), "close");
+    assert.equal((await d.request("/health")).status, 200);
+    assert.equal((await d.request("/ready")).status, 503);
+  } finally {
+    d.lifecycle.draining = false;
+  }
+});
+
+test("stopping the loops waits for the steps in flight, and one failing part does not stop the others", async () => {
+  const ran: string[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => (release = resolve));
+  const worker = { start: () => void ran.push("worker started"), stop: async () => { ran.push("worker stopping"); await slow; ran.push("worker stopped"); } };
+  const running = loops({ desk: { tick: async () => { throw new Error("desk broke"); } }, worker, pool: { keep: async () => void ran.push("pool") }, log: { error: (msg: string) => void ran.push(msg) } as never, metrics: { count: () => {} } }, { every: 60_000 });
+  await until(() => ran.includes("pool"), "the pool to run after the desk failed");
+  let stopped = false;
+  const stopping = running.stop().then(() => (stopped = true));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(stopped, false, "stop waits for the worker's steps");
+  release();
+  await stopping;
+  assert.deepEqual(ran, ["worker started", "desk loop failed", "pool", "worker stopping", "worker stopped"]);
+});
+
+test("the mail webhook and the unsubscribe links answer through the mail service", async () => {
+  const res = await d.request("/v1/inbound/email", { method: "POST", body: "{}" });
+  assert.equal(res.status, 404, "no provider is configured here");
+  assert.equal(((await res.json()) as { error: string }).error, "no_inbox");
+  const link = await d.request(`/v1/mail/unsubscribe/${"A".repeat(40)}`, { method: "POST" });
+  assert.equal(link.status, 404);
+  assert.match(((await link.json()) as { detail: string }).detail, /ask to stop/);
+});
+
+test("the envelope route serves the same bytes every time, and keeps them", async () => {
+  const id = d.store.tasks.list({ state: "awaiting_funds" })[0]!.id;
+  d.store.tasks.update(id, { state: "working" });
+  const report = JSON.stringify({ deliverable: { taskId: id, product: "job", agentId: poolId, agentWallet: "0x", client: "0x", engagementId: null, jobId: null, termsHash: "0x", summary: "s", deliveredAt: 1, ledgerHead: `0x${"00".repeat(32)}` }, deliverableHash: `0x${"11".repeat(32)}`, transcript: [{ hash: `0x${"22".repeat(32)}` }], attestation: { type: "dev", quote: null, attestation: null, reportData: `0x${"33".repeat(32)}` } });
+  d.store.tasks.update(id, { state: "delivered", report });
+  const a = await (await d.request(`/v1/tasks/${id}/envelope`)).text();
+  const b = await (await d.request(`/v1/tasks/${id}/envelope`)).text();
+  assert.equal(a, b);
+  assert.equal(JSON.parse(a).reportHash, keccak256(stringToBytes(report)));
+  assert.equal(d.store.tasks.get(id)!.envelope, a, "what was served is what is kept");
+});
+
+test("a delivered job its reviewer left past the window is refunded to the client by the agent", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const quote = await d.quote(job(client.address, reviewer.address));
+  const res = await d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature: await d.sign(client, quote) });
+  const { task } = (await res.json()) as { task: { id: string } };
+  await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+  d.store.tasks.update(task.id, { state: "working" });
+  d.store.tasks.update(task.id, { state: "delivered", report: "{}" });
+  const row = d.store.quotes.get(quote.quoteId)!;
+  const terms = JSON.parse(row.terms) as { deadline: number; review: { window: number } };
+  d.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...terms, deadline: Math.floor(Date.now() / 1000) - terms.review.window - 60 }), quote.quoteId);
+  const refunded: string[] = [];
+  const jobs = d.jobs.get(poolId)!;
+  jobs.get = async (id: never) => ({ id, state: "refundable" });
+  jobs.refund = async (id: never) => void refunded.push(id);
+  await d.desk.tick();
+  assert.deepEqual(refunded, [d.store.tasks.get(task.id)!.job_id]);
+});
+
+test("shutdown stops taking requests, lets the one in flight finish, then closes the store", async () => {
+  const { createServer } = await import("node:net");
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as { port: number };
+      probe.close(() => resolve(port));
+    });
+  });
+  const { Hono } = await import("hono");
+  const app = new Hono();
+  const lifecycle = { draining: false, inflight: 0 };
+  let release!: () => void;
+  app.get("/slow", async (c) => {
+    lifecycle.inflight++;
+    await new Promise<void>((resolve) => (release = resolve));
+    lifecycle.inflight--;
+    return c.text("done");
+  });
+  let closed = false;
+  const booted = {
+    config: { port, shutdownGrace: 5 },
+    log: { info: () => {}, error: () => {} },
+    lifecycle,
+    app,
+    desk: { tick: async () => {} },
+    pool: { keep: async () => {} },
+    worker: { start: () => {}, stop: async () => {} },
+    metrics: { count: () => {} },
+    store: { close: () => (closed = true) },
+  };
+  const served = run(booted as never);
+  await new Promise((r) => setTimeout(r, 50));
+  const slow = fetch(`http://127.0.0.1:${port}/slow`).then((r) => r.text());
+  await until(() => lifecycle.inflight === 1, "the request to arrive");
+  const stopping = served.shutdown("test");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(lifecycle.draining, true);
+  assert.equal(closed, false, "the store stays open while a request is in flight");
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/slow`), "no new connections are taken");
+  release();
+  assert.equal(await slow, "done");
+  await stopping;
+  assert.equal(closed, true);
+});

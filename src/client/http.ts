@@ -1,0 +1,134 @@
+import { DeskRefusal, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./errors.ts";
+
+export interface HttpOptions {
+  base: string;
+  fetch: typeof fetch;
+  /** Attempts per request, the first included. */
+  attempts: number;
+  /** The longest the client waits on its own before a retry; a longer Retry-After is handed back to the caller. */
+  maxWait: number;
+  /** Per attempt, milliseconds. */
+  timeout: number;
+  onRetry?: (retry: { path: string; attempt: number; waitMs: number; reason: string }) => void;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export interface Call {
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Statuses answered as they are instead of thrown. */
+  accept?: readonly number[];
+  /** False for a request that must not be sent twice. Every request the client sends is safe to repeat unless it says. */
+  retry?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface Answer {
+  status: number;
+  headers: Headers;
+  text: string;
+}
+
+export const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const timer = setTimeout(done, ms);
+    function done() {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }
+    function stop() {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    }
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+
+const retryAfterOf = (headers: Headers): number | null => {
+  const value = headers.get("retry-after");
+  if (!value) return null;
+  if (/^\d+$/.test(value.trim())) return Number(value);
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000));
+};
+
+function refusal(status: number, text: string, headers: Headers, base: string): DeskRefusal | ShippedError {
+  let body: { error?: unknown; detail?: unknown } | null;
+  try {
+    body = JSON.parse(text) as { error?: unknown; detail?: unknown } | null;
+  } catch {
+    body = null;
+  }
+  const code = typeof body?.error === "string" ? body.error : `http_${status}`;
+  const detail = typeof body?.detail === "string" ? body.detail : `The desk at ${base} answered ${status} without an explanation.`;
+  if (code === "quote_expired") return new QuoteExpired(code, detail);
+  const retryAfter = retryAfterOf(headers);
+  if (status === 429) return new RateLimited(status, code, detail, retryAfter);
+  return new DeskRefusal(status, code, detail, retryAfter);
+}
+
+/** Restarts and gateways: worth a retry. A 503 with a reason of its own, such as no free agent, is the caller's. */
+const transient = (status: number, text: string) => status === 502 || status === 504 || (status === 503 && (!text.trim().startsWith("{") || /"shutting_down"/.test(text)));
+
+export function http(options: HttpOptions) {
+  const base = options.base.replace(/\/+$/, "");
+  const wait = options.sleep ?? sleep;
+
+  async function send(method: "GET" | "POST" | "PUT", path: string, call: Call = {}): Promise<Answer> {
+    const retry = call.retry ?? true;
+    const attempts = retry ? options.attempts : 1;
+    let last: ShippedError | null = null;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const headers: Record<string, string> = { accept: "application/json", ...call.headers };
+      if (call.body !== undefined) headers["content-type"] = "application/json";
+      const signal = call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(options.timeout)]) : AbortSignal.timeout(options.timeout);
+      let response: Response;
+      try {
+        response = await options.fetch(`${base}${path}`, { method, headers, body: call.body === undefined ? undefined : JSON.stringify(call.body), signal });
+      } catch (error) {
+        if (call.signal?.aborted) throw call.signal.reason;
+        const timedOut = (error as Error).name === "TimeoutError";
+        last = new Unreachable("unreachable", `The desk at ${base} ${timedOut ? `did not answer within ${options.timeout / 1000} seconds` : "could not be reached"}. Check the address and your connection, then try again; a repeated request is safe.`, { cause: error });
+        if (attempt < attempts) await pause(path, attempt, null, timedOut ? "no answer" : "unreachable", call.signal);
+        continue;
+      }
+      const text = await response.text();
+      if (response.ok || call.accept?.includes(response.status)) return { status: response.status, headers: response.headers, text };
+      const error = refusal(response.status, text, response.headers, base);
+      const after = retryAfterOf(response.headers);
+      const again = response.status === 429 || transient(response.status, text);
+      if (!again || attempt === attempts || (after !== null && after > options.maxWait)) {
+        if (transient(response.status, text)) throw new Unreachable("unavailable", `The desk at ${base} is restarting or behind a failing gateway (${response.status}). Try again in a minute; a repeated request is safe.`, { cause: error });
+        throw error;
+      }
+      last = error;
+      await pause(path, attempt, after, response.status === 429 ? "rate limited" : "restarting", call.signal);
+    }
+    throw last!;
+  }
+
+  async function pause(path: string, attempt: number, after: number | null, reason: string, signal?: AbortSignal) {
+    const backoff = Math.min(options.maxWait * 1000, 500 * 2 ** (attempt - 1));
+    const waitMs = after !== null ? after * 1000 : Math.round(backoff * (0.75 + Math.random() * 0.5));
+    options.onRetry?.({ path, attempt, waitMs, reason });
+    await wait(waitMs, signal);
+  }
+
+  const parse = <T>(answer: Answer, path: string): T => {
+    try {
+      return JSON.parse(answer.text) as T;
+    } catch {
+      throw new ShippedError("bad_answer", `The desk's answer to ${path} is not JSON. Check that ${base} is a Shipped Agents desk.`);
+    }
+  };
+
+  return {
+    base,
+    send,
+    parse,
+    get: async <T>(path: string, call?: Call) => parse<T>(await send("GET", path, call), path),
+    post: async <T>(path: string, body: unknown, call?: Call) => parse<T>(await send("POST", path, { ...call, body }), path),
+  };
+}
+
+export type Http = ReturnType<typeof http>;

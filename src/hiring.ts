@@ -1,0 +1,104 @@
+import type { Hex } from "viem";
+import type { Config } from "./config.ts";
+import { DeskError } from "./errors.ts";
+import type { Quote, Terms } from "./quote.ts";
+import { paymentView, type PaymentRow } from "./settlement.ts";
+import type { AcceptedView, QuoteView, TaskView, fundSchema } from "./shapes.ts";
+import type { Store, TaskRow } from "./store.ts";
+import type { z } from "zod";
+
+export * from "./shapes.ts";
+
+const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+
+export function quoteView(q: Quote, config: Config): QuoteView {
+  const at = `${config.publicUrl}/v1/quotes/${q.terms.quoteId}`;
+  return {
+    quoteId: q.terms.quoteId,
+    terms: q.terms,
+    termsHash: q.termsHash,
+    termsURI: q.termsURI,
+    typedData: plain(q.typedData),
+    next: q.terms.payment === "x402" ? { pay: `${at}/pay`, body: "{ signature }", payment: "x402" } : { accept: `${at}/accept`, body: "{ signature }" },
+  };
+}
+
+export interface Sources {
+  config: Config;
+  store: Pick<Store, "quotes" | "tasks">;
+  payments?: (taskId: string) => PaymentRow[];
+}
+
+function fundOf(task: TaskRow, terms: Terms): z.infer<typeof fundSchema> | null {
+  if (task.product !== "job" || !terms.review || !task.job_id) return null;
+  return {
+    jobId: task.job_id,
+    agreement: { amount: terms.price.amount, reviewers: [terms.review.reviewer], worker: terms.agentWallet, notAfter: terms.deadline!, maxReviewerFee: terms.review.reviewerFee, minWorkerBond: terms.review.workerBond },
+    how: "Check and fund the job with the Shipped SDK: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement).",
+  };
+}
+
+export function taskView(task: TaskRow, { config, store, payments }: Sources): TaskView {
+  const base = task.parent ? (store.tasks.get(task.parent) ?? task) : task;
+  const terms = JSON.parse(store.quotes.get(base.quote_id)!.terms) as Terms;
+  const payment = payments?.(task.id).at(-1);
+  const at = `${config.publicUrl}/v1/tasks/${task.id}`;
+  return {
+    id: task.id,
+    product: task.product,
+    state: task.state,
+    agentId: task.agent_id,
+    client: task.client,
+    engagementId: task.engagement_id,
+    jobId: task.job_id,
+    error: task.error,
+    visibility: terms.visibility ?? "public",
+    status: at,
+    report: task.report ? `${at}/report` : null,
+    envelope: task.report ? `${at}/envelope` : null,
+    payment: payment ? paymentView(payment) : null,
+    fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
+    updatedAt: task.updated_at,
+  };
+}
+
+/** An accepted job as POST /v1/quotes/{id}/accept answers it. `fund` is null while the job is still being opened. */
+export function acceptedView(task: TaskRow, sources: Sources): AcceptedView {
+  const terms = JSON.parse(sources.store.quotes.get(task.quote_id)!.terms) as Terms;
+  return { task: taskView(task, sources), fund: fundOf(task, terms) };
+}
+
+/** What MCP and A2A ask of the desk, whether it runs in this process or behind its HTTP API. */
+export interface Hiring {
+  quote: (request: unknown) => Promise<QuoteView>;
+  acceptJob: (quoteId: string, signature: Hex) => Promise<AcceptedView>;
+  task: (taskId: string) => Promise<TaskView>;
+}
+
+export function deskHiring({ config, store, desk, payments }: Sources & { desk: { quote: (input: unknown) => Quote; acceptJob: (quoteId: string, signature: Hex) => Promise<TaskRow> } }): Hiring {
+  const sources = { config, store, payments };
+  return {
+    quote: async (request) => quoteView(desk.quote(request), config),
+    acceptJob: async (quoteId, signature) => acceptedView(await desk.acceptJob(quoteId, signature), sources),
+    async task(taskId) {
+      const task = store.tasks.get(taskId);
+      if (!task) throw new DeskError(404, "not_found", "No task has that id.");
+      return taskView(task, sources);
+    },
+  };
+}
+
+export function remoteHiring(baseUrl: string, fetcher: typeof fetch = fetch): Hiring {
+  const base = baseUrl.replace(/\/$/, "");
+  const call = async <T>(path: string, body?: unknown): Promise<T> => {
+    const response = await fetcher(`${base}${path}`, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const data = (await response.json().catch(() => null)) as (T & { error?: string; detail?: string }) | null;
+    if (!response.ok || data === null) throw new DeskError(response.status, data?.error ?? "unreachable", data?.detail ?? `The desk at ${base} answered ${response.status}.`);
+    return data;
+  };
+  return {
+    quote: (request) => call("/v1/quotes", request),
+    acceptJob: (quoteId, signature) => call(`/v1/quotes/${encodeURIComponent(quoteId)}/accept`, { signature }),
+    task: (taskId) => call(`/v1/tasks/${encodeURIComponent(taskId)}`),
+  };
+}

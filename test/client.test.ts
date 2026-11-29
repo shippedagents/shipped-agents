@@ -1,0 +1,314 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { keccak256, stringToBytes, type Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { canonical } from "@shippedcalls/sdk";
+import { CheckFailed, createClient, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions } from "../src/client.ts";
+import { checkAuthorization } from "../src/client/checks.ts";
+import { fakeDesk, recording, TILL } from "./fake-desk.ts";
+
+const deadline = () => Math.floor(Date.now() / 1000) + 2 * 86_400;
+const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+const jobOf = (client: Address, extra: Record<string, unknown> = {}) => ({ product: "job" as const, client, title: "Weekly gas report", brief: "A one-page report on median gas for the past week, with sources.", amount: "10", deadline: deadline(), reviewer, ...extra });
+const runOf = (client: Address) => ({ product: "run" as const, client, docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck." });
+const seatOf = (client: Address) => ({ product: "seat" as const, client, brief: "Answer our partner inbox and keep notes on every thread." });
+
+function fakeJobs({ funded = false, problems = [] as { code: string; message: string }[] } = {}) {
+  const calls: string[] = [];
+  let isFunded = funded;
+  const jobs = () =>
+    ({
+      get: async (id: string) => ({ id, funded: isFunded, state: isFunded ? "in_progress" : "awaiting_funds" }),
+      check: async (id: string, agreement: { amount: bigint }) => {
+        calls.push(`check ${id} ${agreement.amount}`);
+        return { ok: problems.length === 0, problems };
+      },
+      fund: async (id: string, agreement: { amount: bigint }, { maxFund }: { maxFund: bigint }) => {
+        calls.push(`fund ${id} ${agreement.amount} ${maxFund}`);
+        isFunded = true;
+        return { id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: agreement.amount.toString() };
+      },
+      accept: async () => ({ id: "77", tx: { hash: `0x${"cd".repeat(32)}` } }),
+      reject: async () => ({ id: "77", tx: { hash: `0x${"ef".repeat(32)}` } }),
+    }) as never;
+  return { jobs, calls };
+}
+
+function setup(options: Partial<ClientOptions> = {}, desk = fakeDesk()) {
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const jobs = fakeJobs();
+  const client = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: jobs.jobs, limit: "1000", maxWait: 5, ...options });
+  return { desk, signer, client, jobs };
+}
+
+test("hires a job in one call: quote, check, sign, accept, check the job on chain, fund", async () => {
+  const { client, signer, jobs, desk } = setup();
+  const steps: string[] = [];
+  const { hire, task } = await client.hireJob(jobOf(signer.address), { onProgress: (p) => steps.push(p.step) });
+  assert.equal(task.state, "awaiting_funds");
+  assert.equal(hire.jobId, "77");
+  assert.match(hire.funded!, /^0x(ab){32}$/);
+  assert.deepEqual(jobs.calls, ["check 77 10000000", "fund 77 10000000 10000000"]);
+  assert.deepEqual(steps, ["quoted", "checked", "signed", "accepted", "funding", "funded"]);
+  assert.equal(signer.signed.length, 1, "one signature: the engagement");
+  assert.equal(client.spent(), 10_000_000n);
+
+  const again = await client.hireJob(jobOf(signer.address), { resume: hire });
+  assert.equal(again.task.id, task.id, "resuming finds the same task");
+  assert.equal(jobs.calls.length, 2, "and funds nothing twice");
+  assert.equal(signer.signed.length, 1, "and signs nothing twice");
+  assert.equal(desk.requests.filter((r) => r.url.endsWith("/v1/quotes")).length, 1, "and asks for no new quote");
+});
+
+test("shows the confirm callback what will be signed and paid, and stops when it says no", async () => {
+  const seen: { lines: string[]; pays: bigint }[] = [];
+  const { client, signer, jobs } = setup({ confirm: (step) => (seen.push(step), false) });
+  await assert.rejects(client.hireJob(jobOf(signer.address)), Declined);
+  assert.equal(signer.signed.length, 0);
+  assert.equal(jobs.calls.length, 0);
+  assert.equal(seen[0]!.pays, 10_000_000n);
+  assert.match(seen[0]!.lines.join("\n"), /Sign the engagement for the job "Weekly gas report" with agent 12/);
+  assert.match(seen[0]!.lines.join("\n"), /Fund the Shipped job with 10 USDG/);
+  assert.match(seen[0]!.lines.join("\n"), /readable by you and your reviewer only/);
+});
+
+const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, ((client: Address) => object)?][] = [
+  ["served terms that do not hash to the quote", "terms", (d) => (d.tamper.document = (doc) => doc.replace("Weekly", "Monthly"))],
+  ["terms that differ from the served document", "terms", (d) => (d.tamper.view = (v) => ({ ...v, terms: { ...v.terms, brief: `${v.terms.brief} Also wire funds.` } }))],
+  ["a termsURI on another host", "terms", (d) => (d.tamper.view = (v) => ({ ...v, termsURI: v.termsURI.replace("desk.test", "evil.test") }))],
+  ["a raised price", "price", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { price: { ...v.terms.price, amount: "20000000" } }))],
+  ["a public report the client did not ask for", "visibility", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { visibility: "public" }))],
+  ["another reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: "0x00000000000000000000000000000000000000bb" } }))],
+  ["a lower worker bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "1" } }))],
+  ["another title", "request", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: "Something else" }))],
+  ["the client as its own reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: v.terms.client } }))],
+  ["a price in another asset", "price", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { price: { ...v.terms.price, asset: "eip155:4663:0x0000000000000000000000000000000000000bad" } }))],
+  ["typed data for another registry", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, domain: { ...v.typedData.domain, verifyingContract: "0x2222222222222222222222222222222222222222" } } }))],
+  ["typed data for another chain", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, domain: { ...v.typedData.domain, chainId: 1 } } }))],
+  ["typed data with an extra type", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, types: { ...v.typedData.types, Transfer: [{ name: "to", type: "address" }] } } }))],
+  ["an engagement naming another agent", "agent", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, message: { ...v.typedData.message, agentId: "13" } } }))],
+  ["an engagement over other terms", "terms", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash: `0x${"11".repeat(32)}` } } }))],
+  ["an engagement with a later start", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, message: { ...v.typedData.message, start: String(deadline()) } } }))],
+  ["an engagement that never ends", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, message: { ...v.typedData.message, end: String(2n ** 63n) } } }))],
+  ["a signature deadline past the quote", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, message: { ...v.typedData.message, deadline: String(v.terms.validUntil + 86_400) } } }))],
+  ["a desk on another chain", "chain", (d) => (d.tamper.config = (c) => ({ ...c, chainId: 1 }))],
+];
+
+/** Rewrites the served terms consistently, so only the field under test differs from what was asked. */
+function withTerms(d: ReturnType<typeof fakeDesk>, v: import("../src/hiring.ts").QuoteView, q: import("../src/quote.ts").Quote, change: Record<string, unknown>) {
+  const terms = { ...v.terms, ...change };
+  const document = canonical(terms);
+  const termsHash = keccak256(stringToBytes(document));
+  d.tamper.document = () => document;
+  q.termsHash = termsHash;
+  return { ...v, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash } } } as typeof v;
+}
+
+for (const [what, check, tamper] of quoteTampers) {
+  test(`refuses ${what} before signing anything`, async () => {
+    const desk = fakeDesk();
+    const { client, signer, jobs } = setup({}, desk);
+    tamper(desk);
+    const error = await client.hireJob(jobOf(signer.address)).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed, `expected CheckFailed, got ${error}`);
+    assert.equal(error.check, check);
+    assert.match(error.message, /\./);
+    assert.equal(signer.signed.length, 0, "nothing was signed");
+    assert.equal(jobs.calls.length, 0, "nothing was funded");
+  });
+}
+
+test("refuses to sign with a wallet that is not the quote's client", async () => {
+  const { client } = setup();
+  const other = privateKeyToAccount(generatePrivateKey()).address;
+  await assert.rejects(client.hireJob(jobOf(other)), (e: unknown) => e instanceof CheckFailed && e.check === "client");
+});
+
+test("refuses a quote that expired or is about to, and the desk's own 410", async () => {
+  const desk = fakeDesk();
+  desk.setClock(() => Math.floor(Date.now() / 1000) - 3_570);
+  const { client, signer } = setup({}, desk);
+  await assert.rejects(client.hireJob(jobOf(signer.address)), (e: unknown) => e instanceof QuoteExpired && /under 1 minutes|has expired/.test(e.message));
+  assert.equal(signer.signed.length, 0);
+
+  const later = fakeDesk();
+  later.tamper.intercept = (r) => (r.url.endsWith("/accept") ? new Response(JSON.stringify({ error: "quote_expired", detail: "That quote has expired. Ask for a new one." }), { status: 410 }) : null);
+  const second = setup({}, later);
+  await assert.rejects(second.client.hireJob(jobOf(second.signer.address)), QuoteExpired);
+});
+
+test("refuses a funding agreement that differs from the signed terms, and a job on chain that differs", async () => {
+  const desk = fakeDesk();
+  desk.tamper.fund = (f) => ({ ...f, agreement: { ...f.agreement, worker: "0x00000000000000000000000000000000000000ee" } });
+  const { client, signer, jobs } = setup({}, desk);
+  await assert.rejects(client.hireJob(jobOf(signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "agreement" && /worker/.test(e.message));
+  assert.equal(jobs.calls.length, 0);
+
+  const bad = fakeJobs({ problems: [{ code: "reviewer", message: "The job names another reviewer." }] });
+  const second = setup({ jobs: bad.jobs });
+  await assert.rejects(second.client.hireJob(jobOf(second.signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "job" && /another reviewer/.test(e.message));
+  assert.deepEqual(bad.calls, ["check 77 10000000"], "checked, never funded");
+  assert.equal(second.client.spent(), 0n);
+});
+
+test("a job already funded on chain is not funded again", async () => {
+  const funded = fakeJobs({ funded: true });
+  const { client, signer } = setup({ jobs: funded.jobs });
+  const { hire } = await client.hireJob(jobOf(signer.address));
+  assert.equal(hire.funded, null);
+  assert.deepEqual(funded.calls, []);
+});
+
+test("commissions a run over x402: the wallet signs only the checked authorization to the till", async () => {
+  const { client, signer, desk } = setup();
+  const { task } = await client.commissionRun(runOf(signer.address));
+  assert.equal(task.state, "paying");
+  assert.equal(desk.payments.length, 1);
+  const auth = desk.payments[0]!.authorization;
+  assert.equal(auth.to!.toLowerCase(), TILL.toLowerCase());
+  assert.equal(auth.value, "2000000");
+  assert.equal(auth.from!.toLowerCase(), signer.address.toLowerCase());
+  assert.equal(signer.signed.length, 2, "the engagement and the payment");
+  assert.equal(client.spent(), 2_000_000n);
+
+  const again = await client.commissionRun(runOf(signer.address), { resume: { product: "run", request: runOf(signer.address), quote: [...desk.quotes.values()].map((q) => ({ quoteId: q.terms.quoteId })).at(-1) as never, signature: null, taskId: task.id, jobId: null, funded: null } });
+  assert.equal(again.task.id, task.id);
+  assert.equal(desk.payments.length, 1, "nothing paid twice");
+});
+
+const requirementTampers: [string, string, (r: import("./fake-desk.ts").Requirement) => import("./fake-desk.ts").Requirement][] = [
+  ["a price that changed after the quote", "price", (r) => ({ ...r, amount: "260000000" })],
+  ["a payee that is not the till", "pay_to", (r) => ({ ...r, payTo: "0x00000000000000000000000000000000000000ee" })],
+  ["another asset", "asset", (r) => ({ ...r, asset: "0x0000000000000000000000000000000000000bad" })],
+  ["another network", "asset", (r) => ({ ...r, network: "eip155:8453" })],
+  ["another token domain", "asset", (r) => ({ ...r, extra: { name: "USD Coin", version: "2" } })],
+  ["an authorization that stays open for a day", "payment", (r) => ({ ...r, maxTimeoutSeconds: 86_400 })],
+];
+
+for (const [what, check, tamper] of requirementTampers) {
+  test(`refuses a payment requirement with ${what}, after signing only the engagement`, async () => {
+    const desk = fakeDesk();
+    desk.tamper.requirement = tamper;
+    const { client, signer } = setup({}, desk);
+    await assert.rejects(client.commissionRun(runOf(signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === check);
+    assert.equal(signer.signed.length, 1, "the engagement only: no payment was signed");
+    assert.equal(desk.payments.length, 0);
+    assert.equal(client.spent(), 0n);
+  });
+}
+
+test("refuses to pay when the desk publishes no till and none is pinned, or a different one", async () => {
+  const unpublished = setup({}, fakeDesk({ till: null }));
+  await assert.rejects(unpublished.client.commissionRun(runOf(unpublished.signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "pay_to");
+  assert.equal(unpublished.signer.signed.length, 0);
+
+  const pinned = setup({ till: TILL }, fakeDesk({ till: null }));
+  await pinned.client.commissionRun(runOf(pinned.signer.address));
+
+  const other = setup({ till: "0x00000000000000000000000000000000000000ee" });
+  await assert.rejects(other.client.commissionRun(runOf(other.signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "pay_to");
+});
+
+test("the payment signer refuses any typed data other than the checked authorization", () => {
+  const option = { scheme: "exact", network: "eip155:4663", asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", amount: "250000000", payTo: TILL, maxTimeoutSeconds: 300, extra: {} };
+  const facts = { chainId: 4663, registry: "0x1111111111111111111111111111111111111111", publicUrl: "https://desk.test", usdg: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", config: {} } as never;
+  const from = "0x00000000000000000000000000000000000000c1";
+  const now = 1_000;
+  const good = { primaryType: "TransferWithAuthorization", domain: { name: "Global Dollar", version: "1", chainId: 4663, verifyingContract: option.asset }, message: { from, to: TILL, value: 250000000n, validAfter: 0n, validBefore: BigInt(now + 300), nonce: `0x${"00".repeat(32)}` } };
+  checkAuthorization(good as never, { from, option, facts, now });
+  for (const bad of [{ ...good, primaryType: "Permit" }, { ...good, message: { ...good.message, value: 260000000n } }, { ...good, message: { ...good.message, to: from } }, { ...good, domain: { ...good.domain, chainId: 1 } }, { ...good, message: { ...good.message, validBefore: BigInt(now + 86_400) } }]) {
+    assert.throws(() => checkAuthorization(bad as never, { from, option, facts, now }), (e: unknown) => e instanceof CheckFailed && e.check === "authorization");
+  }
+});
+
+test("every payment needs a ceiling, and the session limit holds across calls", async () => {
+  const none = setup({ limit: undefined });
+  await assert.rejects(none.client.commissionRun(runOf(none.signer.address)), (e: unknown) => e instanceof ShippedError && e.code === "limit_required");
+  assert.equal(none.signer.signed.length, 0);
+  await none.client.commissionRun(runOf(none.signer.address), { maxPrice: "2" });
+
+  const low = setup({ limit: undefined });
+  await assert.rejects(low.client.commissionRun(runOf(low.signer.address), { maxPrice: "1" }), OverLimit);
+  assert.equal(low.signer.signed.length, 0);
+
+  const session = setup({ limit: "4" });
+  await session.client.commissionRun(runOf(session.signer.address));
+  await assert.rejects(session.client.takeSeat(seatOf(session.signer.address)), (e: unknown) => e instanceof OverLimit && /2 USDG of its 4 USDG limit left/.test(e.message));
+  await assert.rejects(session.client.hireJob(jobOf(session.signer.address)), OverLimit);
+  assert.equal(session.client.spent(), 2_000_000n);
+  assert.equal(session.signer.signed.length, 2, "only the run was signed");
+});
+
+test("honours Retry-After on a rate limit, and hands back one that is too long", async () => {
+  const desk = fakeDesk();
+  let limited = 1;
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/quotes") && limited-- > 0 ? new Response(JSON.stringify({ error: "rate_limited", detail: "Too many requests. Try again in 1 seconds." }), { status: 429, headers: { "retry-after": "1" } }) : null);
+  const waits: number[] = [];
+  const { client, signer } = setup({ onRetry: (r) => waits.push(r.waitMs) }, desk);
+  await client.quote(jobOf(signer.address));
+  assert.deepEqual(waits, [1000]);
+
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/quotes") ? new Response(JSON.stringify({ error: "too_many_quotes", detail: "Wait an hour." }), { status: 429, headers: { "retry-after": "3600" } }) : null);
+  await assert.rejects(client.quote(jobOf(signer.address)), (e: unknown) => e instanceof RateLimited && e.retryAfter === 3600 && e.code === "too_many_quotes");
+});
+
+test("waits out a desk that restarts mid-flow, and says so when it stays down", async () => {
+  const desk = fakeDesk();
+  let down = 2;
+  desk.tamper.intercept = (r) => {
+    if (!r.url.endsWith("/accept") || down-- <= 0) return null;
+    if (down === 1) throw new TypeError("fetch failed");
+    return new Response(JSON.stringify({ error: "shutting_down", detail: "The desk is restarting." }), { status: 503 });
+  };
+  const retries: string[] = [];
+  const { client, signer } = setup({ onRetry: (r) => retries.push(r.reason), maxWait: 0.001 }, desk);
+  const { task } = await client.hireJob(jobOf(signer.address));
+  assert.equal(task.state, "awaiting_funds");
+  assert.deepEqual(retries, ["unreachable", "restarting"]);
+
+  desk.tamper.intercept = () => {
+    throw new TypeError("fetch failed");
+  };
+  await assert.rejects(client.quote(jobOf(signer.address)), (e: unknown) => e instanceof Unreachable && /could not be reached/.test(e.message));
+});
+
+test("desk refusals come back typed, with the desk's words", async () => {
+  const { client, signer } = setup();
+  await assert.rejects(client.quote({ ...jobOf(signer.address), amount: "ten" }), (e: unknown) => e instanceof DeskRefusal && e.status === 400 && e.code === "bad_request" && /amount/.test(e.message));
+  await assert.rejects(client.task("not-a-task"), (e: unknown) => e instanceof ShippedError && e.code === "bad_id");
+});
+
+test("without a wallet the client quotes and reads, and says what signing needs", async () => {
+  const desk = fakeDesk();
+  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
+  const quote = await client.quote(jobOf("0x00000000000000000000000000000000000000C1"));
+  assert.equal(quote.terms.agentId, "12");
+  await assert.rejects(client.hireJob(jobOf("0x00000000000000000000000000000000000000C1")), (e: unknown) => e instanceof ShippedError && e.code === "no_wallet");
+  await assert.rejects(client.verifyAgent("12"), (e: unknown) => e instanceof ShippedError && e.code === "needs_node");
+});
+
+test("signs and pays through an EIP-1193 wallet, as a browser does", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const methods: string[] = [];
+  const provider = {
+    async request({ method, params }: { method: string; params?: unknown }) {
+      methods.push(method);
+      const args = params as unknown[];
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return [account.address];
+      if (method === "personal_sign") return account.signMessage({ message: { raw: args[0] as `0x${string}` } });
+      if (method === "eth_signTypedData_v4") {
+        const { types, ...rest } = JSON.parse(args[1] as string) as { types: Record<string, unknown> };
+        const { EIP712Domain: _, ...own } = types;
+        return account.signTypedData({ ...rest, types: own } as never);
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  const desk = fakeDesk();
+  const client = createClient({ desk: "https://desk.test", wallet: provider, fetch: desk.fetch, limit: "20" });
+  assert.equal(await client.address(), account.address);
+  const { task } = await client.commissionRun(runOf(account.address));
+  assert.equal(task.state, "paying");
+  assert.equal(desk.payments[0]!.authorization.from!.toLowerCase(), account.address.toLowerCase());
+  assert.deepEqual(methods.filter((m) => m.startsWith("eth_sign")), ["eth_signTypedData_v4", "eth_signTypedData_v4"]);
+});

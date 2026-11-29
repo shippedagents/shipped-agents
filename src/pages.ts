@@ -1,0 +1,948 @@
+import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import type { Context, Hono } from "hono";
+import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import type { ProductDetail } from "./catalog.ts";
+import { openRecord, type CheckpointRow, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
+import { chainRegistry, type Registry } from "./chains.ts";
+import type { Config } from "./config.ts";
+import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
+import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
+import type { Books } from "./ledger.ts";
+import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
+import { guard } from "./net.ts";
+import { format } from "./policy.ts";
+import { identityAbi, readRegistry } from "./registry.ts";
+import type { RecordAction, SkillRecord } from "./skills/seat.ts";
+import type { AgentRow, Store } from "./store.ts";
+
+const INSPECT_TTL = 60_000;
+const QUOTE_RETRY = 600_000;
+const FETCH_RETRY = 600_000;
+const PRODUCT_ROWS = 25;
+/** Evidence older than this fails its age check, as `verify` does by default. */
+const MAX_AGE_DAYS = 30;
+const DAY = 86_400;
+
+/**
+ * - verified: every check passed, including every item the published values settle.
+ * - attested: every check that ran passed, and some items were not checked against published values.
+ * - unchecked: the offline checks passed and Intel's collateral could not be fetched.
+ * - unfetched: the evidence document could not be fetched, so nothing was checked.
+ * - unavailable: the chain could not be read, so nothing is known either way.
+ */
+export type RuntimeState = "verified" | "attested" | "dev" | "unchecked" | "failed" | "missing" | "unfetched" | "unavailable";
+
+export interface Inspection {
+  provider: Address | null;
+  owner: Address | null;
+  wallet: Address | null;
+  state: RuntimeState;
+  runtime: { evidenceType: string; measurement: Hash; evidenceHash: Hash; setAt: number; evidenceURI: string | null } | null;
+  /** Checks that ran: each passed or failed. */
+  checks: Check[];
+  /** Items not checked, because they need published values this page was not given. None of them passed. */
+  open: Check[];
+  /** What the evidence does not measure at all, whatever values are given. */
+  uncovered: Check[];
+  quote: QuoteVerdict | null;
+}
+
+/** Open items no pin can settle: they describe what the measurement leaves out. */
+const DISCLOSURES = new Set(["envs", "scripts"]);
+
+const LABELS: Record<Mark, string> = { earned: "Earned", commissioned: "Commissioned" };
+
+const CHECK_LABELS: Record<string, string> = {
+  hash: "The document is the one recorded on chain.",
+  format: "The document is in the runtime evidence format.",
+  subject: "It names this agent and its wallet.",
+  binding: "It is bound to this agent's current wallet.",
+  compose: "Its code measurement is the one on chain.",
+  allowed: "The measured code is a published release.",
+  attested: "Enclave hardware signed it.",
+  quote: "The hardware quote can be read.",
+  report_data: "The hardware quote carries this agent's binding.",
+  td_attributes: "The enclave runs without debug access.",
+  attestation: "The quote and event log are the ones dstack attested.",
+  event_log: "Every runtime event in the log follows from its contents.",
+  boot_log: "The boot log replays to the quote's boot measurements.",
+  rtmr3: "The runtime log replays to the quote's runtime measurement.",
+  runtime_events: "The runtime log records each boot step once.",
+  compose_event: "The enclave measured exactly this code.",
+  app_id: "The measured app is the one the document names.",
+  instance_id: "The measured instance is the one the document names.",
+  os_image: "The measured OS image is the one the document names.",
+  key_provider: "Keys come from a key management service.",
+  images_pinned: "Every container image is pinned by digest.",
+  settings_measured: "Every setting but the secrets is measured, and development mode is off.",
+  app_pinned: "The app is the published deployment.",
+  kms_pinned: "The key management service is the published one.",
+  os_pinned: "The OS image is a published dstack release.",
+  boot_pinned: "Firmware and boot measurements match a known OS image.",
+  age: `The evidence is less than ${MAX_AGE_DAYS} days old.`,
+  intel: "Intel's certificates confirm the hardware quote.",
+  envs: "Settings passed as encrypted secrets are not measured.",
+  scripts: "Scripts run before the app are measured, and what they fetch is not.",
+};
+
+const STATE_LABELS: Record<RuntimeState, string> = {
+  verified: "Every check passed",
+  attested: "Attested",
+  dev: "Not attested",
+  unchecked: "Intel check pending",
+  failed: "Does not check out",
+  missing: "No evidence",
+  unfetched: "Evidence not fetched",
+  unavailable: "Unavailable",
+};
+
+const UNREADABLE = "Robinhood Chain could not be read just now. Try again in a few minutes.";
+
+const KIND_LABELS: Record<AgentRow["kind"], string> = { pool: "Takes paid jobs and commissioned runs.", seat: "Works a monthly seat for one client at a time." };
+const SKILL_SOURCES: Record<string, string> = { "built-in": "Built in", catalog: "From the catalog", upload: "Uploaded by the client" };
+const SKILL_ACTIONS: Record<RecordAction, string> = { installed: "Installed", updated: "Updated", selected: "Picked from the catalog", loaded: "Loaded", used: "Used on a task", removed: "Removed", released: "Seat released" };
+
+const CSS = `
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:#faf9f6;color:#1c1b19;font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
+.site{max-width:820px;margin:0 auto;padding:16px 20px 0;display:flex;gap:18px;font-size:14px}
+.site a{color:#3a3935;text-decoration:none}
+.site a:hover{text-decoration:underline}
+main{max-width:820px;margin:0 auto;padding:28px 20px 64px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em}
+h2{font-size:19px;margin:40px 0 10px;padding-top:20px;border-top:1px solid #e7e4dc}
+h3{font-size:15px;margin:20px 0 6px}
+p{margin:0 0 10px}
+a{color:#1d4ed8;text-underline-offset:2px}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
+.muted{color:#66645e}
+.lede{font-size:17px;color:#3a3935}
+.notice{margin:12px 0;padding:12px 14px;border-radius:8px;background:#fff7e6;border:1px solid #f0d49a}
+.notice.ok{background:#eef8f1;border-color:#b9dfc6}
+.notice.bad{background:#fdf0ee;border-color:#efc2bb}
+ul.checks{list-style:none;padding:0;margin:8px 0}
+ul.checks li{padding:3px 0}
+.pass{color:#1c7547;font-weight:600}
+.fail{color:#b42318;font-weight:600}
+.open{color:#8a5a00;font-weight:600}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:12px 0}
+dt{color:#66645e}
+dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.legend{margin:12px 0;padding:0;list-style:none;color:#3a3935}
+.products{list-style:none;padding:0;margin:16px 0}
+.products li{padding:14px 0;border-bottom:1px solid #ece9e2}
+.products h2{font-size:17px;margin:0 0 4px;padding:0;border:0}
+.products p{margin:0 0 4px}
+.totals{margin:16px 0}
+.totals p{font-size:17px;margin:0 0 4px}
+.totals .first{font-size:22px}
+table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+caption{text-align:left;color:#66645e;padding-bottom:6px}
+th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid #ece9e2;vertical-align:top}
+th{font-weight:600;color:#66645e}
+.pager{display:flex;gap:16px;margin:12px 0;font-size:14px}
+.hirer{margin:14px 0}
+.hirer p{margin:2px 0}
+footer{margin-top:48px;font-size:14px}
+@media (max-width:560px){
+.site{padding:12px 16px 0}
+main{padding:20px 16px 48px}
+h1{font-size:24px}
+dl{grid-template-columns:1fr;gap:0}
+dd{margin-bottom:8px}
+table,thead,tbody,tr,th,td{display:block}
+thead{display:none}
+tr{padding:10px 0;border-bottom:1px solid #ece9e2}
+td{border:0;padding:2px 0}
+td[data-label]::before{content:attr(data-label) ": ";color:#66645e}
+}
+`;
+
+export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+export const dateOf = (seconds: number | bigint) =>
+  new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(Number(seconds) * 1000));
+
+const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The record's one stylesheet and frame: catalog, agent, product and numbers pages all use it. */
+export function layout(title: string, body: string) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><nav class="site" aria-label="Shipped Agents"><a href="/agents">Agents</a><a href="/catalog">Catalog</a><a href="/numbers">Numbers</a></nav><main>${body}</main></body></html>`;
+}
+
+/** A table whose cells are already HTML. Each cell carries its header for the narrow layout. */
+export const table = (caption: string, headers: string[], rows: string[][]) =>
+  `<table><caption>${escape(caption)}</caption><thead><tr>${headers.map((h) => `<th scope="col">${escape(h)}</th>`).join("")}</tr></thead><tbody>${rows
+    .map((cells) => `<tr>${cells.map((cell, i) => `<td data-label="${escape(headers[i])}">${cell}</td>`).join("")}</tr>`)
+    .join("")}</tbody></table>`;
+
+export const notFoundPage = (what: string) =>
+  layout("Not found · Shipped Agents", `<h1>Not found</h1><p class="lede">${escape(what)}</p><p>Every agent on the record is listed at <a href="/agents">/agents</a>. Listed products are at <a href="/catalog">/catalog</a>, and the public numbers at <a href="/numbers">/numbers</a>.</p>`);
+
+const legendOf = (marks: readonly Mark[]) => `<ul class="legend">${marks.map((m) => `<li>${escape(LEGEND[m])}</li>`).join("")}</ul>`;
+
+function pager(base: string, page: number, pages: number, extra = "") {
+  if (pages <= 1) return "";
+  const link = (n: number, text: string) => `<a href="${escape(`${base}?${extra}page=${n}`)}">${text}</a>`;
+  return `<p class="pager">${page > 1 ? link(page - 1, "Previous page") : ""}<span class="muted">Page ${page} of ${pages}</span>${page < pages ? link(page + 1, "Next page") : ""}</p>`;
+}
+
+const pageOf = (value: string | undefined) => (value && /^\d{1,6}$/.test(value) && Number(value) >= 1 ? Number(value) : 1);
+
+export interface PaymentView {
+  seq: number;
+  at: number;
+  mark: Mark | null;
+  label: string;
+  product: { id: string; name: string } | null;
+  payee: Address;
+  amount: { value: string; chainId: number; asset: Address; display: string };
+  client: Address | null;
+  status: "paid" | "pending";
+  tx: Hash | null;
+  txUrl: string | null;
+  agentId: string;
+}
+
+interface Total {
+  chainId: number;
+  asset: Address;
+  amount: string;
+  display: string;
+}
+
+export interface PagesOptions {
+  config: Config;
+  reads: PublicClient;
+  store: Store;
+  index: Indexer;
+  recordOf: RecordOf;
+  /** The process's shared ledgers. Read through `record` when one is given. */
+  books: Books;
+  /** The public record the ledger exports and checkpoints come from. Without one, payments are read from an unpublished projection. */
+  record?: PublicRecord;
+  products: readonly Product[] | (() => readonly Product[]);
+  /** The catalog's listing of a product, for its page. */
+  listing?: (productId: string) => ProductDetail | null;
+  /** A seat's skills with their hashes, `skillRecord(seatSkills)`. */
+  skills?: (agentId: string) => SkillRecord;
+  /** The desk's address. Agents it provides for are shown as run by Shipped Agents. */
+  desk: Address;
+  /** Published values to check evidence against: release compose hashes, app id, KMS, OS images, boot measurements. */
+  pins?: Pins;
+  /** Wallets Shipped runs. Payments on their jobs are kept out of a product's earned total. */
+  excluded?: () => readonly { address: Address; role: string }[];
+  verifyQuote?: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
+  /** Fetches another provider's evidence document. Guarded against private addresses and large answers by default. */
+  fetchEvidence?: (url: string) => Promise<string>;
+  chains?: Registry;
+  /** Rows per page of agents and payments. */
+  pageSize?: number;
+  now?: () => number;
+}
+
+const guardedFetch = async (url: string) => {
+  const response = await guard({ limits: { maxBytes: 4_000_000, timeoutMs: 15_000, idleMs: 10_000, requests: 1 } }).fetch(url, { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error(`answered ${response.status}`);
+  return response.text();
+};
+
+/**
+ * The public record's pages: every agent on the Engagement Registry, whoever runs it, with its runtime evidence,
+ * hirers and, for agents Shipped Agents runs, its skills, payments and attested ledger; the agent index; and one page
+ * per product with its totals by label. Every page has a JSON twin with the same content.
+ */
+export function pages(options: PagesOptions) {
+  const { config, reads, store, index, recordOf, books, desk, pins, verifyQuote = verifyQuoteOnline, fetchEvidence = guardedFetch, pageSize: PAGE_SIZE = 50, now = () => Math.floor(Date.now() / 1000) } = options;
+  if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
+  const products = typeof options.products === "function" ? options.products : () => options.products as readonly Product[];
+  const registry = (() => {
+    if (options.chains) return options.chains;
+    try {
+      return chainRegistry();
+    } catch {
+      return null;
+    }
+  })();
+  const published = Boolean(options.record);
+  const rec =
+    options.record ??
+    openRecord({ db: new DatabaseSync(":memory:"), books, key: randomBytes(32), agents: () => store.agents.list().map((a) => a.agent_id), enclave: { attest: async () => ({ type: "dev", quote: null, attestation: null }) }, chainId: config.chainId, identity: () => index.identity() });
+  const reader = readRegistry(reads, config.engagementRegistry);
+  const verdicts = quoteVerdicts(store.db, verifyQuote, config.pccsUrl);
+  const inspections = new Map<string, { value: Promise<Inspection>; until: number; state?: RuntimeState }>();
+  const documents = new Map<Hash, { value: Promise<string | null>; failedAt?: number }>();
+
+  const explorerOf = (chainId: number) => registry?.chains.get(chainId)?.explorer ?? null;
+  const chainName = (chainId: number) => registry?.chains.get(chainId)?.name ?? `chain ${chainId}`;
+  const home = explorerOf(config.chainId);
+  const addressLink = (value: string, label = short(value)) =>
+    home ? `<a class="mono" href="${escape(`${home}/address/${value}`)}" title="${escape(value)}">${escape(label)}</a>` : `<span class="mono" title="${escape(value)}">${escape(label)}</span>`;
+  const txUrlOf = (chainId: number, hash: string | null) => {
+    const explorer = explorerOf(chainId);
+    return explorer && hash ? `${explorer}/tx/${hash}` : null;
+  };
+  const isOurs = (provider: Address | null) => Boolean(provider && same(provider, desk));
+
+  function display(amount: bigint, chainId: number, asset: Address) {
+    const spec = registry?.chains.get(chainId)?.assets.find((a) => same(a.address, asset));
+    const rule = config.caps.find((r) => r.chainId === chainId && same(r.asset, asset));
+    const unit = spec ?? rule ?? (asset === zeroAddress ? { symbol: "ETH", decimals: 18 } : null);
+    const text = unit ? format(amount, unit) : `${amount} units of ${asset}`;
+    return chainId === config.chainId ? text : `${text} on ${chainName(chainId)}`;
+  }
+
+  let syncedAt = 0;
+  const syncAll = () => {
+    if (Date.now() - syncedAt < 10_000) return;
+    syncedAt = Date.now();
+    rec.syncAll();
+  };
+
+  let identity: Promise<Address> | null = null;
+  const identityOf = () =>
+    (identity ??= index.identity().catch((error: unknown) => {
+      identity = null;
+      throw error;
+    }));
+
+  function fetched(uri: string, hash: Hash): Promise<string | null> {
+    const hit = documents.get(hash);
+    if (hit && !(hit.failedAt && Date.now() - hit.failedAt > FETCH_RETRY)) return hit.value;
+    if (documents.size > 500) documents.clear();
+    const entry: { value: Promise<string | null>; failedAt?: number } = { value: Promise.resolve(null) };
+    entry.value = fetchEvidence(uri).catch(() => {
+      entry.failedAt = Date.now();
+      return null;
+    });
+    documents.set(hash, entry);
+    return entry.value;
+  }
+
+  async function inspectNow(agentId: string, row: AgentRow | undefined): Promise<Inspection> {
+    const id = BigInt(agentId);
+    const identityRegistry = await identityOf();
+    const readIdentity = (functionName: "ownerOf" | "getAgentWallet") =>
+      reads.readContract({ address: identityRegistry, abi: identityAbi, functionName, args: [id] }).then((value) => (value === zeroAddress ? null : getAddress(value)));
+    const [provider, runtime, binding, owner, wallet] = await Promise.all([reader.providerOf(id), reader.runtimeOf(id), reader.bindingOf(id), readIdentity("ownerOf").catch(() => null), readIdentity("getAgentWallet")]);
+    const base = { provider: provider === zeroAddress ? null : provider, owner, wallet, checks: [], open: [], uncovered: [], quote: null };
+    if (!runtime || !wallet) return { ...base, state: "missing", runtime: null };
+
+    const indexed = index.latestRuntime(id);
+    const evidenceURI = indexed && indexed.evidenceHash === runtime.evidenceHash ? indexed.evidenceURI : null;
+    const summary = { evidenceType: runtime.evidenceType, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, setAt: Number(runtime.setAt), evidenceURI };
+    const stored = row?.evidence && evidenceHashOf(row.evidence) === runtime.evidenceHash ? row.evidence : null;
+    const served = stored ?? (evidenceURI ? await fetched(evidenceURI, runtime.evidenceHash) : null);
+    if (!served) return { ...base, state: "unfetched", runtime: summary };
+
+    const result = checkEvidence(served, { chainId: config.chainId, identityRegistry, agentId: id, agentWallet: wallet, binding, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, pins });
+    const age = now() - Number(runtime.setAt);
+    const checks = [...result.checks, { name: "age", ok: age <= MAX_AGE_DAYS * DAY, detail: `Recorded ${Math.floor(age / DAY)} days ago.` }];
+    const open = result.open.filter((c) => !DISCLOSURES.has(c.name));
+    const uncovered = result.open.filter((c) => DISCLOSURES.has(c.name));
+    const view = { ...base, runtime: summary, open, uncovered };
+    if (result.doc?.type === "dev") {
+      const ran = checks.filter((c) => c.name !== "attested");
+      return { ...view, checks: ran, state: ran.every((c) => c.ok) ? "dev" : "failed" };
+    }
+    if (!checks.every((c) => c.ok) || !result.doc?.quote) return { ...view, checks, state: "failed" };
+    const quote = await verdicts(result.doc.quote, runtime.evidenceHash);
+    if (!quote) return { ...view, checks, open: [...open, { name: "intel", ok: false, detail: "Intel's collateral could not be fetched just now." }], state: "unchecked" };
+    const all = [...checks, { name: "intel", ok: quote.ok, detail: `Intel's collateral reports ${quote.status}${quote.advisories.length ? ` with advisories ${quote.advisories.join(", ")}` : ""}.` }];
+    return { ...view, checks: all, quote, state: !quote.ok ? "failed" : open.length ? "attested" : "verified" };
+  }
+
+  function inspect(agentId: string, row: AgentRow | undefined): Promise<Inspection> {
+    const hit = inspections.get(agentId);
+    if (hit && hit.until > Date.now()) return hit.value;
+    if (inspections.size > 5_000) inspections.clear();
+    const entry: { value: Promise<Inspection>; until: number; state?: RuntimeState } = { value: inspectNow(agentId, row), until: Date.now() + INSPECT_TTL, state: hit?.state };
+    inspections.set(agentId, entry);
+    entry.value.then(
+      (i) => void (entry.state = i.state),
+      () => inspections.delete(agentId),
+    );
+    return entry.value;
+  }
+
+  const productOf = (p: RecordPayment) => products().find((x) => x.id === p.product) ?? products().find((x) => x.payees.some((payee) => same(payee, p.payee))) ?? null;
+
+  const paymentView = (p: RecordPayment): PaymentView => {
+    const product = productOf(p);
+    return {
+      seq: p.seq,
+      at: p.at,
+      mark: p.label,
+      label: p.label ? LABELS[p.label] : "No label",
+      product: product ? { id: product.id, name: product.name } : null,
+      payee: p.payee,
+      amount: { value: p.amount, chainId: p.chainId, asset: p.asset, display: display(BigInt(p.amount), p.chainId, p.asset) },
+      client: p.client,
+      status: p.status === "settled" ? "paid" : "pending",
+      tx: p.tx,
+      txUrl: p.status === "settled" ? txUrlOf(p.chainId, p.tx) : null,
+      agentId: p.agentId,
+    };
+  };
+
+  /** The first transfer during an engagement ends it, as the ERC tells readers to treat it. */
+  function engagementView(e: IndexedEngagement, transfers: IndexedEvent[], at: number) {
+    const end = e.end === 0n ? null : Number(e.end);
+    const transfer = transfers.find((t) => t.at >= e.openedAt && (end === null || t.at < end));
+    const endedAt = transfer?.at ?? end;
+    return {
+      id: e.id.toString(),
+      start: Number(e.start),
+      end,
+      endedEarly: e.endedAt !== null,
+      endedByTransfer: transfer ? transfer.at : null,
+      active: Number(e.start) <= at && (endedAt === null || at < endedAt),
+      termsURI: e.termsURI,
+      termsHash: e.termsHash,
+      openedAt: e.openedAt,
+    };
+  }
+
+  function hirersOf(agentId: string, transfers: IndexedEvent[]) {
+    const at = now();
+    const byClient = new Map<Address, ReturnType<typeof engagementView>[]>();
+    for (const e of index.engagements(agentId)) {
+      const list = byClient.get(e.client) ?? [];
+      list.push(engagementView(e, transfers, at));
+      byClient.set(e.client, list);
+    }
+    return [...byClient].map(([client, engagements]) => ({ client, engagements }));
+  }
+
+  function historyOf(events: IndexedEvent[]) {
+    const first = events.find((e) => e.name !== "Transfer" && e.name !== "WalletSet");
+    return events
+      .filter((e) => (e.name === "Transfer" && e.args.from !== zeroAddress) || (e.name === "WalletSet" && first && e.block >= first.block))
+      .map((e) =>
+        e.name === "Transfer"
+          ? { at: e.at, event: "transferred" as const, from: e.args.from as Address, to: e.args.to as Address, tx: e.tx }
+          : { at: e.at, event: e.args.wallet ? ("wallet_set" as const) : ("wallet_cleared" as const), wallet: (e.args.wallet || null) as Address | null, tx: e.tx },
+      );
+  }
+
+  async function agentData(agentId: string, { page = 1 }: { page?: number } = {}) {
+    if (!/^\d{1,78}$/.test(agentId)) return null;
+    const row = store.agents.get(agentId);
+    const summary = index.agent(agentId);
+    if (!row && !summary) return null;
+    const read = await inspect(agentId, row).catch(() => null);
+    const inspection: Inspection = read ?? { provider: summary?.provider ?? null, owner: null, wallet: null, state: "unavailable", runtime: null, checks: [], open: [], uncovered: [], quote: null };
+    const events = index.events(agentId);
+    const wallet = inspection.wallet ?? (row?.wallet as Address | undefined) ?? summary?.wallet ?? null;
+    const provider = read ? inspection.provider : (summary?.provider ?? null);
+    const since = provider ? (events.filter((e) => e.name === "ProviderSet" && same(e.args.provider ?? "", provider)).at(-1)?.at ?? null) : null;
+    const ours = Boolean(row);
+    const transfers = events.filter((e) => e.name === "Transfer" && e.args.from !== zeroAddress);
+
+    let payments = null;
+    let ledger = null;
+    if (ours) {
+      rec.sync(agentId);
+      const total = rec.paymentCount(agentId);
+      const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      const current = Math.min(page, pages);
+      payments = { total, page: current, pages, pageSize: PAGE_SIZE, items: rec.payments(agentId, { limit: PAGE_SIZE, offset: (current - 1) * PAGE_SIZE }).map(paymentView) };
+      const latest: CheckpointRow | null = published ? rec.latest(agentId) : null;
+      ledger = published ? { ...rec.head(agentId), export: `/agents/${agentId}/ledger.jsonl`, checkpoints: `/agents/${agentId}/checkpoints.json`, latestCheckpoint: latest } : null;
+    }
+
+    return {
+      agentId,
+      runBy: { name: isOurs(provider) ? "Shipped Agents" : null, provider, since },
+      service: row ? { kind: row.kind, status: row.status } : null,
+      identity: { owner: inspection.owner, wallet },
+      history: historyOf(events),
+      runtime: { state: inspection.state, ...inspection.runtime, ageDays: inspection.runtime ? Math.floor((now() - inspection.runtime.setAt) / DAY) : null, checks: inspection.checks, notChecked: inspection.open, notCovered: inspection.uncovered, quote: inspection.quote, pins: pinsSummary() },
+      hirers: hirersOf(agentId, transfers),
+      record: wallet ? await recordOf(wallet) : null,
+      skills: ours && options.skills ? options.skills(agentId) : null,
+      payments,
+      ledger,
+      legend: MARKS.map((m) => LEGEND[m]),
+    };
+  }
+
+  type AgentData = NonNullable<Awaited<ReturnType<typeof agentData>>>;
+
+  function pinsSummary() {
+    if (!pins) return null;
+    return {
+      composeHashes: pins.composeHashes?.length ?? 0,
+      appIds: [...(pins.appIds ?? [])],
+      kmsIds: pins.kmsIds?.length ?? 0,
+      osImages: pins.osImages?.length ?? 0,
+      boot: pins.boot?.length ?? 0,
+    };
+  }
+
+  function whoSection(d: AgentData) {
+    const { provider, name, since } = d.runBy;
+    const when = since ? ` since ${escape(dateOf(since))}` : "";
+    let lines: string;
+    if (d.runtime.state === "unavailable" && !provider) lines = `<p>${UNREADABLE}</p>`;
+    else if (!provider) lines = `<p>No provider is named for this agent right now. A provider record lapses when the agent is transferred, until the new owner names one.</p>`;
+    else lines = `<p>${name ? `<strong>${escape(name)}</strong>` : addressLink(provider, provider)} runs this agent.</p><p class="muted">Named as provider on the Engagement Registry${when}: the public record of who runs each agent and who hired it.</p>`;
+    const identity = `<dl><dt>Agent wallet</dt><dd>${d.identity.wallet ? addressLink(d.identity.wallet, d.identity.wallet) : "None set"}</dd><dt>Owner</dt><dd>${d.identity.owner ? addressLink(d.identity.owner, d.identity.owner) : "Unknown"}</dd></dl>`;
+    const history = d.history.length
+      ? `<h3>Ownership and wallet</h3><ul class="checks">${d.history
+          .map((h) => `<li>${escape(dateOf(h.at))}: ${h.event === "transferred" ? `transferred from ${addressLink(h.from)} to ${addressLink(h.to)}` : h.event === "wallet_set" ? `agent wallet set to ${addressLink(h.wallet!)}` : "agent wallet cleared"}</li>`)
+          .join("")}</ul>`
+      : "";
+    return lines + identity + history;
+  }
+
+  function notices(d: AgentData) {
+    const out: string[] = [];
+    if (d.service?.status === "retired") out.push(`<p class="notice">This agent is retired and takes no new work.</p>`);
+    const transfer = d.history.filter((h) => h.event === "transferred").at(-1);
+    if (transfer) out.push(`<p class="notice">This agent was transferred on ${escape(dateOf(transfer.at))}. Hires that were open then are shown as ended on that date, as the Engagement Registry's rules ask readers to treat them, and its provider record lapsed.</p>`);
+    const change = d.history.filter((h) => h.event !== "transferred").at(-1);
+    if (change && d.runtime.setAt && change.at > d.runtime.setAt) out.push(`<p class="notice">The agent wallet changed on ${escape(dateOf(change.at))}, after the runtime evidence was recorded. That evidence no longer applies.</p>`);
+    else if (change && !d.runtime.setAt && d.history.length) out.push(`<p class="notice">The agent wallet changed on ${escape(dateOf(change.at))}. Runtime evidence recorded before that date no longer applies.</p>`);
+    return out.join("");
+  }
+
+  function runtimeSection(d: AgentData) {
+    const r = d.runtime;
+    const notChecked = r.notChecked.length;
+    const head: Record<RuntimeState, string> = {
+      verified: `<div class="notice ok"><strong>Every check passed.</strong> The evidence was checked against the published values listed below, and Intel's certificates confirm the hardware quote.</div>`,
+      attested: `<div class="notice ok"><strong>Attested by Intel TDX hardware.</strong> Every check that ran passed. ${escape(plural(notChecked, "item was", "items were"))} not checked against published values; they are listed below.</div>`,
+      dev: `<div class="notice"><strong>Not attested.</strong> This agent runs in a development runtime, outside an enclave. Nothing here shows where its wallet key is held.</div>`,
+      unchecked: `<div class="notice"><strong>Intel's check has not run yet.</strong> The evidence matches the record on chain, and Intel's certificates could not be fetched just now. This page shows the result once they can be.</div>`,
+      failed: `<div class="notice bad"><strong>The evidence does not check out.</strong> The failed checks are listed below.</div>`,
+      missing: `<div class="notice bad"><strong>No current evidence.</strong> The registry holds no runtime evidence for this agent's current wallet and provider. Evidence lapses when either one changes.</div>`,
+      unfetched: `<div class="notice"><strong>The evidence could not be fetched.</strong> The runtime record points to ${escape(r.evidenceURI ? new URL(r.evidenceURI).host : "an address this page has not indexed yet")}, which did not serve it just now. Nothing was checked.</div>`,
+      unavailable: `<div class="notice">${UNREADABLE}</div>`,
+    };
+    if (!r.evidenceHash) return head[r.state];
+    const item = (c: Check, mark: "pass" | "fail" | "open") => `<li><span class="${mark}">${mark === "pass" ? "Passed" : mark === "fail" ? "Failed" : "Not checked"}</span> ${escape(CHECK_LABELS[c.name] ?? c.detail)}</li>`;
+    const failed = r.checks.filter((c) => !c.ok);
+    const passed = r.checks.filter((c) => c.ok);
+    const lists = [
+      failed.length ? `<h3>Failed</h3><ul class="checks">${failed.map((c) => item(c, "fail")).join("")}</ul>` : "",
+      r.notChecked.length ? `<h3>Not checked</h3><ul class="checks">${r.notChecked.map((c) => item(c, "open")).join("")}</ul><p class="muted">Run <code>shipped-agents verify agent ${escape(d.agentId)} --pins pins.json</code> with the values published for each release to check these.</p>` : "",
+      passed.length ? `<h3>Passed</h3><ul class="checks">${passed.map((c) => item(c, "pass")).join("")}</ul>` : "",
+      r.notCovered.length ? `<h3>Not covered by the evidence</h3><ul class="checks">${r.notCovered.map((c) => `<li>${escape(CHECK_LABELS[c.name] ?? c.detail)}</li>`).join("")}</ul>` : "",
+    ].join("");
+    const pinned = r.pins ? `${plural(r.pins.composeHashes, "release compose hash", "release compose hashes")}, ${plural(r.pins.appIds.length, "app id")}, ${plural(r.pins.kmsIds, "key service")}, ${plural(r.pins.osImages, "OS image")}, ${plural(r.pins.boot, "boot measurement set")}` : "None. Items that need them stay not checked.";
+    const age = r.ageDays === null ? "" : ` (${r.ageDays === 0 ? "today" : `${plural(r.ageDays, "day")} ago`})`;
+    const link = r.evidenceURI ?? (d.service ? `/agents/${d.agentId}/evidence.json` : null);
+    const facts = `<dl>
+<dt>Runtime</dt><dd>${r.evidenceType === "tdx" ? "Intel TDX" : r.evidenceType === "dev" ? "Development, no enclave" : escape(r.evidenceType ?? "")}</dd>
+<dt>Code measurement</dt><dd class="mono">${escape(r.measurement)}</dd>
+<dt>Recorded</dt><dd>${r.setAt ? `${escape(dateOf(r.setAt))}${escape(age)}` : ""}</dd>
+<dt>Published values used</dt><dd>${escape(pinned)}</dd>
+<dt>Document</dt><dd>${link ? `<a href="${escape(link)}">Evidence document</a>` : "Not indexed yet"}</dd>
+</dl>`;
+    // What the evidence shows is only said of evidence that passed every check that ran.
+    const scope = r.state === "attested" || r.state === "verified" ? proofScope(Boolean(d.service), r.state === "verified", r.notCovered.some((c) => c.name === "envs")) : "";
+    return `${head[r.state]}${lists}${facts}${scope}<p class="muted">Check it from any machine: <code>shipped-agents verify agent ${escape(d.agentId)}</code>.</p>`;
+  }
+
+  /** What TDX evidence shows and what it cannot, in the terms of docs/enclave.md. */
+  function proofScope(ours: boolean, released: boolean, secrets: boolean) {
+    const named = "Code measured as above, running on Intel TDX hardware, named this agent and its current wallet as its own.";
+    const code = !ours
+      ? "What that code does with the key depends on the code, which its provider publishes."
+      : released
+        ? "That code is a published release of Shipped Agents, which creates the agent's wallet key inside the enclave and keeps it there in sealed form."
+        : "Whether that code is a published release is listed above as not checked. Shipped Agents' releases create the agent's wallet key inside the enclave and keep it there in sealed form.";
+    const shows = `${named} ${code}`;
+    const control = ours
+      ? "That no other code can reach the keys. The agents run under Phala Cloud's key service today, so Phala, and whoever controls the deployment, could start other code that reads the sealed keys. The evidence names the code that produced it, and nothing more."
+      : "That no other code can reach the keys. That depends on who controls the deployment's key service.";
+    const limits = [
+      control,
+      "What the agent sends out. Prompts go to the model vendor, and payments, mail and requests leave the enclave.",
+      ...(secrets ? ["Settings kept as encrypted secrets, such as the RPC endpoint and the model key. They are not measured, so whoever deploys can change them."] : []),
+      "Attacks with physical access to the hardware, or every side channel. Intel publishes advisories for the known ones.",
+    ];
+    return `<h3>What this evidence shows</h3><p>${escape(shows)}</p><h3>What it does not show</h3><ul>${limits.map((l) => `<li>${escape(l)}</li>`).join("")}</ul>`;
+  }
+
+  function hirersSection(d: AgentData) {
+    if (d.hirers.length === 0) return `<p>No one has hired this agent yet.</p>`;
+    const blocks = d.hirers.map(({ client, engagements }) => {
+      const lines = engagements.map((e) => {
+        const from = `From ${dateOf(e.start)}`;
+        const period = e.endedByTransfer
+          ? `${from}, ended at the transfer on ${dateOf(e.endedByTransfer)}.`
+          : e.end === null
+            ? `${from}, with no end date.`
+            : e.endedEarly
+              ? `${from} until it was ended on ${dateOf(e.end)}.`
+              : `${from} to ${dateOf(e.end)}.`;
+        return `<p>${escape(period)}${e.active ? ` <span class="pass">Active</span>` : ""} <a class="muted" href="${escape(e.termsURI)}" rel="nofollow">Terms</a></p>`;
+      });
+      return `<div class="hirer"><p>${addressLink(client, client)}</p>${lines.join("")}</div>`;
+    });
+    return `<p class="muted">Each hire is an engagement the client signed, recorded on the Engagement Registry.</p>${blocks.join("")}`;
+  }
+
+  function skillsSection(d: AgentData) {
+    if (!d.skills) return "";
+    const { current, history } = d.skills;
+    const rows = current.map((s) => [escape(s.name), escape(SKILL_SOURCES[s.source] ?? s.source), escape(s.productVersion ? `${s.version} (catalog version ${s.productVersion})` : s.version), `<code>${escape(s.hash)}</code>`, escape(dateOf(s.at))]);
+    const now = rows.length ? table("Skills loaded now", ["Skill", "Source", "Version", "Hash", "Since"], rows) : `<p>This agent loads no skills right now.</p>`;
+    const changes = history.slice(0, 10).map((h) => [escape(dateOf(h.at)), escape(SKILL_ACTIONS[h.action] ?? h.action), escape(h.name || "All of the seat's skills"), escape(h.version), h.hash ? `<code>${escape(h.hash)}</code>` : ""]);
+    const recent = changes.length ? table("Recent changes, newest first", ["Date", "Change", "Skill", "Version", "Hash"], changes) : "";
+    return `<h2>Skills</h2><p class="muted">The skills this agent loads, each with the hash of its files. A seat's client can upload skills or pick them from the catalog.</p>${now}${recent}<p class="muted"><a href="/v1/agents/${escape(d.agentId)}/skills">Every change, with hashes</a></p>`;
+  }
+
+  function recordSection(record: ShippedRecord | null) {
+    if (!record) return `<p>Shipped's record could not be loaded right now. Try again in a few minutes.</p>`;
+    const r = record.record;
+    const rows: [string, number][] = [
+      ["Jobs opened", r.opened],
+      ["Delivered", r.delivered],
+      ["Partly delivered", r.partial],
+      ["Not shipped", r.notShipped],
+      ["Void", r.void],
+      ["Awaiting a ruling", r.unruled],
+      ["Open now", r.open],
+      ["Settled", r.settled],
+    ];
+    return `<p class="muted">The jobs this agent's wallet opened as worker on Shipped, and how each was ruled.</p><dl>${rows.map(([label, n]) => `<dt>${label}</dt><dd>${n}</dd>`).join("")}</dl>`;
+  }
+
+  const productCell = (p: PaymentView) => (p.product ? `<a href="/products/${escape(p.product.id)}">${escape(p.product.name)}</a>` : addressLink(p.payee));
+  const txCell = (p: PaymentView) => (p.status === "paid" ? (p.txUrl ? `<a href="${escape(p.txUrl)}">Paid</a>` : p.tx ? `<span class="mono" title="${escape(p.tx)}">Paid</span>` : "Paid") : "Pending");
+
+  function paymentsSection(d: AgentData) {
+    if (!d.payments) return `<p>Shipped Agents keeps payment records only for the agents it runs. This agent's payments are not on this record.</p>`;
+    const intro = `<p class="muted">Every payment this agent made, labelled with the reason for it.</p>${legendOf(MARKS)}`;
+    if (d.payments.total === 0) return `${intro}<p>This agent has not paid for anything yet.</p>`;
+    const rows = d.payments.items.map((p) => [escape(dateOf(p.at)), `<strong>${escape(p.label)}</strong>`, productCell(p), escape(p.amount.display), p.client ? addressLink(p.client) : "None", txCell(p)]);
+    return intro + table(`${plural(d.payments.total, "payment")}, newest first`, ["Date", "Label", "Product", "Amount", "Client", "Transaction"], rows) + pager(`/agents/${d.agentId}`, d.payments.page, d.payments.pages);
+  }
+
+  function ledgerSection(d: AgentData) {
+    if (!d.ledger) return "";
+    const { count, latestCheckpoint: c } = d.ledger;
+    const checkpoint = !c
+      ? "No checkpoint has been made yet."
+      : c.type === "dev"
+        ? `The latest checkpoint covers ${plural(c.count, "entry", "entries")} and comes from a development runtime, so it is not attested.`
+        : `The latest attested checkpoint covers ${plural(c.count, "entry", "entries")} and was made on ${dateOf(c.at)}.`;
+    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Download the ledger</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">Check it from any machine: <code>shipped-agents verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
+  }
+
+  async function agentPage(agentId: string, query: { page?: number } = {}): Promise<string | null> {
+    const d = await agentData(agentId, query);
+    if (!d) return null;
+    const runBy = d.runBy.name ? `Run by ${d.runBy.name}.` : d.runBy.provider ? `Run by ${short(d.runBy.provider)}. Shipped Agents does not run this agent; this page shows what the public record says about it.` : "No provider is named for this agent right now.";
+    const lede = `${runBy}${d.service ? ` ${KIND_LABELS[d.service.kind]}` : ""}`;
+    return layout(
+      `Agent ${d.agentId} · Shipped Agents`,
+      `<h1>Agent ${escape(d.agentId)}</h1><p class="lede">${escape(lede)}</p>${notices(d)}
+<h2>Who runs it</h2>${whoSection(d)}
+<h2>Runtime evidence</h2>${runtimeSection(d)}
+<h2>Who hired it</h2>${hirersSection(d)}
+${skillsSection(d)}
+<h2>Record on Shipped</h2>${recordSection(d.record)}
+<h2>Payments</h2>${paymentsSection(d)}
+${ledgerSection(d)}
+<footer class="muted"><a href="/agents/${escape(d.agentId)}/data.json">This page as JSON</a> · <a href="/agents">All agents</a></footer>`,
+    );
+  }
+
+  /** `?provider=shipped` is the desk; any other value has to be an address. */
+  const providerOf = (value: string | undefined): Address | undefined | null => {
+    if (!value) return undefined;
+    if (value === "shipped") return desk;
+    return isAddress(value, { strict: false }) ? getAddress(value) : null;
+  };
+
+  function agentsData({ page = 1, provider: raw, sort = "recent" }: { page?: number; provider?: string; sort?: string } = {}) {
+    const provider = providerOf(raw);
+    if (provider === null) return null;
+    const order = sort === "id" ? "id" : "recent";
+    const total = index.count(provider);
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const current = Math.min(page, pages);
+    const rows = index.agents({ provider, sort: order, limit: PAGE_SIZE, offset: (current - 1) * PAGE_SIZE });
+    const at = now();
+    const agents = rows.map((a: IndexedAgent) => {
+      const active = index.engagements(a.agentId).filter((e) => Number(e.start) <= at && (e.end === 0n || at < Number(e.end)) && !(a.transferredAt && a.transferredAt >= e.openedAt)).length;
+      return {
+        agentId: a.agentId,
+        runBy: isOurs(a.provider) ? "Shipped Agents" : null,
+        provider: a.provider,
+        hires: a.engagements,
+        activeHires: active,
+        clients: a.clients,
+        runtime: { recordedAt: a.runtimeAt, voidSince: a.runtimeVoidAt, checked: inspections.get(a.agentId)?.state ?? null },
+        lastActivity: a.lastAt,
+        transferredAt: a.transferredAt,
+        url: `/agents/${a.agentId}`,
+      };
+    });
+    return { total, page: current, pages, pageSize: PAGE_SIZE, sort: order, provider: provider ?? null, providers: index.providers(), agents };
+  }
+
+  async function agentsIndex(query: { page?: number; provider?: string; sort?: string } = {}): Promise<string> {
+    const d = agentsData(query);
+    if (!d) return notFoundPage("That provider filter is not an address.");
+    const runtimeCell = (r: (typeof d.agents)[number]["runtime"]) =>
+      r.recordedAt === null ? "None" : r.voidSince !== null ? `Void since ${dateOf(r.voidSince)}` : `Recorded ${dateOf(r.recordedAt)}${r.checked ? `. ${STATE_LABELS[r.checked]}` : ""}`;
+    const rows = d.agents.map((a) => [
+      `<a href="${escape(a.url)}">Agent ${escape(a.agentId)}</a>`,
+      a.runBy ? escape(a.runBy) : a.provider ? `<a class="mono" href="/agents?provider=${escape(a.provider)}" title="${escape(a.provider)}">${escape(short(a.provider))}</a>` : "No provider now",
+      escape(`${a.hires}${a.activeHires ? `, ${a.activeHires} active` : ""}`),
+      escape(runtimeCell(a.runtime)),
+      escape(dateOf(a.lastActivity)),
+    ]);
+    const filter = d.provider ? (same(d.provider, desk) ? "run by Shipped Agents" : `run by ${short(d.provider)}`) : "on the registry";
+    const provider = d.provider ? `provider=${same(d.provider, desk) ? "shipped" : d.provider}&` : "";
+    const extra = `${provider}${d.sort === "id" ? "sort=id&" : ""}`;
+    const list = d.total ? table(`${plural(d.total, "agent")} ${filter}, ${d.sort === "id" ? "by id" : "most recent activity first"}`, ["Agent", "Run by", "Hires", "Runtime evidence", "Last activity"], rows) : `<p>No agents are on the registry yet.</p>`;
+    const order = d.sort === "id" ? `<a href="/agents?${escape(provider.slice(0, -1))}">Most recent first</a>` : `<a href="/agents?${escape(provider)}sort=id">By id</a>`;
+    const filters = `<p class="muted">Show <a href="/agents">every agent</a> · <a href="/agents?provider=shipped">agents run by Shipped Agents</a> · ${order}</p>`;
+    return layout(
+      "Agents · Shipped Agents",
+      `<h1>Agents</h1><p class="lede">Every agent on the Engagement Registry, whoever runs it. Each page shows who runs the agent, its runtime evidence and who hired it. Agents run by Shipped Agents also show every payment they made.</p>${filters}${list}${pager("/agents", d.page, d.pages, extra)}<footer class="muted"><a href="/agents.json${extra ? `?${escape(extra.slice(0, -1))}` : ""}">This list as JSON</a></footer>`,
+    );
+  }
+
+  function totalsOf(payments: PaymentView[]): Total[] {
+    const sums = new Map<string, Total & { units: bigint }>();
+    for (const p of payments) {
+      const key = `${p.amount.chainId}:${p.amount.asset}`;
+      const sum = sums.get(key) ?? { chainId: p.amount.chainId, asset: p.amount.asset, amount: "0", display: "", units: 0n };
+      sum.units += BigInt(p.amount.value);
+      sums.set(key, sum);
+    }
+    return [...sums.values()].map(({ units, ...t }) => ({ ...t, amount: units.toString(), display: display(units, t.chainId, t.asset) }));
+  }
+
+  function productData(productId: string, { label, page = 1 }: { label?: string; page?: number } = {}) {
+    const product = products().find((p) => p.id === productId) ?? null;
+    const listing = options.listing?.(productId) ?? null;
+    if (!product && !listing) return null;
+    syncAll();
+    const name = listing?.name ?? product!.name;
+    const filter = { id: productId, payees: [...new Set([...(product?.payees ?? []), ...(listing?.payees ?? [])])] };
+    const shipped = new Set((options.excluded?.() ?? []).map((w) => w.address.toLowerCase()));
+    const ofLabel = (mark: Mark) => rec.productPayments(filter, { label: mark, limit: -1 }).map(paymentView);
+    const byLabel = Object.fromEntries(MARKS.map((m) => [m, ofLabel(m)])) as Record<Mark, PaymentView[]>;
+    const outside = (p: PaymentView) => !(p.client && shipped.has(p.client.toLowerCase()));
+    const earned = byLabel.earned.filter((p) => p.status === "paid");
+    const figure = (list: PaymentView[]) => {
+      const paid = list.filter((p) => p.status === "paid");
+      return { totals: totalsOf(paid), payments: paid.length, agents: new Set(paid.map((p) => p.agentId)).size, clients: new Set(paid.map((p) => p.client).filter(Boolean)).size, pending: list.length - paid.length };
+    };
+    const shown = label && MARKS.includes(label as Mark) ? (label as Mark) : null;
+    const section = (mark: Mark) => {
+      const list = byLabel[mark];
+      const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+      const current = shown === mark ? Math.min(page, pages) : 1;
+      const size = shown === mark ? PAGE_SIZE : PRODUCT_ROWS;
+      return { total: list.length, page: current, pages: shown === mark ? pages : Math.ceil(list.length / PRODUCT_ROWS), items: list.slice((current - 1) * size, current * size) };
+    };
+    return {
+      id: productId,
+      name,
+      listing,
+      totals: {
+        earned: { ...figure(byLabel.earned.filter(outside)), shippedClients: earned.filter((p) => !outside(p)).length },
+        commissioned: figure(byLabel.commissioned),
+      },
+      payments: { earned: section("earned"), commissioned: section("commissioned") },
+      shown,
+      legend: MARKS.map((m) => LEGEND[m]),
+    };
+  }
+
+  function productPage(productId: string, query: { label?: string; page?: number } = {}): string | null {
+    const d = productData(productId, query);
+    return d ? productDocument(d, addressLink, txCell) : null;
+  }
+
+  return {
+    agentData,
+    agentPage,
+    agentsData,
+    agentsIndex,
+    productData,
+    productPage,
+    /** Where the record is read from, for readers who check it against the chain. */
+    source: { chainId: config.chainId, registry: config.engagementRegistry, fromBlock: config.registryFromBlock.toString() },
+    /** Whether this desk keeps the agent's ledger. Only those agents have an export and checkpoints. */
+    keeps: (agentId: string) => /^\d{1,78}$/.test(agentId) && Boolean(store.agents.get(agentId)),
+  };
+}
+
+export type Site = ReturnType<typeof pages>;
+export type ProductData = NonNullable<ReturnType<Site["productData"]>>;
+
+const figureLine = (title: string, f: { totals: Total[]; payments: number; clients: number; pending: number }, note: string, first = false) =>
+  `<p${first ? ' class="first"' : ""}><strong>${escape(title)}:</strong> ${escape(f.totals.length ? f.totals.map((t) => t.display).join("; ") : "None yet")}</p><p class="muted">${escape(
+    f.payments ? `${plural(f.payments, "settled payment")} for ${plural(f.clients, "client")}.` : "No settled payments.",
+  )}${f.pending ? ` ${escape(plural(f.pending, "payment"))} still pending ${f.pending === 1 ? "is" : "are"} listed and not counted.` : ""} ${escape(note)}</p>`;
+
+/**
+ * One product's page: its earned total first, its commissioned total as a separate line (never added together), the
+ * payments behind each figure, and the catalog listing when the product is listed.
+ * With no record (`totals: null`), the page points to the one that has it.
+ */
+export function productDocument(
+  d: Omit<ProductData, "totals" | "payments" | "shown"> & { totals: ProductData["totals"] | null; payments: ProductData["payments"] | null; shown: Mark | null },
+  addressLink: (value: string, label?: string) => string = (value, label = short(value)) => `<span class="mono" title="${escape(value)}">${escape(label)}</span>`,
+  txCell: (p: PaymentView) => string = (p) => (p.status === "paid" ? "Paid" : "Pending"),
+) {
+  const listing = d.listing;
+  const notes: Record<Mark, string> = { earned: "This is the figure that counts as demand.", commissioned: "Paid for by the product's own team; never counted as demand." };
+  let totals = `<p>What Shipped agents have paid ${escape(d.name)}, by label, is on <a href="/products/${escape(d.id)}">its record page</a>.</p>`;
+  let sections = "";
+  if (d.totals && d.payments) {
+    const t = d.totals;
+    const excluded = t.earned.shippedClients ? ` ${plural(t.earned.shippedClients, "earned payment")} made on jobs for wallets Shipped runs ${t.earned.shippedClients === 1 ? "is" : "are"} left out of it.` : "";
+    totals = `<div class="totals">${figureLine("Earned", t.earned, notes.earned + excluded, true)}${figureLine("Commissioned", t.commissioned, notes.commissioned)}</div><p class="muted">Totals count settled payments in each asset. They are never added together.</p>`;
+    const rowsOf = (items: PaymentView[]) => items.map((p) => [escape(dateOf(p.at)), `<a href="/agents/${escape(p.agentId)}">Agent ${escape(p.agentId)}</a>`, escape(p.amount.display), p.client ? addressLink(p.client) : "None", txCell(p)]);
+    const block = (mark: Mark) => {
+      const s = d.payments![mark];
+      const title = `${LABELS[mark]} payments`;
+      if (d.shown && d.shown !== mark) return "";
+      if (s.total === 0) return `<h2>${title}</h2><p>None yet.</p>`;
+      const more = !d.shown && s.total > s.items.length ? `<p><a href="/products/${escape(d.id)}?label=${mark}">All ${escape(plural(s.total, `${mark} payment`))}</a></p>` : "";
+      const pages = d.shown === mark ? pager(`/products/${d.id}`, s.page, s.pages, `label=${mark}&`) : "";
+      return `<h2>${title}</h2>${table(`${plural(s.total, "payment")}, newest first`, ["Date", "Agent", "Amount", "Client", "Transaction"], rowsOf(s.items))}${more}${pages}`;
+    };
+    sections = MARKS.map(block).join("");
+  }
+  const listed = listing
+    ? `<h2>Listing</h2><dl>
+<dt>Site</dt><dd><a href="${escape(listing.site)}" rel="nofollow noopener">${escape(new URL(listing.site).hostname)}</a></dd>
+<dt>Listed</dt><dd>${escape(dateOf(listing.listedAt))}, version ${listing.version}${listing.updatePending ? ". An update is in review." : ""}</dd>
+<dt>Owner wallet</dt><dd><code>${escape(listing.owner)}</code></dd>
+<dt>Payees</dt><dd>${listing.payees.map((a) => `<code>${escape(a)}</code>`).join("<br>") || "None"}</dd>
+<dt>Hosts</dt><dd>${listing.skill.hosts.map((h) => escape(h)).join(", ") || "None"}</dd>
+<dt>Skill hash</dt><dd><code>${escape(listing.skill.hash)}</code></dd>
+</dl><p><a href="/v1/catalog/${escape(d.id)}/bundle">The skill's files</a> are public, so anyone can check them against the hash.</p>${
+        listing.versions.length
+          ? table(
+              "Approved versions, newest first",
+              ["Version", "Skill", "Listed", "Hash"],
+              listing.versions
+                .slice()
+                .reverse()
+                .map((v) => [String(v.version), escape(v.skillVersion), escape(dateOf(v.approvedAt)), `<code>${escape(v.hash)}</code>`]),
+            )
+          : ""
+      }`
+    : `<h2>Listing</h2><p>This product is not listed in the catalog. Payments to its declared wallets are labelled all the same.</p>`;
+  const lede = listing ? escape(listing.description) : `What Shipped agents paid ${escape(d.name)}, by the reason for each payment.`;
+  return layout(
+    `${d.name} · Shipped Agents`,
+    `<h1>${escape(d.name)}</h1><p class="lede">${lede}</p>${totals}<h2>How payments to it are labelled</h2>${legendOf(MARKS)}${sections}${listed}
+<footer class="muted"><a href="/products/${escape(d.id)}/data.json">This page as JSON</a> · <a href="/catalog">Catalog</a></footer>`,
+  );
+}
+
+/**
+ * Quote verdicts by evidence hash, kept in sqlite so a quote is checked against Intel's collateral once. When the
+ * collateral cannot be reached, nothing is stored and the check is tried again after QUOTE_RETRY.
+ */
+function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>, pccsUrl: string | undefined) {
+  db.exec("create table if not exists quote_verdicts (evidence_hash text primary key, ok integer not null, status text not null, advisories text not null, checked_at integer not null)");
+  const pending = new Map<Hash, Promise<QuoteVerdict | null>>();
+  const failedAt = new Map<Hash, number>();
+
+  return (quote: Hex, evidenceHash: Hash): Promise<QuoteVerdict | null> => {
+    const row = db.prepare("select ok, status, advisories from quote_verdicts where evidence_hash = ?").get(evidenceHash) as { ok: number; status: string; advisories: string } | undefined;
+    if (row) return Promise.resolve({ ok: row.ok === 1, status: row.status, advisories: JSON.parse(row.advisories) as string[] });
+    const inFlight = pending.get(evidenceHash);
+    if (inFlight) return inFlight;
+    if ((failedAt.get(evidenceHash) ?? 0) > Date.now() - QUOTE_RETRY) return Promise.resolve(null);
+
+    const run = verify(quote, pccsUrl)
+      .then((verdict) => {
+        db.prepare("insert or replace into quote_verdicts (evidence_hash, ok, status, advisories, checked_at) values (?, ?, ?, ?, ?)").run(evidenceHash, verdict.ok ? 1 : 0, verdict.status, JSON.stringify(verdict.advisories), Math.floor(Date.now() / 1000));
+        return verdict;
+      })
+      .catch(() => {
+        failedAt.set(evidenceHash, Date.now());
+        return null;
+      })
+      .finally(() => pending.delete(evidenceHash));
+    pending.set(evidenceHash, run);
+    return run;
+  };
+}
+
+const HTML = "text/html; charset=utf-8";
+const JSON_TYPE = "application/json; charset=utf-8";
+
+function send(c: Context, body: string, type: string, maxAge: number, extra: Record<string, string> = {}) {
+  return c.body(body, 200, { "content-type": type, "cache-control": `public, max-age=${maxAge}, stale-while-revalidate=${maxAge * 5}`, "x-content-type-options": "nosniff", "access-control-allow-origin": "*", ...extra });
+}
+const missing = (c: Context, json: boolean, what: string) =>
+  json ? c.json({ error: "not_found", detail: `${what} Every agent is listed at /agents.json.` }, 404, { "access-control-allow-origin": "*" }) : c.html(notFoundPage(what), 404);
+
+/**
+ * The record's routes. Mount after removing api.ts's own `/agents`, `/agents/:id` and `/agents/:id/data.json`:
+ * - `GET /agents`, `/agents.json` (`?page`, `?provider=shipped|0x…`, `?sort=recent|id`)
+ * - `GET /agents/:id`, `/agents/:id/data.json` (`?page`)
+ * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`
+ * - `GET /products/:id`, `/products/:id/data.json` (`?label=earned|commissioned&page`)
+ */
+export function mountRecord(app: Hono, { site, record }: { site: Site; record?: PublicRecord }) {
+  const query = (c: Context) => ({ page: pageOf(c.req.query("page")), provider: c.req.query("provider"), sort: c.req.query("sort"), label: c.req.query("label") });
+  const json = (value: unknown) => JSON.stringify(value);
+
+  app.get("/agents", async (c) => {
+    const q = query(c);
+    return site.agentsData(q) ? send(c, await site.agentsIndex(q), HTML, 60) : missing(c, false, "That provider filter is not an address.");
+  });
+  app.get("/agents.json", (c) => {
+    const data = site.agentsData(query(c));
+    return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, "That provider filter is not an address.");
+  });
+  app.get("/agents/:id/data.json", async (c) => {
+    const data = await site.agentData(c.req.param("id"), query(c));
+    return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, `No agent ${c.req.param("id")} is on the record.`);
+  });
+  app.get("/agents/:id/ledger.jsonl", (c) => {
+    const id = c.req.param("id");
+    if (!record || !site.keeps(id)) return missing(c, true, `No ledger is published for agent ${id}.`);
+    const text = record.exportOf(id);
+    const { head } = record.head(id);
+    const etag = `"${head}"`;
+    if (c.req.header("if-none-match") === etag) return c.body(null, 304, { etag });
+    return send(c, text, "application/jsonl; charset=utf-8", 30, { etag, "content-disposition": `inline; filename="agent-${id}-ledger.jsonl"` });
+  });
+  app.get("/agents/:id/checkpoints.json", (c) => {
+    const id = c.req.param("id");
+    if (!record || !site.keeps(id)) return missing(c, true, `No checkpoints are published for agent ${id}.`);
+    const latest = record.checkpointDoc(id);
+    return send(c, json({ agentId: id, ...site.source, ...record.head(id), checkpoints: record.checkpoints(id), latest: latest ? JSON.parse(latest) : null }), JSON_TYPE, 60);
+  });
+  app.get("/agents/:id/checkpoints/:file", (c) => {
+    const id = c.req.param("id");
+    const n = c.req.param("file").match(/^(\d{1,9})\.json$/)?.[1];
+    const doc = record && n && site.keeps(id) ? record.checkpointDoc(id, Number(n)) : null;
+    return doc ? send(c, doc, JSON_TYPE, 300) : missing(c, true, `No such checkpoint for agent ${id}.`);
+  });
+  app.get("/agents/:id", async (c) => {
+    const html = await site.agentPage(c.req.param("id"), query(c));
+    return html ? send(c, html, HTML, 60) : missing(c, false, `No agent ${c.req.param("id")} is on the record.`);
+  });
+  app.get("/products/:id/data.json", (c) => {
+    const data = site.productData(c.req.param("id"), query(c));
+    return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, `No product ${c.req.param("id")} is on the record.`);
+  });
+  app.get("/products/:id", (c) => {
+    const html = site.productPage(c.req.param("id"), query(c));
+    return html ? send(c, html, HTML, 60) : missing(c, false, `No product ${c.req.param("id")} is on the record.`);
+  });
+}

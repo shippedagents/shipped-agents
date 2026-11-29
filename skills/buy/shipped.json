@@ -1,0 +1,8 @@
+{
+  "schema": 2,
+  "name": "buy",
+  "version": "1.2.0",
+  "hosts": [],
+  "spend": [],
+  "payees": []
+}
