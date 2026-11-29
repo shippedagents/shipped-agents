@@ -35,9 +35,10 @@ import { networkOf, resourceServer } from "./x402.ts";
 
 /** The public pages and machine-readable files, built in their own modules. */
 export interface Views {
-  agentPage: (agentId: string) => Promise<string | null>;
-  agentData: (agentId: string) => Promise<unknown | null>;
-  agentsIndex: () => Promise<string>;
+  /** The record's pages. A desk that mounts the full record (`mountRecord`) leaves these out. */
+  agentPage?: (agentId: string) => Promise<string | null>;
+  agentData?: (agentId: string) => Promise<unknown | null>;
+  agentsIndex?: () => Promise<string>;
   registration: (agentId: string) => unknown | null;
   domainRegistration: () => unknown;
   agentCard: () => unknown;
@@ -376,7 +377,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, ...ops }, gate));
   mountCatalog(app, { catalog, requireOperator: gate });
 
-  app.get("/agents", async (c) => c.html(await views.agentsIndex()));
+  const { agentsIndex, agentData, agentPage } = views;
+  if (agentsIndex) app.get("/agents", async (c) => c.html(await agentsIndex()));
   app.get("/agents/:id/evidence.json", (c) => {
     const row = store.agents.get(c.req.param("id"));
     if (!row?.evidence) return c.json({ error: "not_found", detail: "No evidence for that agent." }, 404);
@@ -387,14 +389,18 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const file = views.registration(c.req.param("id"));
     return file ? c.json(file) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
   });
-  app.get("/agents/:id/data.json", async (c) => {
-    const data = await views.agentData(c.req.param("id"));
-    return data ? c.json(data) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
-  });
-  app.get("/agents/:id", async (c) => {
-    const html = await views.agentPage(c.req.param("id"));
-    return html ? c.html(html) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
-  });
+  if (agentData) {
+    app.get("/agents/:id/data.json", async (c) => {
+      const data = await agentData(c.req.param("id"));
+      return data ? c.json(data) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+    });
+  }
+  if (agentPage) {
+    app.get("/agents/:id", async (c) => {
+      const html = await agentPage(c.req.param("id"));
+      return html ? c.html(html) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+    });
+  }
 
   app.get("/.well-known/agent-card.json", (c) => c.json(views.agentCard()));
   app.get("/.well-known/agent-registration.json", (c) => c.json(views.domainRegistration()));
