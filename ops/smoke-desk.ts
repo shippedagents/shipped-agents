@@ -99,7 +99,7 @@ assert.ok(agentId, `no agent appeared:\n${logs}`);
 step(`pool agent ${agentId} provisioned after the desk's funding needs were met`);
 await wait(40_000);
 
-const surfaces = ["/agents", `/agents/${agentId}`, `/agents/${agentId}/data.json`, `/agents/${agentId}/registration.json`, `/agents/${agentId}/evidence.json`, "/.well-known/agent-card.json", "/.well-known/agent-registration.json", "/llms.txt", "/skill.md", "/v1/config", "/openapi.json", "/v1/catalog", "/catalog", `/v1/agents/${agentId}/skills`];
+const surfaces = ["/agents", "/agents.json", `/agents/${agentId}`, `/agents/${agentId}/data.json`, `/agents/${agentId}/ledger.jsonl`, `/agents/${agentId}/checkpoints.json`, "/numbers", "/numbers.json", `/agents/${agentId}/registration.json`, `/agents/${agentId}/evidence.json`, "/.well-known/agent-card.json", "/.well-known/agent-registration.json", "/llms.txt", "/skill.md", "/v1/config", "/openapi.json", "/v1/catalog", "/catalog", `/v1/agents/${agentId}/skills`];
 mkdirSync(OUT, { recursive: true });
 const dump: Record<string, string> = {};
 for (const path of surfaces) {
