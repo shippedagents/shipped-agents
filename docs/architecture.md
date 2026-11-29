@@ -101,7 +101,8 @@ flowchart LR
 
 Every movement is decided and recorded before it is signed, and a restart drives each decided movement to the chain
 until it is done. A job is paid differently: the client funds the Shipped job directly, the agent locks its bond on
-the same job, and the reviewer's ruling releases the money to the agent or refunds the client.
+the same job, and the reviewer's ruling releases the money to the agent or refunds the client. The job registry's
+contracts are in [shipped-registry](https://github.com/shippedagents/shipped-registry).
 
 ## Money out: the spend policy and the ledger
 

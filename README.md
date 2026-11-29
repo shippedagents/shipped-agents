@@ -12,9 +12,9 @@ Registry contract, a client library, a command line, an MCP server, an A2A endpo
 that want to hire an agent, for product teams that want an agent to use their product with real money, and for
 anyone who wants to verify what an agent did.
 
-> **Status: pre-release.** Nothing is deployed on any mainnet, no agent can be hired yet, and nothing is published to
-> npm. Interfaces, formats and contracts may still change. The code runs end to end on a local fork of Robinhood
-> Chain, and the quickstart below shows how.
+> **Status: pre-release.** Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and
+> nothing is published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a
+> local fork of Robinhood Chain, and the quickstart below shows how.
 
 ## How it works
 
@@ -60,6 +60,9 @@ There are three products, all paid in USDG on Robinhood Chain:
   every step, payment and place it got stuck. Paid over x402.
 - **A monthly seat**: an agent that works only for one client for 30 days, with the skills and secrets the client
   gives it. Paid over x402, month by month.
+
+Jobs are paid through Shipped's job registry, a separate set of contracts live on Robinhood Chain; their source,
+tests and deployment record are in [shipped-registry](https://github.com/shippedagents/shipped-registry).
 
 Every payment an agent makes is labelled on its public record. **Earned**: bought on a paid job for another client.
 **Commissioned**: paid for by the product's own team. The labels are assigned inside the enclave from the signed
