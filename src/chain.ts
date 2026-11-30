@@ -1,4 +1,4 @@
-import { BaseError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
+import { BaseError, InsufficientFundsError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
 import { getTransaction, getTransactionCount, getTransactionReceipt, sendRawTransaction } from "viem/actions";
 import { DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
 import { chainRegistry, domainOf, ROBINHOOD, specOf, type ChainSpec, type Registry } from "./chains.ts";
@@ -432,7 +432,7 @@ export async function submit(writes: WalletClient, account: LocalAccount, tx: { 
     }
     if (known === null && refused(error)) {
       sends.reset({ address: account.address, chainId: chain.id, nonce });
-      throw new SendError("rejected", hash, `The node refused the transaction: ${shortMessage(error)}`);
+      throw new SendError("rejected", hash, `The node refused the transaction: ${nodeReason(error)}`);
     }
     // The nonce stays taken: the queue gives it back only once the node has not shown the transaction for a while.
     throw new SendError("unknown", hash, `Transaction ${hash} was broadcast, and whether the node took it is not known (${shortMessage(error)}). It may still land: check it before sending again.`);
@@ -442,6 +442,16 @@ export async function submit(writes: WalletClient, account: LocalAccount, tx: { 
 }
 
 const shortMessage = (error: unknown) => ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message ?? String(error)).slice(0, 200);
+
+/** The node's own words for an error, such as "insufficient funds for gas * price + value", or else its summary. */
+const nodeReason = (error: unknown) => {
+  const answer = error instanceof BaseError ? (error.walk((e) => e instanceof RpcRequestError) as RpcRequestError | null) : null;
+  return (answer?.details || shortMessage(error)).slice(0, 200);
+};
+
+/** Whether a send failed because the wallet holds too little ETH for its gas and value, when estimated or when broadcast. */
+export const shortOfGas = (error: unknown) =>
+  Boolean(error instanceof BaseError && error.walk((e) => e instanceof InsufficientFundsError)) || /insufficient funds/i.test(error instanceof SendError ? error.message : nodeReason(error));
 
 /** The same transaction at the same nonce for a quarter more in fees: the node replaces the stuck one with it. */
 async function reprice(known: Signed): Promise<Hex> {
