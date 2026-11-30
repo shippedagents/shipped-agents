@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
-import { CallsError, hashJson } from "@shippedcalls/sdk";
+import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedTyped } from "./access.ts";
 import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
@@ -420,8 +420,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** The job the agent opened for this task, found from the agent's minted deeds when a crash lost its id. */
-  async function findJob(agent: Agent, uri: string, fromBlock: bigint): Promise<{ id: string; tx: Hash } | null> {
-    const head = await reads.getBlockNumber();
+  async function findJob(agent: Agent, milestone: string, fromBlock: bigint): Promise<{ id: string; tx: Hash } | null> {
+    // A fresh head: viem's getBlockNumber may answer from a cache older than the job's block, and a job not found is
+    // opened again.
+    const head = (await reads.getBlock({ blockTag: "latest" })).number;
     for (let from = fromBlock; from <= head; from += LOG_SPAN) {
       const to = from + LOG_SPAN - 1n < head ? from + LOG_SPAN - 1n : head;
       const logs = await reads.getLogs({ address: DEEDS, event: minted, args: { from: zeroAddress, to: agent.account.address }, fromBlock: from, toBlock: to });
@@ -429,7 +431,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         const token = entry.args.tokenId!;
         if (token % 2n !== 0n) continue;
         const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [token / 2n] });
-        if (deed.terms.milestone.includes(`Terms: ${uri}`)) return { id: (token / 2n).toString(), tx: entry.transactionHash! };
+        if (deed.terms.milestone === milestone) return { id: (token / 2n).toString(), tx: entry.transactionHash! };
       }
     }
     return null;
@@ -441,9 +443,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const terms = JSON.parse(quote.terms) as Terms;
     const agent = pool.get(task.agent_id)!;
     const book = books(agent.id);
-    const uri = termsURI(quote);
+    const brief = `${terms.brief}${jobSuffix(task.engagement_id!, termsURI(quote))}`;
+    const bond = BigInt(terms.review!.workerBond);
     if (task.intent_block !== null) {
-      const found = await findJob(agent, uri, BigInt(task.intent_block));
+      const found = await findJob(agent, jobMilestone(brief, BigInt(terms.price.amount), bond), BigInt(task.intent_block));
       if (found) {
         if (task.bond_seq !== null) book.settle(task.bond_seq, found.tx);
         store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: found.id, bond_seq: null, intent_block: null });
@@ -454,7 +457,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (task.bond_seq !== null) book.fail(task.bond_seq, "The job did not open; it is opened again.");
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
-    const bond = BigInt(terms.review!.workerBond);
     const why = short(agent, await balances(agent, bond), [bond]);
     if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
@@ -472,7 +474,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     try {
       opened = await agent.shipped.jobs.open({
         title: terms.title,
-        brief: `${terms.brief}${jobSuffix(task.engagement_id!, uri)}`,
+        brief,
         client: task.client,
         amount: BigInt(terms.price.amount),
         deadline: terms.deadline!,
