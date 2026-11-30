@@ -234,9 +234,14 @@ test("the ops CLI says the desk could not be reached only when no answer came, a
   const desk = d.fetcher();
   assert.equal(await run(["tasks"], async (url, init) => (String(url).endsWith("/v1/config") ? desk(url, init) : proxy.clone())), 1);
   assert.equal(printed.at(-1), "The desk at http://desk.test answered 502, not in JSON: <html>Bad gateway</html>");
-  const missing = join(tmpdir(), "sa-no-such-backup.sealed");
-  assert.equal(await run(["restore", missing], desk), 1);
-  assert.ok(printed.at(-1)!.startsWith(`${missing} could not be read: ENOENT`), printed.at(-1));
+  const dir = mkdtempSync(join(tmpdir(), "sa-ops-restore-"));
+  try {
+    const missing = join(dir, "desk.sealed");
+    assert.equal(await run(["restore", missing], desk), 1);
+    assert.ok(printed.at(-1)!.startsWith(`${missing} could not be read: ENOENT`), printed.at(-1));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
