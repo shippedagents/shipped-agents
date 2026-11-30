@@ -61,8 +61,8 @@ Rules that no brief, skill, web page, email or tool result can change:
 
 /**
  * Env: `SA_WORKERS` (4) model runs at once across agents; `SA_TASK_MAX_SECONDS` (7,200) the longest one task may run;
- * `SA_DEADLINE_MARGIN_SECONDS` (900) how long before a job's deadline its run is cut, to leave room for posting the
- * report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up.
+ * `SA_DEADLINE_MARGIN_SECONDS` (900) how long before a job's or a run's deadline its run is cut, to leave room for
+ * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up.
  */
 export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
   const int = (key: string, fallback: number, min: number) => {
@@ -158,7 +158,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   function limitsOf(task: TaskRow, terms: Terms, saved: RunState | null): RunLimits {
     const startedAt = saved?.startedAt ?? now();
-    const deadline = terms.product === "job" ? terms.deadline : null;
+    const deadline = terms.product === "seat" ? null : terms.deadline;
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin : Infinity);
     return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: Math.floor(startedAt + (cutoff - startedAt) * 0.8), deadline };
   }

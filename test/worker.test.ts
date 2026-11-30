@@ -433,6 +433,20 @@ test("a job whose cutoff has passed is given up without calling the model", asyn
   assert.deepEqual(conceded, ["6"]);
 });
 
+test("a run whose deadline has passed is given up without calling the model, and its payment goes back", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const late = taskIn(w, "1", { product: "run", deadline: Math.floor(Date.now() / 1000) + 300 });
+  const failed: string[] = [];
+  let called = 0;
+  const { worker } = workerIn(w, { run: async () => (called++, { text: "", stop: "end_turn", refusal: null }) }, { hooks: { failed: async (t: TaskRow) => void failed.push(t.id) } });
+  await worker.tick();
+  assert.equal(called, 0);
+  assert.equal(w.store.tasks.get(late)!.state, "failed");
+  assert.match(w.store.tasks.get(late)!.error!, /time ran out/);
+  assert.deepEqual(failed, [late], "the failed hook refunds the run");
+});
+
 test("a run that keeps failing is resumed with backoff and given up after its attempts", async () => {
   const w = await world();
   agentIn(w, "1");
