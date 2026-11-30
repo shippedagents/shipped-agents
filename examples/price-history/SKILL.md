@@ -47,5 +47,5 @@ Do not use it for a single current price: a free quote page answers that.
 
 ## What good output looks like
 
-Name the source as "Example Prices API, bought on" the date you called it. Give the period, the number of trading
-days, and the figures computed from the closes. Put any gaps in the data under stuck.
+Name the source as "Example Prices API, bought on 2026-11-30", with the date you called it. Give the period, the
+number of trading days, and the figures computed from the closes. Put any gaps in the data under stuck.
