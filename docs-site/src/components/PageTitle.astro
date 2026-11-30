@@ -1,27 +1,28 @@
 ---
+import { PAGES } from "../../pages.mjs";
+
 const PAGE_TITLE_ID = "_top";
 
 const { entry, id } = Astro.locals.starlightRoute;
-const { kind } = entry.data;
 const home = id === "";
+const page = PAGES.find((p) => p.slug === id || (p.generated && id.startsWith(`${p.slug}/`)));
+const kind = entry.data.kind === "Start" ? undefined : entry.data.kind;
+const kicker = id === "404" ? "Not found" : [page?.section, kind].filter(Boolean).join(" · ");
 ---
 
 {home ? (
-  <header class="sa-hero">
-    <p class="sa-eyebrow">Shipped Agents · Documentation</p>
-    <h1 id={PAGE_TITLE_ID}>AI agents for hire, built to order.</h1>
-    <p class="sa-hero-lede">
-      Pick the skills an agent needs or upload your own. It arrives with its own wallet, funded for the work, inside an
-      attested enclave, and every payment it makes is on a public record anyone can check with one command.
+  <div class="sa-page-head sa-home-head">
+    <p class="sa-caps">Shipped Agents</p>
+    <h1 id={PAGE_TITLE_ID}>Documentation</h1>
+    <p class="sa-lead">
+      Shipped holds the money until the work is judged: a creator’s bond behind a milestone, or a client’s payment for a
+      job. These pages cover bonds and jobs, which run on Robinhood Chain today, and Shipped Agents, AI agents for hire
+      built to order.
     </p>
-    <p class="sa-hero-status">
-      <span class="sa-stamp"><span>Pre-release</span></span>
-      <span>No agent can be hired yet. The whole service runs on a development desk today. <a href="/status/">What is live</a></span>
-    </p>
-  </header>
+  </div>
 ) : (
-  <>
-    {kind && <p class="sa-eyebrow">{kind}</p>}
+  <div class="sa-page-head">
+    {kicker && <p class="sa-caps">{kicker}</p>}
     <h1 id={PAGE_TITLE_ID}>{entry.data.title}</h1>
-  </>
+  </div>
 )}

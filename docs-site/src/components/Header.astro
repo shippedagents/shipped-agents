@@ -1,0 +1,30 @@
+---
+// The app's header, as web/components/site-header.tsx draws it: the mono caps strip, then the wordmark and the actions.
+import Search from "virtual:starlight/components/Search";
+import SiteTitle from "virtual:starlight/components/SiteTitle";
+import { APP, GITHUB_REPO, HOME } from "../links.mjs";
+import GitHubIcon from "./GitHubIcon.astro";
+---
+
+<div class="sa-header">
+  <div class="sa-topline">
+    <div class="sa-wrap sa-topline-row">
+      <span>Documentation · Robinhood Chain</span>
+      <span class="sa-topline-links">
+        <a href={APP}>app.shippedagents.com</a>
+        <a href={HOME}>shippedagents.com</a>
+      </span>
+    </div>
+  </div>
+  <div class="sa-wrap sa-header-row">
+    <SiteTitle />
+    <div class="sa-header-actions print:hidden">
+      <Search />
+      <a class="sa-btn sa-btn-icon sa-btn-ghost sa-header-wide" href={GITHUB_REPO}>
+        <GitHubIcon />
+        <span class="sr-only">Shipped Agents on GitHub</span>
+      </a>
+      <a class="sa-btn sa-btn-sm sa-btn-solid sa-header-wide" href={APP}>Open the app</a>
+    </div>
+  </div>
+</div>
