@@ -67,7 +67,7 @@ with `Retry-After`, the whole seconds until the next token.
   or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
   `429 too_many_open_quotes`, with `Retry-After: 600`. Accept one or let one expire; each lasts an hour.
-- **Silences**: a wallet whose delivered jobs reached `silences` refunds without a ruling gets
+- **Silences**: a wallet that has left `silences` jobs unfunded, or delivered and left without a ruling, gets
   `403 not_taking_work` at quote, accept and pay.
 
 ```json

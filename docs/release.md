@@ -29,6 +29,7 @@ The **operator** is whoever runs the deployment: the Phala Cloud workspace, the 
 | Key epoch rotation | Safe, operator | `addComposeHashAtEpoch(N+1, <hash>)`, then `advanceAppEpoch(N)` (Safe); a CVM restart (operator) |
 | Wallet rotation | operator | `ops rotate`, and the gas it spends: up to five transactions from the agent's wallets and one from the desk |
 | Backup | operator | `ops backup`, and where the sealed archive is kept |
+| Restore onto a replacement CVM | operator, Safe | a release with `SA_RESTORE=1` (operator); `addComposeHash(<hash>)` for it (Safe); `ops restore` (operator) |
 | Secrets | operator, Safe | the encrypted variables (operator); changing their *names* changes the compose hash and needs the Safe's approval |
 
 Nothing in this procedure moves funds except a wallet rotation, which moves an agent's own balances to its new key.
@@ -71,6 +72,7 @@ These values reach the CVM as encrypted variables rather than in the measured co
 | `SA_RPC_URL` | Robinhood Chain RPC endpoints, which can carry an API key |
 | `SA_RPC_URL_<chainId>` | RPC endpoints for each other chain agents pay on, such as `SA_RPC_URL_8453` for Base |
 | `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
+| `SA_ALERT_WEBHOOK_SECRET` | the secret, at least 32 characters, that signs each event sent to `SA_ALERT_WEBHOOK_URL`; empty when no alert webhook is set ([Alerts](operate/operations.md#the-alert-webhook)) |
 | `SA_BLOCKED_PAYEES` | the payees agents may never pay |
 | `CLOUDFLARE_API_TOKEN` | `dstack-ingress`'s token for the DNS challenge |
 
@@ -80,8 +82,9 @@ one as a payee is not loaded or installed, and the catalog refuses a product tha
 the setting is required: the release compose stops the whole app when the encrypted variable is not set at all, and
 the desk refuses to start without it. The list is never written to the compose file, the logs or any public output.
 
-No other encrypted variable may be added. The measured compose admits these secrets and nothing else, each only on the
-line of its own name, and the desk refuses to boot on a compose that admits more ([The enclave](enclave.md#what-the-enclave-protects-and-what-it-does-not)).
+No other encrypted variable may be added. The measured compose admits the secrets in this table and nothing else, each
+only on the line of its own name, and the desk refuses to boot on a compose that admits more
+([The enclave](enclave.md#what-the-enclave-protects-and-what-it-does-not)).
 
 None of these is in the compose hash, so whoever deploys can change them without the Safe. What that allows is in
 [The enclave](enclave.md#what-the-enclave-protects-and-what-it-does-not). At boot the desk refuses to start if any
@@ -103,8 +106,10 @@ key service.
      --kms base --image dstack-0.6.5 -t tdx.medium --node <node> \
      --no-public-logs --no-public-sysinfo --no-pre-launch-script \
      -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
-     -e SA_BLOCKED_PAYEES=... -e CLOUDFLARE_API_TOKEN=... --prepare-only
+     -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e CLOUDFLARE_API_TOKEN=... --prepare-only
    ```
+
+   The mail secrets and `SA_ALERT_WEBHOOK_SECRET` are passed empty when the desk has no mail or no alert webhook.
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
    - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
@@ -158,9 +163,12 @@ Check the runtime before pinning it:
 
 ```sh
 docker run --rm --read-only --entrypoint /nodejs/bin/node <image>@sha256:<digest> --version     # v24
-docker run --rm --read-only --tmpfs /tmp -e SA_DEV=1 -e SA_DATA_DIR=/tmp/data -e SA_ENGAGEMENT_REGISTRY=<registry> -p 8080:8080 <image>@sha256:<digest> &
+docker run --rm --read-only --tmpfs /tmp -e SA_DEV=1 -e SA_HOST=0.0.0.0 -e SA_DATA_DIR=/tmp/data -e SA_ENGAGEMENT_REGISTRY=<registry> -p 8080:8080 <image>@sha256:<digest> &
 curl -s localhost:8080/health                                          # {"ok":true}
 ```
+
+In development mode the desk listens on 127.0.0.1 only, so a desk in a container reached through a published port
+needs `SA_HOST=0.0.0.0`.
 
 Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request. It checks that
 the image runs Node and holds the web build, boots the desk from it read-only in development mode against a local
@@ -193,6 +201,7 @@ each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), 
 - an `SA_DATA_DIR` outside the volume mounted at `/data`, where the sealed keys and the store would not survive a
   restart, and an `SA_PORT` other than 8080, the port the template routes to and checks;
 - a setting the template writes itself, such as `SA_TRUSTED_PROXIES`;
+- `SA_HOST`: a release leaves it out, so the desk listens on every interface and the ingress reaches it;
 - a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII, and any setting the
   compose would read from the environment.
 
@@ -224,9 +233,11 @@ measured compose or arrives from the environment instead, and re-seals anything 
 
 Each agent's evidence names the compose hash it was produced under, so after an upgrade every agent needs fresh
 evidence and a new runtime record from the desk (gas only, paid by the desk). The agent pool does this on its own: on
-every pass of its loop it renews evidence that names another compose hash than the one running, or that is older than
-20 days. `npm run cli -- ops attest <agentId>` renews one agent's evidence at once ([Operate a
-desk](operate/operations.md#renew-an-agents-evidence)). Then check each agent:
+every pass of its loop it renews evidence that names another compose hash than the one running, that is older than 20
+days, or whose hash the Engagement Registry does not hold because recording it did not go through. One agent's failure
+does not hold up the others; it is logged as `pool: agent not attested` and retried on the next pass, and ten minutes
+of it raise the `attestation_failing` alert. `npm run cli -- ops attest <agentId>` renews one agent's evidence at once
+([Operate a desk](operate/operations.md#renew-an-agents-evidence)). Then check each agent:
 
 ```sh
 npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement shows the new compose hash
@@ -301,22 +312,57 @@ npm run cli -- ops backup --out desk-backup.sealed
 ```
 
 ```text
-Wrote a sealed backup of 744087 bytes to desk-backup.sealed.
+Wrote a sealed backup of 571195 bytes to desk-backup.sealed.
 ```
 
-The desk copies its data folder to a staging folder in the CVM's temporary directory, leaving out the live database
-files, locks and half-written files, takes a consistent copy of the store there with sqlite's `VACUUM INTO`, seals the
-whole folder as one archive under the app's key (`backup` in `src/seal.ts`) and deletes the staging folder. Sealed
-files go in as they are and the store is encrypted by the archive itself. The archive opens in any CVM of the same app
-whose compose hash the KMS allows at those epochs, so it can be kept anywhere, including off Phala. The CLI writes it
-with mode 0600.
+The desk stages the backup on the data volume itself: a `.backup-<random>` folder of hard links to its files, and a
+copy of the store from a sqlite read snapshot taken in the same step, so the store and the ledgers are from one
+moment. It streams the archive as it seals it under the app's key (format `shipped-agents/backup/v2`: a start frame,
+the files in sealed chunks of at most 1 MiB, an end frame) and removes the staging folder when the stream ends. Sealed
+files go in as they are; the store and the ledgers are encrypted by the archive itself. The CLI writes the stream to
+`<file>.part` with mode 0600 and keeps the file only once the end frame has arrived. The archive opens in any CVM of
+the same app whose compose hash the KMS allows at the archive's epochs, so it can be kept anywhere, including off
+Phala. [Backups](operate/operations.md#backups) has the details and the log lines.
 
-The staging folder is in the CVM's `/tmp`, which the release compose sizes at 64 MB, so a backup needs the staging
-copy of the data folder, database included, to fit in 64 MB.
+### Restore onto a replacement CVM
 
-Restoring is a library function today: `restore(archive, emptyDir, sealer, keyFor?)` in `src/seal.ts`. It refuses a
-data folder that is not empty, writes every file back, and re-seals them under the current epochs when the archive
-comes from older ones. No command, route or script calls it, and the sealer it needs exists only inside the enclave.
-Restoring after losing the CVM therefore means deploying the same release to a new CVM **of the same app** (a
-replacement instance under the same `DstackApp`, never a new app, whose keys differ) and running `restore` inside it,
-into the empty data volume, before the desk first starts.
+A backup is restored into a CVM **of the same app**: a replacement instance under the same `DstackApp`, never a new
+app, whose keys differ. The desk restores only when it starts with `SA_RESTORE=1` on an empty data volume, and it then
+waits for the backup before it creates any key. `SA_RESTORE` is a measured setting, so the release that sets it is a
+release like any other, approved by the Safe.
+
+1. **Write the restore release.** Copy the release file of the code to run, set `"SA_RESTORE": "1"` in its settings
+   with `SA_OPERATORS` naming at least one operator wallet (the desk refuses to start without one), and write the
+   compose with `node ops/release-compose.ts`.
+2. **Approve its compose hash.** Get the hash with `phala deploy ... --prepare-only` as for any release; the Safe calls
+   `addComposeHash(0x<hash>)`. A backup sealed under an earlier app key epoch opens only while this hash is also
+   allowed at that epoch (`addComposeHashAtEpoch`).
+3. **Deploy it to the replacement CVM** with `phala deploy --commit`, with the same encrypted variables as before. The
+   desk starts on the empty data volume and waits: `/ready` answers 503 with one failing check, `restore`, and every
+   other route answers 503 `restoring`.
+4. **Send the backup** from a machine that holds an operator key:
+
+   ```sh
+   SHIPPED_AGENTS_URL=https://<the desk's domain> npm run cli -- ops restore desk-backup.sealed
+   ```
+
+   The answer is `{"restored": {"at": <when the backup was taken>, "files": <n>}}`. A refused archive answers 400
+   `bad_backup` with the reason and leaves the data volume empty, so the desk keeps waiting for a whole one. The desk
+   re-seals an archive from older epochs under the current ones, then starts from the restored data with the same
+   wallets and agents.
+5. **Verify.** `/ready` reports the desk's own checks again, `npm run cli -- ops agents` lists the agents, and
+   `ops alerts` shows anything that needs a person. The restore release has its own compose hash, so the pool renews
+   every agent's evidence as after any release; then run `npm run -s cli -- verify agent <agentId> --pins pins.json`
+   for each agent ([Re-attest every agent](#re-attest-every-agent)).
+
+On a data volume that holds a desk, `SA_RESTORE=1` does nothing and the desk starts as it is. Whether later releases
+keep it is the owner's decision; the code allows both:
+
+- **Kept at `1`:** a desk whose data volume is lost waits for a backup instead of starting a fresh desk with new keys,
+  wallets and agents.
+- **Set back to `0`:** an empty data volume starts a fresh desk. Restoring then needs a release with `SA_RESTORE=1`
+  first.
+
+Either change is a release whose compose hash the Safe approves. In development mode, copy `dev-seal.key` into the
+new data directory before the desk starts: it is the key that opens the archive, and the archive leaves it out
+([Restore a backup](operate/operations.md#restore-a-backup)).

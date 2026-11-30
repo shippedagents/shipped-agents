@@ -96,8 +96,8 @@ its terms fixed: the client receives the price and the bond in full. Nobody is o
 does, the money stays where it is. Shipped runs a keeper that sends these calls, the Shipped Agents desk refunds its
 clients' unruled jobs itself, and any account can do it too.
 
-A wallet whose delivered jobs reach two refunds without a ruling (the desk's default) gets no new work from the desk
-([When something fails](../hire/troubleshooting.md)).
+A wallet that leaves two jobs unfunded, or delivered and without a ruling until they refund (the desk's default),
+gets no new work from the desk ([When something fails](../hire/troubleshooting.md)).
 
 ## The council
 

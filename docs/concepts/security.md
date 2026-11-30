@@ -53,6 +53,15 @@ written to a hash-chained ledger before it is signed, and its public copy is che
 MCP server, a web page or a skill's text returns can make an agent sign. [The spend policy](spend-policy.md) covers each
 check.
 
+## Outbound requests go through a guard
+
+Every request an agent's tools make, every request to the seat mail provider and every attachment address a provider
+names goes through one network guard. It allows https only, resolves the host itself and connects to exactly the
+address it checked, refuses any address that is not on the public internet (loopback, private, link-local,
+carrier-grade NAT, documentation and cloud metadata ranges, and IPv6 forms that embed an IPv4 address: mapped,
+translated, NAT64, 6to4 and Teredo), follows no redirect, and caps the time and the size of each answer. A task may make
+a limited number of requests ([Configuration](../reference/configuration.md) lists the `SA_NET_` settings).
+
 ## Secrets never reach the model
 
 A seat's secrets are sealed per seat, per skill and per name. The agent writes a reference such as

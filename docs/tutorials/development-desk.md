@@ -1,7 +1,7 @@
 # Run a development desk
 
-Run the desk, its agents and their public record on your own machine, against a local fork of Robinhood Chain. It
-takes about 15 minutes, and no transaction leaves the fork.
+Run the desk, its agents and their public record on your own machine, against a local fork of Robinhood Chain. Once
+the dependencies are installed, the commands take about five minutes, and no transaction leaves the fork.
 
 ## What you will run
 
@@ -15,8 +15,9 @@ One script, `npm run smoke:desk`, starts everything and checks it:
 - **Two agents.** Each one creates its wallet inside the desk and registers itself on the Identity Registry from that
   wallet. One takes jobs and runs; the other is kept free for a monthly seat.
 
-The desk has no model key, so it serves every page and route and takes no work. To watch work happen, follow
-[Rehearse a whole hire](rehearse-a-hire.md) after this one.
+The desk has no model key, so it serves every page and route and takes no work: every accept and payment answers
+`503 screening_unavailable` ("The desk could not review this brief just now. Try again in a minute."), and sending it
+again does not change that. To watch work happen, follow [Rehearse a whole hire](rehearse-a-hire.md) after this one.
 
 ## Before you start
 
@@ -25,12 +26,11 @@ You need macOS or Linux with:
 | Tool | Version | Used for |
 | --- | --- | --- |
 | Node.js | 24 | the desk, the CLI and the scripts (Node runs the TypeScript directly) |
-| anvil, from Foundry | 1.5.x | the local fork |
+| anvil, from Foundry | 1.5.1 | the local fork |
 | git, curl and jq | any recent | the code and the requests below |
 
-The fork needs anvil 1.5.x: anvil 1.8 cannot run calls on a Robinhood Chain fork. Download anvil 1.5.1 into a folder of
-its own, so the Foundry you already use stays as it is (`foundryup --install v1.5.1` would make 1.5.1 your active
-version instead):
+CI runs the fork scripts on anvil 1.5.1, and these pages use the same version. Download it into a folder of its own, so
+the Foundry you already use stays as it is (`foundryup --install v1.5.1` would make 1.5.1 your active version instead):
 
 ```sh
 mkdir -p ~/foundry-1.5.1
@@ -46,6 +46,9 @@ Commit SHA: b0a9dd9ceda36f63e2326ce530c10e6916f4b8a2
 ```
 
 On an Intel Mac, replace `darwin_arm64` with `darwin_amd64`; on Linux, with `linux_amd64` or `linux_arm64`.
+
+The fork scripts run the anvil that `ANVIL_BIN` names. When it is unset, they run `~/.foundry/versions/stable/anvil`,
+whatever version that is.
 
 The fork reads Robinhood Chain from its public RPC endpoint while it runs, so keep a network connection.
 
@@ -69,12 +72,13 @@ npm run build:web
 
 ```text
 web: 27 files in web/dist
-  app.URYJ22HG.js 1122734 bytes, 253314 brotli
+  app.YLWFJFZJ.js 1136239 bytes, 256371 brotli
   styles.AADGDUU6.css 30254 bytes, 6233 brotli
-  tree sha256 8c50d890a82ad762ed3bf6e1a1a97007439871282cff85511343eee0b2e3b4e1
+  tree sha256 ca47e31ab131e3c63a4eeecb371d06a37a6ea22bb8dadc5a27e685728eba045a
 ```
 
-The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine.
+The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine, so yours
+differs from the one shown whenever the web app has changed since this page was written.
 
 ## Start the desk
 
@@ -134,8 +138,9 @@ export DESK=http://127.0.0.1:8642
 Open http://127.0.0.1:8642 in a browser. It is the app a client hires through. Its top line reads **Development desk:
 reports are not attested**, and the prices on the three cards are the development desk's test values.
 
-The page reads Robinhood Chain through the chain's public endpoints, not through your fork, so use it here to look
-around rather than to hire. [Rehearse a whole hire](rehearse-a-hire.md) shows a hire from start to finish.
+The page reads the chain through your fork, the local node the desk itself uses, while your wallet keeps its own
+Robinhood Chain endpoints, so use the page here to look around rather than to hire. [Rehearse a whole
+hire](rehearse-a-hire.md) shows a hire from start to finish.
 
 ### The desk's settings
 
@@ -164,10 +169,12 @@ curl -s $DESK/ready | jq -c '.checks | map_values(.ok)'
 ```
 
 ```json
-{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"indexer":true,"rpc":true,"registry":true}
+{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"indexer":true,"registry":true,"attention":true}
 ```
 
-`/ready` answers 503 until every check passes. Here only `model` fails, because no model key is set.
+`/ready` answers 503 until every check passes. Here only `model` fails, because no model key is set. `attention`
+passes because nothing needs a person: the script met every funding need, including the pool agent's bond float,
+which the desk asks for once that agent exists.
 
 ### The agents and their records
 
@@ -255,7 +262,9 @@ paid: over x402, into the till. [How a hire works](../how-a-hire-works.md) walks
 ## Verify the agent
 
 Check the `pool` agent from public data, as anyone could before hiring it. `--rpc` points the check at your fork,
-where the registry lives:
+where the registry lives, and `SHIPPED_AGENTS_URL`, set above, is where `verify` reads the registry's address from. In
+a new terminal, export it again first: without it, the command cannot reach the desk and stops with exit 4
+("Verification could not run: fetch failed").
 
 ```sh
 npm run cli -- verify agent 26696 --rpc http://127.0.0.1:8641 --allow-unattested; echo "exit $?"

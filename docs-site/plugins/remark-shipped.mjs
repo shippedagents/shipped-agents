@@ -134,7 +134,8 @@ export default function remarkShipped() {
     anchors(tree);
     levels(tree);
     const lead = tree.children[0];
-    if (lead?.type === "paragraph") lead.data = { ...lead.data, hProperties: { className: ["sa-lead"] } };
+    // The lead says what the page is for, so search weighs its words above the body's.
+    if (lead?.type === "paragraph") lead.data = { ...lead.data, hProperties: { className: ["sa-lead"], dataPagefindWeight: "6" } };
   };
 }
 

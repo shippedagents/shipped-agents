@@ -115,8 +115,14 @@ A development desk runs outside any TEE, and everything it attests says `dev`. A
 - `verify numbers` recomputes every figure, and lists the ledgers it rests on as not fully checked.
 
 With `--allow-unattested`, a correct development desk ends at exit 3 on all three commands. A development desk without
-a model key takes no work, so its ledgers stay empty. A new agent gets its first checkpoint within 30 seconds of being
-provisioned.
+a model key takes no work, so its ledgers stay empty; the filled-in ledgers on these pages come from a development desk
+with a scripted model that did one job and one run, which no single repository script sets up. A new agent gets its
+first checkpoint within 30 seconds of being provisioned.
+
+The agent ids, addresses and ports on these pages are the development desks' they ran on. The same ids belong to other
+agents on the live Identity Registry, so checking one of them against the public chain fails on its provider and
+runtime records. Use the ids, registry and address your own desk prints, and pass its address with `--desk` or
+`SHIPPED_AGENTS_URL`: `verify agent` reads the registry from the desk when you name none.
 
 What none of the commands can show, on any desk, is stated with each: [verify agent](verify/agent.md#what-a-passing-agent-shows-and-what-it-does-not),
 [verify ledger](verify/ledger.md#what-a-passing-ledger-shows-and-what-it-cannot) and

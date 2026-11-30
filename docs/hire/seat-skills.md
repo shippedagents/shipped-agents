@@ -204,9 +204,15 @@ never sees the value: it writes `{{secret:NAME}}` where the value goes, and the 
 
 The value goes to the desk once, inside your signed request, and is sealed there under the enclave's key, bound to
 the seat, the skill and the name, so a sealed file copied anywhere else does not open. No page or API shows it again:
-listing returns names and times, and deleting a secret overwrites its sealed file before removing it. Who could start
-other code inside the enclave, and so read what it seals, is in
-[Who can read what](privacy.md#who-else-can-reach-the-agents-keys).
+listing returns names and times, storing a secret again replaces it in one step (the old value or the new one is
+stored, never neither), and deleting one overwrites its sealed file before removing it. Who could start other code
+inside the enclave, and so read what it seals, is in [Who can read
+what](privacy.md#who-else-can-reach-the-agents-keys).
+
+A secret whose sealed copy no longer opens, for example one cut short by a power loss, is listed with `unreadable:
+true`, and the web app's secrets tab marks it with **Store it again**. A request that needs it is refused with
+`secret_unreadable` and the agent reports the task as stuck; runs that do not use it are unaffected. Storing it again
+fixes it, also when the seat already holds 50 secrets.
 
 <!-- tabs -->
 
