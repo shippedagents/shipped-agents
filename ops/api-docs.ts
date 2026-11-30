@@ -23,7 +23,9 @@ const TAGS: [string, string][] = [
 ];
 
 const ADDRESS = "^0x[0-9a-fA-F]{40}$";
-const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\n+/g, " ");
+// GFM splits a table row at any pipe a backslash does not escape, code spans included. A pipe is escaped with the
+// backslashes right before it; other backslashes stay, since a code span such as a pattern shows them as written.
+export const cell = (text: string) => text.replace(/\\*\|/g, (run) => run.replace(/[\\|]/g, "\\$&")).replace(/\n+/g, " ");
 
 function typeOf(s: Schema | undefined): string {
   if (!s || Object.keys(s).length === 0) return "any";
