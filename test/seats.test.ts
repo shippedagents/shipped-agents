@@ -312,7 +312,7 @@ test("the month ends into grace, a late renewal starts when recorded, and the ga
   assert.equal(d.store.agents.get(agentId)!.status, "reserved", "a seat in grace is not offered");
   const refused = await send(client, agentId, "Are you there?");
   assert.equal(refused.status, 410);
-  assert.match(((await refused.json()) as { detail: string }).detail, /ask for a renewal quote/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This seat's month ended on \d{4}-\d\d-\d\d, so it takes no new messages\. Your data is kept until \d{4}-\d\d-\d\d\. To continue, ask for a renewal quote/);
   assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).state, "grace", "the data is still there to read");
 
   const { taskId } = await renew(client, agentId);

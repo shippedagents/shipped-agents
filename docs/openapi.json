@@ -4394,7 +4394,7 @@
                         "releasing",
                         "released"
                       ],
-                      "description": "grace: the month ended; messages wait, the data is kept and the seat can still be renewed."
+                      "description": "grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."
                     },
                     "since": {
                       "type": "integer",
@@ -7809,7 +7809,7 @@
                             "releasing",
                             "released"
                           ],
-                          "description": "grace: the month ended; messages wait, the data is kept and the seat can still be renewed."
+                          "description": "grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."
                         },
                         "since": {
                           "type": "integer",
@@ -16070,7 +16070,7 @@
               "releasing",
               "released"
             ],
-            "description": "grace: the month ended; messages wait, the data is kept and the seat can still be renewed."
+            "description": "grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."
           },
           "since": {
             "type": "integer",

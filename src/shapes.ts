@@ -111,7 +111,7 @@ const usageCap = z.strictObject({ used: units, cap: units, percent: z.number() }
 export const seatViewSchema = z.strictObject({
   agentId: text,
   client: text,
-  state: z.enum(["active", "grace", "releasing", "released"]).describe("grace: the month ended; messages wait, the data is kept and the seat can still be renewed."),
+  state: z.enum(["active", "grace", "releasing", "released"]).describe("grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."),
   since: at,
   endsAt: at,
   graceUntil: nullable(at),
