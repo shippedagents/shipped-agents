@@ -137,6 +137,11 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
   assert.match(await page.locator(".thread").textContent() ?? "", /Draft replies to the three newest partner threads\./);
+  const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  world.store.tasks.update(world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id, { notice });
+  await page.reload();
+  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.locator(".thread [role=status]").getByText(notice).waitFor({ timeout: 20_000 });
 
   await page.getByRole("link", { name: "Skills" }).click();
   const { dir } = skillFolder(client.account.address, "price-notes");
