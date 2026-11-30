@@ -209,6 +209,7 @@ export const configSchema = z.strictObject({
   reviewWindow: z.number().int(),
   caps: z.array(capSchema).describe("Per asset and chain: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
+  takesWork: z.boolean().describe("False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."),
   email: z.boolean(),
   buy: z.boolean(),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),

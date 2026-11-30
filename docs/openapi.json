@@ -448,6 +448,10 @@
                     "model": {
                       "type": "string"
                     },
+                    "takesWork": {
+                      "type": "boolean",
+                      "description": "False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."
+                    },
                     "email": {
                       "type": "boolean"
                     },
@@ -509,6 +513,7 @@
                     "reviewWindow",
                     "caps",
                     "model",
+                    "takesWork",
                     "email",
                     "buy",
                     "seats",

@@ -316,6 +316,7 @@ export function publicView(config: Config) {
     reviewWindow: config.reviewWindow,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
+    takesWork: config.model.apiKey !== null,
     email: config.email.provider !== null,
     buy: config.buy.sellerUrl !== null,
     seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString() },

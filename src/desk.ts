@@ -138,7 +138,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!screen) return;
     const verdict = await screen(terms);
     if (verdict.decision === "take") return;
-    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", `${verdict.reason} Nothing was charged.`, verdict.retryAfter ?? 60);
+    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", `${verdict.reason} Nothing was charged.`, verdict.retryAfter);
     throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
   }
 

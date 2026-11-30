@@ -56,6 +56,12 @@ test("the desk entry point mounts the public record, the numbers, MCP, A2A and t
   assert.equal(a2a.error?.message, "No task has that id.");
 });
 
+test("a desk with no model key says in /ready and /v1/config that it takes no work", async () => {
+  const ready = (await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> };
+  assert.deepEqual(ready.checks.model, { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." });
+  assert.equal(((await (await desk.booted.app.request("/v1/config")).json()) as { takesWork: boolean }).takesWork, false);
+});
+
 test("/ready reports the indexer's lag against a fresh head", async () => {
   const indexer = async () => ((await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> }).checks.indexer;
   assert.deepEqual(await indexer(), { ok: true, detail: "20 blocks behind the head." });
