@@ -104,7 +104,7 @@ before(async () => {
 
   ledgers = openBooks(join(dir, "ledgers"));
   const book = ledgers(dev);
-  const policy = policyOf([rule], config.blocked);
+  const policy = policyOf([rule], config.blocked ?? []);
   const pay = (amount: bigint, to: Address, client: Address, mark: "earned" | "commissioned", product: string) =>
     book.authorize(policy, agent.address, { kind: "payment", agentId: dev.toString(), scope: `task:${client}`, client, mark, product, skill: "pay", purpose: "data for the client's study", chainId: 31337, asset: USDG, amount, to });
   book.settle(pay(2_000_000n, shop, clientB.address, "earned", "shop").seq, `0x${"aa".repeat(32)}`);

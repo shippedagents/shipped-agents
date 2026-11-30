@@ -2,8 +2,8 @@
 //
 //   (cd contracts && forge build) && DEPLOY_RPC_URL=<rpc> DEPLOYER_KEY=<key> node ops/deploy-registry.ts
 //
-// On chain 4663 it refuses to send unless SHIPPED_MAINNET_GO=yes is set, so a mainnet deploy is always a deliberate
-// step. Any anvil node (a fork included) is fine without it. The address and the block it was deployed in go to contracts/deployments/<chain>.json;
+// On any chain but an anvil node (a fork included) it refuses to send unless SHIPPED_MAINNET_GO=yes is set, so a deploy
+// that spends real gas is always a deliberate step. The address and the block it was deployed in go to contracts/deployments/<chain>.json;
 // the indexer's SA_REGISTRY_FROM_BLOCK comes from that receipt, never from block.number inside a contract.
 //
 // Sourcify rebuilds the contract from the metadata in contracts/out, so the script refuses to deploy bytecode from
@@ -26,19 +26,19 @@ const rpc = process.env.DEPLOY_RPC_URL;
 const key = process.env.DEPLOYER_KEY;
 if (!rpc || !key) throw new Error("Set DEPLOY_RPC_URL and DEPLOYER_KEY.");
 
-const contracts = join(import.meta.dirname, "..", "contracts");
-const artifact = readArtifact(join(contracts, "out", "EngagementRegistry.sol", "EngagementRegistry.json"));
-if (artifact.bytecode.object !== engagementRegistryBytecode) throw new Error("src/abi/engagement-registry.bytecode.ts is not the bytecode of the current build. Run npm run abi.");
-
 const probe = createPublicClient({ transport: http(rpc) });
 const chainId = await probe.getChainId();
 const client = String(await probe.request({ method: "web3_clientVersion" } as never)).toLowerCase();
 const local = client.includes("anvil");
-if (chainId === 4663 && !local && process.env.SHIPPED_MAINNET_GO !== "yes") throw new Error("This is Robinhood Chain mainnet. Set SHIPPED_MAINNET_GO=yes to deploy here.");
+const account = privateKeyToAccount((key.startsWith("0x") ? key : `0x${key}`) as `0x${string}`);
+if (!local && process.env.SHIPPED_MAINNET_GO !== "yes") throw new Error(`Chain ${chainId} is not an anvil node, so the deploy spends real gas from ${account.address}. Set SHIPPED_MAINNET_GO=yes to deploy here.`);
+
+const contracts = join(import.meta.dirname, "..", "contracts");
+const artifact = readArtifact(join(contracts, "out", "EngagementRegistry.sol", "EngagementRegistry.json"));
+if (artifact.bytecode.object !== engagementRegistryBytecode) throw new Error("src/abi/engagement-registry.bytecode.ts is not the bytecode of the current build. Run npm run abi.");
 
 const chain = chainOf(chainId, [rpc]);
 const reads = createPublicClient({ chain, transport: http(rpc) });
-const account = privateKeyToAccount((key.startsWith("0x") ? key : `0x${key}`) as `0x${string}`);
 const name = await reads.readContract({ address: IDENTITY_REGISTRY, abi: [{ type: "function", name: "name", inputs: [], outputs: [{ type: "string" }], stateMutability: "view" }], functionName: "name" });
 if (name !== "AgentIdentity") throw new Error(`The Identity Registry answers name() = ${name}; expected AgentIdentity.`);
 
