@@ -126,6 +126,8 @@ a:hover { text-decoration-thickness: 1.5px; text-decoration-color: currentColor;
 .footer-row a { color: var(--ink); text-decoration: none; transition: color 0.12s ease; }
 .footer-row a:hover { color: var(--ink-2); text-decoration: underline; }
 .footer-note { flex-basis: 100%; font-size: 13px; color: var(--ink-2); }
+.footer-row .footer-note a { text-decoration: underline; text-decoration-color: var(--line-strong); }
+.footer-row .footer-note a:hover { text-decoration-color: currentColor; }
 
 /* Buttons, as the app's: hairline pills, and the primary solid ink that turns gold on hover. A button that cannot be
    pressed turns to a dashed outline, so the state shows in its shape as well as its colour. */
