@@ -104,7 +104,7 @@ export function jobError(error: unknown, { step, address, jobId = null, deadline
     case "UnknownDeed":
       return new CheckFailed("job", `The desk names ${job}, and Shipped's registry has no such job. ${undone}`);
     case "already_funded":
-      return own("already_funded", `Job ${jobId} already holds its full amount. ${undone}`);
+      return own("already_funded", `Job ${jobId} is already funded. ${undone}`);
     case "over_cap":
       return new CheckFailed("job", `Funding ${job} would lock more than the price you signed for. ${undone}`);
     case "NotOpen":

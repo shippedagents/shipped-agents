@@ -24,7 +24,7 @@ function shippedJobs() {
   const calls: string[] = [];
   const jobs: ClientOptions["jobs"] = () =>
     ({
-      get: async (id: string) => ({ id, funded: calls.some((c) => c.startsWith(`fund ${id}`)), state: calls.some((c) => c.startsWith(`accept ${id}`)) ? "paid" : "in_review" }),
+      get: async (id: string) => ({ id, funded: calls.some((c) => c.startsWith(`fund ${id}`)), escrow: calls.some((c) => c.startsWith(`fund ${id}`)) ? "11000000" : "0", state: calls.some((c) => c.startsWith(`accept ${id}`)) ? "paid" : "in_review" }),
       check: async (id: string, agreement: { amount: bigint; worker: string }) => {
         calls.push(`check ${id} ${agreement.amount} ${agreement.worker}`);
         return { ok: true, problems: [] };

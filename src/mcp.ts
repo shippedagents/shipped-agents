@@ -97,7 +97,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
@@ -131,7 +131,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
     "task_status",
     {
       title: "Read a task",
-      description: "Read a task's state and what happens next. States: paying (the payment is settling), opening (the engagement is being recorded), awaiting_funds (a job waits for the client to fund it), working, delivered (the report is ready), paid or refunded (how a job ended), ended (a seat ended early), failed (error says why). payment shows where a run's or seat's money is.",
+      description: "Read a task's state and what happens next. States: paying (the payment is settling), opening (the engagement is being recorded), awaiting_funds (a job waits for the client's payment, then the agent's bond), working, delivered (the report is ready), paid or refunded (how a job ended), ended (a seat ended early), failed (error says why). payment shows where a run's or seat's money is.",
       inputSchema: z.object({ taskId }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -220,7 +220,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       "accept_job",
       {
         title: "Accept a job quote",
-        description: "Accept a job quote with the client wallet's EIP-712 signature over its typedData. The engagement is recorded on Robinhood Chain and the agent opens the Shipped job. Returns the task and the agreement to check and fund with @shippedcalls/sdk: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement). Sending the same signature again returns the same task. Runs and seats are paid over x402 at the quote's next.pay URL instead.",
+        description: "Accept a job quote with the client wallet's EIP-712 signature over its typedData. The engagement is recorded on Robinhood Chain and the agent opens the Shipped job. Returns the task and fund: the job id, the agreement to check the job against, and how to fund its price. The agent posts its bond once the payment lands. Sending the same signature again returns the same task. Runs and seats are paid over x402 at the quote's next.pay URL instead.",
         inputSchema: z.object({ quoteId: z.uuid().describe("The quoteId from quote."), signature: z.string().regex(/^0x[0-9a-fA-F]+$/, "a hex signature").describe("The client wallet's signature over the quote's typedData.") }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },

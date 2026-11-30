@@ -1,6 +1,7 @@
 import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
 import type { z } from "zod";
 import { canonical, COUNCIL_MIN_FEE, usdgToUnits } from "@shippedcalls/sdk";
+import { silenceSplit } from "../jobs.ts";
 import { plural } from "../plural.ts";
 import type { quoteRequest } from "../quote.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
@@ -83,6 +84,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (fee !== (reviewer === "council" ? COUNCIL_MIN_FEE : 0n)) fail("review", `The quote sets a reviewer fee of ${usdg(fee)} USDG, which is not the published fee. Nothing was signed.`);
     const bond = units(review.workerBond, "review", "The worker bond");
     if (bond < (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is below the desk's published ${facts.config.workerBondBps / 100}%. Nothing was signed.`);
+    if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);
     if (review.window !== facts.config.reviewWindow) fail("review", "The review window in the quote is not the desk's published one. Nothing was signed.");
   } else {
     if (terms.payment !== "x402") fail("payment", `A ${request.product} is paid over x402, and this quote asks for another way. Nothing was signed.`);

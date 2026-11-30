@@ -193,14 +193,14 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     case "refunded":
       return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
     case "failed":
-      return task.product === "job" && task.jobId ? `The job was given up on Shipped, so its registry holds the agent's bond for the client, and the price too if the job was funded. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
+      return task.product === "job" && task.jobId ? `The job was given up on Shipped, so its registry holds what the job held for the client: the price if it was funded, and the agent's bond if it was posted. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
     default:
       return null;
   }
 };
 
 function printTask(io: Io, task: TaskView, shown: Shown = {}) {
-  const state = shown.funded && task.state === "awaiting_funds" ? "The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute." : describeState(task);
+  const state = shown.funded && task.state === "awaiting_funds" ? "Your payment is in. The agent posts its bond once it sees it, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you." : describeState(task);
   io.out(rows([
     ["Task", task.id],
     ["Product", task.product],

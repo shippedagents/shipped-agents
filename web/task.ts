@@ -93,16 +93,19 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       return task.product === "job"
         ? { ...base, stamp: { word: "Opening", tone: "live" }, line: "The engagement is being recorded and the agent is opening the Shipped job.", next: you ? "When the job is open, you fund it from this page. Nothing is funded until you confirm." : "When the job is open, the client funds it.", actor: "agent", who: "The agent" }
         : { ...base, stamp: { word: "Recording", tone: "live" }, line: "The payment settled. The engagement is being recorded on chain.", next: task.product === "seat" ? "Your seat opens once it is recorded." : "The agent starts once it is recorded.", actor: "desk", who: "The desk" };
-    case "awaiting_funds":
+    case "awaiting_funds": {
+      const later = terms?.review?.bondAfterFunding === true;
+      const bond = later ? `, and the agent then posts its ${usdg(terms!.review!.workerBond)} bond, usually within a minute. If it cannot, it gives the job up and the payment is credited back` : "";
       return {
         ...base,
         stamp: { word: "Waiting for funds", tone: "live" },
-        line: you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
-        next: `${you ? "Fund it with" : "The client funds it with"} ${price}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and comes back to the client if nobody does.`,
+        line: later ? `The job is open. It waits for ${you ? "your" : "the client's"} payment, then for the agent's bond.` : you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
+        next: `${you ? "Fund it with" : "The client funds it with"} ${price}${bond}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and ${later ? "the payment comes" : "comes"} back to the client if nobody does.`,
         actor: you ? "you" : null,
         who: you ? "You" : "The client",
         due: deadline ? { at: deadline, what: "Work due" } : null,
       };
+    }
     case "working": {
       if (task.product === "seat") return { ...base, stamp: { word: "Active", tone: "live" }, line: "The seat is active.", next: you ? "Send it work from the seat console. Each message is a task of its own." : "The seat works for the wallet that holds it.", actor: you ? "you" : null, who: you ? "You" : null };
       // Only a job's deadline binds the work; a run's terms carry one that nothing enforces.

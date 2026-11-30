@@ -96,10 +96,10 @@ test("quotes a job and accepts it", async () => {
 
   const accepted = body(await call(mcp, "accept_job", { quoteId: quote.quoteId, signature: "0x1234" }));
   assert.equal(accepted.fund.jobId, "77");
-  assert.deepEqual(accepted.fund.agreement, { amount: "10000000", reviewers: ["council"], worker: agentWallet, notAfter: job.deadline, maxReviewerFee: "250000", minWorkerBond: "1000000" });
+  assert.deepEqual(accepted.fund.agreement, { amount: "10000000", reviewers: ["council"], worker: agentWallet, notAfter: job.deadline, maxReviewerFee: "250000", minWorkerBond: "1000000", bondAfterFunding: true, silenceReturnsBond: true });
   const status = body(await call(mcp, "task_status", { taskId: accepted.task.id }));
   assert.equal(status.state, "awaiting_funds");
-  assert.equal(status.summary, "The job is open and waits for the client to fund it.");
+  assert.equal(status.summary, "The job is open. It waits for the client's payment, then for the agent's bond.");
 });
 
 test("a run quote points at the x402 route", async () => {
@@ -204,7 +204,7 @@ test("still serves 2025-era clients that open with initialize", async () => {
 function signingServer(limit: string) {
   const desk = fakeDesk();
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
-  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit, jobs: () => ({ get: async () => ({ funded: false }), check: async () => ({ ok: true, problems: [] }), fund: async (id: string) => ({ id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: "10000000" }) }) as never });
+  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit, jobs: () => ({ get: async () => ({ funded: false, escrow: "0", state: "awaiting_funds" }), check: async () => ({ ok: true, problems: [] }), fund: async (id: string) => ({ id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: "10000000" }) }) as never });
   return { desk, signer, mcp: connected({ client: shipped, signing: { address: signer.address, limit: BigInt(limit) * 1_000_000n }, hiring: remoteHiring("https://desk.test", desk.fetch) }) };
 }
 
