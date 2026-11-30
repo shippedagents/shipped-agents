@@ -52,10 +52,7 @@ mountRecord(app, { site: site!, record: record! });
 mountNumbers(app, numbers({ config, hires: storeHires({ config, store, till, index: index!, desk: deskAccount.address }), record: record!, excluded, jobOf: deedJobs(chains.reads), agents: agentIds, desk: deskAccount.address, till: till.address, display: displayFor(config) }));
 record!.start();
 
-booted.probes.set("indexer", async () => {
-  const lag = (await booted.chains.reads.getBlockNumber()) - index!.cursor();
-  return { ok: lag <= MAX_INDEXER_LAG, detail: `${lag < 0n ? 0n : lag} blocks behind the head` };
-});
+booted.probes.set("indexer", index!.probe(MAX_INDEXER_LAG));
 
 const syncing = setInterval(() => {
   index?.sync().catch((error: Error) => log.warn("indexer sync failed", { error }));

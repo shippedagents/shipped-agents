@@ -128,7 +128,7 @@ test("the hires export and the wallet list come from the desk's own records", as
   const exported = (await (await app.request("/numbers/hires.json")).json()) as { hires: Hire[] };
   assert.equal(exported.hires.length, 1);
   const page = await (await app.request("/numbers")).text();
-  assert.match(page, /shipped-agents verify numbers/);
+  assert.match(page, /npm run cli -- verify numbers/);
   assert.match(page, /Wallets left out of every figure/);
   assert.match(page, /never counted as demand/);
   for (const out of [page, JSON.stringify(doc), JSON.stringify(exported)]) assert.ok(!out.toLowerCase().includes(a(0xd1).slice(2).toLowerCase()), "a blocked payee is never listed");

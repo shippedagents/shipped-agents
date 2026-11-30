@@ -7,7 +7,7 @@ import { getAddress, isAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import type { Product } from "./marks.ts";
-import { escape, layout, productDocument } from "./pages.ts";
+import { escape, layout, productDocument, REPOSITORY } from "./pages.ts";
 import { checkSkill, fromBundle, readDir, toBundle, type Bundle, type Checked, type Problem } from "./skills/check.ts";
 import { BUILTIN_DIR, pathClash, writeSkill, type CatalogSkill } from "./skills/load.ts";
 import { imitates } from "./skills/names.ts";
@@ -540,7 +540,7 @@ export function catalogPage(products: readonly Listing[]): string {
 ${items.length ? `<ul class="products">${items.join("")}</ul>` : "<p class=\"muted\">No products are listed yet.</p>"}
 <h2>List your product</h2>
 <p>Package your product as a skill: the instructions an agent follows to use it, and the hosts and payees it may reach. When an agent on another client's job pays for it, the payment is labelled Earned on the agent's public record.</p>
-<p>Check the skill with <code>shipped-agents skills check</code>, then submit it signed by your product's wallet. Every submission and every update is reviewed before it is listed.</p>`,
+<p>Check the skill with <code>npm run cli -- skills check</code> in a checkout of ${REPOSITORY}, then submit it signed by your product's wallet. Every submission and every update is reviewed before it is listed.</p>`,
   );
 }
 

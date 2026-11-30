@@ -751,7 +751,7 @@ export function createClient(options: ClientOptions = {}) {
   const agentRecord = (agentId: string) => api.get<Record<string, unknown>>(`/agents/${agent(agentId)}/data.json`);
 
   async function verifyAgent(agentId: string, { allowUnattested = false } = {}): Promise<AgentCheck> {
-    if (!options.verifyAgent) throw new ShippedError("needs_node", "Verifying an agent needs Node: run shipped-agents verify, or create the client with verifyAgent from src/client/node.ts.");
+    if (!options.verifyAgent) throw new ShippedError("needs_node", "Verifying an agent needs Node: run npm run cli -- verify in a checkout of the repository, or create the client with verifyAgent from src/client/node.ts.");
     const f = await facts();
     return options.verifyAgent(agent(agentId), { allowUnattested, registry: f.registry, chainId: f.chainId });
   }

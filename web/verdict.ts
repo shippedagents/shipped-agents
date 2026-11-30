@@ -30,7 +30,7 @@ export interface Row {
 }
 
 const BROWSER_DETAIL: Record<string, string> = {
-  intel: "A browser cannot fetch Intel's certificates. Run shipped-agents report with the task id from a terminal to check them.",
+  intel: "A browser cannot fetch Intel's certificates. Run npm run cli -- report with the task id, in a checkout of the repository, to check them.",
 };
 
 export interface Summary {
