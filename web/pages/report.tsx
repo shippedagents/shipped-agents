@@ -8,7 +8,7 @@ import { problemOf } from "../errors.ts";
 import { chainName, date, dateTime, short, usdg } from "../format.ts";
 import { href } from "../routes.ts";
 import { listOf, summarize } from "../verdict.ts";
-import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Skeleton } from "../ui.tsx";
+import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Raw, Skeleton } from "../ui.tsx";
 import { txLink } from "./task.tsx";
 
 type Payment = NonNullable<ReportResult["report"]>["deliverable"]["payments"][number];
@@ -130,7 +130,7 @@ export function VerdictPanel({ result }: { result: ReportResult }) {
         <Disclosure summary="The work log">
           <p class="field-hint">Every line the agent wrote while it worked, in order, each chained to the one before by its hash.</p>
           {open || (result.report?.transcript.length ?? 0) < 60 ? (
-            <pre class="raw">{(result.report?.transcript ?? []).map((l) => JSON.stringify(l)).join("\n")}</pre>
+            <Raw label="The work log">{(result.report?.transcript ?? []).map((l) => JSON.stringify(l)).join("\n")}</Raw>
           ) : (
             <Button size="sm" onClick={() => setOpen(true)}>
               Show all {result.report?.transcript.length} lines
@@ -138,7 +138,7 @@ export function VerdictPanel({ result }: { result: ReportResult }) {
           )}
         </Disclosure>
         <Disclosure summary="The public envelope">
-          <pre class="raw">{pretty(result.envelopeRaw)}</pre>
+          <Raw label="The public envelope">{pretty(result.envelopeRaw)}</Raw>
         </Disclosure>
       </div>
     </section>
