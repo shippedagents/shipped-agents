@@ -223,10 +223,10 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `FORK_RPC_URL` | Tooling, secret | none | A Robinhood Chain mainnet RPC to fork for npm run rehearse:fork, npm run desk:scripted, ops/smoke-desk.ts and the fork tests. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
+| `FORK_RPC_URL` | Tooling, secret | none | A Robinhood Chain mainnet RPC to fork for npm run rehearse:fork, npm run desk:scripted, ops/smoke-desk.ts and the fork tests. If it refuses or does not answer while the fork starts, the scripts stop within a minute with one line that says so. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
 | `ANVIL_BIN` | Tooling | none | The anvil the fork tooling starts; 1.5.1 is the version tested. Both scripts default to ~/.foundry/versions/stable/anvil and print which they start. | `ops/anvil.ts` |
 | `FORK_PORT` | Tooling | none | The local fork's port: 8611 for npm run rehearse:fork, 8641 for npm run desk:scripted, 8621 for ops/smoke-desk.ts. The desk takes the next port. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
-| `SCRIPTED_SHOP` | Tooling | none | The wallet a scripted desk's canned work pays, when it is started on an existing chain. A fresh address otherwise. | `ops/scripted-desk.ts` |
+| `SCRIPTED_SHOP` | Tooling | none | The wallet a scripted desk's canned work pays, when it is started on an existing chain. Otherwise a fresh address, which ops/out/scripted-desk.env exports as SHOP. | `ops/scripted-desk.ts` |
 | `SA_FORK_TEST` | Tooling | none | 1 runs the tests that need FORK_RPC_URL. | tests |
 | `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |
 | `WEB_FAIL_SHOTS` | Tooling | none | A folder where a failing browser test leaves a screenshot of every open page. | tests |
