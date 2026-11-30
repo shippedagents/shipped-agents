@@ -1,7 +1,7 @@
 # Run a development desk
 
-Run the desk, its agents and their public record on your own machine, against a local fork of Robinhood Chain. It
-takes about 15 minutes, and no transaction leaves the fork.
+Run the desk, its agents and their public record on your own machine, against a local fork of Robinhood Chain. Once
+the dependencies are installed, the commands take about five minutes, and no transaction leaves the fork.
 
 ## What you will run
 
@@ -15,8 +15,9 @@ One script, `npm run smoke:desk`, starts everything and checks it:
 - **Two agents.** Each one creates its wallet inside the desk and registers itself on the Identity Registry from that
   wallet. One takes jobs and runs; the other is kept free for a monthly seat.
 
-The desk has no model key, so it serves every page and route and takes no work. To watch work happen, follow
-[Rehearse a whole hire](rehearse-a-hire.md) after this one.
+The desk has no model key, so it serves every page and route and takes no work: every accept and payment answers
+`503 screening_unavailable` ("The desk could not review this brief just now. Try again in a minute."), and sending it
+again does not change that. To watch work happen, follow [Rehearse a whole hire](rehearse-a-hire.md) after this one.
 
 ## Before you start
 
@@ -76,7 +77,8 @@ web: 27 files in web/dist
   tree sha256 ca47e31ab131e3c63a4eeecb371d06a37a6ea22bb8dadc5a27e685728eba045a
 ```
 
-The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine.
+The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine, so yours
+differs from the one shown whenever the web app has changed since this page was written.
 
 ## Start the desk
 
@@ -257,7 +259,9 @@ paid: over x402, into the till. [How a hire works](../how-a-hire-works.md) walks
 ## Verify the agent
 
 Check the `pool` agent from public data, as anyone could before hiring it. `--rpc` points the check at your fork,
-where the registry lives:
+where the registry lives, and `SHIPPED_AGENTS_URL`, set above, is where `verify` reads the registry's address from. In
+a new terminal, export it again first: without it, the command cannot reach the desk and stops with exit 4
+("Verification could not run: fetch failed").
 
 ```sh
 npm run cli -- verify agent 26696 --rpc http://127.0.0.1:8641 --allow-unattested; echo "exit $?"

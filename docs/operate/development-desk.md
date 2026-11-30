@@ -12,8 +12,10 @@ sessions. Every setting is in [Configuration](../reference/configuration.md).
 You need the setup from [Run a development desk](../tutorials/development-desk.md#before-you-start) (Node 24, anvil
 1.5.1 in `~/foundry-1.5.1`, a checkout with `npm ci` and `npm run build:web` done), plus Foundry's `forge` 1.8.1 (the
 version CI builds the contract with) and `cast`: `forge` builds the Engagement Registry and `cast` makes wallets and
-talks to the fork. The commands below run from the checkout; `npm run cli --` runs the command line there, and `-s`
-keeps npm's own lines out of output you pipe.
+talks to the fork. `foundryup --install v1.8.1` installs both (and makes 1.8.1 your active Foundry); the anvil the fork
+needs stays in its own folder. `forge build` prints lint notes about the contract's style, which change nothing in the
+build. The commands below run from the checkout; `npm run cli --` runs the command line there, and `-s` keeps npm's own
+lines out of output you pipe.
 
 ## Start a fork
 
@@ -236,7 +238,7 @@ rm -rf data contracts/deployments/local-4663.json
 | `SA_REGISTRY_FROM_BLOCK` | the deploy block | Where the indexer starts reading the registry's events. Default 0. |
 | `SA_REVENUE_WALLET` | any address you hold | Where released payments and swept revenue go. x402 payments are off without it. |
 | `SA_OPERATORS` | your operator's address | Wallets whose signatures open `/v1/ops` and `/metrics`, comma-separated. Without it both answer 404. |
-| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps them on the fork; unset adds Base. |
+| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps their payments on the fork, though `/v1/config` still lists the other chains' caps; unset adds Base. |
 
 Settings left unset here keep their defaults: the chain id (4663), the data folder (`./data`), one idle seat agent,
 the treasury (none), the caps and the seat settings. [Configuration](../reference/configuration.md) lists every one.
