@@ -137,10 +137,10 @@ test("a movement whose transaction was lost is booked with it, from logs read in
         : Reflect.get(target, key),
   });
   const restarted = d.makeTill(reads);
-  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await restarted.push();
   assert.equal(restarted.get(payment.id)!.state, "held", "not booked as moved while its transaction cannot be read");
   down = false;
-  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await restarted.push();
   const done = restarted.get(payment.id)!;
   assert.equal(done.state, "released");
   assert.equal(done.moved_tx, (await usedLogs(from))[0]!.transactionHash);
