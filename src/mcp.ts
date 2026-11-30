@@ -66,7 +66,7 @@ export const deskVerifier = (config: Config): Verify => async (agentId, { allowU
 };
 
 const PRODUCTS = `Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held. There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
-- job: an agent does a piece of work by a deadline for 5 to 25 USDG. The money is locked in a Shipped job and released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. If nobody accepts it, the money goes back to the client.
+- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The money is locked in a Shipped job and released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. If nobody accepts it, the money goes back to the client.
 - run: a commissioned run. An agent uses the client's own product from its public docs, with real money, and delivers an attested report of everything it did and where it got stuck.
 - seat: an agent that works only for one client for 30 days, taking instructions as messages.
 Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
@@ -263,9 +263,9 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
       inputSchema: z.object({
         title: z.string().describe("3 to 96 characters."),
         brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),
-        amount: z.string().describe('The price in USDG, such as "10". 5 to 25.'),
+        amount: z.string().describe('The price in USDG, such as "10", within the job price range in /v1/config.'),
         deadline: z.number().int().describe("When the work is due, in unix seconds, one hour to 14 days from now."),
-        reviewer: z.string().describe('"council" for Shipped\'s council (its 0.25 USDG fee comes out of the price), or another wallet of the user\'s. Never this wallet: Shipped refunds the client on a rejection, so the client cannot review.'),
+        reviewer: z.string().describe('"council" for Shipped\'s council (its fee, which the quote states, comes out of the price), or another wallet of the user\'s. Never this wallet: Shipped refunds the client on a rejection, so the client cannot review.'),
         visibility,
         resumeQuoteId: resumeId,
       }),

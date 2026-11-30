@@ -1,0 +1,54 @@
+---
+import Default from "@astrojs/starlight/components/MarkdownContent.astro";
+---
+
+<Default><slot /></Default>
+
+<script>
+  // Tabs from <!-- tabs --> blocks. Without this script every panel shows, each under its own heading. A choice is
+  // kept for the whole site, so picking "CLI" once shows the CLI everywhere it is offered.
+  const KEY = "sa:tab";
+  const groups = [...document.querySelectorAll<HTMLElement>("[data-tabs]")];
+
+  function select(group: HTMLElement, label: string, focus = false) {
+    const tabs = [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const tab = tabs.find((t) => t.dataset.label === label);
+    if (!tab) return false;
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      const panel = document.getElementById(t.getAttribute("aria-controls")!)!;
+      panel.hidden = !on;
+    }
+    if (focus) tab.focus();
+    return true;
+  }
+
+  const saved = localStorage.getItem(KEY);
+  for (const group of groups) {
+    group.querySelector<HTMLElement>('[role="tablist"]')!.hidden = false;
+    group.dataset.enhanced = "";
+    const first = group.querySelector<HTMLButtonElement>('[role="tab"]')!;
+    if (!saved || !select(group, saved)) select(group, first.dataset.label!);
+
+    group.addEventListener("click", (event) => {
+      const tab = (event.target as HTMLElement).closest<HTMLButtonElement>('[role="tab"]');
+      if (!tab) return;
+      const label = tab.dataset.label!;
+      localStorage.setItem(KEY, label);
+      const top = tab.getBoundingClientRect().top;
+      for (const g of groups) select(g, label);
+      window.scrollBy(0, tab.getBoundingClientRect().top - top);
+    });
+    group.addEventListener("keydown", (event) => {
+      const tabs = [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+      const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      if (at < 0) return;
+      const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      select(group, tabs[(to + tabs.length) % tabs.length]!.dataset.label!, true);
+    });
+  }
+</script>

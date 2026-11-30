@@ -1,0 +1,6 @@
+/* Shipped's faces, served from this site (public/fonts is copied from web/fonts at build; licences in OFL.txt). */
+@font-face { font-family: "Newsreader"; font-weight: 300; font-style: normal; font-display: swap; src: url("/fonts/newsreader-300.ttf") format("truetype"); }
+@font-face { font-family: "Geist"; font-weight: 400; font-style: normal; font-display: swap; src: url("/fonts/geist-400.ttf") format("truetype"); }
+@font-face { font-family: "Geist"; font-weight: 500 700; font-style: normal; font-display: swap; src: url("/fonts/geist-500.ttf") format("truetype"); }
+@font-face { font-family: "Geist Mono"; font-weight: 400; font-style: normal; font-display: swap; src: url("/fonts/geist-mono-400.ttf") format("truetype"); }
+@font-face { font-family: "Geist Mono"; font-weight: 500 700; font-style: normal; font-display: swap; src: url("/fonts/geist-mono-500.ttf") format("truetype"); }

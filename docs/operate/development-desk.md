@@ -1,0 +1,319 @@
+# Run a desk with your own settings
+
+Start the desk yourself with `npm run desk`, on a local fork of Robinhood Chain, with settings and an operator wallet
+you choose. The reference sections cover development mode, the data folder, resetting and common failures.
+
+[Run a development desk](../tutorials/development-desk.md) starts the same desk from a script that picks every setting
+for you. Use this page when you want to hold the operator key, change a setting, or keep a desk running between
+sessions. Every setting is in [Configuration](../reference/configuration.md).
+
+## Before you start
+
+You need the setup from [Run a development desk](../tutorials/development-desk.md#before-you-start) (Node 24, anvil
+1.5.1 in `~/foundry-1.5.1`, a checkout with `npm ci` and `npm run build:web` done), plus Foundry's `forge` and `cast` at
+any recent version: `forge` builds the Engagement Registry and `cast` makes wallets and talks to the fork. The
+commands below run from the checkout; `npm run cli --` runs the command line there, and `-s` keeps npm's own lines out
+of output you pipe.
+
+## Start a fork
+
+In a terminal of its own:
+
+```sh
+~/foundry-1.5.1/anvil --fork-url https://rpc.mainnet.chain.robinhood.com \
+  --port 8641 --chain-id 4663 --block-time 2 --silent
+```
+
+`--block-time 2` mines a block every two seconds. The desk's indexer reads the registry 20 blocks behind the head, and a
+fork without it mines only when a transaction arrives.
+
+## Deploy the Engagement Registry
+
+Make a throwaway deployer wallet with `cast wallet new`, give it ETH on the fork, build the contract and deploy it:
+
+```sh
+cast wallet new
+cast rpc anvil_setBalance <deployer address> 0xde0b6b3a7640000 --rpc-url http://127.0.0.1:8641
+(cd contracts && forge build)
+DEPLOY_RPC_URL=http://127.0.0.1:8641 DEPLOYER_KEY=0x... node ops/deploy-registry.ts
+```
+
+```json
+{
+  "chainId": 4663,
+  "address": "0x477ec9dcc42420fc92c811f4f2f7ad71ccc56064",
+  "identityRegistry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
+  "deployer": "0x9Bf125B85F8635b584b2f1443605319fB0196b83",
+  "tx": "0x9d5e540309cddc46d14f47834e602ae1966dc6ea66deebf7304b57e8e35508fe",
+  "block": "126417286",
+  "codeHash": "0x1aa950e2a8b8b2399d52a43367bf8472e439de2e99edcc68623ad5fb43918748",
+  "compiler": "0.8.28+commit.7893614a",
+  "evmVersion": "prague",
+  "local": true
+}
+```
+
+The script refuses to deploy bytecode that differs from the build in `contracts/out`, and checks the code on chain
+afterwards. It writes the record to `contracts/deployments/local-4663.json`, which git ignores. The address and the
+block are the desk's `SA_ENGAGEMENT_REGISTRY` and `SA_REGISTRY_FROM_BLOCK`. [The Engagement
+Registry](../../contracts/README.md) describes the contract and a mainnet deploy.
+
+## Choose an operator wallet and a revenue wallet
+
+Run `cast wallet new` twice more. The first wallet is your operator: the desk lets it sign requests to `/v1/ops` and
+`/metrics`. The second is the revenue wallet, where released payments go; the desk only needs its address, and x402
+payments stay off without one.
+
+## Start the desk
+
+Set the desk's environment and start it:
+
+```sh
+export SA_DEV=1
+export SA_PORT=8642
+export SA_PUBLIC_URL=http://127.0.0.1:8642
+export SA_RPC_URL=http://127.0.0.1:8641
+export SA_ENGAGEMENT_REGISTRY=$(jq -r .address contracts/deployments/local-4663.json)
+export SA_REGISTRY_FROM_BLOCK=$(jq -r .block contracts/deployments/local-4663.json)
+export SA_REVENUE_WALLET=<revenue address>
+export SA_OPERATORS=<operator address>
+export SA_PAY_CHAINS=
+npm run desk
+```
+
+The desk logs one JSON line per event to stdout. The first is `listening`, with the public settings and the tree hash
+of the web app it serves (trimmed here):
+
+```json
+{"time":"2026-11-30T09:31:43.787Z","level":"info","msg":"listening","service":"shipped-agents","port":8642,"config":{"chainId":4663,"publicUrl":"http://[redacted]","runtime":"dev","engagementRegistry":"0x477ec9Dcc42420fc92c811f4f2f7AD71cCc56064",…},"web":"8c50d890a82ad762ed3bf6e1a1a97007439871282cff85511343eee0b2e3b4e1"}
+```
+
+Every URL in a log line is cut to its scheme, because RPC URLs can carry keys. The data folder is `./data` in the
+checkout, which git ignores. The desk listens on every network interface at `SA_PORT`, not only on 127.0.0.1.
+
+## Fund the agents
+
+When it starts, the desk creates its own wallet and the till's; on its first pass it creates a wallet for each agent it
+keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment the treasury sends what
+is needed; on a fork you send it yourself. In a second terminal, with the operator's key:
+
+```sh
+export SA_OPERATOR_KEY=0x...
+export SHIPPED_AGENTS_URL=http://127.0.0.1:8642
+npm run cli -- ops funding
+```
+
+```json
+{
+  "needs": [
+    {
+      "address": "0xd602FbC00F8B926E3550160447DeBa717a42D0EB",
+      "amount": "0.0001",
+      "token": "ETH",
+      "chain": "Robinhood Chain",
+      "why": "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till"
+    },
+    {
+      "address": "0xE39E4e68a6EDB0656a4CFa46af32E9bBb81f5451",
+      "amount": "0.00005",
+      "token": "ETH",
+      "chain": "Robinhood Chain",
+      "why": "new pool agent: registers itself on ERC-8004"
+    },
+    {
+      "address": "0x165a34c582C3e27d09f0CeD85D4379054A43DDbE",
+      "amount": "0.00005",
+      "token": "ETH",
+      "chain": "Robinhood Chain",
+      "why": "new seat agent: registers itself on ERC-8004"
+    }
+  ]
+}
+```
+
+Give each of those wallets 0.01 ETH on the fork:
+
+```sh
+npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "ETH") | .address' | while read address; do
+  cast rpc anvil_setBalance "$address" 0x2386f26fc10000 --rpc-url http://127.0.0.1:8641
+done
+```
+
+Within one pass of the desk's 15-second loop the agents register. Ask again, and the job agent now needs USDG for the
+bond it locks on the largest job the desk quotes:
+
+```json
+{
+  "needs": [
+    {
+      "address": "0xE39E4e68a6EDB0656a4CFa46af32E9bBb81f5451",
+      "amount": "1",
+      "token": "USDG",
+      "chain": "Robinhood Chain",
+      "why": "agent 26696: worker bond on a … job"
+    }
+  ]
+}
+```
+
+The figures come from the development desk's test prices. On the fork, send that USDG from an account that holds it on
+mainnet; the fork lets you send as any account. The repository's fork scripts use `0x8366…0951`:
+
+```sh
+WHALE=0x8366a39cc670b4001a1121b8f6a443a643e40951
+USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
+cast rpc anvil_impersonateAccount $WHALE --rpc-url http://127.0.0.1:8641
+cast rpc anvil_setBalance $WHALE 0xde0b6b3a7640000 --rpc-url http://127.0.0.1:8641
+cast send $USDG "transfer(address,uint256)" <agent wallet> 1000000 --from $WHALE --unlocked \
+  --rpc-url http://127.0.0.1:8641
+```
+
+`ops funding` then answers `{"needs": []}`, and `/ready` fails only the model check:
+
+```sh
+curl -s http://127.0.0.1:8642/ready | jq -c '.checks | map_values(.ok)'
+```
+
+```json
+{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"indexer":true,"rpc":true,"registry":true}
+```
+
+[Operate a desk](operations.md) covers every operator command from here.
+
+## Stop and restart
+
+Press Ctrl-C. The desk stops taking requests, lets the requests and the loop pass in flight finish for up to
+`SA_SHUTDOWN_GRACE` seconds (30 by default), closes its database and exits:
+
+```json
+{"time":"2026-11-30T09:32:31.371Z","level":"info","msg":"shutting down","service":"shipped-agents","signal":"SIGINT","inflight":0}
+{"time":"2026-11-30T09:32:31.383Z","level":"info","msg":"stopped","service":"shipped-agents","loopFinished":true,"inflight":0}
+```
+
+Start it again with the same settings and the same fork, and it carries on with the same wallets, agents and data.
+
+## Reset
+
+A fork lives only as long as its anvil process. Start a new fork and the registry and the agents are gone from the
+chain, while the desk's data folder still names them. The desk starts, and `/ready` shows it:
+
+```sh
+curl -s http://127.0.0.1:8642/ready | jq -c '.checks | {agent: .agent.detail, registry: .registry.detail}'
+```
+
+```json
+{"agent":"pool agent 26694","registry":"No contract at the configured Engagement Registry."}
+```
+
+To start clean, stop the desk, delete its data and the local deployment record, then deploy, start and fund again:
+
+```sh
+rm -rf data contracts/deployments/local-4663.json
+```
+
+> [!CAUTION]
+> The data folder holds the desk's and the agents' wallet keys. Delete it only for a development desk on a fork.
+
+## Reference
+
+### The settings this page uses
+
+| Setting | Here | What it does |
+| --- | --- | --- |
+| `SA_DEV` | `1` | Development mode, below. Never set in a release. |
+| `SA_PORT` | `8642` | The port the desk listens on. Default 8080. |
+| `SA_PUBLIC_URL` | `http://127.0.0.1:8642` | The desk's address in links, records and operator signatures. Default `http://localhost:8080`. |
+| `SA_RPC_URL` | the fork | Robinhood Chain RPC endpoints, comma-separated. Public endpoints when unset. A secret in a release. |
+| `SA_ENGAGEMENT_REGISTRY` | the deployed address | Required: the desk does not start without it. |
+| `SA_REGISTRY_FROM_BLOCK` | the deploy block | Where the indexer starts reading the registry's events. Default 0. |
+| `SA_REVENUE_WALLET` | any address you hold | Where released payments and swept revenue go. x402 payments are off without it. |
+| `SA_OPERATORS` | your operator's address | Wallets whose signatures open `/v1/ops` and `/metrics`, comma-separated. Without it both answer 404. |
+| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps them on the fork; unset adds Base. |
+
+Settings left unset here keep their defaults: the chain id (4663), the data folder (`./data`), one idle seat agent,
+the treasury (none), the caps and the seat settings. [Configuration](../reference/configuration.md) lists every one.
+
+### What development mode changes
+
+`SA_DEV=1` runs the same code with these differences:
+
+- **Keys.** The desk seals keys with a random local key, `dev-seal.key` in the data folder, instead of a key from
+  dstack's key service. Anyone who can read the data folder can open the sealed keys.
+- **Evidence.** Agents record runtime evidence of type `dev`, with no hardware quote. Reports are attested as `dev`.
+  `verify` fails that evidence unless given `--allow-unattested`.
+- **The runtime check.** Outside development mode the desk refuses to start unless every setting comes from the
+  measured compose file; in development mode nothing is measured.
+- **Prices.** Without `SA_PRICE_JOB_MIN`, `SA_PRICE_JOB_MAX`, `SA_PRICE_RUN` and `SA_PRICE_SEAT` the desk uses small
+  test prices. Outside development mode all four are required.
+- **What it tells readers.** `/v1/config` says `"runtime": "dev"`, the web app's top line says "Development desk:
+  reports are not attested", and `llms.txt`, the agent card and every agent page say the desk runs outside an enclave.
+
+Quotes, signatures, x402 payments, the till, the agents' spend policy and the ledger run unchanged.
+
+### The model key
+
+Without `SA_ANTHROPIC_API_KEY` the desk serves every page and answers quotes, and `/ready` fails `model`. Accepting a
+job or paying for a run or a seat is refused with 503 `screening_unavailable`, because every brief is screened by the
+model first and nothing is charged. [Rehearse a whole hire](../tutorials/rehearse-a-hire.md) shows work without a key.
+
+### Mail
+
+Seats get an inbox only when `SA_EMAIL_PROVIDER` is `resend` or `mailgun`, with `SA_EMAIL_API_KEY`,
+`SA_EMAIL_WEBHOOK_SECRET` and `SA_EMAIL_DOMAIN`. Without a provider, `/v1/config` says `"email": false` and seats have
+no mail. The sending and waking limits are in [Configuration](../reference/configuration.md#mail-for-seats).
+
+### The web app
+
+The desk serves the build in `SA_WEB_DIR` (default `web/dist`) whenever one is there, and logs its tree hash in the
+`listening` line (`null` without a build). On chain 4663 the page reads the chain through Robinhood Chain's public
+endpoints, also in development mode, so it sees mainnet rather than your fork. [The web app](../web.md) covers the
+build and the headers.
+
+### The data folder
+
+| Path | What it holds |
+| --- | --- |
+| `desk.sqlite` (with `-wal` and `-shm`) | The store: agents, quotes, tasks, the till's payments, seats, the catalog. Not sealed. |
+| `dev-seal.key` | Development mode only: the local sealing key, not sealed. |
+| `keys/` | Sealed wallet keys: the desk, the till and each agent. `keys/retired/` holds keys replaced by a rotation. |
+| `ledgers/<agentId>.jsonl` | Each agent's private payment ledger. |
+| `record/commit.sealed` | The sealed key behind the public ledger's commitments. |
+| `catalog/<productId>/v<n>/` | The skill files of each approved version of a catalog product. |
+| `notes/`, `seats/`, `secrets/`, `transcripts/` | Agents' notes, seat data, sealed seat secrets and work transcripts, as work happens. |
+
+Directories are created with mode 0700 and sealed files with 0600.
+
+### Health and readiness
+
+`GET /health` answers `{"ok":true}` while the process runs. `GET /ready` answers 200 when every check passes and 503
+otherwise, with each check's result:
+
+| Check | Passes when |
+| --- | --- |
+| `blocked_payees` | `SA_BLOCKED_PAYEES` is set (to a list, or empty to block none). In development mode it passes unset |
+| `operators` | always; its detail says whether operator wallets are set, since without one `/v1/ops` and `/metrics` are closed |
+| `proxies` | always; its detail says whether forwarded client addresses are read from trusted proxies |
+| `rpc` | the chain answers with its block number within 5 seconds |
+| `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY` |
+| `agent` | a job agent that is not retired has recorded evidence |
+| `model` | `SA_ANTHROPIC_API_KEY` is set |
+| `payments` | always; its detail says whether x402 is on and names the till |
+| `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |
+| `shutdown` | listed only while the desk shuts down, and failing |
+
+Neither route is rate limited or logged per request.
+
+### Common failures
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| `Error: SA_ENGAGEMENT_REGISTRY is not set.` when the desk starts | No registry address | Deploy the registry and set it |
+| `Error: Set SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN, SA_PRICE_SEAT (in USDG). Prices have defaults only in development mode (SA_DEV=1).` | `SA_DEV` is not `1` | Set `SA_DEV=1` |
+| `Error: Unix socket file /var/run/dstack.sock does not exist` | Outside development mode the desk asks dstack for its keys | Set `SA_DEV=1` on your machine |
+| `/ready`: `registry` "No contract at the configured Engagement Registry." | The fork was restarted | [Reset](#reset) |
+| `/ready`: `agent` "No pool agent is registered and attested yet." | The agents' wallets wait for gas | Send what `ops funding` lists |
+| `/ready`: `indexer` far behind the head | The fork mines only on demand, or `SA_REGISTRY_FROM_BLOCK` is 0 | Start anvil with `--block-time`, and set the deploy block |
+| `ops` exits 2: "SA_OPERATOR_KEY must hold the operator wallet's private key" | No operator key in the environment | `export SA_OPERATOR_KEY=0x...` |
+| `ops`: `not_an_operator` | The key is not one the desk lists | Add its address to `SA_OPERATORS` and restart |
+| `ops`: `not_found`, "Not found." | `SA_OPERATORS` is empty | Set it and restart |
+| Calls on the fork fail with "Excess blob gas not set" | anvil 1.8 | Use anvil 1.5.x |

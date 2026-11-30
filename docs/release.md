@@ -1,13 +1,15 @@
 # Releasing the enclave
 
-A release puts a new image of the desk into the one Phala Cloud CVM that runs every agent. The image is built and
-pinned by its digest; the compose file that names it is generated, measured by dstack and approved on chain before
-the CVM may receive its keys; every agent then records fresh evidence for the new code. This page also covers the
-one-time setup, rollback, key and wallet rotation, and backups, and says who signs what at each step.
+A release puts a new image of the desk into the one Phala Cloud CVM that runs every agent. The image is pinned by its
+digest, the compose file that names it is measured by dstack and approved on chain before the CVM may receive its keys,
+and every agent then records fresh evidence for the new code.
 
-No release has been made yet. Everything below is the procedure for the first one and every one after it.
+This page also covers the one-time setup, the image and compose file themselves, the secrets, rollback, key and wallet
+rotation, and backups, and says who signs what at each step. No release has been made, and the image has not been
+booted on a real confidential VM ([Status](status.md)): what follows is the procedure for the first release and every
+one after it.
 
-Terms are defined in [enclave.md](enclave.md#terms). Two more:
+Terms are defined in [The enclave](enclave.md#terms). Two more:
 
 - **Release file**: `deploy/releases/<release>/release.json`, the image digest and every non-secret setting for one
   release. `ops/release-compose.ts` turns it and `deploy/docker-compose.template.yml` into that release's
@@ -21,15 +23,65 @@ The **operator** is whoever runs the deployment: the Phala Cloud workspace, the 
 
 | Step | Who | What |
 | --- | --- | --- |
-| One-time setup | operator, Safe | the Safe on Base; the `DstackApp` deployment (one transaction, gas a fraction of a cent); the Phala account and the CVM; DNS for the desk's domain; a scoped Cloudflare token |
+| One-time setup | operator, Safe | the Safe on Base; the `DstackApp` deployment (one transaction); the Phala account and the CVM; DNS for the desk's domain; a scoped Cloudflare token |
 | Each release | operator, Safe | the image push, by digest (operator); `addComposeHash(<hash>)` on `DstackApp` (Safe); `phala deploy --commit` (operator) |
 | After a release | Safe | optionally `removeComposeHash(<old hash>)`, which ends rollback to it |
 | Key epoch rotation | Safe, operator | `addComposeHashAtEpoch(N+1, <hash>)`, then `advanceAppEpoch(N)` (Safe); a CVM restart (operator) |
-| Wallet rotation | operator | the gas each rotation spends (four transactions from agent wallets) |
-| Backup | operator | where the sealed archive is kept |
+| Wallet rotation | operator | `ops rotate`, and the gas it spends: up to five transactions from the agent's wallets and one from the desk |
+| Backup | operator | `ops backup`, and where the sealed archive is kept |
 | Secrets | operator, Safe | the encrypted variables (operator); changing their *names* changes the compose hash and needs the Safe's approval |
 
 Nothing in this procedure moves funds except a wallet rotation, which moves an agent's own balances to its new key.
+
+## The image and the compose file
+
+The `Dockerfile` builds the image in three stages:
+
+| Stage | Base | What it does |
+| --- | --- | --- |
+| `web` | `node:24.14.0-bookworm-slim`, pinned by digest | installs every dependency from the lockfile with install scripts off, and builds the web app |
+| `build` | the same image | installs the production dependencies only, without optional ones and with install scripts off, and copies `src/`, `skills/` and the web build |
+| runtime | `gcr.io/distroless/nodejs24-debian12:nonroot`, pinned by digest | the result: no shell and no package manager, running as user 65532, `/data` writable by that user, port 8080, `src/bin/desk.ts` as the command |
+
+`.dockerignore` lets only the package files, `src/`, `skills/`, `catalog/`, `web/` and `ops/build-web.ts` into the
+build, and keeps a local `web/dist` out, so the web app in the image is always the one built inside it.
+
+`deploy/docker-compose.template.yml` describes the CVM's two services. It is a template: only the compose file
+`ops/release-compose.ts` writes from it is ever deployed.
+
+- **`shipped-agents`**, the desk: the image by digest; a read-only root filesystem; every Linux capability dropped and
+  no privilege escalation; a 64 MB `/tmp`; dstack's socket; the `shipped-agents-data` volume at `/data`; a 30-second
+  stop grace; a health check on `/health` every 30 seconds after a 120-second start period; and Docker's log files,
+  up to five of 10 MB. Its environment holds every setting from the release file as a literal value, and the secrets
+  as `${NAME}`, filled from encrypted variables.
+- **`dstack-ingress`**, pinned by digest: it answers on port 443 for the release's domain, obtains the TLS certificate
+  inside the CVM through a Cloudflare DNS challenge, sets a CAA record for it, and forwards to the desk on port 8080.
+
+## Secrets
+
+These values reach the CVM as encrypted variables rather than in the measured compose, because they are secret:
+
+| Variable | What it is |
+| --- | --- |
+| `SA_ANTHROPIC_API_KEY` | the model key the agents and the brief screen use |
+| `SA_RPC_URL` | Robinhood Chain RPC endpoints, which can carry an API key |
+| `SA_RPC_URL_<chainId>` | RPC endpoints for each other chain agents pay on, such as `SA_RPC_URL_8453` for Base |
+| `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
+| `SA_BLOCKED_PAYEES` | the payees agents may never pay |
+| `CLOUDFLARE_API_TOKEN` | `dstack-ingress`'s token for the DNS challenge |
+
+Every deployment sets `SA_BLOCKED_PAYEES`, a comma-separated list of addresses agents may never pay, or empty to block
+none. An agent's payment to one of them is refused before anything is signed (`payee_not_allowed`), a skill that names
+one as a payee is not loaded or installed, and the catalog refuses a product that names one. Outside development mode
+the setting is required: the release compose stops the whole app when the encrypted variable is not set at all, and
+the desk refuses to start without it. The list is never written to the compose file, the logs or any public output.
+
+No other encrypted variable may be added. The measured compose admits these secrets and nothing else, each only on the
+line of its own name, and the desk refuses to boot on a compose that admits more ([The enclave](enclave.md#what-the-enclave-protects-and-what-it-does-not)).
+
+None of these is in the compose hash, so whoever deploys can change them without the Safe. What that allows is in
+[The enclave](enclave.md#what-the-enclave-protects-and-what-it-does-not). At boot the desk refuses to start if any
+other setting arrives as an environment variable instead of in the measured compose.
 
 ## One-time setup
 
@@ -47,14 +99,13 @@ Nothing in this procedure moves funds except a wallet rotation, which moves an a
    ```
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
-   - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later); 0.6.5 is the newest image Phala
-     Cloud offers and both on-chain KMS contracts allow (0.6.6 is not allowed yet). Never let the image be chosen
-     automatically, and never move to a 0.5.x image: v1 keys do not exist there and the sealed wallets would not open.
+   - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
+     on-chain KMS contracts allow. Never let the image be chosen automatically, and never move to a 0.5.x image: v1
+     keys do not exist there and the sealed wallets would not open.
    - `--no-pre-launch-script`: Phala's default script logs in to registries, runs `docker compose pull` and prunes
      images and volumes on every boot. The desk pulls public images by digest and needs none of it.
-   - `--no-public-logs`, `--no-public-sysinfo`: the workspace gets no container logs. The desk does not log prompts or
-     keys, but nothing gains from exposing its logs. `public_tcbinfo` stays on so the Trust Center and outside
-     verifiers can read the attestation.
+   - `--no-public-logs`, `--no-public-sysinfo`: the CVM's container logs and system information are not published.
+     `public_tcbinfo` stays on so Phala's Trust Center and outside verifiers can read the attestation.
    - Keep `--fs` at its default (zfs) and never use `--ephemeral-data-disk`, which wipes the data disk on every boot.
    - Exactly one instance: the desk keeps state in sqlite on the data disk and the gateway has no session affinity.
 
@@ -70,13 +121,14 @@ Nothing in this procedure moves funds except a wallet rotation, which moves an a
    name. The Cloudflare token needs Zone:Read and DNS:Edit on that zone only.
 4. **Guest agent port 8090** (Phala dashboard, Domains): open it if outside verifiers and Phala's Trust Center should
    read the attestation directly. The evidence documents carry everything without it.
-5. **Pins to publish** once the CVM runs: the app id, the Base KMS `ca_pubkey` (in enclave.md), the OS image hash, and
-   the MRTD and RTMR0-2 the first agent's quote shows, checked against `dstack-mr measure -c 2 -m 4G` for dstack 0.6.5's
-   `metadata.json`. Readers pass them to `verifyAgent({ pins })`.
+5. **Pins to publish** once the CVM runs: the app id, the Base KMS's id, the OS image hash, and the MRTD and RTMR0-2
+   the first agent's quote shows, checked against `dstack-mr measure -c 2 -m 4G` for dstack 0.6.5's `metadata.json`.
+   Readers pass them to `npm run cli -- verify agent <agentId> --pins <file>` or `verifyAgent({ pins })`; [Runtime
+   evidence, field by field](verify/evidence.md) says where each value comes from.
 
 ## Each release
 
-### 1. Build the image by digest
+### Build the image
 
 ```sh
 git status --short                        # clean tree; build from a fresh worktree of the release commit
@@ -87,7 +139,8 @@ docker buildx imagetools inspect <registry>/shipped-agents:<release>     # the d
 ```
 
 Build twice from the same commit and compare the digests; if they differ, compare the two images with `diffoci` before
-trusting either. Check the runtime before pinning it:
+trusting either. CI makes the same check on every change: it builds the image twice from scratch with
+`SOURCE_DATE_EPOCH` and `rewrite-timestamp` and fails when the two image manifests differ. Check the runtime before pinning it:
 
 ```sh
 docker run --rm --read-only --entrypoint /nodejs/bin/node <image>@sha256:<digest> --version     # v24
@@ -95,7 +148,10 @@ docker run --rm --read-only --tmpfs /tmp -e SA_DEV=1 -e SA_DATA_DIR=/tmp/data -e
 curl -s localhost:8080/health                                          # {"ok":true}
 ```
 
-### 2. Write the release compose
+Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request, and checks
+that it runs Node and holds the web build. It does not push the image.
+
+### Write the release compose
 
 ```sh
 mkdir -p deploy/releases/<release>
@@ -103,10 +159,30 @@ cp deploy/release.example.json deploy/releases/<release>/release.json    # fill 
 node ops/release-compose.ts deploy/releases/<release>/release.json
 ```
 
-The script refuses an image without a digest, any secret, `SA_DEV`, values the desk's config loader rejects, and
-anything it would leave as `${...}` other than the secrets. Commit the release file and the generated compose.
+It prints the path of the compose file it wrote and the file's sha256.
 
-### 3. Get the compose hash and approve it
+The release file names the release, the image by digest, the desk's domain, the gateway's domain and the settings:
+`SA_PUBLIC_URL`, `SA_CHAIN_ID`, `SA_ENGAGEMENT_REGISTRY`, `SA_REGISTRY_FROM_BLOCK`, `SA_REVENUE_WALLET`,
+`SA_TREASURY` and `SA_DATA_DIR` are required, and so are the four prices, because a release never runs in development
+mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
+each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), and refuses:
+
+- an image not pinned by digest, in the release file or anywhere in the template;
+- a secret in the release file (it says to pass it as an encrypted variable);
+- `SA_DEV`, and an `SA_PUBLIC_URL` that is not https;
+- a missing required setting, and any value the desk's own configuration loader rejects;
+- a setting the desk does not read ("NAME is not a setting the desk reads.");
+- caps, a dollar total, dollar assets or chains the desk's spending policy would refuse at boot, with the policy's own
+  message;
+- an `SA_DATA_DIR` outside the volume mounted at `/data`, where the sealed keys and the store would not survive a
+  restart, and an `SA_PORT` other than 8080, the port the template routes to and checks;
+- a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII, and any setting the
+  compose would read from the environment.
+
+Spaces and double quotes are allowed, so JSON settings such as `SA_CAPS` and `SA_LIMITS` can be released; a value that
+holds a double quote is written single-quoted. Commit the release file and the generated compose.
+
+### Approve the compose hash
 
 ```sh
 phala deploy --cvm-id <id> -c deploy/releases/<release>/docker-compose.yml --prepare-only
@@ -117,29 +193,29 @@ Save the hash as `deploy/releases/<release>/compose-hash.txt` and commit it. The
 `addComposeHash(0x<hash>)` on the app's `DstackApp` (on Base, address = app id). Until it does, the KMS gives the new
 code no keys.
 
-### 4. Deploy
+### Deploy
 
 ```sh
 phala deploy --cvm-id <id> --commit --token <token> --transaction-hash <safe tx>
 ```
 
 The CVM restarts on the new compose with the same app id, data disk and keys. At boot the desk checks that the compose
-hash dstack reports is sha256 of the app compose, refuses to start if any setting arrives from the environment instead
-of the measured file, and re-seals anything sealed under older key epochs.
+hash dstack reports is the sha256 of the app compose it serves, refuses to start if any setting differs from the
+measured compose or arrives from the environment instead, and re-seals anything sealed under older key epochs.
 
-### 5. Re-attest every agent
+### Re-attest every agent
 
 Each agent's evidence names the compose hash it was produced under, so after an upgrade every agent needs fresh
-evidence and a new `setRuntime` from the desk (gas only, paid by the desk). Then check:
+evidence and a new runtime record from the desk (gas only, paid by the desk). The agent pool does this on its own: on
+every pass of its loop it renews evidence that names another compose hash than the one running, or that is older than
+20 days. `npm run cli -- ops attest <agentId>` renews one agent's evidence at once ([Operate a
+desk](operate/operations.md#renew-an-agents-evidence)). Then check each agent:
 
 ```sh
-shipped-agents verify <agentId>     # for each agent: PASS, measurement = the new compose hash
+npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement shows the new compose hash
 ```
 
-The agent pool does this on its own: it renews evidence that is older than 20 days or that names another compose hash
-than the one running (`staleEvidence` in `src/agents.ts`).
-
-### 6. Retire the old hash
+### Retire the old hash
 
 Once every agent verifies, the Safe may call `removeComposeHash(0x<old hash>)`. That blocks a rollback to the old code
 and stops it from ever receiving keys again. Keep it allowed for as long as a rollback should stay possible.
@@ -161,8 +237,8 @@ also needs a wallet rotation.
    allowed at epoch N, which the desk needs once to open what was sealed there.
 2. The Safe calls `advanceAppEpoch(N)` (the argument is the current epoch, so a repeated transaction cannot advance
    twice).
-3. Restart the CVM (`phala cvms restart <id>`). The desk asks for the new epoch's key, re-seals every file and logs how
-   many it moved.
+3. Restart the CVM (`phala cvms restart <id>`). At boot the desk asks for the new epoch's key and re-seals every file
+   sealed under an older epoch.
 4. Optionally the Safe removes the hash from epoch N: `removeComposeHashAtEpoch(N, 0x<hash>)`.
 
 Phala rotates the KMS root epoch itself (it did on 20 November 2026). The desk handles a root rotation the same way at
@@ -170,39 +246,57 @@ its next boot, as long as the KMS still serves the old root epoch for this app.
 
 ## Wallet rotation
 
-Rotate an agent's wallet when its key may have leaked or when its sealing key was rotated after a leak.
-`rotateWallet` in `src/wallets.ts`:
+Rotate an agent's wallet when its key may have leaked, or when its sealing key was rotated after a leak:
 
-1. creates a new sealed key;
+```sh
+npm run -s cli -- ops rotate <agentId> <reason>
+```
+
+The desk refuses while the agent has tasks in flight or a delivered job waiting for its reviewer, because those are
+bound to the old wallet (409 `busy`), and for a retired agent (409 `retired`). Otherwise it records the new key's name
+first, so a rotation cut short finishes with the same key, and then, reading the chain before each step:
+
+1. creates the new key, sealed, inside the CVM;
 2. transfers the agent's ERC-8004 identity from the old key to the new one (the transfer clears the agent wallet);
-3. moves every listed token balance (USDG) and the gas to the new key;
-4. sets the new key as agent wallet with `setAgentWallet`, signed by the new key itself (EIP-712, domain
-   `ERC8004IdentityRegistry` version 1 on chain 4663, deadline within 5 minutes);
-5. names the desk as provider again with the desk's signature (an owner change clears it);
-6. records fresh evidence for the new wallet;
-7. retires the old key, which stays sealed under `keys/retired/` in case funds arrive later.
+3. moves the old key's USDG to the new key;
+4. moves its gas, less the fee for that transfer, when the balance is more than twice that fee;
+5. sets the new key as the agent wallet with `setAgentWallet`, signed by the new key itself (EIP-712, domain
+   `ERC8004IdentityRegistry` version 1 on chain 4663, valid until 240 seconds after the latest block's time);
+6. names the desk as provider again, with the desk's signature, sent from the new key (an owner change clears it);
+7. records fresh evidence for the new wallet, which the desk sends;
+8. retires the old key, which stays sealed under `keys/retired/` in case funds arrive later.
 
-Every step reads the chain first, so a rotation cut short finishes when run again. After it, the agent's row in the
-store must name the new key and address. It was rehearsed against the live Identity Registry on a fork of Robinhood
-Chain (`SA_FORK_TEST=1 npm test`).
+That is up to five transactions from the agent's wallets and one from the desk. The answer lists the steps taken;
+[Operate a desk](operate/operations.md#rotate-an-agents-wallet) shows one.
+
+If a step fails, the desk answers 502 `rotation_incomplete` with the reason; run the same command again and it carries
+on from the step it reached. Rotation was rehearsed against the live Identity Registry on a fork of Robinhood Chain
+(`SA_FORK_TEST=1 npm test`) and run from `ops rotate` on a development desk on a fork.
 
 ## Backup and restore
 
-The data volume holds the sealed keys and notes and the sqlite store. dstack's disk encryption is bound to the instance,
-so a copy of the raw disk is useless elsewhere; Phala does not document what happens to the disk if the node fails.
+The data volume holds the sealed keys and notes and the sqlite store. dstack's disk encryption is bound to the
+instance, so a copy of the raw disk is useless elsewhere; Phala does not document what happens to the disk if the node
+fails. Take a backup before and after every release:
 
-`backup(dataDir, sealer)` in `src/seal.ts` returns one archive sealed under the app's key: sealed files as they are, the
-store encrypted inside the archive. It opens in any CVM of the same app whose compose hash the KMS allows, so it can be
-kept anywhere, including off Phala. Take it from a consistent copy of the store (`VACUUM INTO` a file in the data
-directory first). `restore(archive, emptyDir, sealer, keyFor)` writes it back and re-seals under the current epochs.
+```sh
+npm run cli -- ops backup --out desk-backup.sealed
+```
 
-To restore after losing the CVM: deploy the same release to a new CVM **of the same app** (`--cvm-id` of a replacement
-instance under the same `DstackApp`, never a new app, whose keys differ), restore the archive into the empty data
-volume before the desk first starts, then start it.
+```text
+Wrote a sealed backup of 744087 bytes to desk-backup.sealed.
+```
 
-## Before the first release
+The desk copies its data folder to a staging folder in the CVM's temporary directory, leaving out the live database
+files, locks and half-written files, takes a consistent copy of the store there with sqlite's `VACUUM INTO`, seals the
+whole folder as one archive under the app's key (`backup` in `src/seal.ts`) and deletes the staging folder. Sealed
+files go in as they are and the store is encrypted by the archive itself. The archive opens in any CVM of the same app
+whose compose hash the KMS allows at those epochs, so it can be kept anywhere, including off Phala. The CLI writes it
+with mode 0600.
 
-The image has not been built and booted on a real CVM yet. Continuous integration builds it for linux/amd64 on every
-change and checks the runtime and the web build inside it; the first manual check is step 1's local commands (a build
-without `push=true`, `--version`, the development boot and `/health`). The measurements of the image on a real CVM can
-be checked only after the first deploy, and the pins in the one-time setup are published from that deploy.
+Restoring is a library function today: `restore(archive, emptyDir, sealer, keyFor?)` in `src/seal.ts`. It refuses a
+data folder that is not empty, writes every file back, and re-seals them under the current epochs when the archive
+comes from older ones. No command, route or script calls it, and the sealer it needs exists only inside the enclave.
+Restoring after losing the CVM therefore means deploying the same release to a new CVM **of the same app** (a
+replacement instance under the same `DstackApp`, never a new app, whose keys differ) and running `restore` inside it,
+into the empty data volume, before the desk first starts.

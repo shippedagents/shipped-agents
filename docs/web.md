@@ -9,12 +9,13 @@ the reader's own wallet.
 
 | Path | Page |
 | --- | --- |
-| `/` | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
+| `/` (also `/hire`) | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The forms, each with a label that fills in as you write |
-| `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing and paying |
-| `/tasks/<id>` | State, what happens next and who acts, the deadline, funding a job, the reviewer's ruling |
+| `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
+| `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
-| `/seats`, `/seats/<agentId>/<tab>` | The seat console: messages, skills, secrets, mail contacts, schedules, usage and billing, notes, delete data |
+| `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
+| `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets`, `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes`, `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review |
 | `/work` | The hires, seats and listings this browser started or opened |
 
@@ -38,7 +39,7 @@ hashes, `index.html` with subresource integrity on the script and the stylesheet
 text file, and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
 The same sources and the same dependency versions give the same bytes: no timestamps, no source maps, no absolute
-paths, gzip without a file time, content-hashed names. `test/webapp.test.ts` builds twice and compares every byte.
+paths, gzip without a file time or operating system byte, content-hashed names. `test/webapp.test.ts` builds twice and compares every byte.
 To check a running desk against a source checkout, build at the release's commit and compare `tree` with the one
 the image's manifest holds; esbuild gives the same output on every platform for one version, and the image builds
 with the same Node.
@@ -47,9 +48,9 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-Bundle, minified (brotli 254 KB in all): zod 455 KB (pulled in by `@x402/core`), viem 266 KB, the app 140 KB,
-`@shippedcalls/sdk` 84 KB, ox 76 KB, the client 47 KB, the skill checker 28 KB, `@x402/*` 31 KB, abitype 15 KB,
-Preact 14 KB, `@noble/hashes` 10 KB. The styles are 30 KB (6 KB brotli) and the fonts 450 KB (190 KB brotli).
+The script is about 1.1 MB minified and 250 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
+parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The styles are 30 KB (6 KB brotli) and the
+fonts 450 KB (190 KB brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.
@@ -63,28 +64,36 @@ mounts nothing and returns false.
 
 Every page carries:
 
-- `Content-Security-Policy`: `default-src 'none'`, scripts, styles and fonts from the desk only, images from the
-  desk and `data:` (wallet icons), `connect-src` the desk and the RPC endpoints' origins, `frame-ancestors 'none'`,
-  `base-uri 'none'`, `form-action 'self'`, `object-src 'none'`, trusted types required with no policy, and
+- `Content-Security-Policy`: `default-src 'none'`, scripts, styles, fonts and the manifest from the desk only, images
+  from the desk and `data:` (wallet icons), `connect-src` the desk and the RPC endpoints' origins, `frame-ancestors
+  'none'`, `base-uri 'none'`, `form-action 'self'`, `object-src 'none'`, trusted types required with no policy, and
   `upgrade-insecure-requests` on an https desk. No inline script, no eval: zod's compiled parsers are switched off
   (`web/zod.ts`) before any schema exists.
 - `Strict-Transport-Security` on an https desk, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
   `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy:
-  same-origin`, a `Permissions-Policy` that turns off the camera, microphone, location, payment and USB, and
-  `Cache-Control: no-cache`.
+  same-origin`, a `Permissions-Policy` that turns off the accelerometer, camera, location, gyroscope, magnetometer,
+  microphone, payment, USB and interest cohorts, and `Cache-Control: no-cache`.
 
 Images in a report are never loaded by the page: the policy forbids them, and the page shows where each one is with
-a link the reader opens on purpose.
+a link the reader opens on purpose. A bare web address longer than 2,048 characters stays text.
+
+The record pages the desk renders itself (`/agents`, `/agents/<id>`, `/products/<id>`, `/numbers`, `/catalog` and their
+JSON) share the web app's origin and carry their own policy: `default-src 'none'`, the one inline stylesheet by its
+hash, `base-uri 'none'`, `form-action 'none'` and `frame-ancestors 'none'`, with `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` ([The public
+record](verify/public-record.md#caching-cors-and-limits)).
 
 ## Wallets
 
 Wallets are found with EIP-6963, with `window.ethereum` as the fallback, and the one used last reconnects without a
-prompt. The page handles no wallet (it says what is needed), a locked wallet, a declined request (nothing signed,
-the way back offered), a request already waiting, and the wrong chain: it asks the wallet to switch, and to add the
-chain first with the desk's public RPC when the wallet does not know it. A change of account or chain in the middle
-of a hire stops it before the next signature; what was signed is kept and the hire resumes. Signatures are checked
-by the desk, which verifies smart-account signatures on chain (ERC-1271); an x402 payment from a smart account
-works only where USDG accepts the account's signature.
+prompt. The page handles no wallet (it says what is needed), a declined request (nothing signed, the way back
+offered), a request already waiting, and the wrong chain: it asks the wallet to switch, and to add the chain first
+with the desk's public RPC when the wallet does not know it. A wallet that locks shows no message: the header offers
+**Connect wallet** again. A change of account or chain in the middle of a hire stops it before the next signature,
+with a notice saying which changed; what was signed is kept, and once the wallet is back on the quote's account and
+chain, **Continue** picks the hire up where it stopped. Signatures are checked by the desk, which verifies
+smart-account signatures on chain (ERC-1271); an x402 payment from a smart account works only where USDG accepts the
+account's signature.
 
 WalletConnect is not included: it needs a WalletConnect project id that allows the desk's domain. It plugs in as one
 more entry in `web/wallet.ts` with its own EIP-1193 provider.
@@ -93,15 +102,17 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
 
 - `localStorage` `sa:hire:<quoteId>`: the quote, the request and the progress of a hire (the engagement signature,
   the task and job ids), so a reload or a closed tab resumes from the quote or the task. Nothing secret: no key, no
-  report, no secret value. Unsigned quotes are dropped an hour after they expire.
-- `localStorage` `sa:work` (the list on Your work) and `sa:wallet` (the wallet used last).
+  report, no secret value. Unsigned quotes are dropped an hour after they expire. Funding a job checks the job on
+  chain against this saved quote, so a job whose funding stopped can be funded only from the browser that hired;
+  another browser's task page says so.
+- `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
 - `sessionStorage` `sa:draft:*`: a form being written.
 
 Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
 reused for 270 seconds of its five, so the console asks the wallet once every few minutes rather than per list;
 background refreshes never open the wallet and wait for the reader instead.
 
-## Run it against a dev desk
+## Run it against a development desk
 
 The quickest full setup is the test world: anvil, the desk with the till and x402, a wallet injected into the page.
 
@@ -113,8 +124,14 @@ node test/web-screens.ts ../web-screens         # every screen at 1440 and 390 p
 
 Against a desk you run yourself: build, start the desk (`src/bin/desk.ts` mounts `web/dist`, or the directory in
 `SA_WEB_DIR`, whenever it holds a build), and open its address in a browser with a wallet on the desk's chain. The page
-reads the chain through public endpoints only: the SDK's `RPC_URLS` on chain 4663, and the local node in development.
-The desk never hands the page its own `SA_RPC_URL`, which can carry a key.
+reads the chain through the endpoints in `/web/settings.json`:
+
+- on chain 4663, the SDK's public `RPC_URLS`, in development mode too. On a development desk that forks Robinhood
+  Chain, the page's chain reads therefore go to mainnet, not to the fork;
+- on any other chain in development mode, the desk's own `SA_RPC_URL`, such as a local node;
+- on any other chain outside development mode, none.
+
+Outside development mode the desk never hands the page its `SA_RPC_URL`, which can carry a key.
 
 The browser tests reach anvil through a stand-in host, because Chromium keeps a page on a public origin from calling
 a loopback address; a page on `localhost` may call anvil directly.
