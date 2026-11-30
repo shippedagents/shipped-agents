@@ -16,6 +16,24 @@ import { mountWebapp, webTree } from "../webapp.ts";
 /** The indexer may trail the head by this many blocks before /ready says so. */
 const MAX_INDEXER_LAG = 600n;
 
+const loopback = (url: string) => {
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The RPC endpoints the web app reads the chain through. A development desk on a local chain or a fork hands out its
+ * own node, so the page reads the chain the desk works on. Otherwise only public endpoints: SA_RPC_URL can carry a key.
+ */
+export function webRpc(config: Pick<Config, "dev" | "rpc" | "chainId">): string[] {
+  const local = config.dev ? (config.rpc ?? "").split(",").map((url) => url.trim()).filter(loopback) : [];
+  if (local.length) return local;
+  return config.chainId === 4663 ? [...RPC_URLS] : [];
+}
+
 /**
  * The desk as it is deployed: `boot` plus the public record, the numbers, MCP, A2A and the web app, all mounted.
  * Nothing runs in the background until `start`, whose jobs `run` stops on shutdown.
@@ -30,10 +48,10 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger }: 
   // payment labels from every product the catalog ever listed: both are boot's defaults.
   const booted = await boot(config, {
     logger,
-    views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave }) => {
+    views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });
       index = registry;
-      record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity() });
+      record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity(), log: (message, fields) => log.error(message, fields) });
       site = pages({ config, reads: chains.reads, store, index: registry, recordOf: shippedRecords(), books, record, excluded: () => excluded(), products: () => catalog.products(), listing: (id) => catalog.get(id), skills: skillRecord(seatSkills), desk: deskAccount.address });
       // The agent, product and export routes come from `mountRecord` below, so the API's plain agent routes stay off.
       return createCards({ config, store });
@@ -45,10 +63,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger }: 
   const hiring = deskHiring({ config, store, desk: booted.desk, payments: till.forTask });
   mountMcp(app, { hiring, verify: deskVerifier(config), publicUrl: config.publicUrl });
   mountA2a(app, { hiring, publicUrl: config.publicUrl });
-  // The page reads the chain through public endpoints only, never through SA_RPC_URL, which can carry a key. In
-  // development the local node stands in for them.
-  const webRpc = config.chainId === 4663 ? [...RPC_URLS] : config.dev && config.rpc ? config.rpc.split(",").map((url) => url.trim()).filter(Boolean) : [];
-  const web = mountWebapp(app, { dir: webDir, rpc: webRpc, publicUrl: config.publicUrl });
+  const web = mountWebapp(app, { dir: webDir, rpc: webRpc(config), publicUrl: config.publicUrl });
 
   const registry = index!;
   const publicRecord = record!;

@@ -100,10 +100,15 @@ async function poolAgent(): Promise<string | null> {
   return null;
 }
 
-let agentId: string | null = null;
-for (let round = 0; round < 40 && !agentId; round++) {
+/** Sends what the desk's funding needs list, as the treasury would; a new agent's bond float shows once it exists. */
+async function fundNeeds() {
   const { needs } = JSON.parse((await get("/v1/ops/funding", await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }))).text) as { needs: { address: Address; amount: string | null; token: string }[] };
   for (const need of needs) await fund(need.address, need.token === "ETH" ? "0.01" : "0", need.token === "USDG" ? (need.amount ?? "0") : "0");
+}
+
+let agentId: string | null = null;
+for (let round = 0; round < 40 && !agentId; round++) {
+  await fundNeeds();
   // The indexer reads the registry 20 blocks behind the head, and the fork only mines when something is sent.
   await test.mine({ blocks: 25 });
   agentId = await poolAgent();
@@ -111,6 +116,7 @@ for (let round = 0; round < 40 && !agentId; round++) {
 }
 assert.ok(agentId, `no agent appeared:\n${logs}`);
 step(`pool agent ${agentId} provisioned after the desk's funding needs were met`);
+await fundNeeds();
 await wait(40_000);
 
 const surfaces = ["/agents", "/agents.json", `/agents/${agentId}`, `/agents/${agentId}/data.json`, `/agents/${agentId}/ledger.jsonl`, `/agents/${agentId}/checkpoints.json`, "/numbers", "/numbers.json", `/agents/${agentId}/registration.json`, `/agents/${agentId}/evidence.json`, "/.well-known/agent-card.json", "/.well-known/agent-registration.json", "/llms.txt", "/skill.md", "/v1/config", "/openapi.json", "/v1/catalog", "/catalog", `/v1/agents/${agentId}/skills`];

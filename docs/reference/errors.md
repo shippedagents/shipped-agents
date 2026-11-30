@@ -189,6 +189,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
 | `not_held` | The payment is …; only money still in the till can be refunded. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_paused` | Sending from this seat is not paused. | `/v1/ops` |
 | `not_pending` | This submission is …. | `/v1/catalog` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `not_started` | This seat's next month starts on …. | `/v1/seats`, renewal quotes, `/v1/ops` |
@@ -270,7 +271,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | … Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | Wallet rotation is not available on this desk. (and 1 more) | `/v1/ops` |
+| `unavailable` | Wallet rotation is not available on this desk. (and 3 more) | `/v1/ops` |
 
 ### Codes only MCP tools return
 

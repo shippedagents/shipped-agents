@@ -9,10 +9,12 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import type { AgentPool } from "./agents.ts";
+import type { Attention } from "./alerts.ts";
 import { USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
 import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
+import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import type { Need } from "./funding.ts";
 import { taskView, type Sources } from "./hiring.ts";
@@ -30,7 +32,7 @@ export const taskQuery = z.strictObject({
   product: z.enum(["job", "run", "seat"]).optional(),
   client: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
   agent: z.string().regex(/^\d+$/).optional(),
-  before: z.coerce.number().int().positive().optional(),
+  before: z.string().regex(/^\d+:[0-9a-f-]{36}$/i, "Pass the next value the page before ended with.").optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 export const accountsQuery = z.strictObject({ task: z.uuid().optional(), limit: z.coerce.number().int().min(1).max(500).optional() });
@@ -53,6 +55,10 @@ export interface OpsDeps {
   usage: SeatUsage;
   /** A sealed archive of the data directory, streamed: `archive` in src/backup.ts. */
   backup?: () => Promise<ReadableStream<Uint8Array>>;
+  /** Seat mail: a pause after bounces or a complaint, and lifting it. */
+  mail?: Pick<Mail, "paused" | "resume">;
+  /** What needs a person, as the last pass found it. */
+  alerts?: Pick<Attention, "list">;
   log: Logger;
 }
 
@@ -74,7 +80,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const view = (task: TaskRow) => taskView(task, sources);
@@ -102,8 +108,11 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
 
   app.get("/tasks", (c) => {
     const q = parse(taskQuery, c.req.query());
-    const rows = store.tasks.list({ state: q.state as TaskRow["state"] | undefined, product: q.product, client: q.client, agentId: q.agent, before: q.before, limit: q.limit ?? 50 });
-    return c.json({ tasks: rows.map(view), next: rows.length === (q.limit ?? 50) ? (rows.at(-1)?.created_at ?? null) : null });
+    const [at, id] = q.before?.split(":") ?? [];
+    const limit = q.limit ?? 50;
+    const rows = store.tasks.list({ state: q.state as TaskRow["state"] | undefined, product: q.product, client: q.client, agentId: q.agent, before: at && id ? { at: Number(at), id } : undefined, limit });
+    const last = rows.at(-1);
+    return c.json({ tasks: rows.map(view), next: rows.length === limit && last ? `${last.created_at}:${last.id}` : null });
   });
 
   app.get("/tasks/:id", (c) => {
@@ -195,6 +204,7 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
       seat: holdings.view(h, null),
       wipe: { attempts: h.wipe_attempts, error: h.wipe_error, next: h.wipe_next || null },
       reason: h.reason,
+      mail: { paused: mail?.paused({ agentId: h.agent_id, client: h.client }) ?? null },
       payments: store.seats.periods(h.id).map((p) => ({ taskId: p.task_id, plan: { ...holdings.plan(p, Math.floor(Date.now() / 1000)), release: holdings.plan(p, Math.floor(Date.now() / 1000)).release.toString() }, payments: till.forTask(p.task_id).map((x) => ({ ...paymentView(x), moves: till.moves(x.id) })) })),
       topups: usage.topups(h.id),
     });
@@ -204,6 +214,16 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
     const { reason, grace } = bodyOf(endSeatBody, await body(c));
     const h = await holdings.end(c.req.param("agentId"), { reason, grace });
     return c.json({ seat: holdings.view(h, null) });
+  });
+
+  app.post("/seats/:agentId/mail/resume", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    const h = holdings.live(c.req.param("agentId"));
+    if (!h) throw new DeskError(404, "not_found", "No client holds that seat.");
+    if (!mail) throw new DeskError(503, "unavailable", "Seat mail is not available on this desk.");
+    if (!mail.resume({ agentId: h.agent_id, client: h.client })) throw new DeskError(409, "not_paused", "Sending from this seat is not paused.");
+    log.info("ops: seat mail resumed", { agent: h.agent_id, reason });
+    return c.json({ resumed: true as const });
   });
 
   app.post("/seats/:agentId/release", async (c) => {
@@ -243,6 +263,11 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   });
 
   app.get("/funding", async (c) => c.json({ needs: await funding() }));
+
+  app.get("/alerts", (c) => {
+    if (!alerts) throw new DeskError(503, "unavailable", "Alerts are not available on this desk.");
+    return c.json(alerts.list());
+  });
 
   app.get("/accounts", async (c) => {
     const q = parse(accountsQuery, c.req.query());
@@ -288,12 +313,14 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   funding
+  alerts
   accounts [--task taskId] [--limit n]
   usage [--from unix] [--to unix]
   seats
   seat <agentId>
   end-seat <agentId> <reason> [--now]
   release <agentId>
+  resume-mail <agentId> <reason>
   rotate <agentId> <reason>
   backup --out <file>
   restore <file>
@@ -336,12 +363,14 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     retire: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/retire`, { reason: reason() }] : null),
     attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
     funding: () => ["GET", "/v1/ops/funding"],
+    alerts: () => ["GET", "/v1/ops/alerts"],
     accounts: () => ["GET", `/v1/ops/accounts${query(["task", "limit"])}`],
     usage: () => ["GET", `/v1/ops/usage${query(["from", "to"])}`],
     seats: () => ["GET", "/v1/ops/seats"],
     seat: () => (args[0] ? ["GET", `/v1/ops/seats/${args[0]}`] : null),
     "end-seat": () => (args[0] && reason() ? ["POST", `/v1/ops/seats/${args[0]}/end`, { reason: reason(), grace: !now }] : null),
     release: () => (args[0] ? ["POST", `/v1/ops/seats/${args[0]}/release`, {}] : null),
+    "resume-mail": () => (args[0] && reason() ? ["POST", `/v1/ops/seats/${args[0]}/mail/resume`, { reason: reason() }] : null),
     rotate: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/rotate`, { reason: reason() }] : null),
     backup: () => (flags.has("out") ? ["POST", "/v1/ops/backup", {}] : null),
     restore: () => (args[0] ? ["POST", "/v1/ops/restore"] : null),

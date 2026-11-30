@@ -8,6 +8,7 @@ import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
+import { attention } from "../src/alerts.ts";
 import { createApi, type Views } from "../src/api.ts";
 import { archive } from "../src/backup.ts";
 import { openCatalog } from "../src/catalog.ts";
@@ -173,6 +174,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
   const interim = new Map<string, string>();
+  const alerts = attention({ config, store, till, mail, pool: { failing: () => [] }, funding: async () => [], log });
   const registry = metrics();
   const app = createApi({
     config,
@@ -191,7 +193,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     facilitator: localFacilitator(chains, desk),
     limits,
     auth,
-    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }) },
+    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail, alerts },
     ready: async () => ({ ok: true, checks: {} }),
     evidence: (taskId, n) => interim.get(`${taskId}:${n}`) ?? null,
     gauges: () => [{ name: "tasks", help: "Tasks.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) }],
@@ -263,6 +265,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     dataDir,
     app,
     lifecycle,
+    alerts,
     lines,
     revenue,
     operator,

@@ -1,4 +1,7 @@
 export type Fields = Record<string, unknown>;
+export type Level = "info" | "warn" | "error";
+/** A module's one-line messages, at the level the module gives: info unless it says otherwise. */
+export type Note = (message: string, level?: Level) => void;
 
 export interface Logger {
   info: (msg: string, fields?: Fields) => void;
@@ -19,10 +22,24 @@ export function scrub(text: string): string {
   return text.replace(URL, (match) => `${match.split("://")[0]}://[redacted]`).replace(BLOB, "0x[redacted]");
 }
 
+// What the desk's own errors and viem's carry beside the message: the codes the desk branches on and the RPC's answer.
+const ERROR_FIELDS = ["code", "status", "hash", "shortMessage", "details"] as const;
+
 function clean(value: unknown, depth = 0): unknown {
   if (typeof value === "string") return scrub(value);
   if (typeof value === "bigint") return value.toString();
-  if (value instanceof Error) return { name: value.name, message: scrub(value.message) };
+  if (value instanceof Error) {
+    const out: Fields = { name: value.name, message: scrub(value.message) };
+    for (const key of ERROR_FIELDS) {
+      const field = (value as unknown as Fields)[key];
+      if (field !== undefined) out[key] = clean(field, depth + 1);
+    }
+    // Code locations only: the first lines repeat the message, which is already scrubbed above.
+    const frames = value.stack?.split("\n").filter((line) => line.startsWith("    at ")).map((line) => line.trim()).slice(0, 8);
+    if (frames?.length) out.stack = frames;
+    if (value.cause !== undefined && depth < 4) out.cause = clean(value.cause, depth + 1);
+    return out;
+  }
   if (depth > 4 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((v) => clean(v, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v, depth + 1)]));

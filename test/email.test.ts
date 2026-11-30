@@ -80,7 +80,7 @@ function setup({ holders = new Map([["12", C1]]), settings = {}, provider }: { h
     settings: { ...emailSettings({}), provider: "resend", apiKey: "re_test_key_123", domain: DOMAIN, webhookSecret: SECRET, publicUrl: "https://desk.test", ...settings },
     holder: (id) => holders.get(id) ?? null,
     onMail: (holding, wake) => void wakes.push([holding, wake]),
-    log: (m) => logs.push(m),
+    log: (m, level = "info") => logs.push(`${level} ${m}`),
     now: () => clock,
   });
   const holding: Holding = { agentId: "12", client: C1 };
@@ -322,6 +322,7 @@ test("hard bounces and complaints suppress an address everywhere; a complaint pa
   await t.call("email_send", { to: ["angry@acme.test"], subject: "Hi", text: "4" });
   await t.webhook("email.complained", { email_id: "re_sent_3", to: ["angry@acme.test"] });
   assert.match(t.mail.paused(t.holding)!.reason, /spam/);
+  assert.deepEqual(t.logs.filter((l) => l.includes("paused")), ["warn mail: sending paused for seat 12 because a recipient marked its mail as spam"]);
   await assert.rejects(t.call("email_send", { to: ["ok@acme.test"], subject: "Hi", text: "5" }), refused("email_paused"));
   assert.equal(t.mail.resume(t.holding), true);
   await t.call("email_send", { to: ["ok@acme.test"], subject: "Hi", text: "6" });

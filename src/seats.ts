@@ -126,7 +126,7 @@ export function nextDue(schedule: { days: readonly string[]; times: readonly str
 export interface SeatsDeps {
   config: Config;
   store: Store;
-  reads: Pick<PublicClient, "verifyMessage">;
+  reads: Pick<PublicClient, "verifyMessage" | "getCode">;
   holdings: Holdings;
   usage: SeatUsage;
   /** The seat's sealed notebook, for export. */

@@ -61,30 +61,57 @@ function canonical(signature: Hex): true {
   throw new DeskError(401, "bad_signature", "Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28.");
 }
 
+const unavailable = () => new DeskError(503, "chain_unavailable", "The signature could not be checked right now. Try again in a minute.", 60);
+
+/** How long an address found to hold no code is taken for a plain wallet without asking the chain again. */
+const PLAIN_FOR = 600_000;
+const plain = new WeakMap<object, Map<Address, number>>();
+
+/**
+ * Whether `address` holds code, so a 65-byte signature that does not recover to it could still be its own (ERC-1271).
+ * One that holds none is remembered for a while: a plain wallet's wrong signature is then refused with no call at all.
+ */
+async function contractAt(reads: Pick<PublicClient, "getCode">, address: Address): Promise<boolean> {
+  const known = plain.get(reads) ?? new Map<Address, number>();
+  plain.set(reads, known);
+  const now = Date.now();
+  if ((known.get(address) ?? 0) > now) return false;
+  const code = await reads.getCode({ address }).catch(() => {
+    throw unavailable();
+  });
+  if (code && code !== "0x") return true;
+  if (known.size >= 10_000) for (const [seen, until] of known) if (until <= now) known.delete(seen);
+  known.set(address, now + PLAIN_FOR);
+  return false;
+}
+
 /**
  * True when `address` signed `message`. A plain wallet's signature is checked here without a network call; a smart
- * account's (ERC-1271, or ERC-6492 before it is deployed) through the chain. A chain that cannot be read is an error,
- * never a refusal, so an outage does not read as a bad signature.
+ * account's (ERC-1271, or ERC-6492 before it is deployed) through the chain. A 65-byte signature that does not recover
+ * goes to the chain only when the address holds code. A chain that cannot be read is an error, never a refusal, so an
+ * outage does not read as a bad signature.
  */
-export async function signedBy(reads: Pick<PublicClient, "verifyMessage">, address: Address, message: string, signature: Hex): Promise<boolean> {
+export async function signedBy(reads: Pick<PublicClient, "verifyMessage" | "getCode">, address: Address, message: string, signature: Hex): Promise<boolean> {
   if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyMessage({ address, message, signature }).catch(() => false)))) return canonical(signature);
+  if (signature.length === 132 && !(await contractAt(reads, address))) return false;
   try {
     return await reads.verifyMessage({ address, message, signature });
   } catch (error) {
     if (/revert|execution reverted|invalid signature/i.test((error as Error).message)) return false;
-    throw new DeskError(503, "chain_unavailable", "The signature could not be checked right now. Try again in a minute.", 60);
+    throw unavailable();
   }
 }
 
 /** `signedBy` for EIP-712 typed data, such as a quote's Engagement. */
-export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData">, address: Address, typed: object, signature: Hex): Promise<boolean> {
+export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData" | "getCode">, address: Address, typed: object, signature: Hex): Promise<boolean> {
   const args = { address, ...typed, signature } as never;
   if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyTypedData(args).catch(() => false)))) return canonical(signature);
+  if (signature.length === 132 && !(await contractAt(reads, address))) return false;
   try {
     return await reads.verifyTypedData(args);
   } catch (error) {
     if (/revert|execution reverted|invalid signature/i.test((error as Error).message)) return false;
-    throw new DeskError(503, "chain_unavailable", "The signature could not be checked right now. Try again in a minute.", 60);
+    throw unavailable();
   }
 }
 
@@ -92,7 +119,7 @@ export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData">, 
  * Lets a report through to one of its parties. `parties` are the client and, for a job, a reviewer wallet. Throws 401
  * when the request is not signed or the signature is stale or wrong, and 403 when the signer is not a party.
  */
-export async function partyOf(reads: Pick<PublicClient, "verifyMessage">, { taskId, parties, headers, now }: { taskId: string; parties: readonly Address[]; headers: Headers; now: number }): Promise<Address> {
+export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { taskId, parties, headers, now }: { taskId: string; parties: readonly Address[]; headers: Headers; now: number }): Promise<Address> {
   const proof = proofOf(headers);
   const how = `Sign the three lines "Shipped Agents", "Read task ${taskId}" and "At <unix seconds>" with the client or reviewer wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only the client and the reviewer can read this report. ${how}`);
@@ -103,14 +130,14 @@ export async function partyOf(reads: Pick<PublicClient, "verifyMessage">, { task
 }
 
 /** `signedBy` as the catalog, seat-skill and secrets modules take it, so smart accounts (ERC-1271) sign there too. */
-export const verifier = (reads: Pick<PublicClient, "verifyMessage">) => ({ address, message, signature }: { address: Address; message: string; signature: Hex }) => signedBy(reads, address, message, signature);
+export const verifier = (reads: Pick<PublicClient, "verifyMessage" | "getCode">) => ({ address, message, signature }: { address: Address; message: string; signature: Hex }) => signedBy(reads, address, message, signature);
 
 /**
  * Lets a seat's holder read what the seat holds: its messages, results, usage, mail and notes. The proof is in the
  * X-Wallet headers, or for a page opened in a browser in the query as `wallet`, `at` and `signature`. Reads are not
  * single-use: a proof works for five minutes, like a report read.
  */
-export async function holderOf(reads: Pick<PublicClient, "verifyMessage">, { agentId, holder, headers, query, now }: { agentId: string; holder: Address; headers: Headers; query: Record<string, string | undefined>; now: number }): Promise<Address> {
+export async function holderOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { agentId, holder, headers, query, now }: { agentId: string; holder: Address; headers: Headers; query: Record<string, string | undefined>; now: number }): Promise<Address> {
   const fromQuery = query.wallet || query.at || query.signature ? new Headers({ "x-wallet": query.wallet ?? "", "x-wallet-at": query.at ?? "", "x-wallet-signature": query.signature ?? "" }) : null;
   const proof = proofOf(fromQuery ?? headers);
   const how = `Sign the three lines "Shipped Agents", "Read seat ${agentId}" and "At <unix seconds>" with the wallet that holds the seat (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature, or add wallet, at and signature to the address.`;
@@ -122,7 +149,7 @@ export async function holderOf(reads: Pick<PublicClient, "verifyMessage">, { age
 }
 
 /** Operator signatures, each used once: the nonces seen inside the window are kept in sqlite across restarts. */
-export function operatorAuth({ db, reads, operators, desk, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; reads: Pick<PublicClient, "verifyMessage">; operators: readonly Address[]; desk: string; now?: () => number }) {
+export function operatorAuth({ db, reads, operators, desk, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; reads: Pick<PublicClient, "verifyMessage" | "getCode">; operators: readonly Address[]; desk: string; now?: () => number }) {
   db.exec("create table if not exists operator_nonces (signer text not null, nonce text not null, at integer not null, primary key (signer, nonce))");
   const use = db.prepare("insert or ignore into operator_nonces (signer, nonce, at) values (?, ?, ?)");
   const prune = db.prepare("delete from operator_nonces where at < ?");

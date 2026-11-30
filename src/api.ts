@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -280,8 +280,13 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const result = lifecycle.draining ? { ok: false, checks: { shutdown: { ok: false, detail: "The desk is shutting down." } } } : await ready();
     return c.json(result, result.ok ? 200 : 503);
   });
+  /** A scraper's bearer token, held against the sha256 the measured compose names; a signature is the other way in. */
+  const scraper = (header: string | undefined) => {
+    if (!config.metricsToken || !header?.startsWith("Bearer ")) return false;
+    return timingSafeEqual(createHash("sha256").update(header.slice(7)).digest(), config.metricsToken);
+  };
   app.get("/metrics", async (c) => {
-    await auth.check({ method: "GET", path: "/metrics", body: "", headers: c.req.raw.headers });
+    if (!scraper(c.req.header("authorization"))) await auth.check({ method: "GET", path: "/metrics", headers: c.req.raw.headers });
     return c.body(metrics.render(gauges()), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
   });
   app.get("/openapi.json", (c) => c.json(openapi(config)));

@@ -8,6 +8,7 @@ import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Books, Ledger } from "./ledger.ts";
+import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { modelSettings, type Driver, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
@@ -87,7 +88,7 @@ const POLL_EVERY = 20_000;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; products: () => readonly Product[]; hooks?: TaskHooks; log?: (message: string) => void; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint }) {
   const now = () => Math.floor(Date.now() / 1000);
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -98,7 +99,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
   const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
-  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity, onRecover: (message) => log(`task ${task.id}: ${message}`) });
+  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity, onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
 
   /**
    * A seat's stored secret values, for scrubbing, and its MCP tokens. A token read during the run joins the scrubbed
@@ -301,7 +302,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!deliverable) {
       // Nothing is being sent for this task any more, so whatever is still open can be settled from the chain first.
       for (const open of book.payments((e) => e.scope === scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent")) {
-        await resolve(chains.reads, book, open, agent.account.address).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`));
+        await resolve(chains.reads, book, open, agent.account.address).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`, "warn"));
       }
       deliverable = buildDeliverable(task, agent, book, tx);
       store.tasks.update(task.id, { deliverable: canonical(deliverable) });
@@ -380,19 +381,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     try {
       transcriptOf(task, secrets).add({ type: "end", stop: "failed", detail: why });
     } catch (error) {
-      log(`task ${task.id}: transcript: ${(error as Error).message.slice(0, 200)}`);
+      log(`task ${task.id}: transcript: ${(error as Error).message.slice(0, 200)}`, "warn");
     }
     if (task.job_id) {
       try {
         await agent.shipped.jobs.concede(task.job_id, why.slice(0, 200));
         store.tasks.update(task.id, { outcome: "conceded" });
       } catch (error) {
-        log(`task ${task.id}: concede failed: ${(error as Error).message.slice(0, 200)}`);
+        log(`task ${task.id}: concede failed: ${(error as Error).message.slice(0, 200)}`, "error");
       }
     }
-    if (task.product === "seat" && task.parent) await remember(task, "failed", why).catch((error: Error) => log(`task ${task.id}: memory: ${error.message.slice(0, 160)}`));
+    if (task.product === "seat" && task.parent) await remember(task, "failed", why).catch((error: Error) => log(`task ${task.id}: memory: ${error.message.slice(0, 160)}`, "warn"));
     await hooks.failed?.(store.tasks.get(task.id)!, why);
-    log(`task ${task.id}: failed: ${why}`);
+    log(`task ${task.id}: failed: ${why}`, "warn");
   }
 
   /**
@@ -468,7 +469,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       for (const payment of open) {
         const taskId = payment.scope.replace(/^task:/, "");
         if (inflight.has(taskId)) continue;
-        await resolve(chains.reads, book, payment, agent.account.address).catch((error: Error) => log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`));
+        await resolve(chains.reads, book, payment, agent.account.address).catch((error: Error) => log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`, "warn"));
       }
     }
   }
@@ -489,15 +490,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         if (kind !== "work") polled.set(task.id, Date.now() + POLL_EVERY);
       } catch (error) {
         const message = (error as Error).message.slice(0, 300);
-        log(`task ${task.id}: ${message}`);
+        log(`task ${task.id}: ${message}`, "warn");
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
-        if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${tries} times: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`));
+        if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${tries} times: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);
         if (kind === "work") running.delete(agent.row.agent_id);
-        if (timer && kind === "work") void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`));
+        if (timer && kind === "work") void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`, "error"));
       }
     })();
     inflight.set(task.id, step);
@@ -534,7 +535,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     if (Date.now() - lastReconcile >= RECONCILE_EVERY) {
       lastReconcile = Date.now();
-      started.push(reconcile().catch((error: Error) => log(`reconcile: ${error.message.slice(0, 200)}`)));
+      started.push(reconcile().catch((error: Error) => log(`reconcile: ${error.message.slice(0, 200)}`, "error")));
     }
     return started;
   }
@@ -548,8 +549,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     start({ every = 5_000 }: { every?: number } = {}) {
       if (timer) return;
       shutdown = new AbortController();
-      timer = setInterval(() => void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`)), every);
-      void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`));
+      timer = setInterval(() => void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`, "error")), every);
+      void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`, "error"));
     },
     /** Stops scheduling, cuts model calls at the next safe point (tool calls finish) and waits for every step. */
     async stop() {

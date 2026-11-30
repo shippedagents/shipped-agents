@@ -33,6 +33,7 @@ services:
       SA_RPC_URL: ${SA_RPC_URL}
       SA_EMAIL_API_KEY: ${SA_EMAIL_API_KEY}
       SA_EMAIL_WEBHOOK_SECRET: ${SA_EMAIL_WEBHOOK_SECRET}
+      SA_ALERT_WEBHOOK_SECRET: ${SA_ALERT_WEBHOOK_SECRET}
       SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it to the payees agents may never pay, or empty to block none}
 {{CHAIN_RPCS}}
     healthcheck:

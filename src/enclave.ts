@@ -73,9 +73,12 @@ export async function openEnclave({ dataDir, dev, endpoint, env = process.env, t
 
   const { DstackClient } = await import("@phala/dstack-sdk");
   const socket = endpoint ?? DSTACK_SOCKET;
-  const client = new DstackClient(socket, { timeoutMs });
-  const version = await client.version().catch((error: Error) => {
-    throw new Error(`The dstack guest agent at ${socket} does not serve the v1 API, which needs a dstack 0.6 OS image: ${error.message}`);
+  // The client checks the socket as it is made, so a missing one fails here, before any call.
+  const { client, version } = await (async () => {
+    const client = new DstackClient(socket, { timeoutMs });
+    return { client, version: await client.version() };
+  })().catch((error: Error) => {
+    throw new Error(`No dstack guest agent with the v1 API answers at ${socket}. In a CVM the desk needs a dstack 0.6 OS image; outside one, development runs with SA_DEV=1. ${error.message}`);
   });
   const info = await client.info();
   const composeHash = bytesToHex(info.compose_hash) as Hash;
