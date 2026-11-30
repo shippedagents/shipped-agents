@@ -174,7 +174,9 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
-While one is open it checks on every pass, and a met need clears within about 15 seconds.
+While one is open it checks on every pass, and a met need clears within about 15 seconds. A seat that starts and a
+top-up that settles make the desk read the needs again and run a pass at once, so their `funding` alert does not wait
+for the next check.
 
 Each condition is raised once and cleared once. The desk logs `alert: <kind>` at warn when it starts, with `key`,
 `detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open.
@@ -280,6 +282,13 @@ What each wallet needs:
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions |
 | The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
+
+A seat agent is listed for USDG only once a client holds its seat; while it waits idle, it needs gas alone. When a seat
+starts, and when a top-up settles and raises a seat's spending allowance, the agent's need grows at once, and the desk
+raises the `funding` alert for it in the same moment. Until the treasury sends the money, a payment the seat's work
+needs that is larger than the agent's wallet holds is not made: nothing is paid or charged, and the seat's holder reads
+that the seat is waiting for funds ([Top up](../hire/seat-month.md#top-up)). What an accepted job costs the pool agent's
+float, besides its purchases, is in [How a job settles](../concepts/bond-registry.md#outcomes).
 
 An empty list, `{"needs": []}`, means every wallet holds enough. The till needs nothing: the desk submits its payments
 and pays their gas. A need whose `amount` is `null` names a wallet whose balance could not be read just then; the

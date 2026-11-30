@@ -4,9 +4,9 @@ Manage a seat's month: see what it has used, pay for more in advance, renew it o
 data when you choose.
 
 Every action here is signed by the wallet that holds the seat. Commands run from a checkout of the repository
-([Before you hire](../hiring.md)). The output on this page comes from a development desk with a scripted model
-([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)), where `26697` is the seat's agent id;
-[Status](../status.md) says what is live.
+([Before you hire](../hiring.md)). The output on this page comes from a
+[scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), where a script plays the model and
+`26705` is the seat's agent id; [Status](../status.md) says what is live.
 
 ## The month
 
@@ -51,34 +51,29 @@ renewal (**Month's fee**, **Usage**, **Total**), and every top-up with its state
 #### CLI
 
 ```sh
-npm run -s cli -- seat usage 26697 | jq '{months: [.months[] | {start, end, model: .model.percent, spend: .spend.percent, items: [.spend.items[] | {label, symbol, amount}]}], unbilled: {from: .unbilled.from, to: .unbilled.to}, topups: [.topups[] | .state]}'
+npm run -s cli -- seat usage 26705 | jq '{months: [.months[] | {start, end, model: .model.percent, spend: .spend.percent, items: [.spend.items[] | {label, symbol, amount}]}], unbilled: {from: .unbilled.from, to: .unbilled.to}, topups: [.topups[] | .state]}'
 ```
 
 ```json
 {
   "months": [
     {
-      "start": 1796030689,
-      "end": 1798626289,
+      "start": 1796051469,
+      "end": 1798647070,
       "model": 0,
-      "spend": 0.3,
+      "spend": 0.5,
       "items": [
-        {
-          "label": "commissioned",
-          "symbol": "USDG",
-          "amount": "50000"
-        },
         {
           "label": "earned",
           "symbol": "USDG",
-          "amount": "100000"
+          "amount": "250000"
         }
       ]
     }
   ],
   "unbilled": {
-    "from": 1796030689,
-    "to": 1796030748
+    "from": 1796051469,
+    "to": 1796051696
   },
   "topups": [
     "paid"
@@ -113,6 +108,14 @@ library.
 - An order is open for an hour, and a seat has at most three unpaid orders (429 `too_many_topups`).
 - Only an active seat can be topped up.
 
+The raised allowances apply as soon as the top-up is paid. Spending also needs money in the seat agent's own wallet,
+which the desk's operator tops up from the funding list; a settled top-up raises the agent's entry on that list and
+alerts the operator at once ([Fund the desk and its agents](../operate/operations.md#fund-the-desk-and-its-agents)).
+Until the money arrives, a payment larger than the agent's wallet holds is not made. Nothing is paid or charged, and the
+message carries a `notice`, shown in the console and in `seat results`: "The seat is waiting for funds from the desk: a
+payment of … could not be made, because its wallet holds …. Nothing was paid, and nothing was charged to you." Send that
+work again later.
+
 <!-- tabs -->
 
 #### Web app
@@ -126,29 +129,30 @@ transaction and no gas.
 ```ts
 const { topup } = await shipped.seat.topup(
   seatId,
-  { model: "5" }, // what you add to this month's model allowance, in USDG
-  { maxPrice: "5" }, // the most this call may pay
+  { model: "<amount>" }, // what you add to this month's model allowance, in USDG
+  { maxPrice: "5" }, // a ceiling: the most this call may pay
 );
 console.log(topup);
 ```
 
 ```text
 {
-  id: 'cabb1024-9dda-4b04-8000-ef8d0bc17522',
+  id: 'ca58efec-b395-4fc9-95a6-10b55e677f62',
   state: 'paying',
-  model: '5000000',
+…
   spend: '0',
-  amount: '5000000',
+…
   applied: '0',
-  createdAt: 1796030731,
-  expiresAt: 1796034331,
+  createdAt: 1796051684,
+  expiresAt: 1796055284,
   paidAt: null,
   pay: null
 }
 ```
 
 `state` moves from `open` (waiting for payment) to `paying` (settling) to `paid`, or to `expired` or `void` when it
-was never paid. `applied` is how much of it has been used against usage.
+was never paid. The cut lines are `model` and `amount`, what the order adds and costs, in USDG units. `applied` is how
+much of it has been used against usage.
 
 <!-- /tabs -->
 
@@ -179,14 +183,14 @@ A seat an operator ended early cannot be renewed (409 `seat_closed`), and a wall
 
 #### Web app
 
-On **Usage and billing**, under **Renewal**, choose **Renew seat 26697**, or open `/hire/seat?renew=26697`. The button
+On **Usage and billing**, under **Renewal**, choose **Renew seat 26705**, or open `/hire/seat?renew=26705`. The button
 shows while the seat is active or in grace, unless it was ended early. The quote's **Bill** gives the fee and the
 usage after top-up credit; your usage statement itemises the usage.
 
 #### CLI
 
 ```sh
-npm run cli -- hire seat --renew 26697 --brief "Track daily closes for the tokens and stocks we name, and keep a note for each one." --max 10 --yes
+npm run cli -- hire seat --renew 26705 --brief "Track daily closes for the tokens and stocks we name, and keep a note for each one." --max 10 --yes
 ```
 
 ```text
@@ -233,12 +237,12 @@ while a renewal you paid for waits to start.
 #### CLI
 
 ```sh
-npm run cli -- seat cancel-renewal 26697 --yes
+npm run cli -- seat cancel-renewal 26705 --yes
 ```
 
 ```text
-Take back seat 26697's renewal
-  - Sign to take back the renewal you paid for seat 26697. Its month has not started, so its fee comes back in full and the seat ends with the month it is in.
+Take back seat 26705's renewal
+  - Sign to take back the renewal you paid for seat 26705. Its month has not started, so its fee comes back in full and the seat ends with the month it is in.
 This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote.
 ```
 
@@ -277,14 +281,13 @@ When grace ends, the seat is released, unless a payment for it is still being re
 6. offers the agent to the next client.
 
 If any step fails, the release is tried again after one minute, five, fifteen, then every hour, and the agent is
-offered to nobody until it succeeds. [Rehearse a whole hire](../tutorials/rehearse-a-hire.md) runs a seat through
-grace and release:
+offered to nobody until it succeeds. A month and its grace take weeks on a desk, so this line comes from
+[Rehearse a whole hire](../tutorials/rehearse-a-hire.md), which moves the clocks forward: its `seat-lapsed` scenario
+runs a seat through grace and release, and checks that nothing of its client's is left.
 
 ```text
 …
-- the second month ran out: the seat is in grace, messages wait, and the client still reads its data
-- grace ended: notes, memory, uploaded and picked skills, the secret and message contents wiped and checked on disk and in sqlite; both months' fees reached revenue
-- seat 26695 is offered to the next client with nothing of the last one's
+PASS seat-lapsed (2 s): seat 26705 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 steps
 …
 ```
 
@@ -311,18 +314,18 @@ and the desk logs which part kept data.
 
 #### Web app
 
-On the **Delete data** tab, under **Delete everything the seat holds**, type the seat's number in **Type 26697 to
+On the **Delete data** tab, under **Delete everything the seat holds**, type the seat's number in **Type 26705 to
 confirm** and choose **Sign and delete the seat's data**.
 
 #### CLI
 
 ```sh
-npm run cli -- seat delete-data 26697 --yes
+npm run cli -- seat delete-data 26705 --yes
 ```
 
 ```text
-Delete seat 26697's data
-  - Sign to wipe what seat 26697 holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages. The seat keeps running, empty, until its month ends. This cannot be undone.
+Delete seat 26705's data
+  - Sign to wipe what seat 26705 holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages. The seat keeps running, empty, until its month ends. This cannot be undone.
 {
   "deleted": true,
   "parts": [
@@ -355,7 +358,7 @@ Delete seat 26697's data
       "clean": true
     }
   ],
-  "at": 1796030752
+  "at": 1796051805
 }
 ```
 
@@ -377,7 +380,7 @@ cannot be renewed, and in grace a message gets 410 `seat_ended`: "This seat was 
 renewed. Its data is kept until …, then wiped. To continue, take a new seat."
 
 ```sh
-npm run -s cli -- status 53585bf8-76b3-4105-a87a-e79ed4db681f --json | jq '{state, error, payment: .payment.state}'
+npm run -s cli -- status 86be4524-9b02-4bec-9071-010a49f389f8 --json | jq '{state, error, payment: .payment.state}'
 ```
 
 ```json

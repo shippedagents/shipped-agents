@@ -11,44 +11,48 @@ From a checkout of the repository, where `npm run cli --` starts the command lin
 npm run cli -- verify numbers
 ```
 
-The example ran against a development desk on a local fork whose one client had hired a job and commissioned a run, with
-a scripted model in place of Claude ([verify ledger](ledger.md#run-it) has the same desk, on port 8672 with its fork on
-8671). The line for the fees figure is cut (`…`), since it adds up prices.
+The example ran against the [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) of
+[verify ledger](ledger.md#run-it), where two clients had made six hires: three jobs, two commissioned runs and a seat.
+The second client's only job was not settled yet, so it does not count as a paying hirer. The line for the fees figure
+is cut (`…`), since it adds up prices.
 
 ```sh
-export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
+export SHIPPED_AGENTS_URL=http://127.0.0.1:8642 SHIPPED_AGENTS_RPC=http://127.0.0.1:8641
 npm run cli -- verify numbers --allow-unattested
 ```
 
 ```text
-Public numbers as of 2026-11-30T09:04:04Z
+Public numbers as of 2026-11-30T15:15:38Z
 
 Not checked (1)
-  --    ledgers_unchecked        1 ledgers passed with items not checked. Run verify ledger <agentId> to see them.
+  --    ledgers_unchecked        3 ledgers passed with items not checked. Run verify ledger <agentId> to see them.
 
 Passed (12)
   ok    chain                    The RPC serves chain 4663; the numbers are for chain 4663.
-  ok    hires_complete           The 2 hires are exactly the 2 engagements these providers opened on chain.
+  ok    hires_complete           The 6 hires are exactly the 6 engagements these providers opened on chain.
   ok    payments                 Every x402 payment and till movement in the export is on chain as listed.
   ok    till_complete            Every transfer out of the till is a refund or a release the export lists.
   ok    jobs                     Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.
-  ok    ledgers_complete         A ledger is published for each of the 1 hired agents.
+  ok    ledgers_complete         A ledger is published for each of the 2 hired agents.
   ok    ledgers                  Every published ledger passed its checks.
   ok    figure_paying_hirers     Distinct paying hirers: 1
   ok    figure_repeat_rate       Repeat rate: 1 of 1 paying hirer (100%)
   ok    figure_accepted_jobs     Accepted-job rate: 1 of 1 ended job (100%)
 …
-  ok    figure_payments_by_label Agent payments by label: Earned: … Commissioned: …
+  ok    figure_payments_by_label Agent payments by label: Earned: 1.25 USDG. Commissioned: 0.25 USDG.
 
-Ledgers (1)
-  --    agent 26695
+Ledgers (3)
+  --    agent 26704
+  --    agent 26705
+  --    agent 26706
 
 Warning: A wallet Shipped runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.
 
 NOT FULLY CHECKED: no check failed, and 1 item was not checked: ledgers_unchecked. Each says above what would check it.
 ```
 
-It exited with 3: the ledger it checked comes from a development runtime, so its checkpoint is not attested. Under
+It exited with 3: the ledgers it checked come from a development runtime, so their checkpoints are not attested. The
+desk publishes a ledger for each of its three agents, the idle seat agent's included, while two were hired. Under
 **Ledgers**, each agent's ledger is `ok` (verified), `--` (passed with items not checked) or `FAIL` with the failed
 checks named.
 
@@ -143,7 +147,7 @@ The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire
 | `moves` | What the till sent on from that payment: `{kind, to, amount, tx}`, with `kind` `release` (to the revenue wallet) or `refund` (to the payer) |
 | `job` | For a job: `{id, outcome}`, the job on Shipped's job registry. Otherwise `null` |
 
-The commissioned run from the example, without its amounts:
+The first commissioned run from the example, without its amounts:
 
 ```sh
 curl -s $DESK/numbers/hires.json | jq '.hires[1] | {engagementId, agentId, agentWallet, client, provider, product, openedAt, payment: {payer: .payment.payer, tx: .payment.tx}, moves: [.moves[] | {kind, to, tx}], job}'
@@ -152,21 +156,21 @@ curl -s $DESK/numbers/hires.json | jq '.hires[1] | {engagementId, agentId, agent
 ```json
 {
   "engagementId": "2",
-  "agentId": "26695",
-  "agentWallet": "0xa687B3f190FF18223D32D5e15e461A272C699D82",
-  "client": "0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2",
-  "provider": "0x0aFd3402df0Ec93038FcF6BECbb426046163e11C",
+  "agentId": "26704",
+  "agentWallet": "0xf6214aD3ec260C456987415A89a7488b5BdF2542",
+  "client": "0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C",
+  "provider": "0x903A58265692Bc7067d47171195365A28484Fe7c",
   "product": "run",
-  "openedAt": 1796029434,
+  "openedAt": 1796051459,
   "payment": {
-    "payer": "0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2",
-    "tx": "0xba28dda69f1a73b3c8cc2e9cbafbcd7401daca37dd8c195e28f043047ed5e2ff"
+    "payer": "0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C",
+    "tx": "0x3f94b2d60cb34c983c08771c3d8b4c29e2aee78885a946dd6d8580722bcaa493"
   },
   "moves": [
     {
       "kind": "release",
-      "to": "0xD401123221B079d4ae72f30721c35E774ed6bEb7",
-      "tx": "0x411eaa57f9c2b6488b270db131e8b86393db130785ad5860bcc69daf516e2fda"
+      "to": "0xC9D63038Fb411De641dC9231599052D1d9903209",
+      "tx": "0x86c5b1bcf35df5fb5f6bb6e2a674c516b54bd5cf8f935dd62b442f0bd9cc0baf"
     }
   ],
   "job": null
