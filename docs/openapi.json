@@ -453,7 +453,8 @@
                       "description": "False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."
                     },
                     "email": {
-                      "type": "boolean"
+                      "type": "boolean",
+                      "description": "Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."
                     },
                     "buy": {
                       "type": "boolean"
