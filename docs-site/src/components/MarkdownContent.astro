@@ -85,6 +85,10 @@ import Default from "@astrojs/starlight/components/MarkdownContent.astro";
       if (table) box.removeAttribute("aria-label");
     }
   }
+  const all = [...document.querySelectorAll<HTMLElement>(".sl-markdown-content table, .sa-diagram")];
   const boxes = new ResizeObserver((entries) => entries.forEach((e) => fit(e.target as HTMLElement)));
-  for (const box of document.querySelectorAll<HTMLElement>(".sl-markdown-content table, .sa-diagram")) boxes.observe(box);
+  for (const box of all) boxes.observe(box);
+  // A web font that arrives after layout widens a table's content without resizing the table's own box.
+  document.fonts.ready.then(() => all.forEach(fit));
+  window.addEventListener("load", () => all.forEach(fit));
 </script>

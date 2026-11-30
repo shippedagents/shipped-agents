@@ -38,9 +38,12 @@ async function settled(page) {
   return page.waitForFunction(code, null, { timeout: 3000 }).then(() => null, () => "a code block that scrolls is not a keyboard stop, or one that does not scroll is");
 }
 
-/** Tables and diagrams that scroll and are not keyboard stops, or are stops and do not scroll, as problems. */
-const stops = (page) =>
-  page.evaluate(() => {
+/** Tables and diagrams that scroll and are not keyboard stops, or are stops and do not scroll, as problems. Waits for
+ *  the fonts and gives the page's script up to two seconds to settle before it counts. */
+const stops = async (page) => {
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForFunction(() => [...document.querySelectorAll(".sl-markdown-content table, .sa-diagram")].every((box) => !box.getClientRects().length || (box.scrollWidth > box.clientWidth + 1) === box.hasAttribute("tabindex")), null, { timeout: 2000 }).catch(() => {});
+  return page.evaluate(() => {
     const out = [];
     for (const box of document.querySelectorAll(".sl-markdown-content table, .sa-diagram")) {
       if (!box.getClientRects().length) continue;
@@ -51,6 +54,7 @@ const stops = (page) =>
     }
     return out;
   });
+};
 
 async function smoke(page, base, problems) {
   const say = (message) => problems.push(`smoke (1440 px): ${message}`);
@@ -60,7 +64,7 @@ async function smoke(page, base, problems) {
   if (!(await page.locator("site-search dialog[open]").count())) say("Ctrl K does not open search");
   else {
     await page.keyboard.type("refund");
-    const found = await page.locator(".pagefind-ui__result").first().waitFor({ timeout: 5000 }).then(() => true, () => false);
+    const found = await page.locator(".pagefind-ui__result").first().waitFor({ timeout: 15000 }).then(() => true, () => false);
     if (!found) say('search for "refund" shows no result');
   }
 

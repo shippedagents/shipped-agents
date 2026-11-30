@@ -35,6 +35,7 @@ const markup = (text) =>
     .replace(/^import .*$/gm, "")
     .replace(/<(script|style)\b[\s\S]*?<\/\1>/g, "")
     .replace(/<[^>]*>/g, " ")
+    .replace(/[<>]/g, " ")
     .replace(/\{[^{}]*\}/g, " ");
 
 function prose(markdown) {

@@ -96,6 +96,7 @@ const plain = (markdown) =>
   markdown
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/<[^>]+>/g, "")
+    .replace(/[<>]/g, "")
     .replace(/[`*_]/g, "")
     .replace(/\s+/g, " ")
     .trim();
