@@ -704,7 +704,7 @@ contract EngagementRegistryInvariantTest is Test {
         }
     }
 
-    function invariant_runtimeOfIsRetiredWhenTheProviderOrWalletDiffers() public view {
+    function invariant_runtimeOfIsVoidWhileTheProviderOrWalletDiffers() public view {
         uint256[] memory agents = handler.agentList();
         for (uint256 i = 0; i < agents.length; i++) {
             RegistryHandler.Runtime memory recorded = handler.ghostRuntime(agents[i]);

@@ -299,7 +299,7 @@ test("a backup does not need the temporary directory, which the container caps a
   }
 });
 
-test("seat and usage views for the operator, and a wallet rotation that waits for work in flight", async () => {
+test("seat and usage views for the operator, and a desk without wallet rotation says so", async () => {
   const seats = await get("/v1/ops/seats");
   assert.equal(seats.status, 200);
   assert.ok(Array.isArray(((await seats.json()) as { seats: unknown[] }).seats));
@@ -332,7 +332,7 @@ test("evidence is renewed when it is old or names code other than what the CVM r
   assert.equal(staleEvidence(doc(now - 60, "0xbb"), "0xaa", now), true, "an upgraded CVM attests its agents again");
 });
 
-test("the ops CLI ends seats, retries releases and writes a sealed backup to a file", async () => {
+test("the ops CLI ends seats, lifts a mail pause, writes a sealed backup to a file and refuses a restore on a running desk", async () => {
   const printed: string[] = [];
   const out = (t: string) => printed.push(t);
   const env = { SA_OPERATOR_KEY: d.operatorKey, SHIPPED_AGENTS_URL: "http://desk.test" };

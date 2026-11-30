@@ -81,8 +81,8 @@ async function renew(client: PrivateKeyAccount, agentId: string) {
   return { q, taskId: body.task.id };
 }
 
-/** Model cost for the seat agent, recorded as the worker does for one turn of a message. */
 let turn = 0;
+/** Model cost for the seat agent, recorded as the worker does for one turn of a message. */
 const spendModel = (agentId: string, taskId: string, usdg: number) =>
   d.runUsage.record(taskId, agentId, ++turn, { model: "claude-opus-5-5", input: 1000, output: 100, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: Math.round(usdg * 1e9) });
 const finish = (taskId: string, summary = "Done.") => d.store.tasks.update(taskId, { state: "delivered", deliverable: JSON.stringify({ summary, body: "# Result", stuck: [], payments: [] }), report: "{}" });

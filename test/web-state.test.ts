@@ -41,7 +41,7 @@ test("routes: every app page matches, and no API, record or statement path does"
   for (const path of [href.start(), href.hire("run"), href.quote(id), href.task(id), href.report(id), href.work(), href.seats(), href.seat("3", "notes"), href.list(), href.submission(id)]) assert.notEqual(match(path.split("?")[0]!).page, "missing", path);
 });
 
-test("chrome: the header and footer for the record pages carry the product names and escape nothing they should not", () => {
+test("chrome: the header and footer for the record pages carry the product names, mark the current page and claim no relation", () => {
   const header = headerHtml("catalog");
   for (const name of ["Hire an agent", "Commission a run", "List your product", "Agents", "Catalog", "Numbers", "Your work"]) assert.match(header, new RegExp(name));
   assert.match(header, /href="\/catalog" aria-current="page"/);

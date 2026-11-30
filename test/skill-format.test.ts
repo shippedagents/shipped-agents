@@ -169,7 +169,7 @@ const refusedManifest = (over: Record<string, unknown>, message: RegExp) => {
   assert.ok(result.problems.some((p) => message.test(p)), `${JSON.stringify(result.problems)} should match ${message}`);
 };
 
-test("a manifest without a schema is read as the first format and migrated, without changing its hash", () => {
+test("a manifest without a schema is read as the first format and migrated, and a field or schema it cannot read is named", () => {
   const raw = { name: "lookup", version: "1.0.0", hosts: ["API.Example.com"], spend: [{ chainId: 4663, asset: USDG.toLowerCase(), perCall: "1", perJob: "5" }], payees: [PAYEE], publisher: PAYEE.toLowerCase() };
   const result = parseManifest(raw);
   assert.equal(result.migratedFrom, 1);

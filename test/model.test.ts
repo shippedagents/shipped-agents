@@ -312,7 +312,7 @@ test("one tool result reaches the model within 120,000 characters, cut in the mi
   assert.equal(logged.output.body, result.body, "the transcript keeps the whole result");
 });
 
-test("a stream whose tool input could not be parsed is re-issued; an API error is not retried by the loop", async () => {
+test("a stream whose tool input could not be parsed is re-issued, and the run still delivers", async () => {
   const run = setup([() => Promise.reject(new SyntaxError("Unexpected end of JSON input")), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
   assert.equal((await run.go()).stop, "delivered");
   assert.equal(run.requests.length, 2);

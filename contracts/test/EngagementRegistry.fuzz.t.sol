@@ -751,7 +751,7 @@ contract EngagementRegistryFuzzTest is Test {
         assertEq(setAt, block.timestamp);
     }
 
-    function testFuzz_anyOtherWalletRetiresTheEvidence(address wallet) public {
+    function testFuzz_anyOtherWalletVoidsTheEvidence(address wallet) public {
         vm.assume(wallet != owner);
         _nameProvider();
         vm.prank(provider);

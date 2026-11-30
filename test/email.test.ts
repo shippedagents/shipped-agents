@@ -108,7 +108,7 @@ function setup({ holders = new Map([["12", C1]]), settings = {}, provider }: { h
 
 const refused = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
 
-test("Svix signatures are checked over the raw body, in constant time, and only while fresh", () => {
+test("Svix signatures are checked over the raw body and only while fresh, and any one of several may match", () => {
   const raw = '{"type":"email.received"}';
   const headers = svix(raw, NOW, "msg_1");
   assert.equal(verifySvix(raw, headers, SECRET, NOW), "svix:msg_1");

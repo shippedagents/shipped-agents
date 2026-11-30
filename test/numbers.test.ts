@@ -68,7 +68,7 @@ test("each figure follows its method and leaves out wallets Shipped Agents runs"
   for (const f of Object.values(out)) assert.ok(f.method.length > 40 && !f.method.includes("—"), f.id);
 });
 
-test("small numbers are shown as they are", () => {
+test("shares, empty figures, a job's outcome and kept share, and amounts by chain read as the numbers page shows them", () => {
   assert.equal(share(2, 3), 66.6);
   assert.equal(share(1, 3), 33.3);
   assert.equal(share(0, 0), null);
