@@ -25,6 +25,13 @@ const COMPRESS = /\.(js|css|html|svg|ttf|json)$/;
 
 const sha = (bytes: Uint8Array, algorithm = "sha256", encoding: "hex" | "base64" = "hex") => createHash(algorithm).update(bytes).digest(encoding);
 
+/** zlib writes the build machine's OS into byte 9 of the gzip header; 255 is "unknown", the same on every machine. */
+const gzip = (bytes: Uint8Array) => {
+  const out = gzipSync(bytes, { level: 9 });
+  out[9] = 255;
+  return out;
+};
+
 /** Swaps the module the app takes its Shipped jobs client from, for a test build on a chain without Shipped. */
 const swapJobs = (path: string): Plugin => ({
   name: "jobs",
@@ -96,7 +103,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   for (const [path, bytes] of [...files]) {
     if (!COMPRESS.test(path)) continue;
     files.set(`${path}.br`, brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }));
-    files.set(`${path}.gz`, gzipSync(bytes, { level: 9 }));
+    files.set(`${path}.gz`, gzip(bytes));
   }
 
   const list = [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha(bytes) })).sort((a, b) => (a.path < b.path ? -1 : 1));

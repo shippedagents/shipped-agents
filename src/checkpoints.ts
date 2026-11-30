@@ -448,7 +448,16 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
     return made;
   }
 
+  /** An agent provisioned after boot has no checkpoint; it gets its first now rather than at the next hourly pass. */
+  async function firsts() {
+    for (const agentId of agents()) {
+      if (latestRow(agentId) || queues.has(agentId)) continue;
+      await checkpoint(agentId, "schedule").catch((error: Error) => log("record: first checkpoint failed", { agentId, error: error.message }));
+    }
+  }
+
   let timer: ReturnType<typeof setInterval> | null = null;
+  let newcomers: ReturnType<typeof setInterval> | null = null;
 
   return {
     sync,
@@ -487,16 +496,23 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
     afterDelivery(agentId: string) {
       return checkpoint(agentId, "delivery").catch((error: Error) => log("record: checkpoint after a delivery failed", { agentId, error: error.message }));
     },
-    /** Checkpoints at once (as `boot`), then every `every` milliseconds. */
-    start({ every = 3_600_000, refreshAfter = 86_400 }: { every?: number; refreshAfter?: number } = {}) {
+    /**
+     * Checkpoints at once (as `boot`), then every `every` milliseconds. An agent with no checkpoint yet, such as one
+     * provisioned after boot, gets its first within `first` milliseconds.
+     */
+    start({ every = 3_600_000, refreshAfter = 86_400, first = 30_000 }: { every?: number; refreshAfter?: number; first?: number } = {}) {
       if (timer) return;
       void tick(refreshAfter, "boot");
       timer = setInterval(() => void tick(refreshAfter), every);
       timer.unref?.();
+      newcomers = setInterval(() => void firsts(), first);
+      newcomers.unref?.();
     },
     async stop() {
       if (timer) clearInterval(timer);
+      if (newcomers) clearInterval(newcomers);
       timer = null;
+      newcomers = null;
       await Promise.allSettled([...queues.values()]);
     },
   };

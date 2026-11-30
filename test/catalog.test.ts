@@ -398,6 +398,7 @@ test("the routes serve the catalog, take signed submissions and keep review behi
   assert.deepEqual([res.status, await res.json()], [200, { product: "acme", payee: P1, state: "released" }]);
   assert.deepEqual(((await (await app.request("/v1/catalog/acme")).json()) as { provenPayees: string[] }).provenPayees, []);
 
+  for (const path of ["/catalog", "/catalog/acme"]) assert.match((await app.request(path)).headers.get("content-security-policy")!, /^default-src 'none'; style-src 'sha256-/, path);
   const page = await (await app.request("/catalog")).text();
   assert.match(page, /Listing is free and placement is never sold, so products appear in order of name\./);
   assert.match(page, /-webkit-font-smoothing:antialiased/);

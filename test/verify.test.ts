@@ -6,20 +6,22 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { createTestClient, createWalletClient, getAddress, http, type Address, type Hash, type PrivateKeyAccount } from "viem";
+import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, type Address, type Hash, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { openRecord, type PublicEntry, type PublicRecord } from "../src/checkpoints.ts";
 import { chainOf, USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { CollateralError, type Pins, type QuoteVerdict } from "../src/evidence.ts";
-import { indexer, shippedRecords, type Indexer } from "../src/indexer.ts";
+import { indexer, reasonOf, shippedRecords, type Indexer } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts } from "../src/numbers.ts";
+import { deskVerifier } from "../src/mcp.ts";
+import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts, type NumbersDocument } from "../src/numbers.ts";
 import { mountRecord, pages } from "../src/pages.ts";
 import { format, policyOf } from "../src/policy.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { EXIT, main, verifyAgent, verifyLedger, verifyNumbers } from "../src/verify.ts";
+import { EXIT, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
 import { world, type World } from "./anvil.ts";
 import { tdxEvidence } from "./fixtures/tdx.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
@@ -44,7 +46,8 @@ let till: PrivateKeyAccount;
 let hires: Hire[] = [];
 let pins: Pins;
 const served = new Map<string, string>();
-const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n };
+const requested: string[] = [];
+const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx" | "inside" | "large", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n, inside: 0n, large: 0n };
 /** Whether the record's enclave answers with TDX quotes or as a development runtime. */
 let tdx = false;
 let quoteAnswer: () => Promise<QuoteVerdict> = async () => ({ ok: true, status: "UpToDate", advisories: [] });
@@ -57,6 +60,12 @@ const deskFetch = (async (url: string | URL | Request, init?: RequestInit) => {
   const text = String(url);
   return text.startsWith(DESK) ? app.request(text.slice(DESK.length), init) : fetch(url, init);
 }) as typeof fetch;
+/** The evidence server below listens on loopback, which the network guard refuses, so most tests read it directly. */
+const plainFetch = async (url: string) => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`The server answered ${response.status}.`);
+  return response.text();
+};
 
 const chain = () => chainOf(31337, [w.url]);
 const writer = (account: PrivateKeyAccount) => createWalletClient({ account, chain: chain(), transport: http(w.url) });
@@ -84,6 +93,7 @@ before(async () => {
   for (const account of [w.accounts.agent, w.accounts.owner, w.accounts.wallet, w.accounts.clientA, w.accounts.clientB]) await mint(account.address, 1_000_000_000n);
 
   server = createServer((req, res) => {
+    requested.push(req.url ?? "");
     const body = served.get(req.url ?? "");
     res.writeHead(body ? 200 : 404, { "content-type": "application/json" }).end(body ?? "{}");
   });
@@ -117,6 +127,12 @@ before(async () => {
   pins = pinsFor(doc);
   await w.hire(ids.tdx, clientB, 0n);
 
+  ids.inside = await w.addAgent(clientA);
+  served.set(`/agents/${ids.inside}/evidence.json`, await w.attest(ids.inside, clientA.address, `https://127.0.0.1:${(server.address() as AddressInfo).port}/agents/${ids.inside}/evidence.json`));
+  ids.large = await w.addAgent(clientB);
+  await publish(ids.large, clientB.address);
+  served.set(`/agents/${ids.large}/evidence.json`, " ".repeat(4_000_001));
+
   dir = mkdtempSync(join(tmpdir(), "sa-record-verify-"));
   config = { ...loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_ENGAGEMENT_REGISTRY: w.registry, SA_REVENUE_WALLET: revenue }), caps: [rule] };
   store = openStore(dir);
@@ -147,7 +163,7 @@ after(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-const verify = (agentId: bigint, options: { allowUnattested?: boolean; maxAgeDays?: number; pins?: Pins } = {}) => verifyAgent({ agentId, registry: w.registry, rpc: w.url, verifyQuote, ...options });
+const verify = (agentId: bigint, options: { allowUnattested?: boolean; maxAgeDays?: number; pins?: Pins } = {}) => verifyAgent({ agentId, registry: w.registry, rpc: w.url, verifyQuote, fetchEvidence: plainFetch, ...options });
 
 test("dev evidence fails, and with --allow-unattested it passes without being called verified", async () => {
   const strict = await verify(ids.dev);
@@ -206,12 +222,76 @@ test("missing evidence, unknown agents and tampered documents fail", async () =>
   assert.ok((await verify(ids.tampered, { allowUnattested: true })).failures.includes("hash"));
 });
 
+test("evidence is fetched through the network guard, by the CLI and by the desk's verify_agent, so no provider's URI reaches inside", async (t) => {
+  const before = requested.length;
+  const inside = await verifyAgent({ agentId: ids.inside, registry: w.registry, rpc: w.url, verifyQuote });
+  assert.deepEqual(inside.failures, ["fetch"]);
+  assert.match(inside.checks.find((c) => c.name === "fetch")!.detail, /127\.0\.0\.1 resolves to 127\.0\.0\.1, and it is not a public internet address\.$/);
+  const desk = (await deskVerifier({ ...config, rpc: w.url })(ids.dev.toString(), { allowUnattested: true })) as Verification;
+  assert.deepEqual(desk.failures, ["fetch"]);
+  assert.match(desk.checks.find((c) => c.name === "fetch")!.detail, /Only https URLs are allowed\.$/);
+  t.mock.method(console, "log", () => {});
+  assert.equal(await main(["agent", ids.dev.toString(), "--registry", w.registry, "--rpc", w.url, "--allow-unattested"], { verifyQuote, env: {} }), EXIT.failed);
+  assert.equal(requested.length, before, "no request reached the loopback server");
+
+  // The desk the reader names is the one exception: its exports are read from it already, so its evidence is too.
+  const named = (agentId: bigint) => main(["agent", agentId.toString(), "--registry", w.registry, "--rpc", w.url, "--desk", base, "--allow-unattested"], { verifyQuote, env: {} });
+  assert.equal(await named(ids.dev), EXIT.unchecked);
+  assert.deepEqual(requested.slice(before), [`/agents/${ids.dev}/evidence.json`]);
+  const out: string[] = [];
+  t.mock.method(console, "log", (line: string) => out.push(line));
+  assert.equal(await named(ids.large), EXIT.failed);
+  assert.match(out.join("\n"), /FAIL {2}fetch .*: The document is larger than 4,000,000 bytes\./);
+});
+
+test("an RPC that fails is a check that could not run, never a missing agent", async (t) => {
+  const down = new Proxy(w.reads, {
+    get(target, prop, receiver) {
+      if (prop === "readContract") return async (args: { functionName: string }) => (args.functionName === "ownerOf" ? Promise.reject(new Error("HTTP request failed. Status: 503")) : target.readContract(args as never));
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  await assert.rejects(verifyAgent({ agentId: ids.dev, registry: w.registry, reads: down, verifyQuote, fetchEvidence: plainFetch }), /Status: 503/);
+
+  // The same through the CLI, with an RPC that answers every call but ownerOf with a 503.
+  const rpc = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const calls = [JSON.parse(body) as { method: string; params?: { data?: string }[] }].flat();
+    if (calls.some((c) => c.method === "eth_call" && c.params?.[0]?.data?.startsWith("0x6352211e"))) return void res.writeHead(503).end("busy");
+    const upstream = await fetch(w.url, { method: "POST", headers: { "content-type": "application/json" }, body });
+    res.writeHead(upstream.status, { "content-type": "application/json" }).end(await upstream.text());
+  });
+  await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+  t.after(() => rpc.close());
+  const out: string[] = [];
+  t.mock.method(console, "log", (line: string) => out.push(line));
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const run = (agentId: bigint) => main(["agent", agentId.toString(), "--registry", w.registry, "--rpc", `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`], { verifyQuote, fetchEvidence: plainFetch, env: {} });
+  assert.equal(await run(ids.dev), EXIT.unavailable);
+  assert.match(out.join("\n"), /^Verification could not run/);
+  assert.doesNotMatch(out.join("\n"), /has no agent/);
+  assert.equal(await main(["agent", "999", "--registry", w.registry, "--rpc", w.url], { verifyQuote, fetchEvidence: plainFetch, env: {} }), EXIT.failed, "an agent the registry refuses is missing");
+});
+
+test("a reason that carries viem's details reads as one sentence, without the RPC URL", () => {
+  assert.equal(reasonOf(new HttpRequestError({ url: `${w.url}/secret`, details: "fetch failed" })), "HTTP request failed: fetch failed");
+});
+
+test("verify reads the command line's environment names, and the desk's older names still work", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const run = (env: NodeJS.ProcessEnv) => main(["agent", ids.dev.toString(), "--allow-unattested"], { verifyQuote, fetchEvidence: plainFetch, env });
+  assert.equal(await run({ SHIPPED_AGENTS_RPC: w.url, SHIPPED_AGENTS_REGISTRY: w.registry, SA_RPC_URL: "http://127.0.0.1:1" }), EXIT.unchecked);
+  assert.equal(await run({ SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry }), EXIT.unchecked);
+});
+
 test("the CLI separates exit codes, reads pins files, prints JSON and never prints the RPC URL", async (t) => {
   const out: string[] = [];
   t.mock.method(console, "log", (line: string) => out.push(line));
   t.mock.method(console, "error", (line: string) => out.push(line));
   const args = ["--registry", w.registry, "--rpc", w.url];
-  const run = (argv: string[]) => main(argv, { verifyQuote, env: {} });
+  const run = (argv: string[]) => main(argv, { verifyQuote, fetchEvidence: plainFetch, env: {} });
   assert.equal(await run([ids.dev.toString(), ...args]), EXIT.failed, "the bare agent id still works");
   assert.equal(await run(["agent", ids.dev.toString(), ...args, "--allow-unattested"]), EXIT.unchecked);
   const file = join(dir, "pins.json");
@@ -240,7 +320,7 @@ test("verify ledger recomputes the chain, checks it against an attested checkpoi
   tdx = true;
   await record.checkpoint(ids.tdx.toString(), "delivery");
   tdx = false;
-  const v = await verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: deskFetch, verifyQuote });
+  const v = await verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.equal(v.verified, true, v.report);
   assert.equal(v.entries, 2);
   assert.equal(v.checkpoint?.type, "tdx");
@@ -248,12 +328,29 @@ test("verify ledger recomputes the chain, checks it against an attested checkpoi
   assert.deepEqual(v.totals.earned.map((t) => t.amount), ["1000000"]);
   assert.match(v.report, /VERIFIED/);
 
-  const devLedger = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, verifyQuote });
+  const devLedger = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(devLedger.failures.includes("checkpoint_attested") && devLedger.failures.includes("agent_runtime"));
-  const lenient = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, verifyQuote });
+  const lenient = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.equal(lenient.ok, true, lenient.report);
   assert.ok(lenient.unchecked.some((c) => c.name === "checkpoint_attested"));
   assert.deepEqual(lenient.totals.commissioned.map((t) => t.amount), ["3000000"]);
+});
+
+test("--max-age holds the agent behind a ledger or the numbers to it", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const ledger = (extra: string[]) => main(["ledger", ids.tdx.toString(), "--registry", w.registry, "--rpc", w.url, "--desk", DESK, ...extra], { fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, env: {} });
+  await w.reads.request({ method: "evm_increaseTime", params: [60] } as never);
+  await w.reads.request({ method: "evm_mine", params: [] } as never);
+  assert.equal(await ledger([]), EXIT.unchecked);
+  assert.equal(await ledger(["--max-age", "0.0001"]), EXIT.failed, "evidence a minute old is older than 8.64 seconds");
+  const numbers = await verifyNumbers({ registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, maxAgeDays: 0.0001, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, jobOf });
+  assert.ok(numbers.ledgers.every((l) => l.failures.includes("agent_runtime")), numbers.report);
+});
+
+test("an empty ledger says it has no entries", async () => {
+  const empty = (async (url: string | URL | Request, init?: RequestInit) => (String(url).endsWith("/ledger.jsonl") ? new Response("") : deskFetch(url, init))) as typeof fetch;
+  const v = await verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: empty, fetchEvidence: plainFetch, verifyQuote });
+  assert.equal(v.checks.find((c) => c.name === "chain")!.detail, "The ledger has no entries yet.");
 });
 
 test("verify numbers recomputes every figure from the chain and the exports, and catches what the export leaves out", async () => {
@@ -279,7 +376,7 @@ test("verify numbers recomputes every figure from the chain and the exports, and
   ];
   jobs.set("41", { worker: w.accounts.owner.address, client: third!.client, amount: 10_000_000n, remainderBps: 10_000, ruling: 1, ruledBy: clientA.address, settled: true });
 
-  const run = () => verifyNumbers({ registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, verifyQuote, jobOf });
+  const run = () => verifyNumbers({ registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, jobOf });
   const v = await run();
   assert.equal(v.ok, true, v.report);
   assert.equal(v.verified, false, "the development ledger leaves items unchecked");
@@ -288,6 +385,9 @@ test("verify numbers recomputes every figure from the chain and the exports, and
   assert.equal(published("paying_hirers"), 2);
   assert.deepEqual(published("fees"), [{ chainId: 31337, asset: USDG, amount: String(40_000_000 + 32_000_000 + 10_000_000) }]);
   assert.match(v.report, /figure_fees/);
+  const rows = v.report.split("\nLedgers (")[0]!.split("\n").filter((line) => /^ {2}(ok {2}|FAIL|-- {2}) {2}\S/.test(line));
+  const width = Math.max(...rows.map((line) => line.slice(8).indexOf(" ")));
+  assert.ok(width > 22 && rows.every((line) => line[8 + width] === " " && line[9 + width] !== " "), "every detail starts in one column, after the longest check name");
 
   const dropped = hires.pop()!;
   assert.ok((await run()).failures.includes("hires_complete"));
@@ -299,6 +399,49 @@ test("verify numbers recomputes every figure from the chain and the exports, and
   hires[1] = hidden;
   jobs.set("41", { ...jobs.get("41")!, client: clientB.address === third!.client ? clientA.address : clientB.address });
   assert.ok((await run()).failures.includes("jobs"));
+});
+
+/** The numbers export with `change` made to it, as a desk could publish it. */
+const rewrite = (change: (doc: NumbersDocument) => void) =>
+  (async (url: string | URL | Request, init?: RequestInit) => {
+    const response = await deskFetch(url, init);
+    if (!String(url).endsWith("/numbers.json")) return response;
+    const doc = (await response.json()) as NumbersDocument;
+    change(doc);
+    return Response.json(doc);
+  }) as typeof fetch;
+const numbersRun = (get: typeof fetch = deskFetch) => verifyNumbers({ registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: get, fetchEvidence: plainFetch, verifyQuote, jobOf });
+
+test("verify numbers lets one transfer back one hire only", async () => {
+  const [, second, third] = index.allEngagements(w.accounts.desk.address);
+  jobs.set("41", { ...jobs.get("41")!, client: third!.client });
+  assert.equal((await numbersRun()).ok, true);
+  const original = [...hires];
+  hires[1] = { ...original[1]!, payment: { ...original[0]!.payment! }, moves: [] };
+  const twice = await numbersRun();
+  hires.splice(0, hires.length, ...original);
+  assert.ok(twice.failures.includes("payments"), twice.report);
+  assert.match(twice.checks.find((c) => c.name === "payments")!.detail, new RegExp(`hire ${second!.id}: .* already backs another hire`));
+});
+
+test("verify numbers reads hires from engagement 1 on, whatever block the desk says it reads from", async () => {
+  const [first, second] = index.allEngagements(w.accounts.desk.address);
+  const opened = await w.reads.getContractEvents({ address: w.registry, abi: engagementRegistryAbi, eventName: "EngagementOpened", fromBlock: 0n });
+  const late = opened.find((e) => e.args.engagementId === second!.id)!.blockNumber;
+  const dropped = hires.shift()!;
+  const skipped = await numbersRun(rewrite((doc) => (doc.fromBlock = late.toString())));
+  hires.unshift(dropped);
+  assert.ok(skipped.failures.includes("hires_complete"), skipped.report);
+  assert.match(skipped.checks.find((c) => c.name === "hires_complete")!.detail, new RegExp(`Engagement ${first!.id} is on chain and not in the hires export`));
+});
+
+test("verify numbers lists a published figure it does not compute, and compares every copy of one it does", async () => {
+  const extra = await numbersRun(rewrite((doc) => doc.figures.push({ id: "revenue" as never, title: "Revenue", value: 1_000_000, display: "1,000,000 USDG", method: "Everything." })));
+  assert.equal(extra.ok, true, extra.report);
+  assert.equal(extra.verified, false);
+  assert.match(extra.unchecked.find((c) => c.name === "figure_revenue")?.detail ?? "", /^Revenue: the desk publishes 1000000, and this verifier does not compute that figure\.$/);
+  const doubled = await numbersRun(rewrite((doc) => doc.figures.push({ ...doc.figures.find((f) => f.id === "fees")!, value: [] })));
+  assert.ok(doubled.failures.includes("figure_fees"), "a second, different figure under a known id is compared too");
 });
 
 test("a rewritten ledger, a payment that never happened and a payment from another wallet are caught", async () => {
@@ -315,7 +458,7 @@ test("a rewritten ledger, a payment that never happened and a payment from anoth
   });
   const forged = (async (url: string | URL | Request, init?: RequestInit) =>
     String(url).endsWith(`/agents/${agentId}/ledger.jsonl`) ? new Response(rewritten.map((e) => `${canonical(e)}\n`).join("")) : deskFetch(url, init)) as typeof fetch;
-  const v = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: forged, verifyQuote });
+  const v = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: forged, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(v.checks.find((c) => c.name === "chain")?.ok, "the rebuilt chain holds by itself");
   assert.ok(v.failures.includes("checkpoint_head") && v.failures.includes("checkpoint_history"), v.report);
 
@@ -323,7 +466,7 @@ test("a rewritten ledger, a payment that never happened and a payment from anoth
   await pay(ids.tdx, w.accounts.owner, 4_000_000n, "earned", w.accounts.clientB.address, mintTx.transactionHash);
   const other = await usdg(w.accounts.clientB, shop, 5_000_000n);
   await pay(ids.tdx, w.accounts.owner, 5_000_000n, "earned", w.accounts.clientB.address, other);
-  const after = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: deskFetch, verifyQuote });
+  const after = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(after.failures.includes("transactions"));
   assert.deepEqual(after.payments.map((p) => p.ok), [true, false, false]);
   assert.match(after.payments[2]!.detail, /not the agent's wallet/);

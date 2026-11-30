@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
@@ -10,7 +10,7 @@ import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type C
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
 import type { Books } from "./ledger.ts";
 import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
-import { guard } from "./net.ts";
+import { fetchDocument } from "./net.ts";
 import { format } from "./policy.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
 import type { RecordAction, SkillRecord } from "./skills/seat.ts";
@@ -165,6 +165,27 @@ td[data-label]::before{content:attr(data-label) ": ";color:#66645e}
 
 export const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
+/**
+ * A URL from the registry or a listing as a link target, or null. Any provider writes these, and escaping keeps a
+ * value inside its attribute but not off a `javascript:` or `data:` scheme, so only web addresses become links.
+ */
+export function webUrl(value: string): string | null {
+  if (!URL.canParse(value)) return null;
+  const url = new URL(value);
+  return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
+}
+
+/**
+ * Headers on every record page. The pages run no script and style themselves with the one inline stylesheet below,
+ * so the policy allows that stylesheet by its hash and nothing else: no script, no inline handlers, no frames.
+ */
+export const RECORD_HEADERS: Readonly<Record<string, string>> = {
+  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(CSS).digest("base64")}'`, "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+};
+
 export const dateOf = (seconds: number | bigint) =>
   new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(Number(seconds) * 1000));
 
@@ -248,19 +269,13 @@ export interface PagesOptions {
   now?: () => number;
 }
 
-const guardedFetch = async (url: string) => {
-  const response = await guard({ limits: { maxBytes: 4_000_000, timeoutMs: 15_000, idleMs: 10_000, requests: 1 } }).fetch(url, { headers: { accept: "application/json" } });
-  if (!response.ok) throw new Error(`answered ${response.status}`);
-  return response.text();
-};
-
 /**
  * The public record's pages: every agent on the Engagement Registry, whoever runs it, with its runtime evidence,
  * hirers and, for agents Shipped Agents runs, its skills, payments and attested ledger; the agent index; and one page
  * per product with its totals by label. Every page has a JSON twin with the same content.
  */
 export function pages(options: PagesOptions) {
-  const { config, reads, store, index, recordOf, books, desk, pins, verifyQuote = verifyQuoteOnline, fetchEvidence = guardedFetch, pageSize: PAGE_SIZE = 50, now = () => Math.floor(Date.now() / 1000) } = options;
+  const { config, reads, store, index, recordOf, books, desk, pins, verifyQuote = verifyQuoteOnline, fetchEvidence = fetchDocument, pageSize: PAGE_SIZE = 50, now = () => Math.floor(Date.now() / 1000) } = options;
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const products = typeof options.products === "function" ? options.products : () => options.products as readonly Product[];
   const registry = (() => {
@@ -517,6 +532,8 @@ export function pages(options: PagesOptions) {
   function runtimeSection(d: AgentData) {
     const r = d.runtime;
     const notChecked = r.notChecked.length;
+    const evidence = r.evidenceURI ? webUrl(r.evidenceURI) : null;
+    const source = !r.evidenceURI ? "an address this page has not indexed yet" : evidence ? new URL(evidence).host : "an address that is not a web address";
     const head: Record<RuntimeState, string> = {
       verified: `<div class="notice ok"><strong>Every check passed.</strong> The evidence was checked against the published values listed below, and Intel's certificates confirm the hardware quote.</div>`,
       attested: `<div class="notice ok"><strong>Attested by Intel TDX hardware.</strong> Every check that ran passed. ${escape(plural(notChecked, "item was", "items were"))} not checked against published values; they are listed below.</div>`,
@@ -524,7 +541,7 @@ export function pages(options: PagesOptions) {
       unchecked: `<div class="notice"><strong>Intel's check has not run yet.</strong> The evidence matches the record on chain, and Intel's certificates could not be fetched just now. This page shows the result once they can be.</div>`,
       failed: `<div class="notice bad"><strong>The evidence does not check out.</strong> The failed checks are listed below.</div>`,
       missing: `<div class="notice bad"><strong>No current evidence.</strong> The registry holds no runtime evidence for this agent's current wallet and provider. Evidence lapses when either one changes.</div>`,
-      unfetched: `<div class="notice"><strong>The evidence could not be fetched.</strong> The runtime record points to ${escape(r.evidenceURI ? new URL(r.evidenceURI).host : "an address this page has not indexed yet")}, which did not serve it just now. Nothing was checked.</div>`,
+      unfetched: `<div class="notice"><strong>The evidence could not be fetched.</strong> The runtime record points to ${escape(source)}, which did not serve it just now. Nothing was checked.</div>`,
       unavailable: `<div class="notice">${UNREADABLE}</div>`,
     };
     if (!r.evidenceHash) return head[r.state];
@@ -539,13 +556,13 @@ export function pages(options: PagesOptions) {
     ].join("");
     const pinned = r.pins ? `${plural(r.pins.composeHashes, "release compose hash", "release compose hashes")}, ${plural(r.pins.appIds.length, "app id")}, ${plural(r.pins.kmsIds, "key service")}, ${plural(r.pins.osImages, "OS image")}, ${plural(r.pins.boot, "boot measurement set")}` : "None. Items that need them stay not checked.";
     const age = r.ageDays === null ? "" : ` (${r.ageDays === 0 ? "today" : `${plural(r.ageDays, "day")} ago`})`;
-    const link = r.evidenceURI ?? (d.service ? `/agents/${d.agentId}/evidence.json` : null);
+    const link = r.evidenceURI ? evidence : d.service ? `/agents/${d.agentId}/evidence.json` : null;
     const facts = `<dl>
 <dt>Runtime</dt><dd>${r.evidenceType === "tdx" ? "Intel TDX" : r.evidenceType === "dev" ? "Development, no enclave" : escape(r.evidenceType ?? "")}</dd>
 <dt>Code measurement</dt><dd class="mono">${escape(r.measurement)}</dd>
 <dt>Recorded</dt><dd>${r.setAt ? `${escape(dateOf(r.setAt))}${escape(age)}` : ""}</dd>
 <dt>Published values used</dt><dd>${escape(pinned)}</dd>
-<dt>Document</dt><dd>${link ? `<a href="${escape(link)}">Evidence document</a>` : "Not indexed yet"}</dd>
+<dt>Document</dt><dd>${link ? `<a href="${escape(link)}" rel="nofollow">Evidence document</a>` : r.evidenceURI ? "At an address that is not a web address" : "Not indexed yet"}</dd>
 </dl>`;
     // What the evidence shows is only said of evidence that passed every check that ran.
     const scope = r.state === "attested" || r.state === "verified" ? proofScope(Boolean(d.service), r.state === "verified", r.notCovered.some((c) => c.name === "envs")) : "";
@@ -585,7 +602,8 @@ export function pages(options: PagesOptions) {
             : e.endedEarly
               ? `${from} until it was ended on ${dateOf(e.end)}.`
               : `${from} to ${dateOf(e.end)}.`;
-        return `<p>${escape(period)}${e.active ? ` <span class="pass">Active</span>` : ""} <a class="muted" href="${escape(e.termsURI)}" rel="nofollow">Terms</a></p>`;
+        const terms = webUrl(e.termsURI);
+        return `<p>${escape(period)}${e.active ? ` <span class="pass">Active</span>` : ""} ${terms ? `<a class="muted" href="${escape(terms)}" rel="nofollow">Terms</a>` : `<span class="muted">Terms at an address that is not a web address</span>`}</p>`;
       });
       return `<div class="hirer"><p>${addressLink(client, client)}</p>${lines.join("")}</div>`;
     });
@@ -750,7 +768,7 @@ ${ledgerSection(d)}
       const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
       const current = shown === mark ? Math.min(page, pages) : 1;
       const size = shown === mark ? PAGE_SIZE : PRODUCT_ROWS;
-      return { total: list.length, page: current, pages: shown === mark ? pages : Math.ceil(list.length / PRODUCT_ROWS), items: list.slice((current - 1) * size, current * size) };
+      return { total: list.length, page: current, pages: shown === mark ? pages : Math.max(1, Math.ceil(list.length / PRODUCT_ROWS)), items: list.slice((current - 1) * size, current * size) };
     };
     return {
       id: productId,
@@ -804,6 +822,7 @@ export function productDocument(
   txCell: (p: PaymentView) => string = (p) => (p.status === "paid" ? "Paid" : "Pending"),
 ) {
   const listing = d.listing;
+  const site = listing ? webUrl(listing.site) : null;
   const notes: Record<Mark, string> = { earned: "This is the figure that counts as demand.", commissioned: "Paid for by the product's own team; never counted as demand." };
   let totals = `<p>What Shipped agents have paid ${escape(d.name)}, by label, is on <a href="/products/${escape(d.id)}">its record page</a>.</p>`;
   let sections = "";
@@ -825,7 +844,7 @@ export function productDocument(
   }
   const listed = listing
     ? `<h2>Listing</h2><dl>
-<dt>Site</dt><dd><a href="${escape(listing.site)}" rel="nofollow noopener">${escape(new URL(listing.site).hostname)}</a></dd>
+<dt>Site</dt><dd>${site ? `<a href="${escape(site)}" rel="nofollow noopener">${escape(new URL(site).hostname)}</a>` : escape(listing.site)}</dd>
 <dt>Listed</dt><dd>${escape(dateOf(listing.listedAt))}, version ${listing.version}${listing.updatePending ? ". An update is in review." : ""}</dd>
 <dt>Owner wallet</dt><dd><code>${escape(listing.owner)}</code></dd>
 <dt>Payees</dt><dd>${listing.payees.map((a) => `<code>${escape(a)}</code> <span class="muted">${listing.provenPayees.includes(a) ? (a === listing.owner ? "The owner's wallet." : "Signed for this product.") : "Not signed for this product, so payments to it are not counted here."}</span>`).join("<br>") || "None"}</dd>
@@ -887,10 +906,10 @@ const HTML = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json; charset=utf-8";
 
 function send(c: Context, body: string, type: string, maxAge: number, extra: Record<string, string> = {}) {
-  return c.body(body, 200, { "content-type": type, "cache-control": `public, max-age=${maxAge}, stale-while-revalidate=${maxAge * 5}`, "x-content-type-options": "nosniff", "access-control-allow-origin": "*", ...extra });
+  return c.body(body, 200, { ...RECORD_HEADERS, "content-type": type, "cache-control": `public, max-age=${maxAge}, stale-while-revalidate=${maxAge * 5}`, "access-control-allow-origin": "*", ...extra });
 }
 const missing = (c: Context, json: boolean, what: string) =>
-  json ? c.json({ error: "not_found", detail: `${what} Every agent is listed at /agents.json.` }, 404, { "access-control-allow-origin": "*" }) : c.html(notFoundPage(what), 404);
+  json ? c.json({ error: "not_found", detail: `${what} Every agent is listed at /agents.json.` }, 404, { "access-control-allow-origin": "*" }) : c.html(notFoundPage(what), 404, RECORD_HEADERS);
 
 /**
  * The record's routes. Mount after removing api.ts's own `/agents`, `/agents/:id` and `/agents/:id/data.json`:

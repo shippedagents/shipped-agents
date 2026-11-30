@@ -8,7 +8,7 @@ import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import { DeskError } from "./errors.ts";
 import type { Product } from "./marks.ts";
-import { escape, layout, productDocument, REPOSITORY } from "./pages.ts";
+import { escape, layout, productDocument, RECORD_HEADERS, REPOSITORY } from "./pages.ts";
 import { checkSkill, fromBundle, readDir, toBundle, type Bundle, type Checked, type Problem } from "./skills/check.ts";
 import { BUILTIN_DIR, pathClash, writeSkill, type CatalogSkill } from "./skills/load.ts";
 import { imitates } from "./skills/names.ts";
@@ -615,10 +615,10 @@ export function mountCatalog(app: Hono, { catalog, requireOperator }: CatalogRou
     }
   });
 
-  app.get("/catalog", (c) => c.html(catalogPage(catalog.list())));
+  app.get("/catalog", (c) => c.html(catalogPage(catalog.list()), 200, RECORD_HEADERS));
   app.get("/catalog/:id", (c) => {
     const detail = catalog.get(c.req.param("id"));
-    return detail ? c.html(productPage(detail)) : c.notFound();
+    return detail ? c.html(productPage(detail), 200, RECORD_HEADERS) : c.notFound();
   });
 
   app.use("/v1/ops/catalog/*", requireOperator);

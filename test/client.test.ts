@@ -69,7 +69,7 @@ test("shows the confirm callback what will be signed and paid, and stops when it
   assert.equal(seen[0]!.pays, 10_000_000n);
   assert.match(seen[0]!.lines.join("\n"), /Sign the engagement for the job "Weekly gas report" with agent 12/);
   assert.match(seen[0]!.lines.join("\n"), /Fund the Shipped job with 10 USDG/);
-  assert.match(seen[0]!.lines.join("\n"), /readable by you and your reviewer only/);
+  assert.match(seen[0]!.lines.join("\n"), /readable by you and your reviewer only\. The terms, brief included, are public at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64}$/m, "a private report does not make the brief private");
 });
 
 const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, ((client: Address) => object)?][] = [

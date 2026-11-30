@@ -45,6 +45,8 @@ const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 h
 const taskId = z.uuid().describe("The task id: hiring returns it, and every task has one.");
 const agentId = z.string().regex(/^\d+$/, "a decimal agent id").describe("The agent's number, such as 12. A seat's id is its agent's id.");
 
+const VISIBILITY = `Who reads the report: "public" for anyone with the link, "parties" for the client and the reviewer wallet only. Jobs with a reviewer wallet and seats default to parties, runs to public. A council-reviewed job is always public. Either way the terms, brief included, are public: the agent's record links to them.`;
+
 const json = (value: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
 
 async function answer(work: () => Promise<unknown>): Promise<CallToolResult> {
@@ -90,7 +92,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       inputSchema: z.object({
         product: z.enum(["job", "run", "seat"]),
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
-        brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done."),
+        brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done. The brief is public: it is part of the terms the agent's record links to."),
         title: z.string().optional().describe("Jobs only. 3 to 96 characters."),
         amount: z.string().optional().describe('Jobs only. The price in USDG as a decimal string, such as "10".'),
         deadline: z.number().int().optional().describe("Jobs only. When the work is due, in unix seconds, one hour to 14 days from now."),
@@ -99,7 +101,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         skills: z.array(z.string()).optional().describe("Seats only. Up to 20 catalog skill names; list_catalog shows them."),
         agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
         ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled commissioned."),
-        visibility: z.enum(["public", "parties"]).optional().describe('Who reads the report: "public" for anyone with the link, "parties" for the client and the reviewer wallet only. Jobs with a reviewer wallet and seats default to parties, runs to public. A council-reviewed job is always public.'),
+        visibility: z.enum(["public", "parties"]).optional().describe(VISIBILITY),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
@@ -251,7 +253,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     return hire;
   };
   const resumeId = z.uuid().optional().describe("The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice.");
-  const visibility = z.enum(["public", "parties"]).optional();
+  const visibility = z.enum(["public", "parties"]).optional().describe(VISIBILITY);
 
   tool(
     "hire_job",

@@ -1,4 +1,4 @@
-import { decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
 import type { Deliverable, Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
@@ -164,27 +164,40 @@ async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
 
 export interface ChainContext {
   reads: PublicClient;
+  /** The chain `reads` serves. Payments the report lists on other chains are not checked here. */
+  chainId: number;
   registry: Address;
   /** The deeds contract jobs live on. Shipped's own unless a test says otherwise. */
   deeds?: Address;
 }
 
-/** What the chain shows: the engagement, the job's evidence hash, and each payment the report lists. */
-export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, registry, deeds = DEEDS }: ChainContext): Promise<{ checks: Check[]; warnings: string[] }> {
+const firstLine = (error: unknown) => (error as Error).message.split("\n")[0]!.slice(0, 160);
+/** The chain answered, and the answer is no: the call reverted, or the transaction is not there. Anything else is a read that failed. */
+const refused = (error: unknown) => error instanceof BaseError && Boolean(error.walk((e) => e instanceof ContractFunctionRevertedError || e instanceof TransactionReceiptNotFoundError || e instanceof TransactionNotFoundError));
+
+/**
+ * What the chain shows: the engagement, the job's evidence hash, and each payment the report lists. A read that fails
+ * leaves its check under `notChecked`; only an answer from the chain that does not match the report fails one.
+ */
+export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, chainId, registry, deeds = DEEDS }: ChainContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[] }> {
   const checks: Check[] = [];
+  const notChecked: Verdict["notChecked"] = [];
   const warnings: string[] = [];
   const d = report.deliverable;
   const settle = async (name: string, work: () => Promise<{ ok: boolean; detail: string }>) => {
     try {
       checks.push({ name, ...(await work()) });
     } catch (error) {
-      checks.push({ name, ok: false, detail: `Could not be read from the chain: ${(error as Error).message.split("\n")[0]!.slice(0, 160)}` });
+      notChecked.push({ name, detail: `Could not be read from the chain: ${firstLine(error)}` });
     }
   };
 
   if (d.engagementId) {
     await settle("engagement", async () => {
-      const e = await readRegistry(reads, registry).engagement(BigInt(d.engagementId!));
+      const e = await readRegistry(reads, registry)
+        .engagement(BigInt(d.engagementId!))
+        .catch((error: unknown) => (refused(error) ? null : Promise.reject(error)));
+      if (!e) return { ok: false, detail: `The Engagement Registry has no engagement ${d.engagementId}.` };
       const wrong = [e.agentId.toString() !== d.agentId && "agent", !same(e.client, d.client) && "client", !same(e.termsHash, d.termsHash) && "terms"].filter(Boolean);
       return { ok: wrong.length === 0, detail: wrong.length ? `Engagement ${d.engagementId} on the Engagement Registry names another ${wrong.join(", ")}.` : `Engagement ${d.engagementId} on the Engagement Registry names this agent, this client and these terms.` };
     });
@@ -209,36 +222,64 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
 
   const settled = d.payments.filter((p) => p.status === "settled" && p.tx);
   for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was still ${p.status} when the report was made.`);
-  if (settled.length > 0) {
-    await settle("payments", async () => {
-      const wrong: string[] = [];
-      for (const p of settled) {
-        const receipt = await reads.getTransactionReceipt({ hash: p.tx as Hash });
-        const native = !isAddress(p.asset, { strict: false }) || same(p.asset, zeroAddress);
-        if (receipt.status !== "success") {
-          wrong.push(`${p.tx} failed`);
-          continue;
-        }
-        if (native) {
-          const tx = await reads.getTransaction({ hash: p.tx as Hash });
-          if (!same(tx.from, d.agentWallet) || !same(tx.to, p.to) || tx.value.toString() !== p.amount) wrong.push(`${p.tx} is not ${p.amount} wei from the agent to ${p.to}`);
-          continue;
-        }
-        const paid = receipt.logs.some((log) => {
-          if (!same(log.address, p.asset)) return false;
-          try {
-            const event = decodeEventLog({ abi: [transfer], data: log.data, topics: log.topics });
-            return same(event.args.from, d.agentWallet) && same(event.args.to, p.to) && event.args.value.toString() === p.amount;
-          } catch {
-            return false;
-          }
-        });
-        if (!paid) wrong.push(`${p.tx} holds no transfer of ${p.amount} from the agent to ${p.to}`);
+  const elsewhere = settled.filter((p) => p.chainId !== chainId);
+  if (elsewhere.length) notChecked.push({ name: "other_chains", detail: `${elsewhere.length} settled ${elsewhere.length === 1 ? "payment is" : "payments are"} on chain ${[...new Set(elsewhere.map((p) => p.chainId))].join(", ")}, which this check does not read. npm run cli -- verify ledger ${d.agentId}, in a checkout of the repository, checks them against the agent's public ledger.` });
+  const here = settled.filter((p) => p.chainId === chainId);
+  if (here.length) {
+    const used = new Set<string>();
+    const wrong: string[] = [];
+    const unread: string[] = [];
+    for (const p of here) {
+      try {
+        const problem = await paymentProblem(reads, p, d.agentWallet, used);
+        if (problem) wrong.push(problem);
+      } catch (error) {
+        if (refused(error)) wrong.push(`${p.tx} is not on chain ${chainId}`);
+        else unread.push(`${p.tx}: ${firstLine(error)}`);
       }
-      return { ok: wrong.length === 0, detail: wrong.length ? `Payments that do not match the chain: ${wrong.join("; ")}.` : `Each of the ${settled.length} settled payments is on chain as the report lists it.` };
-    });
+    }
+    if (wrong.length) checks.push({ name: "payments", ok: false, detail: `Payments that do not match the chain: ${wrong.join("; ")}.` });
+    else if (unread.length) notChecked.push({ name: "payments", detail: `${unread.length} of ${here.length} settled payments could not be read from the chain: ${unread[0]}` });
+    else checks.push({ name: "payments", ok: true, detail: `Each of the ${here.length} settled payments is on chain as the report lists it.` });
   }
-  return { checks, warnings };
+  if (settled.some((p) => p.via)) warnings.push("Some payments were made from the desk's card wallet named in each one, which the desk publishes as one of its own wallets.");
+  return { checks, notChecked, warnings };
+}
+
+type Payment = Report["deliverable"]["payments"][number];
+
+/**
+ * Why a settled payment does not match its transaction, or null when it does: the transaction succeeded and moved the
+ * amount to the payee from the agent's wallet, or from the card wallet the payment names in `via`. Each transfer
+ * counts for one payment only, as in verify ledger.
+ */
+async function paymentProblem(reads: PublicClient, p: Payment, agentWallet: string, used: Set<string>): Promise<string | null> {
+  const hash = p.tx as Hash;
+  const payer = p.via ?? agentWallet;
+  const from = p.via ? "the card wallet" : "the agent";
+  const receipt = await reads.getTransactionReceipt({ hash });
+  if (receipt.status !== "success") return `${hash} failed`;
+  if (!isAddress(p.asset, { strict: false }) || same(p.asset, zeroAddress)) {
+    const tx = await reads.getTransaction({ hash });
+    const key = `${hash}:native`;
+    if (used.has(key) || !same(tx.from, payer) || !same(tx.to, p.to) || tx.value.toString() !== p.amount) return `${hash} is not ${p.amount} wei from ${from} to ${p.to}`;
+    used.add(key);
+    return null;
+  }
+  for (const log of receipt.logs) {
+    const key = `${hash}:${log.logIndex}`;
+    if (used.has(key) || !same(log.address, p.asset)) continue;
+    let event;
+    try {
+      event = decodeEventLog({ abi: [transfer], data: log.data, topics: log.topics });
+    } catch {
+      continue;
+    }
+    if (!same(event.args.from, payer) || !same(event.args.to, p.to) || event.args.value.toString() !== p.amount) continue;
+    used.add(key);
+    return null;
+  }
+  return `${hash} holds no transfer of ${p.amount} from ${from} to ${p.to}`;
 }
 
 export interface EnclaveContext {

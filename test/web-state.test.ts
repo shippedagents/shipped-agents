@@ -173,6 +173,20 @@ test("markdown: no raw HTML, only safe links, images kept as references", () => 
   assert.ok(parse("> ".repeat(500) + "deep").length === 1, "deep nesting stops instead of overflowing");
 });
 
+test("markdown: a 100,000-character report of unclosed markers reads in time linear in its length", () => {
+  const SIZE = 100_000;
+  const fill = (unit: string) => unit.repeat(Math.ceil(SIZE / unit.length)).slice(0, SIZE);
+  // Each of these took seconds to tens of seconds when every opener scanned to the end of the text for its closer.
+  for (const unit of ["[", "[a", "*a ", "_a ", "**a ", "~~a ", "[a](", "[a](x(", "[*a _b ", "http://%", "https://a.example/" + ")".repeat(50)]) {
+    const started = performance.now();
+    const blocks = parse(fill(unit));
+    const ms = performance.now() - started;
+    assert.ok(ms < 2_000, `${JSON.stringify(unit)} took ${Math.round(ms)} ms`);
+    assert.equal(blocks.length, 1);
+  }
+  assert.deepEqual(inline("[a](x(y) [b](https://b.example/(c)) *e*"), [{ type: "text", text: "[a](x(y) " }, { type: "link", href: "https://b.example/(c)", children: [{ type: "text", text: "b" }] }, { type: "text", text: " " }, { type: "em", children: [{ type: "text", text: "e" }] }]);
+});
+
 test("shims: the path and hash functions give node's answers for the paths a folder upload produces", () => {
   for (const p of ["SKILL.md", "a/b/../c.md", "./x", "a//b", "../up", "/abs/x", "a/", "", ".", "references/api.md", "a/./b/"]) assert.equal(shim.normalize(p), posix.normalize(p), p);
   for (const p of ["a/b.md", "a/b", ".hidden", "a/b.tar.gz", "noext."]) assert.equal(shim.extname(p), posix.extname(p), p);

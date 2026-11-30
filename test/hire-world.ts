@@ -6,7 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
 import { openEnclave } from "../src/enclave.ts";
-import { envelopeOf } from "../src/envelope.ts";
+import { envelopeOf, type Deliverable } from "../src/envelope.ts";
 import { transcript } from "../src/transcript.ts";
 import { deskWorld, type DeskWorld, type Jobs } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
@@ -18,16 +18,7 @@ import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 const evidenceEmitter = (): Hex =>
   concat(["0x336000357f", toEventSelector("EvidencePosted(uint256,address,string,bytes32)"), "0x602036038060206000376000a300"]);
 
-export interface Payment {
-  mark: string | null;
-  product: string | null;
-  amount: string;
-  asset: string;
-  to: string;
-  purpose: string;
-  tx: string | null;
-  status: string;
-}
+export type Payment = Deliverable["payments"][number];
 
 /**
  * The desk world with what a hire needs around it: an agent with its own key, Shipped's deeds address answering with
@@ -64,7 +55,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
   async function pay(to: Address, units: bigint, by: PrivateKeyAccount = agent): Promise<Payment> {
     const hash = await d.chains.writer(by).writeContract({ account: by, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "transfer", args: [to, units] });
     await d.w.reads.waitForTransactionReceipt({ hash });
-    return { mark: "earned", product: null, amount: units.toString(), asset: USDG, to, purpose: "Data the brief needed", tx: hash, status: "settled" };
+    return { mark: "earned", product: null, chainId: d.chains.chain.id, amount: units.toString(), asset: USDG, to, via: null, purpose: "Data the brief needed", tx: hash, status: "settled" };
   }
 
   /** Builds and stores the report for a working task, the way the worker does. Returns the report and its envelope. */
