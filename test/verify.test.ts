@@ -274,6 +274,21 @@ test("an RPC that fails is a check that could not run, never a missing agent", a
   assert.equal(await main(["agent", "999", "--registry", w.registry, "--rpc", w.url], { verifyQuote, fetchEvidence: plainFetch, env: {} }), EXIT.failed, "an agent the registry refuses is missing");
 });
 
+test("a desk that cannot be reached is named, with where its address came from and how to set it", async (t) => {
+  const out: string[] = [];
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const down = (async () => Promise.reject(new TypeError("fetch failed"))) as typeof fetch;
+  const tail = "could not be reached. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.";
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url], { fetch: down, verifyQuote, env: {} }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The desk at https://desk.shippedagents.com (the default) ${tail}`);
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url], { fetch: down, verifyQuote, env: { SHIPPED_AGENTS_URL: "http://127.0.0.1:9/" } }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The desk at http://127.0.0.1:9 (from SHIPPED_AGENTS_URL) ${tail}`);
+  assert.equal(await main(["ledger", ids.dev.toString(), "--registry", w.registry, "--rpc", w.url, "--desk", "http://127.0.0.1:9", "--allow-unattested"], { fetch: down, fetchEvidence: plainFetch, verifyQuote, env: {} }), EXIT.unavailable, "an unreachable desk is a check that could not run, never a failed one");
+  assert.equal(out.at(-1), `Verification could not run: The desk at http://127.0.0.1:9 (from --desk) ${tail}`);
+  assert.equal(await main(["numbers", "--rpc", w.url, "--desk", "desk.example"], { fetch: down, verifyQuote, env: {} }), EXIT.usage);
+  assert.equal(out.at(-1), "--desk is the desk's address, such as https://desk.shippedagents.com.");
+});
+
 test("a reason that carries viem's details reads as one sentence, without the RPC URL", () => {
   assert.equal(reasonOf(new HttpRequestError({ url: `${w.url}/secret`, details: "fetch failed" })), "HTTP request failed: fetch failed");
 });

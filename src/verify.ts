@@ -56,6 +56,8 @@ export interface Verification {
 }
 
 type Fetch = typeof globalThis.fetch;
+/** The desk the reader named could not be reached: the check could not run, and the message names the address. */
+class Unreached extends Error {}
 /** Reads a document at a URL a provider wrote on chain. The default is `fetchDocument`, through the network guard. */
 type FetchEvidence = (url: string) => Promise<string>;
 type VerifyQuote = (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
@@ -410,6 +412,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   try {
     [text, list] = await Promise.all([fetchText(get, `${base}/agents/${agentId}/ledger.jsonl`, "The ledger export"), fetchText(get, `${base}/agents/${agentId}/checkpoints.json`, "The checkpoint list").then((t) => checkpointsSchema.parse(JSON.parse(t)))]);
   } catch (error) {
+    if (error instanceof Unreached) throw error;
     add("export", false, `The ledger or its checkpoints could not be downloaded: ${reasonOf(error)}`);
     return finish();
   }
@@ -691,6 +694,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
     doc = JSON.parse(await fetchText(get, `${base}/numbers.json`, "The numbers")) as NumbersDocument;
     hires = z.object({ hires: z.array(hireSchema) }).parse(JSON.parse(await fetchText(get, `${base}${doc.hires}`, "The hires export"))).hires as Hire[];
   } catch (error) {
+    if (error instanceof Unreached) throw error;
     add("exports", false, `The numbers or the hires export could not be downloaded: ${reasonOf(error)}`);
     return finish();
   }
@@ -888,6 +892,21 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   const envRegistry = named && isAddress(named, { strict: false }) ? getAddress(named) : undefined;
   const pccsUrl = env.SA_PCCS_URL || undefined;
   const desk = (values.desk ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK).replace(/\/$/, "");
+  if (!URL.canParse(desk)) {
+    console.error(`${values.desk ? "--desk" : "SHIPPED_AGENTS_URL"} is the desk's address, such as ${DEFAULT_DESK}.`);
+    return EXIT.usage;
+  }
+  const deskFrom = values.desk ? "from --desk" : env.SHIPPED_AGENTS_URL ? "from SHIPPED_AGENTS_URL" : "the default";
+  const reach: Fetch = async (url, init) => {
+    try {
+      return await get(url, init);
+    } catch (error) {
+      const href = url instanceof Request ? url.url : String(url);
+      if (!URL.canParse(href) || new URL(href).origin !== new URL(desk).origin) throw error;
+      const how = (error as Error).name === "TimeoutError" ? "did not answer in time" : "could not be reached";
+      throw new Unreached(`The desk at ${desk} (${deskFrom}) ${how}. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.`);
+    }
+  };
   const rpc = values.rpc ?? (env.SHIPPED_AGENTS_RPC || env.SA_RPC_URL || undefined);
   const maxAgeDays = values["max-age"] === undefined ? undefined : Number(values["max-age"]);
   if (maxAgeDays !== undefined && !(maxAgeDays > 0)) {
@@ -918,17 +937,17 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   };
 
   try {
-    const registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(get, desk));
+    const registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(reach, desk));
     if (registry !== undefined && !isAddress(registry, { strict: false })) {
       console.error("Pass --registry with the Engagement Registry's address.");
       return EXIT.usage;
     }
-    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, maxAgeDays, fetchEvidence: fetchEvidence ?? evidenceFrom(desk, get), verifyQuote };
+    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, maxAgeDays, fetchEvidence: fetchEvidence ?? evidenceFrom(desk, reach), verifyQuote };
     if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!) }));
-    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: get }));
-    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: get }));
+    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: reach }));
+    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: reach }));
   } catch (error) {
-    console.error(`Verification could not run: ${reasonOf(error)}`);
+    console.error(`Verification could not run: ${error instanceof Unreached ? error.message : reasonOf(error)}`);
     return EXIT.unavailable;
   }
 }
