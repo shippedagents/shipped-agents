@@ -52,7 +52,7 @@ const clientFor = (wallet: ClientOptions["wallet"], extra: Partial<ClientOptions
 const job = (client: Address, reviewer: Address) => ({ product: "job" as const, client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer });
 
 test("a job from quote to accepted report: the reviewer reads the parties report, verifies it on chain, and accepts", async () => {
-  const buyer = await h.client();
+  const buyer = await h.client(10_000_000n);
   const reviewer = await h.client();
   const sdk = shippedJobs();
   const client = clientFor(buyer, { jobs: sdk.jobs });
@@ -94,7 +94,7 @@ test("a job from quote to accepted report: the reviewer reads the parties report
 });
 
 test("a tampered report is returned with the failing check named, and the reviewer cannot accept it by accident", async () => {
-  const buyer = await h.client();
+  const buyer = await h.client(10_000_000n);
   const reviewer = await h.client();
   const sdk = shippedJobs();
   const { task } = await clientFor(buyer, { jobs: sdk.jobs }).hireJob(job(buyer.address, reviewer.address));

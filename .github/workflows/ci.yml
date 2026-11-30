@@ -216,6 +216,6 @@ jobs:
       - run: npm run smoke:desk
       - run: npm run rehearse:fork
       - name: Fork tests
-        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/client-fork.test.ts test/wallets.test.ts
+        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/client-fork.test.ts test/job-fork.test.ts test/wallets.test.ts
         env:
           SA_FORK_TEST: "1"

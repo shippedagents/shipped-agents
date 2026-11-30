@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
-import { CallsError, hashJson } from "@shippedcalls/sdk";
+import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedTyped } from "./access.ts";
 import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
@@ -142,9 +142,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
   }
 
+  /** A job left unfunded costs the agent its bond, as one left unreviewed after delivery does: both count. */
   function admit(client: Address) {
-    const silences = store.tasks.outcomes(client, "silence");
-    if (silences >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${silences} jobs delivered to this wallet were left unreviewed until they refunded it, so the desk takes no new work from it.`);
+    const lapsed = store.tasks.outcomes(client, "silence", "unfunded");
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${lapsed} jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it.`);
   }
 
   /** Nothing proves the client a quote request names, so its open quotes count per address that asks. */
@@ -249,6 +250,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return null;
   }
 
+  /**
+   * The agent locks its bond when it opens a job, before the client funds it, so the client's wallet has to hold the
+   * price of this job and of every other job of its that is not funded yet.
+   */
+  function canFund(client: string, price: bigint, held: bigint) {
+    const waiting = store.tasks.unfunded(client).reduce((sum, t) => sum + BigInt(termsOf(t).price.amount), 0n);
+    if (held >= price + waiting) return;
+    const others = waiting > 0n ? `, plus ${usdg(waiting)} for its jobs still waiting to be funded` : "";
+    throw new DeskError(409, "insufficient_usdg", `This wallet holds ${usdg(held)}. Funding this job takes ${usdg(price)}${others}. Nothing was recorded: add USDG to the wallet and accept again before the quote expires.`);
+  }
+
   /** A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund. */
   async function acceptJob(quoteId: string, signature: Hex): Promise<TaskRow> {
     const { row, prior } = await signedQuote(quoteId, signature, "accept");
@@ -257,10 +269,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const terms = JSON.parse(row.terms) as Terms;
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
-    const held = await balances(agent, bond);
+    const [held, wallet] = await Promise.all([balances(agent, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
+      canFund(row.client, BigInt(terms.price.amount), wallet);
       // Jobs accepted and not open yet still need their bonds: accepts at the same moment must not count the same
       // money twice.
       const opening = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "opening" && !t.job_id);
@@ -366,16 +379,26 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     store.tasks.note(payment.task_id, `Settlement not confirmed: ${scrub(reason).slice(0, 200)}`);
   }
 
-  /** The request ended before settlement was attempted: nothing was sent, so the payment is void now. */
+  /**
+   * The request ended before settlement was attempted, so its work is called off now. The payment stays pending: its
+   * signed authorization can still be submitted until it lapses, so only the chain says whether money arrived.
+   */
   function canceled(payload: unknown, reason: string) {
     const payment = till.get(paymentKeyOf(payload));
-    if (!payment) return;
+    if (payment?.state !== "pending") return;
+    log.warn("desk: the payment's request ended before settlement", { task: payment.task_id, reason });
+    const topup = topupOf(payment);
     store.tx(() => {
-      if (!till.voided(payment.id, reason)) return;
-      const topup = topupOf(payment);
       if (topup) usage.voided(topup);
       else unpaid(store.tasks.get(payment.task_id)!);
     });
+  }
+
+  /** A payment that reached the till after its work was called off goes back to the wallet that paid. */
+  function returnLate(payment: PaymentRow) {
+    const reason = "The payment settled after its request had ended.";
+    const decided = till.decide(payment.task_id, "refund", reason);
+    if (decided && !topupOf(payment)) store.tasks.update(payment.task_id, { error: `${reason}${refundLine(decided)}` });
   }
 
   /** A seat's holder pays a top-up over x402: verified here, before it settles. */
@@ -420,8 +443,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** The job the agent opened for this task, found from the agent's minted deeds when a crash lost its id. */
-  async function findJob(agent: Agent, uri: string, fromBlock: bigint): Promise<{ id: string; tx: Hash } | null> {
-    const head = await reads.getBlockNumber();
+  async function findJob(agent: Agent, milestone: string, fromBlock: bigint): Promise<{ id: string; tx: Hash } | null> {
+    // A fresh head: viem's getBlockNumber may answer from a cache older than the job's block, and a job not found is
+    // opened again.
+    const head = (await reads.getBlock({ blockTag: "latest" })).number;
     for (let from = fromBlock; from <= head; from += LOG_SPAN) {
       const to = from + LOG_SPAN - 1n < head ? from + LOG_SPAN - 1n : head;
       const logs = await reads.getLogs({ address: DEEDS, event: minted, args: { from: zeroAddress, to: agent.account.address }, fromBlock: from, toBlock: to });
@@ -429,7 +454,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         const token = entry.args.tokenId!;
         if (token % 2n !== 0n) continue;
         const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [token / 2n] });
-        if (deed.terms.milestone.includes(`Terms: ${uri}`)) return { id: (token / 2n).toString(), tx: entry.transactionHash! };
+        if (deed.terms.milestone === milestone) return { id: (token / 2n).toString(), tx: entry.transactionHash! };
       }
     }
     return null;
@@ -441,9 +466,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const terms = JSON.parse(quote.terms) as Terms;
     const agent = pool.get(task.agent_id)!;
     const book = books(agent.id);
-    const uri = termsURI(quote);
+    const brief = `${terms.brief}${jobSuffix(task.engagement_id!, termsURI(quote))}`;
+    const bond = BigInt(terms.review!.workerBond);
     if (task.intent_block !== null) {
-      const found = await findJob(agent, uri, BigInt(task.intent_block));
+      const found = await findJob(agent, jobMilestone(brief, BigInt(terms.price.amount), bond), BigInt(task.intent_block));
       if (found) {
         if (task.bond_seq !== null) book.settle(task.bond_seq, found.tx);
         store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: found.id, bond_seq: null, intent_block: null });
@@ -454,7 +480,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (task.bond_seq !== null) book.fail(task.bond_seq, "The job did not open; it is opened again.");
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
-    const bond = BigInt(terms.review!.workerBond);
     const why = short(agent, await balances(agent, bond), [bond]);
     if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
@@ -472,7 +497,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     try {
       opened = await agent.shipped.jobs.open({
         title: terms.title,
-        brief: `${terms.brief}${jobSuffix(task.engagement_id!, uri)}`,
+        brief,
         client: task.client,
         amount: BigInt(terms.price.amount),
         deadline: terms.deadline!,
@@ -624,8 +649,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     await till.reconcile({
       onHeld: (p) => {
-        if (topupOf(p)) usage.paid(topupOf(p)!);
-        else store.tasks.move(p.task_id, "paying", "opening");
+        const taken = topupOf(p) ? usage.paid(topupOf(p)!) : store.tasks.move(p.task_id, "paying", "opening");
+        if (!taken) returnLate(p);
       },
       onVoid: (p) => {
         if (topupOf(p)) usage.voided(topupOf(p)!);
@@ -634,6 +659,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     });
     for (const task of store.tasks.inState("opening")) if (task.next_at <= now()) await advance(task);
     await outcomes();
+    for (const task of store.tasks.unended()) await endEngagement(task);
     await endRetired();
   }
 
@@ -660,10 +686,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     store.tasks.move(taskId, task.state, "failed", { error: reason });
     await failed(store.tasks.get(taskId)!, reason);
+    await endEngagement(store.tasks.get(taskId)!);
     return store.tasks.get(taskId)!;
   }
 
-  /** Operator: tries a stuck step again now, or sends a failed task back to the step it failed at when nothing moved. */
+  /**
+   * Operator: tries a stuck step again now: a decided payment movement, or the opening step. A failed task stays failed:
+   * its payment is refunded and its engagement ended as it fails, so the client asks for a new quote.
+   */
   async function retry(taskId: string): Promise<{ task: TaskRow; did: string }> {
     const task = store.tasks.get(taskId);
     if (!task) throw new DeskError(404, "not_found", "No task has that id.");
@@ -676,12 +706,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       store.tasks.update(taskId, { attempts: 0, next_at: 0 });
       return { task: await advance(store.tasks.get(taskId)!), did: "ran the opening step" };
     }
-    if (task.state === "failed" && task.failed_from === "opening" && (task.product === "job" || payment?.state === "held")) {
-      if (payment && !till.undecide(payment.id)) throw new DeskError(409, "refund_under_way", "The refund has started, so the task cannot be retried.");
-      store.tasks.move(taskId, "failed", "opening", { error: null });
-      return { task: await advance(store.tasks.get(taskId)!), did: "sent the task back to opening" };
-    }
-    throw new DeskError(409, "nothing_to_retry", `Nothing to retry: the task is ${task.state}${task.failed_from ? ` (failed while ${task.failed_from})` : ""}.`);
+    const final = task.state === "failed" ? " A failed task is final: the client asks for a new quote." : "";
+    throw new DeskError(409, "nothing_to_retry", `Nothing to retry: the task is ${task.state}${task.failed_from ? ` (failed while ${task.failed_from})` : ""}.${final}`);
   }
 
   /** Operator: refunds a task's held payment to its payer. */

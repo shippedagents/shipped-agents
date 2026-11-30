@@ -247,6 +247,52 @@ function stub(replies: (Record<string, unknown> | (() => never))[]) {
 const use = (id: string, name: string, input: unknown) => ({ content: [{ type: "tool_use", id, name, input }] });
 const deliverReply = use("toolu_deliver", "deliver", { summary: "The result, delivered.", body: "# Result", stuck: [] });
 
+test("a task failed while its run is under way pays nothing more, and the run ends before its next turn", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const replies = [use("toolu_note", "notes_write", { name: "plan", text: "step one" }), use("toolu_pay", "pay_transfer", { to: seller, amount: "1", asset: "USDG", purpose: "The dataset the brief needs" }), deliverReply];
+  let turns = 0;
+  const api: MessagesApi = {
+    stream() {
+      const turn = turns++;
+      // An operator fails the task while the model works out its second turn.
+      if (turn === 1) w.store.tasks.move(id, "working", "failed", { error: "Stopped by an operator." });
+      return { finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null }, ...replies[turn] }) as unknown as BetaMessage };
+    },
+  };
+  const driver = loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 });
+  const failed: string[] = [];
+  await workerIn(w, driver, { hooks: { failed: async (t) => void failed.push(t.id) } }).worker.tick();
+  assert.equal(turns, 2, "no turn after the task was failed");
+  assert.deepEqual(w.books("1").entries(), [], "the payment was never authorized");
+  const result = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; name?: string; ok?: boolean; output?: { error?: string } }).find((l) => l.type === "tool_result" && l.name === "pay_transfer");
+  assert.equal(result?.output?.error, "stopped");
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.equal(task.error, "Stopped by an operator.");
+  assert.deepEqual(failed, [], "the worker leaves the failure to whoever failed it");
+});
+
+test("a job still unfunded when its run could no longer start is given up and counted against the client", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded: string[] = [];
+  const jobsOf = (job: { state: string; funded: boolean; deadline: number }) => ({ get: async () => job, concede: async (id: string, reason: string) => void conceded.push(`${id}: ${reason}`) });
+  agentIn(w, "1", jobsOf({ state: "awaiting_funds", funded: false, deadline: now + 600 }));
+  agentIn(w, "2", jobsOf({ state: "awaiting_funds", funded: false, deadline: now + 86_400 }));
+  agentIn(w, "3", jobsOf({ state: "in_review", funded: true, deadline: now - 60 }));
+  const unfunded = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "11", deadline: now + 600 });
+  const waiting = taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "12", deadline: now + 86_400 });
+  const late = taskIn(w, "3", { product: "job", state: "awaiting_funds", jobId: "13", deadline: now - 60 });
+  await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+  assert.deepEqual(conceded.sort(), ["11: Not funded in time for the work.", "13: Funded too late for the work."]);
+  assert.deepEqual([w.store.tasks.get(unfunded)!.state, w.store.tasks.get(unfunded)!.outcome], ["refunded", "unfunded"]);
+  assert.match(w.store.tasks.get(unfunded)!.error!, /did not fund the job in time/);
+  assert.deepEqual([w.store.tasks.get(late)!.state, w.store.tasks.get(late)!.outcome], ["refunded", "conceded"], "money that came too late is not counted as unfunded");
+  assert.equal(w.store.tasks.get(waiting)!.state, "awaiting_funds", "a job with time left keeps waiting");
+});
+
 test("a restart between turns resumes the conversation, and the usage of every turn is metered", async () => {
   const w = await world();
   agentIn(w, "1");
@@ -491,14 +537,23 @@ test("a seat's skills reach the run: files on demand, MCP connectors with vault 
   const library: Library = { names: () => ["crm"], index: () => [], read: (skill, path = "SKILL.md") => ({ skill, path, text: "Use the lookup tool.", next: null }) };
   const notes: ToolSpec = { name: "notes_list", description: "The skill's own notes list.", input: z.object({}), run: async () => ({ notes: [] }) };
   const crm = { skill: "crm", name: "main", server: "crm_main", url: "https://crm.mcp.test/mcp", secret: "CRM_TOKEN", tools: null, ready: true };
-  const { driver, runs } = keeping();
+  const runs: Run[] = [];
+  let read: unknown = null;
+  const driver: Driver = {
+    async run(run) {
+      runs.push(run);
+      read = await run.tools.find((t) => t.name === "skill_read")!.run({ skill: "crm", path: "SKILL.md", offset: 0 } as never);
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
   await workerIn(w, driver, { vault: store, skills: () => ({ prompt: "", active: [], library, tools: [notes], mcp: [crm] }) }).worker.tick();
   const run = runs[0]!;
   const names = run.tools.map((t) => t.name);
   assert.equal(names.filter((n) => n === "skill_read").length, 1);
   assert.equal(names.filter((n) => n === "notes_list").length, 1);
   assert.equal(run.tools.find((t) => t.name === "notes_list")!.description, "The skill's own notes list.");
-  assert.deepEqual(await run.tools.find((t) => t.name === "skill_read")!.run({ skill: "crm", path: "SKILL.md", offset: 0 } as never), { skill: "crm", path: "SKILL.md", text: "Use the lookup tool.", next: null });
+  assert.deepEqual(read, { skill: "crm", path: "SKILL.md", text: "Use the lookup tool.", next: null });
   assert.deepEqual(run.mcp!.connectors, [crm]);
   assert.equal(run.mcp!.resolve("crm", "CRM_TOKEN"), "tok_live_123456");
   assert.equal(run.redact!("Bearer tok_live_123456"), "Bearer [secret:CRM_TOKEN]");

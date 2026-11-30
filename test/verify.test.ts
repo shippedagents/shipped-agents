@@ -374,7 +374,7 @@ test("verify numbers recomputes every figure from the chain and the exports, and
     hire(second!, "run", { payer: clientB.address, amount: "40000000", tx: b }, [{ kind: "refund", to: clientB.address, amount: "8000000", tx: refundB }, { kind: "release", to: revenue, amount: "32000000", tx: releaseB }]),
     hire(third!, "job", null, [], { id: "41", outcome: "accepted" }),
   ];
-  jobs.set("41", { worker: w.accounts.owner.address, client: third!.client, amount: 10_000_000n, remainderBps: 10_000, ruling: 1, ruledBy: clientA.address, settled: true });
+  jobs.set("41", { worker: w.accounts.owner.address, client: third!.client, amount: 10_000_000n, remainderBps: 10_000, ruling: 1, ruledBy: clientA.address, settled: true, funded: true });
 
   const run = () => verifyNumbers({ registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, jobOf });
   const v = await run();

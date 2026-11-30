@@ -75,7 +75,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 409: problem("The quote was used."), 410: problem("The quote expired."), ...takenUp, 503: problem("The agent cannot take the job right now.") },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 409: problem("The quote was used, or the client's wallet holds less USDG than this job and its other unfunded jobs need."), 410: problem("The quote expired."), ...takenUp, 503: problem("The agent cannot take the job right now.") },
   },
   {
     method: "post",

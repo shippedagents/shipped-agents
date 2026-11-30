@@ -21,7 +21,7 @@ import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import type { Outcome, Store, TaskRow } from "./store.ts";
-import { buildTools, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
+import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
 
@@ -135,10 +135,24 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   let lastReconcile = 0;
   let timer: NodeJS.Timeout | null = null;
 
+  /**
+   * Shipped's registry gives the agent no way out of an unfunded job that keeps its bond: conceding credits the bond to
+   * the client at once, and settling after the review window does the same later. So once the run could no longer
+   * start, the agent concedes: the job cannot be funded for work that will not be done, and the wallet's limits count
+   * it now rather than after the review window.
+   */
   async function watchFunding(task: TaskRow, agent: Agent) {
     const job = await agent.shipped.jobs.get(task.job_id!);
-    if (job.state === "in_progress") store.tasks.move(task.id, "awaiting_funds", "working");
-    else if (job.state === "refundable" || job.state === "refunded") store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job before its deadline." });
+    if (job.state === "in_progress") {
+      store.tasks.move(task.id, "awaiting_funds", "working");
+      return;
+    }
+    const open = job.state === "awaiting_funds" || job.state === "in_review" || job.state === "refundable";
+    if (!open && job.state !== "refunded") return;
+    if (open && now() < job.deadline - settings.margin) return;
+    if (open) await agent.shipped.jobs.concede(task.job_id!, job.funded ? "Funded too late for the work." : "Not funded in time for the work.");
+    if (job.funded) store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
+    else store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job in time for the work, so the agent gave it up and its bond was credited to the client." });
   }
 
   function limitsOf(task: TaskRow, terms: Terms, saved: RunState | null): RunLimits {
@@ -222,6 +236,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (at >= 0) tools.splice(at, 1);
       tools.push(extra);
     }
+    // An operator can fail the task while it runs: from then on no tool runs, and the run stops before its next turn.
+    const halt = new AbortController();
+    const stopped = () => {
+      if (store.tasks.get(task.id)?.state !== "working") halt.abort();
+      return halt.signal.aborted;
+    };
+    const guarded = tools.map((spec): ToolSpec => ({ ...spec, run: (input, call) => (stopped() ? Promise.reject(new ToolError("stopped", "This task was stopped. Stop now.")) : spec.run(input, call)) }));
 
     // The memory and the brief vary per run, so they open the conversation; the system prompt before them stays the
     // same for every run of this agent and is what the cache keeps.
@@ -242,17 +263,18 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const outcome = await driver.run({
       system: `${RULES}\n\n${set.prompt}`,
       prompt,
-      tools,
+      tools: guarded,
       transcript: tx,
       research: true,
       mcp: set.mcp?.length ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
       limits,
-      signal: shutdown.signal,
+      signal: AbortSignal.any([shutdown.signal, halt.signal]),
       onTurn: (turn, message) => usage.record(task.id, agent.row.agent_id, turn, usageOf(message, config.model.name)),
       onState: (next) => {
         state = next;
+        stopped();
       },
       delivered: () => runs.delivery(task.id) !== null,
     });

@@ -116,6 +116,37 @@ test("a release that went out before the process died is found on chain, and the
   assert.equal((await usedLogs(from)).length, 1);
 });
 
+test("a movement whose transaction was lost is booked with it, from logs read in ranges, and a failed read is tried again", async () => {
+  const payer = await d.client(5_000_000n);
+  const { taskId, payment } = await paid(payer, 800_000n);
+  const from = await d.w.reads.getBlockNumber();
+  d.till.decide(taskId, "release", "delivered");
+  mode = "after";
+  await assert.rejects(d.till.drive(payment.id), /after the broadcast/);
+  const move = d.till.moves(payment.id)[0]!;
+  for (let i = 0; i < 100 && !(await d.used(d.tillAddress, move.nonce as Hex)); i++) await new Promise((r) => setTimeout(r, 20));
+  const ranges: unknown[] = [];
+  let down = true;
+  const reads = new Proxy(d.w.reads, {
+    get: (target, key) =>
+      key === "getLogs"
+        ? (args: { toBlock?: unknown }) => {
+            ranges.push(args.toBlock);
+            return down ? Promise.reject(new Error("the RPC is down")) : target.getLogs(args as never);
+          }
+        : Reflect.get(target, key),
+  });
+  const restarted = d.makeTill(reads);
+  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  assert.equal(restarted.get(payment.id)!.state, "held", "not booked as moved while its transaction cannot be read");
+  down = false;
+  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  const done = restarted.get(payment.id)!;
+  assert.equal(done.state, "released");
+  assert.equal(done.moved_tx, (await usedLogs(from))[0]!.transactionHash);
+  assert.ok(ranges.length > 0 && ranges.every((to) => typeof to === "bigint"), "every log read ends at a block number, never at latest");
+});
+
 test("an authorization that lapsed unused is replaced by a new one, and the money moves once", async () => {
   const payer = await d.client(5_000_000n);
   const { taskId, payment } = await paid(payer, 700_000n);
