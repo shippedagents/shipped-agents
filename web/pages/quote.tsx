@@ -6,7 +6,7 @@ import { isDeclined, problemOf } from "../errors.ts";
 import { chainName, dateTime, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
 import { quoteLeft } from "../task.ts";
-import { Addr, Button, Disclosure, Label, Notice, ProblemNotice, Stamp, useNow, type LabelField } from "../ui.tsx";
+import { Addr, Button, Disclosure, Label, Notice, ProblemNotice, Raw, Stamp, useNow, type LabelField } from "../ui.tsx";
 
 type Phase = "terms" | "checking" | "review" | "signing" | "error";
 type Terms = Hire["quote"]["terms"];
@@ -373,7 +373,7 @@ function ReviewStep({ hire, step, steps, onAnswer }: { hire: Hire; step: Step; s
       </div>
       <Disclosure summary="The engagement your wallet signs, as typed data">
         <p class="field-hint">The EIP-712 message your wallet shows, as the desk quoted it. The checks compared each field with the terms and the desk's published settings before this step.</p>
-        <pre class="raw">{typed}</pre>
+        <Raw label="The engagement your wallet signs, as typed data">{typed}</Raw>
       </Disclosure>
       <Disclosure summary="The terms, as the desk serves them">
         <p class="field-hint">
@@ -382,7 +382,7 @@ function ReviewStep({ hire, step, steps, onAnswer }: { hire: Hire; step: Step; s
             {hire.quote.termsURI}
           </a>
         </p>
-        <pre class="raw">{JSON.stringify(terms, null, 2)}</pre>
+        <Raw label="The terms, as the desk serves them">{JSON.stringify(terms, null, 2)}</Raw>
       </Disclosure>
       <div class="btn-row">
         <Button kind="solid" size="lg" onClick={() => onAnswer(true)}>

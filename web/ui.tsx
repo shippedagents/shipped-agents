@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { MARK } from "./chrome.ts";
 import { problemOf, type Problem } from "./errors.ts";
 import { short, span } from "./format.ts";
-import { hostOf, parse, type Block, type Inline } from "./markdown.ts";
+import { hostOf, parse, plainText, type Block, type Inline } from "./markdown.ts";
 import type { Step, Tone } from "./task.ts";
 
 export function Mark({ size = 24 }: { size?: number }) {
@@ -40,8 +40,8 @@ export function useNow(every = 1000) {
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "solid" | "outline" | "quiet"; size?: "sm" | "lg"; busy?: boolean; block?: boolean };
 
-export function Button({ kind = "outline", size, busy = false, block = false, children, disabled, type = "button", ...rest }: ButtonProps) {
-  const cls = ["btn", kind === "solid" && "btn-solid", kind === "quiet" && "btn-quiet", size && `btn-${size}`, block && "btn-block"].filter(Boolean).join(" ");
+export function Button({ kind = "outline", size, busy = false, block = false, children, disabled, type = "button", class: extra, ...rest }: ButtonProps) {
+  const cls = ["btn", kind === "solid" && "btn-solid", kind === "quiet" && "btn-quiet", size && `btn-${size}`, block && "btn-block", extra].filter(Boolean).join(" ");
   return (
     <button {...rest} type={type as "button"} class={cls} disabled={disabled || busy} aria-busy={busy ? "true" : undefined}>
       {busy && <span class="spinner" aria-hidden="true" />}
@@ -248,6 +248,73 @@ export function Loading({ what }: { what: string }) {
   );
 }
 
+/**
+ * A box that scrolls is a keyboard stop, named for screen readers, so what overflows can be read without a mouse; one
+ * that fits is left out of the tab order. `content` re-measures the box when what it holds changes.
+ */
+function useScrollStop<T extends HTMLElement>(label: string, content: unknown) {
+  const ref = useRef<T>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const fit = () => setScrolls(box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1);
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [content]);
+  return [ref, scrolls ? { tabIndex: 0, role: "region" as const, "aria-label": label } : {}] as const;
+}
+
+/** Raw text exactly as served: a signed message, a document, a log. */
+export function Raw({ label, children }: { label: string; children: string }) {
+  const [ref, stop] = useScrollStop<HTMLPreElement>(label, children);
+  return (
+    <pre ref={ref} class="raw" {...stop}>
+      {children}
+    </pre>
+  );
+}
+
+function CodeBlock({ text }: { text: string }) {
+  const [ref, stop] = useScrollStop<HTMLPreElement>("Code block", text);
+  return (
+    <pre ref={ref} {...stop}>
+      <code>{text}</code>
+    </pre>
+  );
+}
+
+function Table({ block }: { block: Extract<Block, { type: "table" }> }) {
+  const [ref, stop] = useScrollStop<HTMLTableElement>(block.head.map(plainText).join(", "), block);
+  const align = (c: number) => (block.align[c] ? { textAlign: block.align[c]! } : undefined);
+  return (
+    <table ref={ref} {...stop}>
+      <thead>
+        <tr>
+          {block.head.map((cell, c) => (
+            <th key={c} scope="col" style={align(c)}>
+              <Inlines nodes={cell} />
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {block.rows.map((row, r) => (
+          <tr key={r}>
+            {row.map((cell, c) => (
+              <td key={c} style={align(c)}>
+                <Inlines nodes={cell} />
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 /** A modal on the browser's own dialog element: Escape closes it and focus returns where it was. */
 export function Dialog({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ComponentChildren }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -357,11 +424,7 @@ function Blocks({ blocks }: { blocks: Block[] }) {
               </p>
             );
           case "code":
-            return (
-              <pre key={i}>
-                <code>{b.text}</code>
-              </pre>
-            );
+            return <CodeBlock key={i} text={b.text} />;
           case "quote":
             return (
               <blockquote key={i}>
@@ -385,30 +448,7 @@ function Blocks({ blocks }: { blocks: Block[] }) {
             );
           }
           case "table":
-            return (
-              <table key={i}>
-                <thead>
-                  <tr>
-                    {b.head.map((cell, c) => (
-                      <th key={c} scope="col" style={b.align[c] ? { textAlign: b.align[c]! } : undefined}>
-                        <Inlines nodes={cell} />
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {b.rows.map((row, r) => (
-                    <tr key={r}>
-                      {row.map((cell, c) => (
-                        <td key={c} style={b.align[c] ? { textAlign: b.align[c]! } : undefined}>
-                          <Inlines nodes={cell} />
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            );
+            return <Table key={i} block={b} />;
         }
       })}
     </>

@@ -9,6 +9,7 @@ import type { Config } from "./config.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
 import type { Books } from "./ledger.ts";
+import { markSvg } from "./mark.ts";
 import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
 import { format } from "./policy.ts";
@@ -106,60 +107,107 @@ const KIND_LABELS: Record<AgentRow["kind"], string> = { pool: "Takes paid jobs a
 const SKILL_SOURCES: Record<string, string> = { "built-in": "Built in", catalog: "From the catalog", upload: "Uploaded by the client" };
 const SKILL_ACTIONS: Record<RecordAction, string> = { installed: "Installed", updated: "Updated", selected: "Picked from the catalog", loaded: "Loaded", used: "Used on a task", removed: "Removed", released: "Seat released" };
 
-const CSS = `
+/**
+ * The brand the desk's own pages share with the web app and the documentation: a black page in white type, gold kept
+ * for money and anything that passed. The fonts are the web app's, under the names `src/webapp.ts` serves without
+ * their hashes; a desk without the app's build falls back to the system's.
+ */
+export const BRAND_CSS = `
+@font-face{font-family:Newsreader;font-weight:300;font-display:swap;src:url(/web/fonts/newsreader-300.ttf) format("truetype")}
+@font-face{font-family:Geist;font-weight:400;font-display:swap;src:url(/web/fonts/geist-400.ttf) format("truetype")}
+@font-face{font-family:Geist;font-weight:500 700;font-display:swap;src:url(/web/fonts/geist-500.ttf) format("truetype")}
+@font-face{font-family:"Geist Mono";font-weight:400;font-display:swap;src:url(/web/fonts/geist-mono-400.ttf) format("truetype")}
+@font-face{font-family:"Geist Mono";font-weight:500 700;font-display:swap;src:url(/web/fonts/geist-mono-500.ttf) format("truetype")}
+:root{color-scheme:dark;--paper:#050506;--paper-2:#111113;--stock:#0a0a0b;--ink:#edebe6;--ink-2:#a9a7a1;--ink-3:#807e79;--line:rgba(237,235,230,.11);--line-strong:rgba(237,235,230,.32);--gold:#daba91;--gold-line:rgba(218,186,145,.55);--gold-wash:rgba(218,186,145,.12);--display:Newsreader,Georgia,"Times New Roman",serif;--sans:Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--gutter:20px;--col:880px}
+@media (min-width:768px){:root{--gutter:32px}}
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:#faf9f6;color:#1c1b19;font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
-.site{max-width:820px;margin:0 auto;padding:16px 20px 0;display:flex;gap:18px;font-size:14px}
-.site a{color:#3a3935;text-decoration:none}
-.site a:hover{text-decoration:underline}
-main{max-width:820px;margin:0 auto;padding:28px 20px 64px}
-h1{font-size:28px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em}
-h2{font-size:19px;margin:40px 0 10px;padding-top:20px;border-top:1px solid #e7e4dc}
-h3{font-size:15px;margin:20px 0 6px}
-p{margin:0 0 10px}
-a{color:#1d4ed8;text-underline-offset:2px}
-code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
-.muted{color:#66645e}
-.lede{font-size:17px;color:#3a3935}
-.notice{margin:12px 0;padding:12px 14px;border-radius:8px;background:#fff7e6;border:1px solid #f0d49a}
-.notice.ok{background:#eef8f1;border-color:#b9dfc6}
-.notice.bad{background:#fdf0ee;border-color:#efc2bb}
-ul.checks{list-style:none;padding:0;margin:8px 0}
-ul.checks li{padding:3px 0}
-.pass{color:#1c7547;font-weight:600}
-.fail{color:#b42318;font-weight:600}
-.open{color:#8a5a00;font-weight:600}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:12px 0}
-dt{color:#66645e}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:#050506;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 15.5px/1.6 var(--sans);overflow-wrap:break-word;font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
+::selection{background:var(--ink);color:var(--paper)}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.site{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;min-height:64px;padding:12px max(var(--gutter),calc((100% - var(--col)) / 2));border-bottom:1px solid var(--line-strong);font-size:14px}
+.sa-lockup{display:inline-flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none;white-space:nowrap}
+.sa-mark{flex:none}.sa-mark-line{fill:var(--ink)}.sa-mark-s{fill:var(--gold)}
+.sa-word{font:300 22px/1 var(--display);letter-spacing:-.02em}
+.sa-sub{padding-top:3px;font:400 11px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2)}
+.site nav{display:flex;flex-wrap:wrap;gap:2px}
+.site nav a{display:inline-flex;align-items:center;height:36px;padding:0 10px;border-radius:999px;color:var(--ink-2);font-weight:500;text-decoration:none}
+.site nav a:hover{color:var(--ink);background:var(--paper-2)}
+main{max-width:calc(var(--col) + 2 * var(--gutter));margin:0 auto;padding:48px var(--gutter) 72px}
+h1{margin:0 0 16px;font:300 clamp(38px,6vw,64px)/.98 var(--display);letter-spacing:-.03em;font-variation-settings:"opsz" 72;text-wrap:balance;overflow-wrap:break-word}
+h2{margin:56px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line-strong);font:300 32px/1.1 var(--display);letter-spacing:-.02em;font-variation-settings:"opsz" 72}
+p{margin:0 0 12px;max-width:76ch}
+strong{font-weight:600}
+a{color:var(--ink);text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:3px;text-decoration-color:var(--line-strong)}
+a:hover{color:var(--ink-2);text-decoration-color:var(--ink)}
+code,.mono{font-family:var(--mono);font-size:13px;font-variant-ligatures:none;overflow-wrap:anywhere}
+code{padding:1px 5px;border-radius:3px;background:var(--paper-2)}
+.muted{color:var(--ink-2)}
+.notice{margin:16px 0;padding:14px 16px;border:1px solid var(--line-strong);border-radius:8px;background:var(--stock)}
+table{width:100%;margin:12px 0 20px;border:1px solid var(--line-strong);border-radius:8px;border-collapse:separate;border-spacing:0;background:var(--stock);font-size:14px;line-height:1.5}
+caption{padding-bottom:8px;text-align:left;color:var(--ink-2)}
+th,td{padding:10px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font:500 10.5px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2);border-bottom-color:var(--line-strong);white-space:nowrap}
+tbody tr:last-child>td{border-bottom:0}
+td code{font-size:12.5px}
+@media (max-width:560px){
+.site{gap:4px 16px}
+.site nav{margin-left:-10px}
+.sa-sub{display:none}
+main{padding:32px var(--gutter) 56px}
+h2{font-size:28px;margin-top:48px}
+}
+`;
+
+const CSS = `${BRAND_CSS}
+h3{margin:28px 0 8px;font:300 21px/1.2 var(--display);letter-spacing:-.01em;font-variation-settings:"opsz" 72}
+.lede{max-width:none;margin:0 0 24px;padding:0 max(0px,calc(100% - 64ch)) 24px 0;border-bottom:1px solid var(--line-strong);font-size:17px;line-height:1.55;color:var(--ink-2)}
+.notice strong{font-weight:500}
+.notice.ok{border-color:var(--gold-line);background:var(--gold-wash)}
+.notice.bad{padding-left:19px;border-color:var(--ink);background:var(--paper-2);box-shadow:inset 3px 0 0 var(--ink)}
+ul.checks{list-style:none;padding:0;margin:8px 0 16px;border-top:1px solid var(--line)}
+ul.checks li{padding:9px 0;border-bottom:1px solid var(--line)}
+main ul:not([class]){padding-left:22px;margin:0 0 12px}
+main ul:not([class]) li{max-width:76ch}
+main ul:not([class]) li+li{margin-top:6px}
+main ul:not([class]) li::marker{color:var(--ink-2)}
+.pass,.fail,.open{display:inline-block;margin-right:6px;padding:3px 7px;border:1px solid;font:500 10.5px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;vertical-align:1px}
+.pass{border-color:var(--gold);background:var(--gold-wash);color:var(--gold)}
+.fail{border-color:var(--ink);background:var(--ink);color:var(--paper)}
+.open{border-color:var(--ink-2);border-style:dashed;color:var(--ink-2)}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);margin:16px 0;border-top:1px solid var(--line-strong)}
+dt,dd{padding:10px 0;border-bottom:1px solid var(--line)}
+dt{padding-right:24px;color:var(--ink-2);font-size:14px}
 dd{margin:0;min-width:0;overflow-wrap:anywhere}
-.legend{margin:12px 0;padding:0;list-style:none;color:#3a3935}
-.products{list-style:none;padding:0;margin:16px 0}
-.products li{padding:14px 0;border-bottom:1px solid #ece9e2}
-.products h2{font-size:17px;margin:0 0 4px;padding:0;border:0}
+h2+dl{border-top:0}
+.legend{margin:12px 0;padding:0;list-style:none;color:var(--ink-2);font-size:14px}
+.legend li+li{margin-top:4px}
+.products{list-style:none;padding:0;margin:20px 0;border-top:1px solid var(--line-strong)}
+.products li{padding:18px 0;border-bottom:1px solid var(--line)}
+.products h2{margin:0 0 6px;padding:0;border:0;font-size:24px;line-height:1.15}
+.products h2 a{text-decoration:none}
+.products h2 a:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:5px}
 .products p{margin:0 0 4px}
 .totals{margin:16px 0}
-.totals p{font-size:17px;margin:0 0 4px}
-.totals .first{font-size:22px}
-table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
-caption{text-align:left;color:#66645e;padding-bottom:6px}
-th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid #ece9e2;vertical-align:top}
-th{font-weight:600;color:#66645e}
-.pager{display:flex;gap:16px;margin:12px 0;font-size:14px}
-.hirer{margin:14px 0}
+.totals p{margin:0 0 4px;font-size:17px}
+.totals p.first{font-size:22px}
+p.totals strong{font:500 22px/1.3 var(--mono);overflow-wrap:anywhere}
+.pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:16px 0;font-size:14px}
+.pager a{display:inline-flex;align-items:center;height:36px;padding:0 15px;border:1px solid var(--line-strong);border-radius:999px;font-weight:500;text-decoration:none}
+.pager a:hover{border-color:var(--ink);background:var(--paper-2);color:var(--ink)}
+.hirer{margin:0;padding:14px 0;border-bottom:1px solid var(--line)}
 .hirer p{margin:2px 0}
-footer{margin-top:48px;font-size:14px}
+footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line-strong);font-size:14px}
 @media (max-width:560px){
-.site{padding:12px 16px 0}
-main{padding:20px 16px 48px}
-h1{font-size:24px}
-dl{grid-template-columns:1fr;gap:0}
-dd{margin-bottom:8px}
-table,thead,tbody,tr,th,td{display:block}
+dl{grid-template-columns:1fr}
+dt{padding-bottom:0;border:0}
+table,thead,tbody,tr,th,td,caption{display:block}
 thead{display:none}
-tr{padding:10px 0;border-bottom:1px solid #ece9e2}
+caption{padding:12px 14px 4px}
+tr{padding:10px 14px;border-bottom:1px solid var(--line)}
+tbody tr:last-child{border-bottom:0}
 td{border:0;padding:2px 0}
-td[data-label]::before{content:attr(data-label) ": ";color:#66645e}
+td[data-label]::before{content:attr(data-label) ": ";color:var(--ink-2)}
 }
 `;
 
@@ -176,11 +224,12 @@ export function webUrl(value: string): string | null {
 }
 
 /**
- * Headers on every record page. The pages run no script and style themselves with the one inline stylesheet below,
- * so the policy allows that stylesheet by its hash and nothing else: no script, no inline handlers, no frames.
+ * Headers on every record page. The pages run no script and style themselves with the one inline stylesheet above,
+ * so the policy allows that stylesheet by its hash and the web app's fonts from this origin, and nothing else: no
+ * script, no inline handlers, no frames.
  */
 export const RECORD_HEADERS: Readonly<Record<string, string>> = {
-  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(CSS).digest("base64")}'`, "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
+  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(CSS).digest("base64")}'`, "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
@@ -193,9 +242,12 @@ const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** The mark and wordmark the web app's header carries, linking to the desk's home. */
+export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, start">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
+
 /** The record's one stylesheet and frame: catalog, agent, product and numbers pages all use it. */
 export function layout(title: string, body: string) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><nav class="site" aria-label="Shipped Agents"><a href="/agents">Agents</a><a href="/catalog">Catalog</a><a href="/numbers">Numbers</a></nav><main>${body}</main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><header class="site">${LOCKUP}<nav aria-label="Shipped Agents"><a href="/agents">Agents</a><a href="/catalog">Catalog</a><a href="/numbers">Numbers</a></nav></header><main>${body}</main></body></html>`;
 }
 
 /** A table whose cells are already HTML. Each cell carries its header for the narrow layout. */
