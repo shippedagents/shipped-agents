@@ -109,6 +109,14 @@ a:hover { text-decoration-thickness: 1.5px; text-decoration-color: currentColor;
   .header-actions .long { display: none; }
 }
 @media (min-width: 521px) { .header-actions .short { display: none; } }
+/* The wordmark, the wallet and the menu stay on one row down to 320 px. */
+@media (max-width: 374px) {
+  .header-row { gap: 8px; }
+  .header-row .sa-lockup { gap: 7px; }
+  .header-row .sa-mark { width: 22px; height: 22px; }
+  .header-row .sa-word { font-size: 19px; }
+  .header-actions .btn-sm { padding: 0 10px; font-size: 13px; }
+}
 @media (max-width: 1040px) {
   .header-nav, .header-actions .work-link { display: none; }
   .header-actions .menu-button { display: inline-flex; }
