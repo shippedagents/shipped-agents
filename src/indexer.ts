@@ -115,7 +115,7 @@ export interface Progress {
 /** An error's message without the RPC URL viem puts in it, since RPC URLs can carry keys. */
 export function reasonOf(error: unknown): string {
   const detail = error instanceof BaseError && error.details && error.details !== error.shortMessage ? `: ${error.details}` : "";
-  const message = error instanceof BaseError ? `${error.shortMessage}${detail}` : error instanceof Error ? error.message : String(error);
+  const message = error instanceof BaseError ? `${detail ? error.shortMessage.replace(/\.$/, "") : error.shortMessage}${detail}` : error instanceof Error ? error.message : String(error);
   return message.replace(/\b(?:https?|wss?):\/\/\S+/g, "[url]");
 }
 

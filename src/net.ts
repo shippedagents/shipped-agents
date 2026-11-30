@@ -277,13 +277,16 @@ export function guard({ limits: overrides = {}, resolve = systemResolve, allow =
   return { fetch: guarded as typeof fetch, truncated: (response) => cut.has(response), used: () => used, limits };
 }
 
+/** The limits on a document someone else chose: one request, 4 MB, 15 s in all. */
+export const DOCUMENT_LIMITS: NetLimits = { maxBytes: 4_000_000, timeoutMs: 15_000, idleMs: 10_000, requests: 1 };
+
 /**
  * Reads a document at a URL someone else chose, such as the evidence URI any provider can write to the open
  * registry: through the guard, so only https hosts on the public internet are reached, with one deadline for the
  * whole request, and a body over `maxBytes` refused rather than read to the end or cut short.
  */
 export async function fetchDocument(url: string, { limits, ...options }: GuardOptions = {}): Promise<string> {
-  const net = guard({ ...options, limits: { maxBytes: 4_000_000, timeoutMs: 15_000, idleMs: 10_000, requests: 1, ...limits } });
+  const net = guard({ ...options, limits: { ...DOCUMENT_LIMITS, ...limits } });
   const response = await net.fetch(url, { headers: { accept: "application/json" } });
   if (!response.ok) throw new NetError("bad_response", `The server answered ${response.status}.`);
   if (net.truncated(response)) throw new NetError("bad_response", `The document is larger than ${net.limits.maxBytes.toLocaleString("en")} bytes.`);
