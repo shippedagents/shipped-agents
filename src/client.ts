@@ -15,7 +15,7 @@ import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
+import { catalogMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -732,7 +732,7 @@ export function createClient(options: ClientOptions = {}) {
     async submit(product: { id: string; name: string; description: string; site: string; owner: string; payees: string[] }, bundle: { files: { path: string; content: string }[] }) {
       const s = await wallet();
       if (getAddress(product.owner) !== s.address) throw new CheckFailed("owner", `The product names ${product.owner} as its owner, and this wallet is ${s.address}. Sign with the owner wallet.`);
-      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${bundle.files.length} files for review. Payments to ${product.payees.join(", ") || "no payees"} are then labelled as yours.`], pays: 0n, details: { product } });
+      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${bundle.files.length} files for review. Payments to ${product.payees.join(", ") || "no payees"} count toward it once each of those wallets signs for it; this wallet needs no second signature.`], pays: 0n, details: { product } });
       const proof = await signed((at) => catalogMessage(product.id, at, contentHash.submitProduct(product, bundle)));
       return api.post<unknown>("/v1/catalog/submissions", { product, bundle, ...proof });
     },
@@ -740,6 +740,24 @@ export function createClient(options: ClientOptions = {}) {
       await confirmed({ kind: "catalog", title: `Withdraw ${productId} from the catalog`, lines: [`Sign to take ${productId} out of the catalog. Seats that load it stop at their next task.`], pays: 0n, details: { productId } });
       const proof = await signed((at) => catalogMessage(productId, at, contentHash.withdrawProduct(productId)));
       return api.post<{ withdrawn: string }>(`/v1/catalog/${encodeURIComponent(productId)}/withdraw`, proof);
+    },
+    /** Signs, as this wallet, that payments to it count toward the product `owner` lists. A submission has to name it. */
+    async signPayee(productId: string, owner: string) {
+      const s = await wallet();
+      const f = await facts();
+      await confirmed({ kind: "catalog", title: `Sign as a payee of ${productId}`, lines: [`Sign that payments to ${s.address} count toward ${productId}, listed by ${getAddress(owner)}. It moves no money, and this wallet can release itself later.`], pays: 0n, details: { productId, owner } });
+      const deadline = now() + 3600;
+      const signature = await s.signTypedData(payeeTypedData(f.chainId, { product: productId, owner: getAddress(owner), desk: f.publicUrl, deadline: BigInt(deadline) }));
+      return api.post<{ product: string; payee: string; state: string }>(`/v1/catalog/${encodeURIComponent(productId)}/payees/${s.address}`, { owner: getAddress(owner), deadline, signature });
+    },
+    /** Signs, as this wallet, that payments to it do not count toward the product, whoever named it as a payee. */
+    async releasePayee(productId: string) {
+      const s = await wallet();
+      const f = await facts();
+      await confirmed({ kind: "catalog", title: `Release this wallet from ${productId}`, lines: [`Sign that payments to ${s.address} do not count toward ${productId}. It moves no money.`], pays: 0n, details: { productId } });
+      const deadline = now() + 3600;
+      const signature = await s.signTypedData(payeeReleaseTypedData(f.chainId, { product: productId, desk: f.publicUrl, deadline: BigInt(deadline) }));
+      return api.post<{ product: string; payee: string; state: string }>(`/v1/catalog/${encodeURIComponent(productId)}/payees/${s.address}/release`, { deadline, signature });
     },
   };
 
