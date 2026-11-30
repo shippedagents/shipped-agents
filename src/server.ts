@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { serve, type ServerType } from "@hono/node-server";
+import { createAdaptorServer, type ServerType } from "@hono/node-server";
 import { getAddress, type Address, type LocalAccount, type Transport } from "viem";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
@@ -16,7 +16,7 @@ import type { TaskHooks } from "./hooks.ts";
 import { keystore, type Keystore } from "./keystore.ts";
 import { books as openBooks, type Books } from "./ledger.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
-import { limiter, type Limiter } from "./limits.ts";
+import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
@@ -92,15 +92,18 @@ const submitter = (chains: Chains, desk: LocalAccount): Submit => {
   };
 };
 
-/** What /ready says about the blocked payees, the operators and the trusted proxies. Never who is blocked. */
-export function settingChecks(config: Pick<Config, "dev" | "blocked" | "operators" | "trustedProxies">): Readiness["checks"] {
+/**
+ * What /ready says about the blocked payees, the operators and the trusted proxies. Never who is blocked. Outside
+ * development mode the desk sits behind the ingress, so without a trusted proxy every client shares its rate limits.
+ */
+export function settingChecks(config: Pick<Config, "dev" | "blocked" | "operators" | "trustedProxies" | "clientIpHeader" | "proxyProtocol">): Readiness["checks"] {
+  const named = config.proxyProtocol ? "the PROXY protocol header" : `the ${config.clientIpHeader} header`;
   return {
     blocked_payees: config.blocked === null ? { ok: config.dev, detail: "SA_BLOCKED_PAYEES is not set." } : { ok: true, detail: config.blocked.length ? "A blocked-payee list is set." : "SA_BLOCKED_PAYEES is set empty: no payee is blocked." },
     operators: { ok: true, detail: config.operators.length ? "Operator wallets are set." : "No operator wallet is set: /v1/ops and /metrics are closed." },
-    proxies: {
-      ok: true,
-      detail: config.trustedProxies.length ? "Forwarded client addresses are read from the trusted proxies." : config.dev ? "No trusted proxy is set: the socket address is the client." : "No trusted proxy is set: behind the ingress every client has the ingress's address.",
-    },
+    proxies: config.trustedProxies.length
+      ? { ok: true, detail: `Client addresses come from ${named} of the trusted proxies.` }
+      : { ok: config.dev, detail: config.dev ? "No trusted proxy is set: the socket address is the client." : "No trusted proxy is set: behind the ingress every client has the ingress's address." },
   };
 }
 
@@ -324,7 +327,9 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
  */
 export function run(booted: Booted, { background = [] as { stop: () => unknown }[] } = {}) {
   const { config, log, lifecycle } = booted;
-  const server: ServerType = serve({ fetch: booted.app.fetch, port: config.port });
+  const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
+  if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
+  server.listen(config.port);
   const running = loops(booted);
   let closing: Promise<void> | null = null;
 

@@ -31,9 +31,11 @@ export interface Config {
   pccsUrl: string | undefined;
   /** Wallets whose signatures open /v1/ops and /metrics. */
   operators: Address[];
-  /** Proxies whose forwarded-for header is believed, as addresses or CIDR ranges. Empty: the socket address is the client. */
+  /** Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. */
   trustedProxies: string[];
   clientIpHeader: string;
+  /** The trusted proxies name the client in a PROXY protocol v2 header at the start of each connection, not in `clientIpHeader`. */
+  proxyProtocol: boolean;
   corsOrigins: string[];
   limits: Limits;
   /** Seconds a shutdown waits for in-flight requests and steps before it closes anyway. */
@@ -74,9 +76,9 @@ export interface Limits {
   ip: Bucket;
   /** Quotes from one network address, on top of `ip`. */
   quoteIp: Bucket;
-  /** Quotes naming one client wallet, from anywhere. */
+  /** Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere. */
   quoteClient: Bucket;
-  /** Quotes a client may hold open at once. */
+  /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
   /** Delivered jobs left to a silence refund after which a wallet gets no new quotes. */
   silences: number;
@@ -171,8 +173,9 @@ const list = (value: string | undefined): Address[] =>
  * - Mail and cards: SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_DOMAIN, SA_EMAIL_WEBHOOK_SECRET, SA_EMAIL_PER_DAY (20),
  *   SA_BUY_SELLER_URL.
  * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
- *   ranges whose forwarded header is believed; empty means the socket address is the client), SA_CLIENT_IP_HEADER
- *   (x-forwarded-for), SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds).
+ *   ranges trusted to name the client; empty means the socket address is the client), SA_CLIENT_IP_HEADER
+ *   (x-forwarded-for), SA_PROXY_PROTOCOL (0; 1 when the trusted proxies send a PROXY protocol v2 header instead),
+ *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds).
  *
  * Read by the modules that use them: SA_CHAINS, SA_PAY_CHAINS and SA_RPC_URL_<id> (never printed) in chains.ts;
  * SA_CAPS_TOTAL and SA_DOLLAR_ASSETS in policy.ts; SA_CARD_SELLER, SA_CARD_LASO_URL, SA_CARD_LASO_PAY_TO, SA_CARD_MAX,
@@ -214,6 +217,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const dev = env.SA_DEV === "1";
   const blocked = env.SA_BLOCKED_PAYEES ?? env.BLOCKED_PAYEES;
+  const trustedProxies = proxies(env.SA_TRUSTED_PROXIES);
+  const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
+  if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
+  if (proxyProtocol === "1" && !trustedProxies.length) throw new Error("SA_PROXY_PROTOCOL needs SA_TRUSTED_PROXIES: the proxies whose PROXY protocol header names the client.");
   return {
     dataDir: env.SA_DATA_DIR ?? "./data",
     dev,
@@ -236,8 +243,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     buy: { sellerUrl: env.SA_BUY_SELLER_URL ?? null },
     pccsUrl: env.SA_PCCS_URL || undefined,
     operators: list(env.SA_OPERATORS),
-    trustedProxies: proxies(env.SA_TRUSTED_PROXIES),
+    trustedProxies,
     clientIpHeader: (env.SA_CLIENT_IP_HEADER ?? "x-forwarded-for").toLowerCase(),
+    proxyProtocol: proxyProtocol === "1",
     corsOrigins: (env.SA_CORS_ORIGINS ?? "*").split(",").map((v) => v.trim()).filter(Boolean),
     limits: limits(env.SA_LIMITS),
     shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),

@@ -102,8 +102,8 @@ test("the hires export and the wallet list come from the desk's own records", as
   assert.notEqual(config.caps[0]!.asset, USDG);
   store.agents.add({ agent_id: "1", wallet: a(0xa1), key_name: "agent-1", kind: "pool", status: "active" });
   store.pending.add("agent-9", a(0xa9), "pool");
-  store.quotes.add({ id: "q1", product: "run", agent_id: "1", client: a(1), terms: "{}", terms_hash: tx(1), message: "", price: "40000000", expires_at: 2_000_000_000 });
-  store.quotes.add({ id: "q2", product: "run", agent_id: "1", client: a(2), terms: "{}", terms_hash: tx(2), message: "", price: "40000000", expires_at: 2_000_000_000 });
+  store.quotes.add({ id: "q1", product: "run", agent_id: "1", client: a(1), caller: null, terms: "{}", terms_hash: tx(1), message: "", price: "40000000", expires_at: 2_000_000_000 });
+  store.quotes.add({ id: "q2", product: "run", agent_id: "1", client: a(2), caller: null, terms: "{}", terms_hash: tx(2), message: "", price: "40000000", expires_at: 2_000_000_000 });
   store.tasks.add({ id: "t1", product: "run", quote_id: "q1", engagement_id: "5", agent_id: "1", client: a(1), job_id: null, payment_key: "p1", signature: null, parent: null, brief: null, state: "delivered" });
   store.tasks.add({ id: "t2", product: "run", quote_id: "q2", engagement_id: null, agent_id: "1", client: a(2), job_id: null, payment_key: "p2", signature: null, parent: null, brief: null, state: "failed" });
   const fakeTill = {

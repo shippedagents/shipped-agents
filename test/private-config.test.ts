@@ -53,12 +53,15 @@ test("readiness says how the blocked payees, operators and trusted proxies are s
   const checks = settingChecks(d.config);
   assert.deepEqual(checks.blocked_payees, { ok: true, detail: "A blocked-payee list is set." });
   assert.deepEqual(leaks(JSON.stringify(checks)), []);
-  const tdx = { dev: false, blocked: [], operators: [], trustedProxies: [] };
+  const tdx = { dev: false, blocked: [], operators: [], trustedProxies: [], clientIpHeader: "x-forwarded-for", proxyProtocol: false };
   assert.deepEqual(settingChecks(tdx), {
     blocked_payees: { ok: true, detail: "SA_BLOCKED_PAYEES is set empty: no payee is blocked." },
     operators: { ok: true, detail: "No operator wallet is set: /v1/ops and /metrics are closed." },
-    proxies: { ok: true, detail: "No trusted proxy is set: behind the ingress every client has the ingress's address." },
+    proxies: { ok: false, detail: "No trusted proxy is set: behind the ingress every client has the ingress's address." },
   });
+  assert.deepEqual(settingChecks({ ...tdx, trustedProxies: ["172.31.250.0/24"], proxyProtocol: true }).proxies, { ok: true, detail: "Client addresses come from the PROXY protocol header of the trusted proxies." });
+  assert.deepEqual(settingChecks({ ...tdx, trustedProxies: ["10.0.0.0/8"] }).proxies, { ok: true, detail: "Client addresses come from the x-forwarded-for header of the trusted proxies." });
+  assert.deepEqual(settingChecks({ ...tdx, dev: true }).proxies, { ok: true, detail: "No trusted proxy is set: the socket address is the client." });
   assert.equal(settingChecks({ ...tdx, blocked: null }).blocked_payees!.ok, false);
   assert.deepEqual(settingChecks({ ...tdx, dev: true, blocked: null }).blocked_payees, { ok: true, detail: "SA_BLOCKED_PAYEES is not set." });
 });

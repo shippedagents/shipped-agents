@@ -96,7 +96,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
   const id = randomUUID();
   const quoteId = randomUUID();
   const terms = { format: "shipped-agents/terms/v1", quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: "10000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review: null, ownPayees: [], issuedAt: 0, validUntil: 0 };
-  w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "10000000", expires_at: 0 });
+  w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "10000000", expires_at: 0 });
   w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
   return id;
 }
@@ -459,7 +459,7 @@ function seatIn(w: World, agentId: string, holder: Address = client) {
   const quoteId = randomUUID();
   const seatId = randomUUID();
   const terms = { format: "shipped-agents/terms/v1", quoteId, product: "seat", provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client: holder, price: { amount: "300000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: "x402", title: "Seat", brief: "A standing agent for the client.", docsUrl: null, skills: [], deadline: null, seatDays: 30, review: null, ownPayees: [], issuedAt: 0, validUntil: 0 };
-  w.store.quotes.add({ id: quoteId, product: "seat", agent_id: agentId, client: holder, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "300000000", expires_at: 0 });
+  w.store.quotes.add({ id: quoteId, product: "seat", agent_id: agentId, client: holder, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "300000000", expires_at: 0 });
   w.store.tasks.add({ id: seatId, product: "seat", quote_id: quoteId, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
   return (text: string, quote = `msg:${randomUUID()}`) => {
     const id = randomUUID();
