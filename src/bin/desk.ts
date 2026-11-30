@@ -100,7 +100,9 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
 export async function serveDesk(config: Config, options: DeskOptions = {}) {
   const desk = await openDesk(config, options);
   const served = run(desk.booted, { background: desk.start() });
-  desk.booted.log.info("listening", { port: config.port, work: desk.booted.work, config: publicView(config), web: desk.web });
+  const view = publicView(config);
+  // As /v1/config says it: a scripted desk takes work without a model key.
+  desk.booted.log.info("listening", { port: config.port, work: desk.booted.work, config: { ...view, takesWork: view.takesWork || desk.booted.work === "scripted" }, web: desk.web });
   return { ...desk, ...served };
 }
 
