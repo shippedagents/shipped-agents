@@ -109,6 +109,7 @@ SDK's own code and message.
 | `quote_expired` | 410 | The quote has expired, or has under ten minutes left at payment. The client stops sooner on its own: with under a minute left for a job, ten and a half minutes for a run or a seat. | Ask for a new quote. Nothing was signed or charged. |
 | `quote_used`, `nonce_used` | 409 | Another hire already used this quote or its signature. | Ask for a new quote. |
 | `bad_signature` | 401 | The signature is not the client's over this quote's typed data. | Sign `typedData` exactly as the quote returned it, with the client wallet. |
+| `insufficient_usdg` | 409 | The client wallet holds less USDG than this job and its other jobs still waiting for funds need. Nothing was recorded, and the quote stays open. | Add USDG, then accept again with the same signature (`npm run cli -- hire job --resume <quoteId>`) before the quote expires. |
 | `wrong_route` | 400 | A job sent to `/pay`, or a run or seat to `/accept`. | Use the address in the quote's `next`. |
 | `unknown_quote` | 404 | No quote has that id. | Ask for a quote first. |
 | `agent_unavailable` | 503 | The agent was retired, or cannot open the job right now (short of gas or of its bond). | Ask again in a few minutes for a new quote. |
@@ -206,7 +207,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
 | Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
 | Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
-| Silences per wallet | Delivered jobs refunded without a ruling | 2, then `not_taking_work` |
+| Silences per wallet | Jobs left unfunded, or delivered jobs left without a ruling | 2, then `not_taking_work` |
 | Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
 
 A desk may set other limits; these are the defaults. A sixth quote from one address for a wallet it already holds

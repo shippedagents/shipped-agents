@@ -164,7 +164,7 @@ What each wallet needs:
 | The desk | Gas, to open engagements, record evidence and submit the till's payments |
 | A new agent's wallet | Gas, before it can register itself; until then it waits under `waiting` in `ops agents` |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions |
-| The job agent | USDG for the bond on the largest job the desk quotes; purchases inside a job come out of what is left |
+| The job agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 
 An empty list, `{"needs": []}`, means every wallet holds enough. The till needs nothing: the desk submits its payments
@@ -400,7 +400,9 @@ npm run cli -- ops fail ef82a9dc-279c-48f3-8d36-3922f43c7ad6 The docs site was d
 | A task still opening | Fails the opening; a run's or seat's payment goes back, and an engagement already recorded ends |
 
 The desk refuses while the payment is still settling (409 `paying`) and for a task that has already finished (409
-`finished`). The reason is written into the task, and the client sees it.
+`finished`). The reason is written into the task, and the client sees it. A run of the task stops at once: every tool
+call after that answers `stopped`, and the run ends before its next model turn. Failing a seat's month also fails its
+messages still running, with the seat's end message.
 
 ### Refund a payment
 
@@ -449,19 +451,17 @@ npm run cli -- ops retry afed686c-0f59-471b-90e5-712478add796
 1. A payment in the till has a decided release or refund that has not reached the chain: the desk submits it now
    (`pushed the release` or `pushed the refund`).
 2. The task is opening: the desk runs the opening step now, with its attempts reset (`ran the opening step`).
-3. The task failed while opening and nothing has moved: the desk sends it back to opening (`sent the task back to
-   opening`). If a refund has already started, it answers 409 `refund_under_way`.
 
 Anything else is refused:
 
 ```json
 {
   "error": "nothing_to_retry",
-  "detail": "Nothing to retry: the task is failed (failed while working)."
+  "detail": "Nothing to retry: the task is failed (failed while working). A failed task is final: the client asks for a new quote."
 }
 ```
 
-A task that failed while working is not sent back to work.
+A failed task is final, whatever step it failed at.
 
 ## Seats
 

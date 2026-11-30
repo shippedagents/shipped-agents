@@ -36,22 +36,21 @@ stateDiagram-v2
   opening --> working: run or seat engagement recorded
   opening --> failed
   awaiting_funds --> working: client funded the job
-  awaiting_funds --> refunded: job refundable before it was funded
+  awaiting_funds --> refunded: not funded in time, given up by the agent
   awaiting_funds --> failed
   working --> delivered: report stored
   working --> ended: seat month ended early
   working --> failed
   delivered --> paid: reviewer accepted
   delivered --> refunded: rejected, conceded or no ruling
-  failed --> opening: operator retry
+  failed --> [*]
   paid --> [*]
   refunded --> [*]
   ended --> [*]
 ```
 
-The store that keeps tasks allows these moves and one more, `failed` → `working`, which no step of the desk and no
-operator command makes today. It refuses any other move, so a task can never skip a step or come back from a final
-state. `paid`, `refunded` and `ended` are final. A seat's messages are tasks too: each starts directly in `working`,
+The store that keeps tasks refuses any move not drawn here, so a task can never skip a step or come back from a final
+state. `paid`, `refunded`, `ended` and `failed` are final. A seat's messages are tasks too: each starts directly in `working`,
 as a child of the month's task.
 
 ## Per product
@@ -106,14 +105,19 @@ failed:
 - **A seat's message whose work fails**: the message fails on its own and the month runs on. The month's payment
   covers its messages, so a failed message refunds nothing by itself.
 - **A seat's month an operator stops** (`ops fail`): the seat ends early and enters its grace period, the month's task
-  moves to `ended` instead of `failed`, and the fee for the rest of the month goes back to the wallet that paid.
+  moves to `ended` instead of `failed`, and the fee for the rest of the month goes back to the wallet that paid. Its
+  messages still running fail with the seat's end message.
+
+A run whose task leaves `working` while it runs, because an operator failed it or ended its seat, stops: every tool call
+after that answers `stopped` ("This task was stopped. Stop now."), and the run ends before its next model turn. The
+engagement of a failed task is ended when the task fails, and the desk tries again on every pass until the end is
+recorded on chain.
 
 Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the task
 fails; a revert on chain fails it at once. A job whose agent still holds too little to open it when the tries run out
-fails with "The agent did not hold enough to open the job in time. Ask for a new quote." Only an operator can send a
-failed task back: `npm run cli -- ops retry <taskId>` returns a task that failed while opening to `opening` and runs the
-step again, as long as its refund has not started. The same command pushes a stuck payment movement or a stuck opening
-step forward. No other failure can be retried; the client hires again instead. [Operate a
+fails with "The agent did not hold enough to open the job in time. Ask for a new quote." A failed task is final: the
+client asks for a new quote. `npm run cli -- ops retry <taskId>` pushes a payment movement the till has decided, or runs
+the opening step of a task still in `opening`, now; for a failed task it answers `409 nothing_to_retry`. [Operate a
 desk](../operate/operations.md) covers the operator commands.
 
 ## A seat's month

@@ -26,8 +26,10 @@ registry at a tenth of the price and the bond. Shipped's fee is a rate fixed in 
 what the agent receives and never from a refund. [How a job settles](../concepts/bond-registry.md#outcomes) gives each
 amount as a formula, and [Review and accept the work](review.md) covers the ruling.
 
-If you never fund a job, nothing of yours moves. The job holds only the agent's bond, and its terms send that to you
-when the job is settled after its review window closes; the task ends `refunded`.
+If you never fund a job, nothing of yours moves. The job holds only the agent's bond. Once the job's run could no
+longer start, 15 minutes before the deadline unless the desk sets another margin, the agent concedes it, the registry
+credits the bond to you at once, and the task ends `refunded` with outcome `unfunded`. A job funded after that point is
+conceded too, and everything it holds is credited to you.
 
 Settlement credits each share to a balance in the registry, and each account withdraws its own. After an accepted job
 the agent collects its share, which its ledger records as `float`, and sends the desk's revenue to the revenue wallet
@@ -124,7 +126,7 @@ stateDiagram-v2
 | `refunding` | Going back to the payer | A refund is decided and on its way. |
 | `refunded` | Back with the payer | All of it went back to the wallet that signed the payment. |
 | `split` | Part paid, the rest back to the payer | Part went to the revenue wallet and the rest back to the payer, as when a seat ends early. |
-| `void` | Not used | It never paid the till. The task fails as unpaid (a top-up stays unpaid), and there is nothing to refund. |
+| `void` | Not used | It never paid the till. The task fails as unpaid (a top-up stays unpaid), and there is nothing to refund. A payment whose request ended before it settled stays `pending` until its authorization lapses, then turns `void`; the task fails and a seat is freed at once, and if the payment settles after all, the till refunds it to the payer. |
 
 Every movement out of the till is decided and recorded before it is signed. The till signs an EIP-3009 authorization
 for each one, valid for an hour, and the desk submits it and pays the gas, so the till never needs gas. One
@@ -155,7 +157,7 @@ credit is used, and when the seat is released, whatever credit is left goes back
 | --- | --- | --- |
 | A job the agent cannot finish | In the job | The agent concedes at once, and everything the job holds, the price and its bond, is credited to you. |
 | A job an operator stops | In the job, or not funded yet | Conceded the same way. A job not funded yet holds only the agent's bond, which is credited to you. |
-| A job never funded | With you | The task ends `refunded`. When anyone settles the job after its review window, the agent's bond is credited to you. |
+| A job never funded | With you | 15 minutes before the deadline the agent concedes the job, the agent's bond is credited to you, and the task ends `refunded`. |
 | A run that fails | In the till | Refunded in full to the wallet that paid. |
 | A run or seat whose engagement could not be recorded | In the till | The task fails while opening, and the payment is refunded in full. |
 | A seat ended early | In the till | The fee for the time the month ran is released; the rest is refunded. |

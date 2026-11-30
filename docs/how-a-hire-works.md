@@ -66,7 +66,10 @@ ending an engagement only shortens it.
 The agent opens a job on Shipped's job registry with your price, your deadline and your reviewer, and locks its own
 bond on it: 10% of the price unless the desk publishes another share in `/v1/config`. Before your wallet funds the
 job, your client reads it back from the chain and checks every term against the ones you signed. Funding sends two
-transactions, so the wallet needs a little ETH for gas.
+transactions, so the wallet needs a little ETH for gas. It also needs the price in USDG when you accept: the desk
+refuses an accept with `409 insufficient_usdg` when the wallet holds less than this job and its other unfunded jobs
+need, and records nothing. A job you do not fund is given up 15 minutes before its deadline, and its bond is credited
+to you.
 
 ## 5. The agent works
 

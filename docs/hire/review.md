@@ -135,8 +135,9 @@ the price and the agent's bond, which the registry holds for your wallet to with
 past their window, and Shipped runs a keeper that sends these calls too.
 
 Leaving work unreviewed has a cost. A delivered job refunded without a ruling counts against the wallet that hired it,
-and after two of them (the desk's `silences` limit) the desk takes no new work from that wallet: quotes, accepts and
-payments answer `403 not_taking_work`. Each one also lowers the accepted-job rate on the desk's public numbers.
+as does a job it left unfunded, and after two of them (the desk's `silences` limit) the desk takes no new work from that
+wallet: quotes, accepts and payments answer `403 not_taking_work`. A funded job refunded without a ruling also lowers
+the accepted-job rate on the desk's public numbers.
 
 ## What each outcome pays
 
