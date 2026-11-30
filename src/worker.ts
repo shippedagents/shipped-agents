@@ -132,6 +132,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const running = new Map<string, string>();
   const retryAt = new Map<string, number>();
   const polled = new Map<string, number>();
+  const collecting = new Map<string, Promise<void>>();
   let shutdown = new AbortController();
   let lastReconcile = 0;
   let timer: NodeJS.Timeout | null = null;
@@ -447,8 +448,22 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     log(`task ${task.id}: paid and swept`);
   }
 
-  /** Withdraws whatever Shipped owes the agent, and books it as float from the transfer the withdrawal made. */
-  async function collect(task: TaskRow, agent: Agent, book: Ledger) {
+  /**
+   * Withdraws whatever Shipped owes the agent, and books it as float from the transfer the withdrawal made. One agent's
+   * withdrawals run one after another: two of its jobs settled in the same pass would otherwise both read the same
+   * balance, and the second withdrawal would revert on chain.
+   */
+  function collect(task: TaskRow, agent: Agent, book: Ledger): Promise<void> {
+    const key = agent.row.agent_id;
+    const next = (collecting.get(key) ?? Promise.resolve()).catch(() => {}).then(() => withdraw(task, agent, book));
+    collecting.set(key, next);
+    void next.catch(() => {}).finally(() => {
+      if (collecting.get(key) === next) collecting.delete(key);
+    });
+    return next;
+  }
+
+  async function withdraw(task: TaskRow, agent: Agent, book: Ledger) {
     const owed = BigInt(await agent.shipped.jobs.owed());
     if (owed === 0n) return;
     const { tx } = await agent.shipped.jobs.collect();

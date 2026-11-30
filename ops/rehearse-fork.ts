@@ -284,6 +284,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       await treasury();
       const floorNeed = async () => Number(((await opsGet(API, "/v1/ops/funding")).needs as { address: string; token: string; amount: string | null }[]).find((n) => getAddress(n.address) === agentAddress && n.token === "USDG")?.amount ?? 0);
       assert.equal(await floorNeed(), 0, "the float is at the floor the funding list asks for");
+      const fromBlock = await pub.getBlockNumber();
       const float = await usdgOf(agentAddress);
       const revenueBefore = await usdgOf(revenue);
       const jobs: Awaited<ReturnType<typeof openJob>>[] = [];
@@ -308,8 +309,17 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         const d = await deed(j.jobId);
         assert.deepEqual([d.status, d.ruling], [SETTLED, RULING.accepted]);
       }
+      const settled = jobs.flatMap((j) => ledgerOf(agent.id, j.taskId)).filter((p) => p.kind === "float" || p.kind === "sweep");
+      assert.deepEqual(settled.map((p) => [p.kind, p.status]).sort(), [["float", "settled"], ["sweep", "settled"], ["sweep", "settled"]], "one withdrawal from Shipped, one sweep per job");
+      const reverted: Hash[] = [];
+      for (let n = fromBlock; n <= (await pub.getBlockNumber()); n++) {
+        for (const tx of (await pub.getBlock({ blockNumber: n, includeTransactions: true })).transactions) {
+          if (getAddress(tx.from) === agentAddress && (await pub.getTransactionReceipt({ hash: tx.hash })).status !== "success") reverted.push(tx.hash);
+        }
+      }
+      assert.deepEqual(reverted, [], "none of the agent's transactions reverted");
       await publicHolds(agent.id, jobs.flatMap((j) => ledgerOf(agent.id, j.taskId).map((p) => p.tx)));
-      return `two jobs opened on agent ${agent.id} at once, both bonds (${usdg(2_000_000n)}) out of one float and the funding list asking for them back; both funded, in flight together, delivered and accepted; ${usdg(20_000_000n - (20_000_000n * feeBps) / 10_000n)} to revenue and the bonds returned`;
+      return `two jobs opened on agent ${agent.id} at once, both bonds (${usdg(2_000_000n)}) out of one float and the funding list asking for them back; both funded, in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, ${usdg(20_000_000n - (20_000_000n * feeBps) / 10_000n)} to revenue, no transaction reverted`;
     },
   },
   {
