@@ -29,12 +29,14 @@ const ERRORS = [
 const WARNINGS = [["claim to read in context", /\b(secure|securely|guaranteed?|verified|audited|safe|independent|Secure|Guaranteed|Verified|Audited|Independent)\b/g]];
 
 /** The words of an .astro or .mdx file: no frontmatter, imports, scripts, styles, tags or expressions. */
+/** Applies `pattern` until nothing more matches, so a removal cannot leave a new match behind. */
+const strip = (text, pattern, by = "") => {
+  for (let before = ""; before !== text; ) [before, text] = [text, text.replace(pattern, by)];
+  return text;
+};
+
 const markup = (text) =>
-  text
-    .replace(/^---\n[\s\S]*?\n---\n/, "")
-    .replace(/^import .*$/gm, "")
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/g, "")
-    .replace(/<[^>]*>/g, " ")
+  strip(strip(text.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/^import .*$/gm, ""), /<(script|style)\b[\s\S]*?<\/\1>/g), /<[^>]*>/g, " ")
     .replace(/[<>]/g, " ")
     .replace(/\{[^{}]*\}/g, " ");
 

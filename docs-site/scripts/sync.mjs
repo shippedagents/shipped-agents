@@ -92,10 +92,14 @@ const missing = [];
 if (missing.length) throw new Error(`sync: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not in docs-site/pages.mjs. Give each page its address and sidebar place there.`);
 for (const path of UNLISTED) if (!SLUG_OF.has(path)) throw new Error(`sync: ${path} has no address in docs-site/pages.mjs.`);
 
+/** Applies `pattern` until nothing more matches, so a removal cannot leave a new match behind. */
+const strip = (text, pattern, by = "") => {
+  for (let before = ""; before !== text; ) [before, text] = [text, text.replace(pattern, by)];
+  return text;
+};
+
 const plain = (markdown) =>
-  markdown
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]+>/g, "")
+  strip(markdown.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1"), /<[^>]*>/g)
     .replace(/[<>]/g, "")
     .replace(/[`*_]/g, "")
     .replace(/\s+/g, " ")
