@@ -7,7 +7,11 @@ import { join, relative } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { buildWeb, type Built } from "../ops/build-web.ts";
+import { catalogPage } from "../src/catalog.ts";
+import { notFoundPage } from "../src/pages.ts";
+import { statementPage } from "../src/usage.ts";
 import { contentSecurityPolicy, mountWebapp, webTree } from "../src/webapp.ts";
+import { CHROME_CSS } from "../web/chrome.ts";
 
 const root = mkdtempSync(join(tmpdir(), "sa-webapp-"));
 let first: Built;
@@ -114,6 +118,63 @@ test("assets are content-hashed, cached for a year, and served compressed when t
   assert.deepEqual(await (await get("/web/settings.json")).json(), { rpc: RPC });
   assert.equal((await get("/web/index.html")).status, 404, "the page itself is only served at the app's paths");
   assert.equal((await get("/web/nothing.js")).status, 404);
+});
+
+test("each font is also served under its name without the hash, for the record pages' stylesheet", async () => {
+  const { get } = desk(first.out);
+  const hashed = first.files.map((f) => f.path).filter((p) => /^fonts\/[\w-]+\.[A-Z0-9]{8}\.ttf$/.test(p));
+  assert.equal(hashed.length, 5);
+  for (const path of hashed) {
+    const alias = await get(`/web/${path.replace(/\.[A-Z0-9]{8}\.ttf$/, ".ttf")}`);
+    assert.equal(alias.status, 200, path);
+    assert.equal(alias.headers.get("content-type"), "font/ttf");
+    assert.equal(alias.headers.get("cache-control"), "public, max-age=86400");
+    assert.ok(Buffer.from(await alias.arrayBuffer()).equals(readFileSync(join(first.out, path))), path);
+  }
+  for (const [, url] of notFoundPage("x").matchAll(/url\(([^)]+)\)/g)) assert.equal((await get(url!)).status, 200, url);
+});
+
+const luminance = (hex: string) => {
+  const h = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join("") : hex.slice(1, 7);
+  const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+/** A stylesheet drawn on black: dark only, its surfaces dark, and none of the light theme's paper colours left. */
+function assertBlack(name: string, css: string) {
+  const schemes = [...css.matchAll(/color-scheme\s*:\s*([^;}]+)/g)].map((m) => m[1]!.trim());
+  assert.ok(schemes.length > 0 && schemes.every((s) => s === "dark"), `${name} declares color-scheme: dark and nothing else (${schemes.join(", ")})`);
+  assert.doesNotMatch(css, /#(f7f6f2|e4e1da|efe2cf|faf9f6|fff7e6|eef8f1|fdf0ee|fff6e5|f4efe6|fff|ffffff)\b/i, `${name} holds a colour of the light theme`);
+  const surfaces = [...css.matchAll(/--(paper|paper-2|paper-3|stock)\s*:\s*(#[0-9a-f]{3,6})\b/gi)];
+  assert.ok(surfaces.length > 0, `${name} names its surfaces`);
+  for (const [, token, hex] of surfaces) assert.ok(luminance(hex!) < 0.02, `${name}: --${token} ${hex} is not dark`);
+  for (const [decl, value] of css.matchAll(/background(?:-color)?\s*:\s*([^;}]+)/g)) {
+    for (const [hex] of value!.matchAll(/#[0-9a-f]{3,6}\b/gi)) assert.ok(luminance(hex) < 0.02, `${name}: ${decl}`);
+  }
+  const body = css.match(/(?:^|[}\s])body\s*\{[^}]*?background(?:-color)?\s*:\s*([^;}]+)/)?.[1]?.trim();
+  assert.equal(body, "var(--paper)", `${name} sets the page on --paper`);
+}
+
+const styleOf = (html: string) => [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!).join("\n");
+
+test("every page and stylesheet the desk serves is drawn on black", () => {
+  assertBlack("the web app's stylesheet", readFileSync(join(first.out, first.entry.css), "utf8"));
+  const html = readFileSync(join(first.out, "index.html"), "utf8");
+  assert.match(html, /<meta name="color-scheme" content="dark">/);
+  const theme = html.match(/<meta name="theme-color" content="(#[0-9a-f]{6})">/)![1]!;
+  assert.ok(luminance(theme) < 0.02, `theme-color ${theme}`);
+  const icon = readFileSync(join(first.out, first.files.find((f) => /^icon\.\w+\.svg$/.test(f.path))!.path), "utf8");
+  assert.ok(luminance(icon.match(/<rect [^>]*fill="(#[0-9a-f]{6})"/)![1]!) < 0.02, "the icon sits on a black tile");
+
+  const statement = statementPage(
+    { agentId: "12", client: "0x00000000000000000000000000000000000000C1", asOf: 1_800_000_000, markupBps: 0, months: [], bills: [], unbilled: { from: 1_800_000_000, to: 1_800_000_000, charge: "0" }, credit: "0", topups: [], notices: [] },
+    "https://desk.shippedagents.com",
+  );
+  for (const [name, page] of [["a record page", notFoundPage("Nothing here.")], ["the catalog", catalogPage([])], ["the usage statement", statement]] as const) {
+    assert.doesNotMatch(page, /\sstyle="/, `${name} has no inline style attribute`);
+    assertBlack(name, styleOf(page));
+  }
+  assert.doesNotMatch(CHROME_CSS, /background:\s*#(?!0)/, "the shared header and footer sit on black");
 });
 
 test("without a build the desk mounts nothing, and a build that claims a desk path is refused", () => {

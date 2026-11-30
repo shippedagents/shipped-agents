@@ -92,7 +92,7 @@ function WalletButton() {
       );
     }
     return (
-      <Button size="sm" class="btn btn-sm wallet-chip" onClick={() => void connect()} aria-label={`Wallet ${wallet.account}, connected. Manage`}>
+      <Button size="sm" class="wallet-chip" onClick={() => void connect()} aria-label={`Wallet ${wallet.account}, connected. Manage`}>
         <span class="dot" aria-hidden="true" />
         <span class="mono">{short(wallet.account)}</span>
       </Button>

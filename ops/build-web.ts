@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { build, version, type Plugin } from "esbuild";
-import { markSvg, SITE } from "../web/chrome.ts";
+import { MARK, SITE } from "../web/chrome.ts";
 import { APP_PATHS } from "../web/routes.ts";
 
 /**
@@ -71,7 +71,11 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
   const css = [...files.keys()].find((p) => /^styles\.[A-Z0-9]+\.css$/.test(p))!;
-  const icon = new TextEncoder().encode(markSvg(32).replace('class="sa-mark"', 'xmlns="http://www.w3.org/2000/svg"').replaceAll('class="sa-mark-line"', 'fill="#050506"').replace('class="sa-mark-s"', 'fill="#daba91"'));
+  // The documentation's icon: the mark in ink and gold on a black tile, so it reads on a light tab and a dark one.
+  const line = (d: string, rule = "") => `<path d="${d}" fill="#edebe6"${rule}/>`;
+  const icon = new TextEncoder().encode(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#050506"/><g transform="translate(10.5 10.5) scale(1.344)">${line(MARK.frame, ' fill-rule="evenodd"')}${MARK.lines.map((d) => line(d)).join("")}<path d="${MARK.s}" fill="#daba91"/></g></svg>`,
+  );
   const iconName = `icon.${sha(icon).slice(0, 8)}.svg`;
   files.set(iconName, icon);
   const fonts = [...files.keys()].filter((p) => p.startsWith("fonts/") && /(geist-400|newsreader-300)/.test(p)).sort();
@@ -85,8 +89,8 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${SITE.name}</title>`,
     '<meta name="description" content="Hire an agent for a job, commission a run of your product, or take a monthly seat. Paid in USDG, with reports you can check in your browser.">',
-    '<meta name="color-scheme" content="light">',
-    '<meta name="theme-color" content="#edebe6">',
+    '<meta name="color-scheme" content="dark">',
+    '<meta name="theme-color" content="#050506">',
     `<link rel="icon" href="/web/${iconName}" type="image/svg+xml">`,
     ...fonts.map((f) => `<link rel="preload" href="/web/${f}" as="font" type="font/ttf" crossorigin>`),
     `<link rel="stylesheet" href="/web/${css}" integrity="${integrity(css)}">`,

@@ -83,8 +83,13 @@ interface Asset {
   br: Uint8Array | null;
   gz: Uint8Array | null;
   type: string;
-  immutable: boolean;
+  cache: string;
 }
+
+const IMMUTABLE = "public, max-age=31536000, immutable";
+/** The record pages' stylesheet names each font without its hash, so those names are kept for a day, not a year. */
+const FONT_ALIAS = "public, max-age=86400";
+const FONT = /^(fonts\/[\w-]+)\.[A-Za-z0-9]{8}\.ttf$/;
 
 /**
  * Mounts the app. Returns false, and mounts nothing, when there is no build at `dir`: the desk's API and record
@@ -101,7 +106,10 @@ export function mountWebapp(app: Hono, options: WebappOptions): boolean {
   for (const file of manifest.files) {
     if (/\.(br|gz)$/.test(file.path)) continue;
     const ext = file.path.split(".").pop()!;
-    assets.set(file.path, { body: read(file.path)!, br: read(`${file.path}.br`), gz: read(`${file.path}.gz`), type: TYPES[ext] ?? "application/octet-stream", immutable: HASHED.test(file.path) });
+    const asset = { body: read(file.path)!, br: read(`${file.path}.br`), gz: read(`${file.path}.gz`), type: TYPES[ext] ?? "application/octet-stream", cache: HASHED.test(file.path) ? IMMUTABLE : "no-cache" };
+    assets.set(file.path, asset);
+    const font = file.path.match(FONT);
+    if (font) assets.set(`${font[1]}.ttf`, { ...asset, cache: FONT_ALIAS });
   }
   const index = assets.get(manifest.entry.html);
   if (!index) throw new Error(`${manifestPath} names ${manifest.entry.html}, which the build did not write.`);
@@ -126,7 +134,7 @@ export function mountWebapp(app: Hono, options: WebappOptions): boolean {
   app.get("/web/*", (c, next) => {
     const asset = assets.get(c.req.path.slice("/web/".length));
     if (!asset || asset === index) return next();
-    return send(c, asset, { "cache-control": asset.immutable ? "public, max-age=31536000, immutable" : "no-cache" });
+    return send(c, asset, { "cache-control": asset.cache });
   });
   for (const path of manifest.routes) {
     if (!path.startsWith("/") || /^\/(v1|web|agents|catalog|products|numbers|mcp|a2a|\.well-known)(\/|$)/.test(path)) throw new Error(`The web build claims ${path}, which belongs to the desk.`);
