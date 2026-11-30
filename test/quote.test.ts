@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { buildQuote, messageFromJson, messageToJson, QuoteError, quoteRequest } from "../src/quote.ts";
+import { buildQuote, messageFromJson, messageToJson, priceFloor, QuoteError, quoteRequest } from "../src/quote.ts";
 
 const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
 const now = 1_800_000_000;
@@ -26,13 +26,28 @@ test("job quotes refuse what Shipped's registry would", () => {
   assert.throws(() => buildQuote(job({ amount: "10.01" }), ctx), QuoteError);
   assert.throws(() => buildQuote(job({ deadline: now + 600 }), ctx), /between one hour/);
   assert.throws(() => buildQuote(job({ reviewer: client }), ctx), /different wallet from the client/);
-  assert.throws(() => buildQuote(job({ reviewer: ctx.agentWallet }), ctx), /different wallet from the worker/);
+  assert.throws(() => buildQuote(job({ reviewer: ctx.agentWallet }), ctx), /^Error: The reviewer is the agent's own wallet\. Name another wallet, or the council\.$/);
   assert.throws(() => buildQuote(job({ ownPayees: [client] }), ctx), /other than the client/);
 });
 
 test("a council-reviewed job carries the council's fee", () => {
   const q = buildQuote(job({ reviewer: "council" }), ctx);
   assert.equal(q.terms.review!.reviewerFee, "250000");
+});
+
+test("a council-reviewed job under the registry's floor is refused with the least price that fits", () => {
+  assert.equal(priceFloor(250_000n, 1000), 2_272_728n, "with a tenth of the price as bond, 2.272728 USDG and its bond hold 2.5 USDG");
+  assert.equal(priceFloor(250_000n, 0), 2_500_000n);
+  const error = (() => {
+    try {
+      buildQuote(job({ reviewer: "council", amount: "2.272727" }), ctx);
+    } catch (e) {
+      return e;
+    }
+  })();
+  assert.ok(error instanceof QuoteError && error.code === "fee_over_cap", String(error));
+  assert.equal(error.message, "A job the council reviews needs a price of at least 2.272728 USDG. Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together, and the council's fee is 0.25 USDG. Raise the price, or name a reviewer wallet of your own.");
+  assert.equal(buildQuote(job({ reviewer: "council", amount: "2.272728" }), ctx).terms.price.amount, "2272728", "the floor itself is accepted");
 });
 
 test("runs and seats are paid over x402 and priced by the desk", () => {

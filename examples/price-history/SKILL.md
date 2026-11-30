@@ -38,9 +38,10 @@ Do not use it for a single current price: a free quote page answers that.
 
 ## When a call is refused or fails
 
-- `over_max_pay`: the API asked for more than 0.05 USDG. Ask for a shorter period, once. If it is still refused,
-  report it as stuck.
-- `over_skill_cap`: this skill's limit for the task is used up. Work with what you bought.
+- An answer with `status: 402`, `paid: null` and a `refused` reason: nothing was paid. When the reason is a price
+  over your `maxPay`, ask for a shorter period, once; if it is still refused, report it as stuck. When it is this
+  skill's limit for the task or the day, work with what you bought.
+- `over_skill_requests`: the 40 requests this skill allows a task are used. Deliver with what you have.
 - A 404 with `unknown_symbol`: the API does not cover that symbol. Say so, and do not retry with guesses.
 - A 429: wait for the time the `retry-after` header gives, once.
 

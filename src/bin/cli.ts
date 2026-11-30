@@ -4,12 +4,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { getAddress, isAddress, type Address } from "viem";
+import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, describeState, OverLimit, ShippedError, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { formatUsdg, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 
-/** Exit codes, as `shipped-agents --help` lists them. */
+/** Exit codes, as `--help` lists them. */
 export const EXIT = { ok: 0, refused: 1, usage: 2, check: 3, declined: 4, waiting: 5 } as const;
 
 class Usage extends Error {}
@@ -43,7 +44,7 @@ const COMMON_HELP = `Every command also takes:
   --keystore <file>   A v3 keystore holding the wallet. SHIPPED_AGENTS_KEYSTORE. The passphrase is asked for,
                       or read from SHIPPED_AGENTS_PASSPHRASE. SHIPPED_AGENTS_KEY may hold the key instead.
   --registry <0x..>   Pin the Engagement Registry. --till <0x..> pins the till x402 payments go to.
-  --yes               Sign and pay without asking. A payment also needs --max.
+  --yes               Sign and pay without asking. A run or a seat also needs --max.
   --json              Print JSON for scripts.`;
 
 function parse<T extends NonNullable<ParseArgsConfig["options"]>>(argv: string[], options: T) {
@@ -142,6 +143,14 @@ async function need<T>(io: Io, value: T | undefined, flag: string, question: str
   return askUntil(io, question, parseAnswer);
 }
 
+const deadlineOf = (value: string) => {
+  try {
+    return parseWhen(value);
+  } catch (error) {
+    throw new Usage(`--deadline: ${(error as Error).message}`);
+  }
+};
+
 const brief = (text: string) => {
   if (text.length < 20 || text.length > 1500) throw new Error("Write the brief in 20 to 1,500 characters.");
   return text;
@@ -154,38 +163,58 @@ const visibility = (value: string | undefined) => {
   return value as (typeof VISIBILITY)[number];
 };
 
-const nextFor = (task: TaskView, quoteId?: string) => {
+interface Shown {
+  /** The quote the task came from, when this command hired it. */
+  quoteId?: string;
+  /** True when this command funded the job, or found it funded. */
+  funded?: boolean;
+}
+
+const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
   const id = task.id;
+  const follow = `Follow it: ${CLI} status ${id} --wait`;
+  if (task.product === "seat") {
+    const message = `${CLI} seat message ${task.agentId} "<instruction>"`;
+    if (task.state === "paying" || task.state === "opening") return `The seat opens once the payment settles and the engagement is recorded, usually within a minute. Check it: ${CLI} status ${id}\nThen send it work: ${message}`;
+    if (task.state === "working") return `Send it work: ${message}\nIts month, inbox and limits: ${CLI} seat status ${task.agentId}`;
+    return null;
+  }
   switch (task.state) {
     case "paying":
     case "opening":
-      return `Follow it: shipped-agents status ${id} --wait`;
+      return follow;
     case "awaiting_funds":
-      return quoteId ? `Fund it: shipped-agents hire job --resume ${quoteId}` : `Fund job ${task.jobId} with the Shipped SDK, or run hire job --resume <quoteId> from the machine that started it.`;
+      if (funded) return follow;
+      return quoteId ? `Fund it: ${CLI} hire job --resume ${quoteId}` : `Fund job ${task.jobId} from the machine that started the hire: ${CLI} hire job --resume <quoteId>`;
     case "working":
-      return `The agent is on it. Follow it: shipped-agents status ${id} --wait`;
+      return `The agent is on it. ${follow}`;
     case "delivered":
-      return task.product === "job" ? `Read and verify the report: shipped-agents report ${id}. The reviewer then runs accept or reject.` : `Read and verify the report: shipped-agents report ${id}`;
+      return task.product === "job" ? `Read and verify the report: ${CLI} report ${id}\nThe reviewer then runs accept or reject.` : `Read and verify the report: ${CLI} report ${id}`;
+    case "refunded":
+      return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
+    case "failed":
+      return task.product === "job" && task.jobId ? `If the job was funded, its money goes back to the client through Shipped's registry. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
     default:
       return null;
   }
 };
 
-function printTask(io: Io, task: TaskView, quoteId?: string) {
+function printTask(io: Io, task: TaskView, shown: Shown = {}) {
+  const state = shown.funded && task.state === "awaiting_funds" ? "The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute." : describeState(task);
   io.out(rows([
     ["Task", task.id],
     ["Product", task.product],
-    ["State", describeState(task)],
+    ["State", state],
     ["Agent", task.agentId],
     ["Client", task.client],
     ["Engagement", task.engagementId],
     ["Job", task.jobId],
-    ["Report", task.report ? `${task.report} (${task.visibility === "public" ? "public" : "for the client and reviewer"})` : null],
+    ["Report", task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
     ["Envelope", task.envelope],
     ["Payment", task.payment ? `${formatUsdg(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
     ["Updated", time(task.updatedAt)],
   ], ""));
-  const next = nextFor(task, quoteId);
+  const next = nextFor(task, shown);
   if (next) io.out(`\n${next}`);
 }
 
@@ -204,12 +233,18 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   const prior = resumed(io, values.resume);
-  if (product !== "job" && values.yes && !values.max) throw new Usage("With --yes, pass --max: the most this command may pay, in USDG.");
+  const attended = io.interactive && values.yes !== true;
+  if (product !== "job" && !values.max && !attended) throw new Usage(values.yes ? "With --yes, pass --max: the most you allow this command to pay, in USDG." : "There is no terminal to confirm the price in. Pass --yes and --max: the most you allow this command to pay, in USDG.");
   const client = await clientFor(values, ctx, { needsWallet: true });
   const me = await client.address();
   const shared = { client: me, visibility: visibility(values.visibility), ownPayees: list(values, "payee").map((p) => address(p, "--payee")) };
   const save = saver(io);
-  const onProgress = progressPrinter(io, save);
+  const print = progressPrinter(io, save);
+  let funded = false;
+  const onProgress = (p: Progress) => {
+    if (p.step === "funded") funded = true;
+    print(p);
+  };
   let request: QuoteInput;
   if (prior) request = prior.request;
   else if (product === "job") {
@@ -226,7 +261,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         if (!/^\d+(\.\d{1,6})?$/.test(a)) throw new Error('Give the price as a number of USDG, such as "10" or "12.5".');
         return a;
       }),
-      deadline: values.deadline ? parseWhen(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
+      deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
       reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "The reviewer"))),
     } as QuoteInput;
   } else if (product === "run") {
@@ -250,21 +285,35 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   }
   if (request.product === "job" && request.reviewer !== "council" && getAddress(request.reviewer) === me) throw new Usage("The reviewer must be a wallet other than the client, or council: Shipped refunds the client on a rejection.");
 
+  // In a terminal the confirm step shows the quoted price, and that price is the ceiling the payment is held to.
+  let start = prior;
+  let maxPrice = values.max;
+  if (request.product !== "job" && maxPrice === undefined) {
+    start ??= await quoted(client, request, onProgress);
+    maxPrice = formatUsdg(BigInt(start.quote.terms.price.amount));
+  }
   const result =
     request.product === "job"
-      ? await client.hireJob(request, { resume: prior, onProgress })
+      ? await client.hireJob(request, { resume: start, onProgress })
       : request.product === "run"
-        ? await client.commissionRun(request, { resume: prior, onProgress, maxPrice: values.max })
-        : await client.takeSeat(request, { resume: prior, onProgress, maxPrice: values.max });
+        ? await client.commissionRun(request, { resume: start, onProgress, maxPrice })
+        : await client.takeSeat(request, { resume: start, onProgress, maxPrice });
   let task = result.task;
-  if (values.wait) task = await client.waitFor(task.id, { onProgress: (p) => p.step === "state" && io.err(p.detail) });
+  if (values.wait) task = await client.waitFor(task.id, { ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}), onProgress: (p) => p.step === "state" && io.err(p.detail) });
   if (values.json) json(io, { hire: result.hire, task });
   else {
     io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${formatUsdg(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
     if (result.hire.funded) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
-    printTask(io, task, result.hire.quote.quoteId);
+    printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
   }
   return EXIT.ok;
+}
+
+async function quoted(client: ShippedAgents, request: QuoteInput, onProgress: (p: Progress) => void): Promise<Hire> {
+  const quote = await client.quote(request);
+  const hire: Hire = { product: request.product, request, quote, signature: null, taskId: null, jobId: null, funded: null };
+  onProgress({ step: "quoted", detail: `Quote ${quote.quoteId}: agent ${quote.terms.agentId}, ${formatUsdg(BigInt(quote.terms.price.amount))} USDG, open until ${new Date(quote.terms.validUntil * 1000).toISOString()}.`, hire });
+  return hire;
 }
 
 async function status(argv: string[], ctx: Context): Promise<number> {
@@ -342,14 +391,28 @@ async function report(argv: string[], ctx: Context): Promise<number> {
   return result.verdict.ok ? EXIT.ok : EXIT.check;
 }
 
+// Only accepting depends on the report's checks, so only accept takes the flags that relax them.
+const RULE_FLAGS = {
+  accept: { reason: { type: "string" }, force: { type: "boolean" }, "allow-unattested": { type: "boolean" } },
+  reject: { reason: { type: "string" } },
+} as const satisfies Record<string, ParseArgsConfig["options"]>;
+
 async function rule(decision: "accept" | "reject", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { reason: { type: "string" }, force: { type: "boolean" }, "allow-unattested": { type: "boolean" } });
-  if (values.help || positionals.length !== 1) return help(io, decision, values.help ? EXIT.ok : EXIT.usage);
-  if (decision === "reject" && !values.reason) throw new Usage("Pass --reason: the agent and the record see why the work was rejected.");
+  const parsed = parse(argv, RULE_FLAGS[decision]);
+  const values = parsed.values as Values;
+  const [taskId, ...extra] = parsed.positionals;
+  if (values.help || !taskId || extra.length) return help(io, decision, values.help ? EXIT.ok : EXIT.usage);
+  const reason = str(values, "reason");
+  if (decision === "reject" && !reason) throw new Usage("Pass --reason: the agent and the record see why the work was rejected.");
   const client = await clientFor(values, ctx, { needsWallet: true });
-  const opts = { allowUnattested: values["allow-unattested"] === true, ...(decision === "accept" ? { force: values.force === true } : {}) };
-  const result = decision === "accept" ? await client.accept(positionals[0]!, values.reason ?? "", opts) : await client.reject(positionals[0]!, values.reason!, opts);
+  const accepting = () =>
+    client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch((error: unknown) => {
+      if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
+      const failed = /\(([^)]+)\)/.exec(error.message)?.[1] ?? "a check";
+      throw new CheckFailed("report", `The report failed verification (${failed}). Nothing was sent. Read it with ${CLI} report ${taskId}; to accept it anyway, run accept again with --force.`);
+    });
+  const result = decision === "accept" ? await accepting() : await client.reject(taskId, reason!);
   if (values.json) json(io, result);
   else if (!result.tx) io.out(`Job ${result.jobId} was already ruled on (${result.state}). Nothing was sent.`);
   else io.out(`${decision === "accept" ? "Accepted" : "Rejected"} job ${result.jobId}: ${result.tx}`);
@@ -368,7 +431,7 @@ async function bundleOf(dir: string) {
   const { readDir, toBundle, checkSkill } = await import("../skills/check.ts");
   const entries = readDir(dir);
   const checked = checkSkill(entries);
-  if (!checked.ok) throw new CheckFailed("skill", `The skill in ${dir} does not pass its check: ${checked.problems.map((p) => `${p.path}: ${p.message}`).join("; ")}. Run shipped-agents skills check ${dir}.`);
+  if (!checked.ok) throw new CheckFailed("skill", `The skill in ${dir} does not pass its check: ${checked.problems.map((p) => `${p.path}: ${p.message.replace(/\.$/, "")}`).join("; ")}. Run ${CLI} skills check ${dir}.`);
   return toBundle(entries);
 }
 
@@ -380,7 +443,8 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
   if (values.help) return help(io, "seat");
   const [agentId, ...more] = positionals;
   if (!agentId) throw new Usage(`seat ${action} needs the seat's agent id.`);
-  const client = await clientFor(values, ctx, { needsWallet: true });
+  const publicRead = action === "skills" && (more[0] ?? "list") === "list";
+  const client = await clientFor(values, ctx, { needsWallet: !publicRead });
   const page = { ...(values.limit ? { limit: Number(values.limit) } : {}), ...(values.before ? { before: values.before } : {}) };
   const show = (value: unknown) => json(io, value);
   switch (action) {
@@ -390,7 +454,7 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
     case "message": {
       const sent = await client.seat.message(agentId, await readText(io, more, values.file, "message"));
       if (values.json) show(sent);
-      else io.out(`Sent. Task ${sent.taskId}.${sent.warnings?.length ? `\n${sent.warnings.map((w) => `Warning: ${w}`).join("\n")}` : ""}\nRead what came of it: shipped-agents seat results ${agentId}`);
+      else io.out(`Sent. Task ${sent.taskId}.${sent.warnings?.length ? `\n${sent.warnings.map((w) => `Warning: ${w}`).join("\n")}` : ""}\nRead what came of it: ${CLI} seat results ${agentId}`);
       return EXIT.ok;
     }
     case "results": {
@@ -509,7 +573,7 @@ async function catalog(argv: string[], ctx: Context): Promise<number> {
     show(await (await clientFor(values, ctx, { needsWallet: true })).catalog.releasePayee(positionals[0]));
     return EXIT.ok;
   }
-  throw new Usage(`catalog ${action} needs its argument; see shipped-agents catalog --help.`);
+  throw new Usage(`catalog ${action} needs its argument; see ${CLI} catalog --help.`);
 }
 
 async function agents(argv: string[], ctx: Context): Promise<number> {
@@ -530,12 +594,41 @@ async function agents(argv: string[], ctx: Context): Promise<number> {
   return EXIT.ok;
 }
 
+/** The parts of an agent's public record (`/agents/<id>/data.json`) the CLI prints. */
+interface AgentRecord {
+  agentId: string;
+  runBy?: { name: string | null; provider: string | null };
+  service?: { kind: string; status: string } | null;
+  identity?: { wallet: string | null };
+  runtime?: { state: string };
+  hirers?: unknown[];
+  payments?: { total: number } | null;
+}
+
+const KINDS: Record<string, string> = { pool: "jobs and runs", seat: "monthly seat" };
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
 function printAgent(io: Io, record: Record<string, unknown>, brief = false) {
-  const r = record as { agentId: string; wallet: string; kind: string; status: string; provider?: { address: string | null; name: string | null }; runtime?: { state: string }; hirers?: { client: string; engagements: unknown[] }[]; payments?: unknown[] };
-  const line = `Agent ${r.agentId}  ${r.kind}  ${r.status}  runtime ${r.runtime?.state ?? "unknown"}  ${r.hirers?.length ?? 0} hirers  ${r.payments?.length ?? 0} payments`;
-  if (brief) return io.out(line);
-  io.out(rows([["Agent", r.agentId], ["Wallet", r.wallet], ["Kind", r.kind], ["Status", r.status], ["Provider", r.provider?.name ?? r.provider?.address ?? "none named"], ["Runtime", r.runtime?.state], ["Hirers", r.hirers?.length ?? 0], ["Payments", r.payments?.length ?? 0]], ""));
-  io.out(`\nCheck it from public data: shipped-agents verify ${r.agentId}`);
+  const r = record as unknown as AgentRecord;
+  const kind = r.service ? (KINDS[r.service.kind] ?? r.service.kind) : null;
+  const hirers = r.hirers?.length ?? 0;
+  if (brief) return io.out([`Agent ${r.agentId}`, kind, r.service?.status, `runtime ${r.runtime?.state ?? "unknown"}`, count(hirers, "hirer"), r.payments ? count(r.payments.total, "payment") : null].filter(Boolean).join("  "));
+  const provider = r.runBy?.provider ? (r.runBy.name ? `${r.runBy.name}, ${r.runBy.provider}` : r.runBy.provider) : "None on record";
+  io.out(rows([["Agent", r.agentId], ["Wallet", r.identity?.wallet ?? "None set"], ["Kind", kind], ["Status", r.service?.status], ["Provider", provider], ["Runtime", r.runtime?.state], ["Hirers", hirers], ["Payments", r.payments?.total]], ""));
+  io.out(`\nCheck it from public data: ${CLI} verify agent ${r.agentId}`);
+}
+
+async function withdraw(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, {});
+  if (values.help || positionals.length) return help(io, "withdraw", values.help ? EXIT.ok : EXIT.usage);
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const result = await client.withdraw();
+  const me = await client.address();
+  if (values.json) json(io, result);
+  else if (!result.tx) io.out(`Shipped's registry holds no USDG for ${me}. Nothing was sent.`);
+  else io.out(`Withdrew ${formatUsdg(result.amount)} USDG to ${me}: ${result.tx}`);
+  return EXIT.ok;
 }
 
 async function quote(argv: string[], ctx: Context): Promise<number> {
@@ -553,11 +646,12 @@ const EXAMPLE_KEY = "export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundr
 const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
-    usage: `Usage: shipped-agents hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
+    usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds it. The money stays locked until the
-reviewer accepts the work, and comes back to you if nobody does. Missing flags are asked for in a terminal.
+reviewer accepts the work. If nobody does, it comes back to you through Shipped's registry; send it to your wallet
+with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
@@ -571,60 +665,67 @@ reviewer accepts the work, and comes back to you if nobody does. Missing flags a
 
 Example:
   ${EXAMPLE_KEY}
-  shipped-agents hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council`,
+  ${CLI} hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council`,
     run: (argv, ctx) => hire("job", argv, ctx),
   },
   "hire run": {
     summary: "Commission a run of your product from its public docs.",
-    usage: `Usage: shipped-agents hire run --docs <https url> --brief <text> --max <USDG>
+    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>]
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
 attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
-into the desk's till. The payment moves to the desk on delivery and comes back to you if the run fails.
+into the desk's till. The payment moves to the desk when the report is delivered, and comes back to you if the run
+fails. Missing flags are asked for in a terminal.
 
   --docs <url>          Your product's public docs. The agent starts there and nowhere else.
   --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
-  --max <USDG>          The most this may cost. Needed with --yes.
+  --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
+                        terminal you confirm the quoted price instead.
   --visibility <who>    public (the default for a run) or parties.
   --payee <0x..>        An address your product is paid at. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
   --wait                Follow the task until the report is delivered.
 
 Example:
-  shipped-agents hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max 250`,
+  ${CLI} hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max <ceiling>`,
     run: (argv, ctx) => hire("run", argv, ctx),
   },
   "hire seat": {
     summary: "Take a monthly seat: an agent that works only for you for 30 days.",
-    usage: `Usage: shipped-agents hire seat --brief <text> --max <USDG> [--skill <name>]... [--renew <agentId>]
+    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>]
 
-Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402. Then
-run it with shipped-agents seat.
+Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
+the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
+the unused part comes back to you. Then run the seat with ${CLI} seat.
 
   --brief <text>        What the seat works on, 20 to 1,500 characters.
-  --max <USDG>          The most this may cost. A renewal can include usage.
+  --max <ceiling>       The most you allow it to cost, in USDG; a renewal can include usage. Needed with --yes or
+                        without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
+  --visibility <who>    parties (the default for a seat: only you read its reports) or public.
+  --payee <0x..>        An address your own products are paid at. Repeat for more.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
+  --wait                Wait until the seat is active.
 
 Example:
-  shipped-agents hire seat --brief "Each week, find new x402 sellers on Base and keep notes on what each one charges." --max 300`,
+  ${CLI} hire seat --brief "Each week, find new x402 sellers on Base and keep notes on what each one charges." --max <ceiling>`,
     run: (argv, ctx) => hire("seat", argv, ctx),
   },
   status: {
     summary: "Show a task's state and what to do next.",
-    usage: `Usage: shipped-agents status <taskId> [--wait] [--timeout <seconds>]
+    usage: `Usage: ${CLI} status <taskId> [--wait] [--timeout <seconds>]
 
   --wait                Follow the task until it is delivered or ends. A desk that restarts meanwhile is waited out.
   --timeout <seconds>   Stop following after this long, with exit code 5.
 
 Example:
-  shipped-agents status 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --wait`,
+  ${CLI} status 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --wait`,
     run: status,
   },
   report: {
     summary: "Read a task's report and verify it.",
-    usage: `Usage: shipped-agents report <taskId> [--out <file>] [--allow-unattested]
+    usage: `Usage: ${CLI} report <taskId> [--out <file>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
@@ -634,31 +735,54 @@ client and reviewer may read is fetched with the wallet's signature. Exits 3 whe
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:
-  shipped-agents report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json`,
+  ${CLI} report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json`,
     run: report,
   },
   accept: {
     summary: "Accept a delivered job, as its reviewer wallet.",
-    usage: `Usage: shipped-agents accept <taskId> [--reason <text>] [--force]
+    usage: `Usage: ${CLI} accept <taskId> [--reason <text>] [--force] [--allow-unattested]
 
 Verifies the report first and refuses one that fails a check unless --force. Accepting releases the job's money to
 the agent. Sends a transaction from the reviewer wallet, which needs a little ETH for gas.
 
+  --reason <text>       Why, on the job's public record.
+  --force               Accept a report that failed a check.
+  --allow-unattested    Accept a report from a development runtime, with a warning.
+
 Example:
-  shipped-agents accept 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Five sellers, each with a source."`,
+  ${CLI} accept 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Five sellers, each with a source."`,
     run: (argv, ctx) => rule("accept", argv, ctx),
   },
   reject: {
-    summary: "Reject a delivered job, as its reviewer wallet. The client gets the money back.",
-    usage: `Usage: shipped-agents reject <taskId> --reason <text>
+    summary: "Reject a delivered job, as its reviewer wallet. The client is refunded.",
+    usage: `Usage: ${CLI} reject <taskId> --reason <text>
+
+Verifies the report first. Rejecting credits the client on Shipped's registry with the price and the agent's bond;
+the client withdraws it with ${CLI} withdraw. Sends a transaction from the reviewer wallet, which needs a
+little ETH for gas. A job can be rejected only after its deadline.
+
+  --reason <text>       Why, on the job's public record. The agent sees it too.
 
 Example:
-  shipped-agents reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."`,
+  ${CLI} reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."`,
     run: (argv, ctx) => rule("reject", argv, ctx),
+  },
+  withdraw: {
+    summary: "Withdraw a refund Shipped's registry holds for your wallet.",
+    usage: `Usage: ${CLI} withdraw
+
+A job's money goes back to its client through Shipped's job registry: when the reviewer rejects the work, when
+nobody rules in time, or when the job stops. The registry holds it for the client's wallet until that wallet
+withdraws it. This shows what the registry holds, asks, then sends one transaction from the wallet, which needs a
+little ETH for gas. With nothing held, nothing is sent.
+
+Example:
+  ${CLI} withdraw`,
+    run: withdraw,
   },
   seat: {
     summary: "Run a seat you hold: messages, results, usage, notes, skills, secrets.",
-    usage: `Usage: shipped-agents seat <command> <agentId> [arguments]
+    usage: `Usage: ${CLI} seat <command> <agentId> [arguments]
 
   status <agentId>                      The seat's month, renewal, inbox and limits.
   message <agentId> <text>              Instruct the seat. --file <path>, or - for standard input.
@@ -669,20 +793,23 @@ Example:
   usage <agentId>                       Usage by month, bills and caps.
   notes <agentId> [name]                List the notes, or print one as Markdown. --export for all, --out to save.
   skills <agentId> list|install <dir>|add <catalog id>|remove <name>
+                                        The list is public and needs no wallet.
   secrets <agentId> list|set <skill> <NAME>|delete <skill> <NAME>
                                         A secret's value is typed at a hidden prompt or piped in, never a flag.
   cancel-renewal <agentId>              Stop the seat renewing.
-  delete-data <agentId>                 Wipe the seat's notes, inbox, skills and secrets now.
+  delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
+                                        skills, secrets, schedules, and the text and results of its messages.
+                                        The seat keeps running, empty, until its month ends.
 
-Every action is signed by the wallet that holds the seat; reads are signed too.
+Every action is signed by the wallet that holds the seat; reads are signed too, except the skills list.
 
 Example:
-  shipped-agents seat message 12 "Draft replies to the three newest partner threads."`,
+  ${CLI} seat message 12 "Draft replies to the three newest partner threads."`,
     run: seat,
   },
   catalog: {
     summary: "Browse the catalog, or list your own product in it.",
-    usage: `Usage: shipped-agents catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
+    usage: `Usage: ${CLI} catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
 
   submit <dir> --id <id> --name <name> --description <text> --site <https url> [--payee <0x..>]...
                 Signs as the product's owner and queues it for review. The skill folder is checked first.
@@ -694,25 +821,25 @@ Example:
                 Signs, as this wallet, that payments to it do not count toward <id>.
 
 Example:
-  shipped-agents catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...`,
+  ${CLI} catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...`,
     run: catalog,
   },
   agents: {
     summary: "List the desk's agents and their public records.",
-    usage: `Usage: shipped-agents agents [agentId]
+    usage: `Usage: ${CLI} agents [agentId]
 
 Example:
-  shipped-agents agents 12`,
+  ${CLI} agents 12`,
     run: agents,
   },
   quote: {
     summary: "Ask for a quote from a request file, without hiring.",
-    usage: `Usage: shipped-agents quote <request.json | ->
+    usage: `Usage: ${CLI} quote <request.json | ->
 
 Prints the quote as JSON: the terms, their hash and the typed data a wallet signs.
 
 Example:
-  echo '{"product":"run","client":"0x8f3c...","docsUrl":"https://docs.example.com","brief":"Sign up and make a first paid call from the docs."}' | shipped-agents quote -`,
+  echo '{"product":"run","client":"0x8f3c...","docsUrl":"https://docs.example.com","brief":"Sign up and make a first paid call from the docs."}' | ${CLI} quote -`,
     run: quote,
   },
 };
@@ -731,10 +858,10 @@ const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promi
   },
 };
 
-const OVERVIEW = () => `Usage: shipped-agents <command> [options]
+const OVERVIEW = () => `Usage: ${CLI} <command> [options]
 
 Hire
-${["hire job", "hire run", "hire seat", "status", "report", "accept", "reject"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+${["hire job", "hire run", "hire seat", "status", "report", "accept", "reject", "withdraw"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
 
 Run a seat
   ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}
@@ -762,7 +889,7 @@ Your own agent
 Operate a desk
   ${"ops".padEnd(12)} ${EXTERNAL.ops!.summary}
 
-Run shipped-agents <command> --help for its flags and an example.
+Run ${CLI} <command> --help for its flags and an example.
 
 ${COMMON_HELP}
 
@@ -798,14 +925,14 @@ export async function main(argv: string[], io: Io = processIo(), overrides: Part
   const name = first === "hire" ? `hire ${second ?? ""}` : first;
   const command = COMMANDS[name];
   if (!command) {
-    io.err(first === "hire" ? "Hire a job, run or seat: shipped-agents hire job|run|seat --help." : `There is no command ${first}. Run shipped-agents --help.`);
+    io.err(first === "hire" ? `Hire a job, run or seat: ${CLI} hire job|run|seat --help.` : `There is no command ${first}. Run ${CLI} --help.`);
     return EXIT.usage;
   }
   try {
     return await command.run(first === "hire" ? rest : argv.slice(1), { io, overrides });
   } catch (error) {
     if (error instanceof Usage) {
-      io.err(`${error.message}\n\nRun shipped-agents ${name} --help for its flags and an example.`);
+      io.err(`${error.message}\n\nRun ${CLI} ${name} --help for its flags and an example.`);
       return EXIT.usage;
     }
     if (error instanceof ShippedError) {

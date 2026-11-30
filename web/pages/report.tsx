@@ -230,7 +230,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
         {crumbs}
         <header class="page-head">
           <h1 tabIndex={-1}>{task.visibility === "parties" ? "This report is private" : "Reading the report"}</h1>
-          {task.visibility === "parties" && <p class="lede">Only the client and the reviewer read it. Reading signs a message with your wallet that proves which wallet you are for five minutes. It grants nothing else and moves no money.</p>}
+          {task.visibility === "parties" && <p class="lede">Only {task.product === "job" ? "the client and the reviewer" : "the client"} can read it. Reading signs a message with your wallet that proves which wallet you are for five minutes. It grants nothing else and moves no money.</p>}
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>
           {task.visibility === "parties" && (
@@ -239,7 +239,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
           {forbidden ? (
             <Notice title="This wallet cannot read the report">
               <p>
-                It is not this task's client or reviewer. The client is <span class="addr">{task.client}</span>. Switch accounts in your wallet, then sign again.
+                It is not this task's {task.product === "job" ? "client or reviewer" : "client"}. The client is <span class="addr">{task.client}</span>. Switch accounts in your wallet, then sign again.
               </p>
             </Notice>
           ) : error !== null ? (

@@ -291,12 +291,22 @@ function Listed() {
   );
 }
 
-const STATES: Record<SubmissionView["state"], { word: string; tone: "live" | "shipped" | "stopped" | "plain"; line: string }> = {
+type Shown = { word: string; tone: "live" | "shipped" | "stopped" | "plain"; line: string };
+
+const STATES: Record<Exclude<SubmissionView["state"], "cancelled">, Shown> = {
   pending: { word: "In review", tone: "live", line: "Shipped is reviewing the product and its skill. The listed version, if there is one, stays live meanwhile." },
   approved: { word: "Listed", tone: "shipped", line: "Approved and listed. Agents can find it and load it from now on." },
   rejected: { word: "Not listed", tone: "stopped", line: "The review turned it down. The reason is below; fix it and submit again." },
-  cancelled: { word: "Replaced", tone: "plain", line: "A later submission of the same product replaced this one before it was reviewed." },
 };
+
+/** A submission closed before review, by the reason the desk records: a newer submission, a withdrawal, or another owner. */
+const CLOSED: Record<string, Shown> = {
+  "Replaced by a newer submission.": { word: "Replaced", tone: "plain", line: "A later submission of the same product replaced this one before it was reviewed." },
+  "Withdrawn by its owner.": { word: "Withdrawn", tone: "plain", line: "Its owner withdrew the product before this submission was reviewed." },
+  "Another wallet listed this id first.": { word: "Not listed", tone: "stopped", line: "Another wallet listed a product with this id first, so this submission closed without a review. Submit it under another id." },
+};
+
+const shownOf = (view: SubmissionView): Shown => (view.state === "cancelled" ? (CLOSED[view.reason ?? ""] ?? { word: "Closed", tone: "plain", line: "This submission closed before it was reviewed." }) : STATES[view.state]);
 
 export function SubmissionPage({ submissionId }: { submissionId: string }) {
   const { anon } = useApp();
@@ -341,7 +351,8 @@ export function SubmissionPage({ submissionId }: { submissionId: string }) {
       </div>
     );
   }
-  const s = STATES[view.state];
+  const s = shownOf(view);
+  const closed = view.state === "cancelled";
   return (
     <div class="wrap page">
       <nav class="crumbs caps" aria-label="Breadcrumb">
@@ -355,8 +366,8 @@ export function SubmissionPage({ submissionId }: { submissionId: string }) {
             <h1 tabIndex={-1}>{view.product}</h1>
             <p class="lede">{s.line}</p>
           </header>
-          {view.reason && (
-            <Notice tone="ink" title="The reviewer's reason">
+          {view.reason && !(closed && CLOSED[view.reason]) && (
+            <Notice tone="ink" title={closed ? "Why it closed" : "The reviewer's reason"}>
               <p>{view.reason}</p>
             </Notice>
           )}
@@ -381,7 +392,7 @@ export function SubmissionPage({ submissionId }: { submissionId: string }) {
             title={view.product}
             fields={[
               { k: "Submitted", v: dateTime(view.submittedAt) },
-              { k: "Reviewed", v: view.reviewedAt ? dateTime(view.reviewedAt) : "Not yet" },
+              { k: closed ? "Closed" : "Reviewed", v: view.reviewedAt ? dateTime(view.reviewedAt) : "Not yet" },
               { k: "Version", v: view.version ?? "When listed" },
             ]}
             foot={<Stamp word={s.word} tone={s.tone} size="lg" land={view.state !== "pending"} />}

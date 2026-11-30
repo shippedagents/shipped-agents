@@ -233,6 +233,8 @@ interface SecretInfo {
   name: string;
   createdAt: number;
   updatedAt: number;
+  /** Stored, but its sealed value no longer opens: requests that need it are refused until it is stored again. */
+  unreadable?: true;
 }
 
 const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -282,6 +284,12 @@ export function SecretsTab() {
       if (secrets) setSecrets([...secrets.filter((s) => !(s.skill === skill && s.name === name)), { skill, name, createdAt: Math.floor(Date.now() / 1000), updatedAt: Math.floor(Date.now() / 1000) }]);
     });
   };
+  const storeAgain = (s: SecretInfo) => {
+    setSkill(s.skill);
+    setName(s.name);
+    setValue("");
+    document.getElementById("secret-value")?.focus();
+  };
   const nameError = name && !SECRET_NAME.test(name) ? "Capital letters, digits and underscores, starting with a letter, such as ACME_API_KEY." : null;
   const active = seat.state === "active";
 
@@ -316,14 +324,25 @@ export function SecretsTab() {
                 <span class="path">
                   {s.name} <span class="muted">for {s.skill}</span>
                 </span>
-                <Button size="sm" busy={busy === `del:${s.skill}/${s.name}`} disabled={!active || busy !== null} onClick={() => run(`del:${s.skill}/${s.name}`, async () => {
-                  await session!.client.seat.secrets.delete(agentId, s.skill, s.name);
-                  setSecrets(secrets.filter((x) => x !== s));
-                  setDone(`${s.name} is deleted. Requests that need it are refused from now on.`);
-                })}>
-                  Delete
-                </Button>
-                <span class="meta-line">Set {dateTime(s.updatedAt)}</span>
+                {s.unreadable ? (
+                  <>
+                    <Button size="sm" disabled={!active || busy !== null} onClick={() => storeAgain(s)}>
+                      Store it again
+                    </Button>
+                    <span class="meta-line">The stored value can no longer be opened, so requests that need it are refused. Store it again to use it.</span>
+                  </>
+                ) : (
+                  <>
+                    <Button size="sm" busy={busy === `del:${s.skill}/${s.name}`} disabled={!active || busy !== null} onClick={() => run(`del:${s.skill}/${s.name}`, async () => {
+                      await session!.client.seat.secrets.delete(agentId, s.skill, s.name);
+                      setSecrets(secrets.filter((x) => x !== s));
+                      setDone(`${s.name} is deleted. Requests that need it are refused from now on.`);
+                    })}>
+                      Delete
+                    </Button>
+                    <span class="meta-line">Set {dateTime(s.updatedAt)}</span>
+                  </>
+                )}
               </li>
             ))}
           </ul>
