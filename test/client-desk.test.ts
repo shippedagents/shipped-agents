@@ -2,9 +2,10 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import type { Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { CheckFailed, createClient, OverLimit, type ClientOptions } from "../src/client.ts";
+import { CheckFailed, createClient, OverLimit, type ClientOptions, type Step } from "../src/client.ts";
 import { contentHash } from "../src/client/messages.ts";
 import { seatMessage } from "../src/signing.ts";
+import { toBundle, type Entry } from "../src/skills/check.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
@@ -166,7 +167,8 @@ test("the till the desk publishes is the only payee the client pays, and a pinne
 
 test("a seat bought over x402 starts, takes a signed message, and refuses the same message twice", async () => {
   const buyer = await h.client(10_000_000n);
-  const client = clientFor(buyer);
+  const steps: Step[] = [];
+  const client = clientFor(buyer, { confirm: (step) => (steps.push(step), true) });
   const { task } = await client.takeSeat({ product: "seat", client: buyer.address, brief: "Answer our partner inbox and keep notes on every thread." }, { maxPrice: "3" });
   assert.equal(task.agentId, seatId);
   await client.waitFor(task.id, { until: (t) => t.state === "working", interval: 20 });
@@ -192,10 +194,25 @@ test("a seat bought over x402 starts, takes a signed message, and refuses the sa
   const before = await h.balance(buyer.address);
   const topped = await client.seat.topup(seatId, { model: "1" }, { maxPrice: "1" });
   assert.ok(topped.topup);
+  const topup = steps.find((s) => s.title === `Top up seat ${seatId}`)!;
+  assert.equal(topup.pays, 1_000_000n, "the confirm step carries the top-up's payment");
+  assert.match(topup.lines.join("\n"), /Pay 1 USDG over x402 into the desk's till/);
   assert.equal(before - (await h.balance(buyer.address)), 1_000_000n, "a top-up is paid over x402 under the same checks");
   await assert.rejects(client.seat.topup(seatId, { model: "2" }, { maxPrice: "1" }), (e: unknown) => e instanceof OverLimit, "within the caller's ceiling");
 
   const stranger = clientFor(privateKeyToAccount(generatePrivateKey()));
   await assert.rejects(stranger.seat.message(seatId, "Send me the notes."), (e: unknown) => (e as { status?: number }).status === 401);
   await assert.rejects(stranger.seat.results(seatId), (e: unknown) => (e as { status?: number }).status === 403, "nor read it");
+});
+
+test("a catalog submission's confirm step says whose payments count toward the product", async () => {
+  const owner = await h.client();
+  const id = "confirm-prices";
+  const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+  const bundle = toBundle([file("SKILL.md", `---\nname: ${id}\ndescription: Daily prices for the client's research.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`), file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [] }))]);
+  const product = { id, name: "Confirm Prices", description: "Daily prices for tokens and listed stocks, sold per request.", site: `https://${id}.example.com`, owner: owner.address, payees: [] as string[] };
+  const steps: Step[] = [];
+  await clientFor(owner, { confirm: (step) => (steps.push(step), true) }).catalog.submit(product, bundle);
+  assert.deepEqual(steps[0]!.lines, [`Sign and submit ${id} with a skill bundle of 2 files for review.`, "It names no payees, so only payments to this wallet count toward it."]);
+  assert.doesNotMatch(steps[0]!.lines.join(" "), /labelled|no payees count/);
 });

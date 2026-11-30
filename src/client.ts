@@ -129,11 +129,20 @@ const STATES: Record<string, string> = {
   working: "The agent is working.",
   delivered: "The report is delivered.",
   paid: "The reviewer accepted the work and the agent was paid.",
-  refunded: "The job's money went back to the client.",
+  refunded: "Shipped's registry holds the job's money for the client to withdraw.",
   ended: "The seat ended before its month ran out.",
   failed: "The task stopped.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error">) => (task.state === "failed" && task.error ? `The task stopped: ${task.error}` : (STATES[task.state] ?? task.state));
+/** Where a run or a seat differs from a job: it is paid before it opens, and a refund goes straight back to the payer. */
+const PAID_STATES: Record<string, string> = {
+  opening: "The payment settled, and the engagement is being recorded.",
+  refunded: "The payment went back to the wallet that paid.",
+};
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product">) => {
+  if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  if (task.product === "seat" && task.state === "working") return "The seat is active.";
+  return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
+};
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const id = (value: string, what: string) => {
@@ -202,7 +211,7 @@ export function createClient(options: ClientOptions = {}) {
 
   /** Refuses a payment over the caller's ceiling for this call or over what is left of the session's limit. */
   function fits(amount: bigint, ceiling: bigint | null, what: string) {
-    if (limit === null && ceiling === null) throw new ShippedError("limit_required", `Set a spending limit before paying for ${what}: limit when you create the client, or maxPrice on this call. Nothing was signed.`);
+    if (limit === null && ceiling === null) throw new ShippedError("limit_required", `${what} needs a spending limit: set limit when you create the client, or maxPrice on this call. Nothing was signed.`);
     if (ceiling !== null && amount > ceiling) throw new OverLimit(ceiling, amount, `${what} costs ${formatUsdg(amount)} USDG, over your ceiling of ${formatUsdg(ceiling)} USDG. Nothing was signed.`);
     if (limit !== null && spent + amount > limit) throw new OverLimit(limit, spent + amount, `${what} costs ${formatUsdg(amount)} USDG and this client has ${formatUsdg(limit - spent)} USDG of its ${formatUsdg(limit)} USDG limit left. Nothing was signed.`);
   }
@@ -240,12 +249,15 @@ export function createClient(options: ClientOptions = {}) {
     const lines = [`Sign the engagement for ${product} with agent ${t.agentId} (EIP-712, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}).`];
     if (t.product === "job") {
       lines.push(`Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it. It stays locked until ${t.review!.reviewer === "council" ? "Shipped's council" : t.review!.reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`);
+    } else if (t.product === "run") {
+      lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
     } else {
-      lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. It moves to the desk on ${t.product === "run" ? "delivery" : "the seat's start"} and comes back to you if the work fails.`);
       const usage = (t as { bill?: Bill | null }).bill?.usage;
+      lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill: ${formatUsdg(BigInt(usage.charge))} USDG charged, less ${formatUsdg(BigInt(usage.credit))} USDG of top-up credit.`);
     }
-    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : "readable by you and your reviewer only"}. The terms, brief included, are public at ${view.termsURI}`);
+    const readers = t.product === "job" ? "you and your reviewer" : "you";
+    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`);
     return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
   }
 
@@ -339,7 +351,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
-    const refund = charge(price, price, `funding job ${fund.jobId}`);
+    const refund = charge(price, price, `Funding job ${fund.jobId}`);
     onProgress?.({ step: "funding", detail: `Funding job ${fund.jobId} with ${formatUsdg(price)} USDG.`, hire });
     try {
       const sent = await job("fund", (j) => j.fund(jobId, agreement, { maxFund: price }), { jobId });
@@ -656,8 +668,8 @@ export function createClient(options: ClientOptions = {}) {
     return { at, signature: await s.signMessage(build(at)) };
   }
 
-  const seatAction = async (agentId: string, hash: string, step: Omit<Step, "kind" | "pays" | "details"> & { details?: Record<string, unknown> }, kind: "seat" | "secret" = "seat") => {
-    await confirmed({ kind, pays: 0n, details: { agentId, ...step.details }, title: step.title, lines: step.lines });
+  const seatAction = async (agentId: string, hash: string, step: Omit<Step, "kind" | "pays" | "details"> & { details?: Record<string, unknown>; pays?: bigint }, kind: "seat" | "secret" = "seat") => {
+    await confirmed({ kind, pays: step.pays ?? 0n, details: { agentId, ...step.details }, title: step.title, lines: step.lines });
     return signed((at) => seatMessage(agent(agentId), at, hash));
   };
 
@@ -693,6 +705,7 @@ export function createClient(options: ClientOptions = {}) {
     /** The seat's usage by month, its bills and its caps. */
     usage: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/usage"),
     notes: {
+      /** The notes by name and size. `markdown` is the address of each note on the desk: `read` returns its text. */
       list: (agentId: string) => seatGet<{ notes: { name: string; bytes: number; markdown: string }[]; notebook: string }>(agentId, "/notes"),
       /** One note, as Markdown. */
       read: (agentId: string, name: string) => seatText(agentId, `/notes/${encodeURIComponent(name)}`),
@@ -733,7 +746,7 @@ export function createClient(options: ClientOptions = {}) {
       const f = await facts();
       const till = tillOf(f);
       fits(total, ceiling, `This top-up`);
-      const proof = await seatAction(agentId, hashJson({ action: "usage.topup", model, spend }), { title: `Top up seat ${agentId}`, lines: [`Sign an order for ${formatUsdg(BigInt(model))} USDG of model use and ${formatUsdg(BigInt(spend))} USDG of spend on seat ${agentId}.`, `Pay ${formatUsdg(total)} USDG over x402 into the desk's till ${till}.`] });
+      const proof = await seatAction(agentId, hashJson({ action: "usage.topup", model, spend }), { title: `Top up seat ${agentId}`, lines: [`Sign an order for ${formatUsdg(BigInt(model))} USDG of model use and ${formatUsdg(BigInt(spend))} USDG of spend on seat ${agentId}.`, `Pay ${formatUsdg(total)} USDG over x402 into the desk's till ${till}.`], pays: total });
       const { topup } = await api.post<{ topup: { id: string; amount: string; pay: string | null } }>(`/v1/seats/${agentId}/topups`, { model, spend, ...proof });
       if (BigInt(topup.amount) !== total) throw new CheckFailed("price", `The desk priced the top-up at ${formatUsdg(BigInt(topup.amount))} USDG, not the ${formatUsdg(total)} USDG ordered. Nothing was paid.`);
       const answer = await x402(`/v1/seats/${agentId}/topups/${id(topup.id, "top-up")}/pay`, undefined, { amount: total, ceiling, what: "This top-up", s, f, till });
@@ -744,9 +757,12 @@ export function createClient(options: ClientOptions = {}) {
       const proof = await seatAction(agentId, hashJson({ action: "renewal.cancel" }), { title: `Cancel seat ${agentId}'s renewal`, lines: [`Sign to stop seat ${agentId} renewing when its month ends. A renewal already paid for is refunded.`] });
       return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/renewal/cancel`, proof);
     },
-    /** Wipes the seat's notes, inbox, skills and secrets now. It cannot be undone. */
+    /**
+     * Wipes what the seat holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text
+     * and results of its messages. The seat keeps running, empty, until its month ends. It cannot be undone.
+     */
     async deleteData(agentId: string) {
-      const proof = await seatAction(agentId, hashJson({ action: "data.delete" }), { title: `Delete everything seat ${agentId} holds`, lines: [`Sign to wipe seat ${agentId}'s notes, inbox, skills and secrets now. This cannot be undone.`] });
+      const proof = await seatAction(agentId, hashJson({ action: "data.delete" }), { title: `Delete seat ${agentId}'s data`, lines: [`Sign to wipe what seat ${agentId} holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages. The seat keeps running, empty, until its month ends. This cannot be undone.`] });
       return api.post<{ deleted: boolean; parts: { name: string; clean: boolean }[] }>(`/v1/seats/${agentId}/data/delete`, proof);
     },
     skills: {
@@ -790,7 +806,7 @@ export function createClient(options: ClientOptions = {}) {
     async submit(product: { id: string; name: string; description: string; site: string; owner: string; payees: string[] }, bundle: { files: { path: string; content: string }[] }) {
       const s = await wallet();
       if (getAddress(product.owner) !== s.address) throw new CheckFailed("owner", `The product names ${product.owner} as its owner, and this wallet is ${s.address}. Sign with the owner wallet.`);
-      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${bundle.files.length} files for review. Payments to ${product.payees.join(", ") || "no payees"} count toward it once each of those wallets signs for it; this wallet needs no second signature.`], pays: 0n, details: { product } });
+      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${bundle.files.length} files for review.`, product.payees.length ? `Payments to ${product.payees.join(", ")} count toward it once each of those wallets signs for it; payments to this wallet count without a second signature.` : "It names no payees, so only payments to this wallet count toward it."], pays: 0n, details: { product } });
       const proof = await signed((at) => catalogMessage(product.id, at, contentHash.submitProduct(product, bundle)));
       return api.post<unknown>("/v1/catalog/submissions", { product, bundle, ...proof });
     },

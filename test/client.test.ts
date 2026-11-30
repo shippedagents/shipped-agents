@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
-import { CheckFailed, createClient, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
+import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { checkAuthorization } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { fakeDesk, recording, TILL } from "./fake-desk.ts";
@@ -232,7 +232,7 @@ test("the payment signer refuses any typed data other than the checked authoriza
 
 test("every payment needs a ceiling, and the session limit holds across calls", async () => {
   const none = setup({ limit: undefined });
-  await assert.rejects(none.client.commissionRun(runOf(none.signer.address)), (e: unknown) => e instanceof ShippedError && e.code === "limit_required");
+  await assert.rejects(none.client.commissionRun(runOf(none.signer.address)), (e: unknown) => e instanceof ShippedError && e.code === "limit_required" && /^This run needs a spending limit: set limit when you create the client, or maxPrice on this call\./.test(e.message));
   assert.equal(none.signer.signed.length, 0);
   await none.client.commissionRun(runOf(none.signer.address), { maxPrice: "2" });
 
@@ -341,6 +341,19 @@ test("a resumed hire that has a signature and no task id continues from the task
   await assert.rejects(later.commissionRun(runOf(signer.address), { resume: unsigned }), QuoteExpired, "an unsigned hire still needs an open quote");
 });
 
+test("the confirm step says how a run's and a seat's payment moves, and who reads the report", async () => {
+  const seen: Step[] = [];
+  const { client, signer } = setup({ confirm: (step) => (seen.push(step), false) });
+  await assert.rejects(client.commissionRun(runOf(signer.address)), Declined);
+  await assert.rejects(client.takeSeat({ ...seatOf(signer.address), visibility: "parties" }), Declined);
+  const [run, seat] = seen.map((s) => s.lines.join("\n"));
+  assert.match(run!, /It moves to the desk when the report is delivered, and comes back to you if the run fails\./);
+  assert.match(seat!, /The till releases the month's fee to the desk in steps as the month passes\. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does\./);
+  assert.doesNotMatch(seat!, /seat's start|seat starts/);
+  assert.match(seat!, /Report: readable by you only\./);
+  assert.doesNotMatch(seat!, /reviewer/);
+});
+
 test("errors from Shipped's SDK come back as the client's own, saying what did not happen", async () => {
   const usdg = fakeJobs({ fails: { fund: new CallsError("This wallet holds 1 USDG, and this needs 10 USDG.", "insufficient_usdg") } });
   const { client, signer } = setup({ jobs: usdg.jobs });
@@ -403,4 +416,12 @@ test("withdraw shows what Shipped's registry holds before it sends, and sends no
 
   const declining = setup({ jobs: fakeJobs({ owed: 1n }).jobs, confirm: () => false });
   await assert.rejects(declining.client.withdraw(), Declined);
+});
+
+test("a task's state reads by product: a run or a seat has no job, and a job's refund waits in the registry", () => {
+  assert.equal(describeState({ state: "opening", product: "job", error: null }), "The engagement is being recorded and the job opened.");
+  assert.equal(describeState({ state: "opening", product: "run", error: null }), "The payment settled, and the engagement is being recorded.");
+  assert.equal(describeState({ state: "working", product: "seat", error: null }), "The seat is active.");
+  assert.equal(describeState({ state: "refunded", product: "job", error: null }), "Shipped's registry holds the job's money for the client to withdraw.");
+  assert.equal(describeState({ state: "refunded", product: "run", error: null }), "The payment went back to the wallet that paid.");
 });
