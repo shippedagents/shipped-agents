@@ -5,12 +5,14 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { useApp, usePage } from "../app.tsx";
-import { capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
+import { applyLink, capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
 import { chainName, dateTime, plural, relative, usdg } from "../format.ts";
 import { fromLocalInput, LIMITS, openFor, presetDeadline, toLocalInput, type Errors } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
-import { CatalogPicks, useQuote } from "./hire.tsx";
+import { useQuote } from "./hire.tsx";
+import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
+import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
 import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
 const DRAFT = "sa:draft:console";
@@ -42,16 +44,10 @@ function dropDraft(renew: string | null) {
   }
 }
 
-const productOf = (fragment: string): Product | null => {
-  const p = new URLSearchParams(fragment).get("product");
-  return p === "job" || p === "run" || p === "seat" ? p : null;
-};
-
 function startBuild(renew: string | null, fragment: string): Build {
   const build = readDraft(renew) ?? emptyBuild();
   if (renew) return { ...build, product: "seat", renew };
-  const product = productOf(fragment);
-  return product && !build.quoteId ? { ...build, product } : build;
+  return applyLink(build, fragment);
 }
 
 const STATUS_WORD: Record<Status, string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending" };
@@ -87,14 +83,21 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     update({ quoteId: kept.quote.quoteId });
     focusStep("review");
   });
-  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now }), [build, config, session?.account, now]);
+  const catalog = useCatalog(build.product === "seat");
+  const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
+  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed }), [build, config, session?.account, now, listed]);
+  const loadout = useMemo(() => (catalog.listings ?? []).filter((l) => build.skills.includes(l.id)), [catalog.listings, build.skills]);
+  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null), [loadout, catalog.bundled, session?.account]);
+  const conflicts = useMemo(() => conflictsOf(build.skills, reach, SKILL_LIMIT), [build.skills, reach]);
+  const [filters, setFilters] = useState<Filters>(noFilters);
+  const [sheet, setSheet] = useState<string | null>(null);
+  const wide = useWide();
   const [open, setOpen] = useState<StepKey | null>(() => (hire ? "review" : build.product ? nextStep("engagement", build, problems) : "engagement"));
   const heads = useRef<Partial<Record<StepKey, HTMLButtonElement | null>>>({});
 
   useEffect(() => keepDraft(build), [build]);
   useEffect(() => {
-    const product = productOf(fragment);
-    if (product && !renew && !hire?.signature) setBuild((b) => ({ ...b, product }));
+    if (!renew) setBuild((b) => applyLink(b, fragment));
   }, [fragment]);
 
   // A hire that already has its task, finished from the quote page or before a reload, goes on at the task page.
@@ -168,6 +171,15 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     dropDraft(build.renew);
   };
 
+  const toggleSkill = (id: string) => update({ skills: build.skills.includes(id) ? build.skills.filter((s) => s !== id) : [...build.skills, id] });
+  const sheetListing = sheet ? (catalog.listings?.find((l) => l.id === sheet) ?? null) : null;
+  // Closing the sheet puts focus back on the line it was opened from.
+  const closeSheet = () => {
+    const from = sheet;
+    setSheet(null);
+    if (from) requestAnimationFrame(() => document.getElementById(`c-skill-${from}`)?.focus());
+  };
+
   const summary: Record<StepKey, string> = {
     engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? PRODUCT_WORD[build.product] : "Not chosen yet",
     brief: briefSummary(build),
@@ -226,16 +238,20 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
         <ol class="build-sheet" aria-label="Build sheet">
           {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
           {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} />)}
-          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} />)}
+          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} inlineSheet={!wide} />)}
           {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
           {step("wallet", <WalletStep build={build} />)}
           {step(
             "review",
-            <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p) => { setHire(h); setPhase(p); }} onDone={done} />,
+            <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p) => { setHire(h); setPhase(p); }} onDone={done} reach={build.product === "seat" ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" /> : null} />,
           )}
         </ol>
-        <aside class="aside" aria-label="The build as drafted">
-          <DraftLabel build={build} hire={stale ? null : hire} phase={phase} />
+        <aside class="aside" aria-label={wide && open === "skills" && sheetListing ? "The skill you are reading" : "The build as drafted"}>
+          {wide && open === "skills" && sheetListing ? (
+            <SkillSheet listing={sheetListing} catalog={catalog} chosen={build.skills.includes(sheetListing.id)} onToggle={() => toggleSkill(sheetListing.id)} onClose={closeSheet} locked={locked} />
+          ) : (
+            <DraftLabel build={build} hire={stale ? null : hire} phase={phase} />
+          )}
         </aside>
       </div>
       <OrderLine build={build} hire={stale ? null : hire} />
@@ -368,7 +384,7 @@ function BriefStep({ build, update, locked, err }: StepProps) {
   );
 }
 
-function SkillsStep({ build, update, locked, err }: StepProps) {
+function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, inlineSheet }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; inlineSheet: boolean }) {
   if (build.product !== "seat") {
     return (
       <div class="stack-sm">
@@ -379,18 +395,31 @@ function SkillsStep({ build, update, locked, err }: StepProps) {
   }
   const toggle = (id: string) => update({ skills: build.skills.includes(id) ? build.skills.filter((s) => s !== id) : [...build.skills, id] });
   const error = err("skills");
+  const open = sheet ? catalog.listings?.find((l) => l.id === sheet) ?? null : null;
   return (
-    <div class="stack-sm">
-      <p>A skill teaches the agent one product: how to use it and what it may spend there. You can add more, or upload your own, once the seat is yours.</p>
-      <p class="field-hint" aria-live="polite">
-        {build.skills.length} of {SKILL_LIMIT} chosen
-      </p>
+    <div class="stack">
+      <p>A skill teaches the agent one product: how to use it, which hosts it may call and what it may spend there. Each line shows what it reaches, spends, pays and needs.</p>
       {error && (
         <p class="field-error" id="c-skills" role="alert" tabIndex={-1}>
           {error}
         </p>
       )}
-      <CatalogPicks chosen={build.skills} onToggle={toggle} disabled={locked} />
+      <Loadout listings={catalog.listings} chosen={build.skills} onRemove={toggle} locked={locked} limit={SKILL_LIMIT} />
+      <SkillPicker catalog={catalog} chosen={build.skills} onToggle={toggle} locked={locked} filters={filters} onFilters={onFilters} sheet={sheet} onSheet={onSheet} conflicts={conflicts} />
+      {inlineSheet && open && (
+        <SkillSheet
+          listing={open}
+          catalog={catalog}
+          chosen={build.skills.includes(open.id)}
+          onToggle={() => toggle(open.id)}
+          onClose={() => {
+            onSheet(null);
+            requestAnimationFrame(() => document.getElementById(`c-skill-${open.id}`)?.focus());
+          }}
+          locked={locked}
+        />
+      )}
+      <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="skills-reach" />
     </div>
   );
 }
@@ -561,6 +590,7 @@ function ReviewStep({
   onGoTo,
   onChange,
   onDone,
+  reach,
 }: {
   build: Build;
   problems: ReturnType<typeof problemsOf>;
@@ -571,16 +601,18 @@ function ReviewStep({
   onGoTo: (key: StepKey, field?: string) => void;
   onChange: (hire: Hire, phase: Phase) => void;
   onDone: () => void;
+  reach: ComponentChildren;
 }) {
   const { config, session } = useApp();
   const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
   const closed = !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
-  if (hire && !stale) return <QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} />;
+  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} /></>;
 
   return (
     <div class="stack">
+      {reach}
       {stale && (
         <Notice title="The build changed after this quote" role="status">
           <p>The quote is for the build as it was. Ask for a new one to sign the build as it is now. Nothing was signed with the old one.</p>
@@ -660,8 +692,8 @@ function DraftLabel({ build, hire, phase }: { build: Build; hire: Hire | null; p
         titleEmpty={!job.title.trim()}
         sub={build.brief.trim() || undefined}
         fields={[
-          { k: "Price", v: job.amount ? `${job.amount} USDG` : "—", big: true },
-          { k: "Due", v: job.deadline ? dateTime(job.deadline) : "—" },
+          { k: "Price", v: job.amount ? `${job.amount} USDG` : "Not set", big: true },
+          { k: "Due", v: job.deadline ? dateTime(job.deadline) : "Not set" },
           { k: "Reviewer", v: reviewer.startsWith("0x") ? <span class="addr">{reviewer}</span> : reviewer, wide: true },
           { k: "Report", v: job.reviewer === "council" || job.visibility === "public" ? "Public" : "You and the reviewer" },
           { k: "Bond", v: `${config.workerBondBps / 100}% of the price` },
@@ -742,7 +774,7 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
               : "The month's fee, released from the till as the month passes";
   const laterLine =
     build.product === null
-      ? { amount: "—", note: "Set by the engagement" }
+      ? { amount: "Not set", note: "Set by the engagement" }
       : later.month
         ? { amount: `Model use up to ${usdg(later.month.model)}, spending up to ${usdg(later.month.spend)}`, note: "This month, billed with a renewal quote" }
         : later.caps.length
@@ -757,7 +789,7 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
         <dl>
           <div>
             <dt>Due now</dt>
-            <dd class="mono">{due.units === null ? "—" : usdg(due.units)}</dd>
+            <dd class="mono">{due.units === null ? "Not set" : usdg(due.units)}</dd>
             <dd class="order-note">
               {dueNote}
               {due.from === "quote" ? ", as quoted" : ""}

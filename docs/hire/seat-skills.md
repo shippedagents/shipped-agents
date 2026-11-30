@@ -63,8 +63,21 @@ record's `history` keeps it.
 
 #### Web app
 
-On the **Skills** tab, under **From the catalog**, choose **Sign and add** on a product. A product you already
-picked whose listing has a newer version shows **Move to the listed version**.
+When you take the seat, choose products under **Skills** in the build sheet. Each line gives the product's name, the
+wallet that listed it, one sentence, and four facts from its manifest: **Reaches** (its hosts), **Spends** (its limit a
+task), **Pays** (its payees) and **Needs** (the secrets it asks for). Search by name, publisher, description or host,
+and narrow the list to products that reach the web, pay someone or need a secret, or to one publisher; the list stays
+in order of name. **Read** opens a product's sheet beside the list: its SKILL.md, every manifest fact, its version and
+hash, the wallet that listed it, whether the files served match the hash the catalog lists, and the date it was
+reviewed for the catalog at that version. Below the list, the reach sheet sums up what the chosen products let the
+agent do: the hosts it can call, who it can pay and under which label, each product's spend limits, the secrets it
+will ask for and the tool servers it connects. **Review and sign** shows it again. Press `/` to reach the search, the
+arrow keys to move down the list, space to choose a product and enter to read it.
+
+A link opens the build sheet with products already chosen: `/hire#product=seat&skills=price-history`.
+
+Once the seat is yours, on the **Skills** tab, under **From the catalog**, choose **Sign and add** on a product. A
+product you already picked whose listing has a newer version shows **Move to the listed version**.
 
 #### CLI
 

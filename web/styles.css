@@ -337,6 +337,28 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width:
 .order-line dd { margin: 2px 0 0; font-size: 14px; overflow-wrap: anywhere; }
 .order-note { font-size: 12.5px; color: var(--ink-2); }
 
+.skill-list { list-style: none; display: grid; border-top: 1px solid var(--line-strong); }
+.skill-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.skill-row > input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--ink); }
+.skill-row[data-open="true"] { box-shadow: inset 2px 0 0 var(--ink); padding-left: 8px; }
+.skill-row-body { display: grid; gap: 6px; min-width: 0; }
+.skill-name { font-weight: 500; }
+.skill-row .muted { font-size: 13.5px; }
+.skill-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 4px 16px; margin: 0; font: 400 12.5px/1.4 var(--mono); }
+.skill-facts dt { font: 500 10px/1.3 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); }
+.skill-facts dd { margin: 0; overflow-wrap: anywhere; }
+.skill-row .legend li[data-kind="blocking"], .reach-sheet .legend li[data-kind="blocking"] { color: var(--ink); font-weight: 500; }
+.chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 6px 0 12px; border: 1px solid var(--line-strong); border-radius: 999px; font-size: 13.5px; }
+.chip button { min-height: 26px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--ink-2); font: 500 10.5px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.chip button:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
+.skill-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); max-height: calc(100vh - 120px); overflow: auto; }
+.skill-sheet h3 { font: 300 26px/1.1 var(--display); letter-spacing: -0.02em; }
+.skill-page { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.reach-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); }
+.reach-sheet h3 { font-size: 16px; }
+.reach-payee { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: 12px; }
+
 /* Notices. A problem to act on is ruled in ink down its edge, so it reads apart from a plain notice without colour. */
 .notice { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); font-size: 14.5px; }
 .notice > strong { font-weight: 500; font-size: 15px; }

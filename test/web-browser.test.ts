@@ -549,7 +549,7 @@ it("the build sheet: steps in any order, answers kept across engagements, proble
   await page.getByRole("radio", { name: /^A monthly seat / }).check();
   await heading(page, "Take a monthly seat");
   await openStep(page, "skills");
-  await page.getByText("of 20 chosen").waitFor();
+  await page.getByText(/^0 of 20 catalog skills chosen\.$/).waitFor();
   await openStep(page, "engagement");
   await page.getByRole("radio", { name: /^A job / }).check();
   await openStep(page, "terms");
@@ -572,6 +572,62 @@ it("the build sheet: steps in any order, answers kept across engagements, proble
   assert.notEqual(second, first);
   assert.equal(world.store.quotes.get(second)!.price, "9000000");
   assert.equal(await page.evaluate(`localStorage.getItem("sa:hire:${first}")`), null, "the unsigned quote it replaced is forgotten");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a seat's catalog skills chosen in the build sheet: a link, search, filters, the keyboard, the sheet from its files, the reach sheet on review, and the seat loads them", async () => {
+  await listProduct(world, "sheet-prices");
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/hire#product=seat&skills=sheet-prices`);
+  await heading(page, "Take a monthly seat");
+  await openStep(page, "skills");
+  const row = page.locator("#c-skill-sheet-prices");
+  await row.waitFor({ timeout: 20_000 });
+  assert.equal(await row.isChecked(), true, "the link chose it");
+  await page.getByText(/^1 of 20 catalog skills chosen\.$/).waitFor();
+  const line = page.locator(".skill-row").filter({ has: row });
+  await line.getByText("prices.example.com").waitFor();
+  await line.getByText(/a task$/).waitFor({ timeout: 20_000 });
+  await line.getByText("No secrets").waitFor({ timeout: 20_000 });
+
+  await page.locator("h1").click();
+  await page.keyboard.press("/");
+  assert.equal(await page.evaluate("document.activeElement?.id"), "c-skill-search");
+  await page.keyboard.type("prices.example.com");
+  await row.waitFor();
+  await page.getByLabel("need a secret").check();
+  await row.waitFor({ state: "detached" });
+  await page.getByLabel("need a secret").uncheck();
+  await page.getByLabel("Search the catalog").fill("");
+
+  await row.focus();
+  await page.keyboard.press("Space");
+  await page.getByText(/^0 of 20 catalog skills chosen\.$/).waitFor();
+  await page.keyboard.press("Space");
+  await page.getByText(/^1 of 20 catalog skills chosen\.$/).waitFor();
+  await page.keyboard.press("Enter");
+  const sheet = page.locator("#c-skill-sheet");
+  await sheet.getByText("hash to the hash the catalog lists").waitFor({ timeout: 20_000 });
+  await sheet.getByText(/^Reviewed for the catalog at version 1, on /).waitFor({ timeout: 20_000 });
+  await sheet.getByText(/ a call, .* a task, .* a day on /).waitFor();
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-skill-sheet-prices", "focus back on the line the sheet was opened from");
+
+  const reach = page.getByRole("region", { name: "What the chosen skills let the agent do" });
+  assert.match((await reach.textContent()) ?? "", /prices\.example\.com \(sheet-prices\)/);
+  assert.match((await reach.textContent()) ?? "", /Earned/, "a payee of a skill the client does not publish is Earned");
+
+  await openStep(page, "brief");
+  await page.getByLabel("Brief", { exact: true }).fill("Each week, find new x402 sellers on Base and keep notes on what each one charges.");
+  await getQuote(page);
+  assert.match((await page.locator("#step-review-body .reach-sheet").textContent()) ?? "", /prices\.example\.com \(sheet-prices\)/, "review repeats the reach sheet");
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  assert.deepEqual(world.seatSkills.list(world.store.tasks.get(id)!.agent_id).catalog.map((s) => s.name), ["sheet-prices"]);
   assert.deepEqual(problems, []);
   await context.close();
 });
