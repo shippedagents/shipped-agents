@@ -23,7 +23,7 @@ const LOOP_FAILURES = 4;
 const MOVEMENT_STUCK = 1_800;
 /** How long an agent's attestation may keep failing. */
 const ATTESTATION_FAILING = 600;
-/** Funding needs read the chain for every wallet, so they are read at most this often. */
+/** Funding needs read the chain for every wallet, so while none is open they are read at most this often. */
 const FUNDING_EVERY = 600;
 /** Webhook events kept for another try while the receiver is down. */
 const PENDING = 100;
@@ -69,7 +69,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, l
     for (const f of pool.failing()) {
       if (at - f.since >= ATTESTATION_FAILING) alerts.push({ kind: "attestation_failing", key: `agent:${f.agentId}`, detail: `Agent ${f.agentId}'s evidence has not been renewed or recorded: ${f.error}`, since: f.since });
     }
-    if (!needs || at - needs.at >= FUNDING_EVERY) {
+    // An open need is read again every pass, so it clears as soon as the money arrives.
+    if (!needs || needs.list.length || at - needs.at >= FUNDING_EVERY) {
       const prior = needs?.list ?? [];
       needs = { at, list: await funding().catch((error: Error) => (log.warn("alerts: funding needs not read", { error }), prior)) };
     }

@@ -75,8 +75,10 @@ test("each condition that needs a person is raised once, logged, and cleared onc
   alerts.loop("desk");
   state.pauses = [];
   state.indexer = { ok: true, detail: "20 blocks behind the head." };
+  state.needs = [];
+  state.clock += 15;
   await alerts.pass();
-  assert.deepEqual(lines.filter((l) => l.msg.startsWith("alert cleared: ")).map((l) => [l.level, l.msg]).sort(), [["info", "alert cleared: indexer_lag"], ["info", "alert cleared: loop_failing"], ["info", "alert cleared: mail_paused"]]);
+  assert.deepEqual(lines.filter((l) => l.msg.startsWith("alert cleared: ")).map((l) => [l.level, l.msg]).sort(), [["info", "alert cleared: funding"], ["info", "alert cleared: indexer_lag"], ["info", "alert cleared: loop_failing"], ["info", "alert cleared: mail_paused"]], "a need met clears at the next pass");
 });
 
 test("the webhook gets each event as JSON signed with the shared secret, and what it missed while down", async () => {
