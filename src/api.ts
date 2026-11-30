@@ -115,11 +115,12 @@ export interface ApiDeps {
 
 export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
   const app = new Hono();
-  // The record's pages are built in their own modules; on a scripted desk each says so at the top.
+  // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
+  // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
   if (work === "scripted") {
     app.use("*", async (c, next) => {
       await next();
-      if (!c.res.headers.get("content-type")?.startsWith("text/html")) return;
+      if (!c.res.headers.get("content-type")?.startsWith("text/html") || c.res.headers.has("content-encoding")) return;
       const html = await c.res.text();
       const headers = new Headers(c.res.headers);
       headers.delete("content-length");

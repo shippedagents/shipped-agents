@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { createPublicClient, http } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { startFork } from "../ops/anvil.ts";
@@ -56,6 +57,22 @@ test("a scripted desk says so on /ready, /v1/config and every page of its record
   }
   assert.doesNotMatch(await (await app.request("/")).text(), /Scripted development desk\./, "the web app says it in its own top strip, from /v1/config");
   assert.equal((await app.request("/agents.json")).headers.get("content-type")?.startsWith("application/json"), true);
+});
+
+test("a browser that asks a scripted desk for compression gets pages that decode, and the record's pages still carry the notice", async () => {
+  const { app } = desk.booted;
+  const plain = await (await app.request("/")).text();
+  for (const [accept, encoding, decode] of [["br, gzip", "br", brotliDecompressSync], ["gzip, deflate", "gzip", gunzipSync]] as const) {
+    const page = await app.request("/", { headers: { "accept-encoding": accept } });
+    assert.equal(page.headers.get("content-encoding"), encoding, accept);
+    assert.equal(decode(Buffer.from(await page.arrayBuffer())).toString("utf8"), plain, `the app's page arrives whole when asked for ${accept}`);
+    for (const path of ["/agents", "/catalog"]) {
+      const record = await app.request(path, { headers: { "accept-encoding": accept } });
+      const body = Buffer.from(await record.arrayBuffer());
+      const html = record.headers.get("content-encoding") === encoding ? decode(body).toString("utf8") : body.toString("utf8");
+      assert.match(html, /<main><div class="notice"><strong>Scripted development desk\.<\/strong>/, `${path} with ${accept}`);
+    }
+  }
 });
 
 test("the scripted review declines what the rules decline and takes the rest, with no model", async () => {
