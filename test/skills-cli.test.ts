@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +25,24 @@ function capture(t: { mock: { method: (object: Console, name: "log" | "error", i
   const error = t.mock.method(console, "error", () => {});
   return { out: () => log.mock.calls.map((c) => String(c.arguments[0])).join("\n"), err: () => error.mock.calls.map((c) => String(c.arguments[0])).join("\n") };
 }
+
+test("through npm run cli, a relative path is read from the folder npm was run in", () => {
+  const ROOT = fileURLToPath(new URL("..", import.meta.url));
+  const here = dir();
+  const name = `cwd-check-${process.pid}`;
+  const cli = (args: string[], from: string, event = "cli") =>
+    spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", ...args], { cwd: ROOT, env: { PATH: process.env.PATH ?? "", HOME: here, npm_lifecycle_event: event, INIT_CWD: from }, encoding: "utf8" });
+  try {
+    assert.equal(cli(["skills", "init", name], here).status, 0);
+    assert.ok(existsSync(join(here, name, "SKILL.md")), "the folder is made where npm was run");
+    assert.ok(!existsSync(join(ROOT, name)), "and not at the checkout's root");
+    const checked = cli(["skills", "check", "."], join(here, name));
+    assert.match(checked.stdout, new RegExp(`^${name} 0\\.1\\.0 passes`, "m"), checked.stdout + checked.stderr);
+    assert.equal(cli(["skills", "check", name], here, "test").status, 1, "another npm script's INIT_CWD is not this command's");
+  } finally {
+    rmSync(join(ROOT, name), { recursive: true, force: true });
+  }
+});
 
 test("skills init writes a skill that passes the checker without a warning", async (t) => {
   const io = capture(t);

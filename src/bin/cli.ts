@@ -948,4 +948,8 @@ export async function main(argv: string[], io: Io = processIo(), overrides: Part
   }
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
+if (import.meta.main) {
+  // `npm run cli` runs from the checkout's root, while the paths a user types are relative to where they ran npm.
+  if (process.env.npm_lifecycle_event === "cli" && process.env.INIT_CWD) process.chdir(process.env.INIT_CWD);
+  process.exitCode = await main(process.argv.slice(2));
+}
