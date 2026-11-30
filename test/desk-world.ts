@@ -191,7 +191,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     facilitator: localFacilitator(chains, desk),
     limits,
     auth,
-    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }) },
+    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail },
     ready: async () => ({ ok: true, checks: {} }),
     evidence: (taskId, n) => interim.get(`${taskId}:${n}`) ?? null,
     gauges: () => [{ name: "tasks", help: "Tasks.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) }],

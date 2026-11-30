@@ -522,6 +522,26 @@ test("cancelling renewal refunds a renewal paid for a month that has not started
   assert.equal(d.store.seats.period(next)!.ended_at, end, "cut at its start, never active");
 });
 
+test("an operator sees a seat's paused mail and lets it send again", async () => {
+  const { client, agentId } = await buy();
+  const ops = async (method: string, path: string, body?: unknown) => {
+    const text = body === undefined ? "" : JSON.stringify(body);
+    return d.request(path, { method, headers: { ...(text ? { "content-type": "application/json" } : {}), ...(await d.opsHeaders(method, path, text)) }, body: text || undefined });
+  };
+  const resume = () => ops("POST", `/v1/ops/seats/${agentId}/mail/resume`, { reason: "Reviewed the complaint; the recipient asked for the mail." });
+  assert.equal((await resume()).status, 409, "nothing to resume");
+  // What a complaint leaves, as the mail module records it.
+  d.store.db.prepare("insert into mail_paused (seat, reason, at) values (?, ?, ?)").run(`${agentId}:${client.address.toLowerCase()}`, "a recipient marked its mail as spam", now());
+  const seat = (await (await ops("GET", `/v1/ops/seats/${agentId}`)).json()) as { mail: { paused: { reason: string } | null } };
+  assert.match(seat.mail.paused!.reason, /spam/);
+  const res = await resume();
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await res.json(), { resumed: true });
+  assert.equal(d.mail.paused({ agentId, client: client.address }), null);
+  assert.ok(d.lines.some((l) => l.includes('"msg":"ops: seat mail resumed"')));
+  assert.equal((await ops("POST", "/v1/ops/seats/9999/mail/resume", { reason: "No such seat here." })).status, 404);
+});
+
 test("the client deletes the seat's data before the end, and the seat runs on empty", async () => {
   const { client, agentId, holding } = await buy();
   d.notes(agentId).write("plan", "Call Acme on Tuesday.");

@@ -263,7 +263,7 @@ export async function boot(config: Config, options: BootOptions) {
     facilitator,
     limits,
     auth,
-    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }) },
+    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

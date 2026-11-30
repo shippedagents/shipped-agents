@@ -13,6 +13,7 @@ import { USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
 import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
+import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import type { Need } from "./funding.ts";
 import { taskView, type Sources } from "./hiring.ts";
@@ -53,6 +54,8 @@ export interface OpsDeps {
   usage: SeatUsage;
   /** A sealed archive of the data directory, streamed: `archive` in src/backup.ts. */
   backup?: () => Promise<ReadableStream<Uint8Array>>;
+  /** Seat mail: a pause after bounces or a complaint, and lifting it. */
+  mail?: Pick<Mail, "paused" | "resume">;
   log: Logger;
 }
 
@@ -74,7 +77,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const view = (task: TaskRow) => taskView(task, sources);
@@ -198,6 +201,7 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
       seat: holdings.view(h, null),
       wipe: { attempts: h.wipe_attempts, error: h.wipe_error, next: h.wipe_next || null },
       reason: h.reason,
+      mail: { paused: mail?.paused({ agentId: h.agent_id, client: h.client }) ?? null },
       payments: store.seats.periods(h.id).map((p) => ({ taskId: p.task_id, plan: { ...holdings.plan(p, Math.floor(Date.now() / 1000)), release: holdings.plan(p, Math.floor(Date.now() / 1000)).release.toString() }, payments: till.forTask(p.task_id).map((x) => ({ ...paymentView(x), moves: till.moves(x.id) })) })),
       topups: usage.topups(h.id),
     });
@@ -207,6 +211,16 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
     const { reason, grace } = bodyOf(endSeatBody, await body(c));
     const h = await holdings.end(c.req.param("agentId"), { reason, grace });
     return c.json({ seat: holdings.view(h, null) });
+  });
+
+  app.post("/seats/:agentId/mail/resume", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    const h = holdings.live(c.req.param("agentId"));
+    if (!h) throw new DeskError(404, "not_found", "No client holds that seat.");
+    if (!mail) throw new DeskError(503, "unavailable", "Seat mail is not available on this desk.");
+    if (!mail.resume({ agentId: h.agent_id, client: h.client })) throw new DeskError(409, "not_paused", "Sending from this seat is not paused.");
+    log.info("ops: seat mail resumed", { agent: h.agent_id, reason });
+    return c.json({ resumed: true as const });
   });
 
   app.post("/seats/:agentId/release", async (c) => {
@@ -297,6 +311,7 @@ Commands:
   seat <agentId>
   end-seat <agentId> <reason> [--now]
   release <agentId>
+  resume-mail <agentId> <reason>
   rotate <agentId> <reason>
   backup --out <file>
   restore <file>
@@ -345,6 +360,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     seat: () => (args[0] ? ["GET", `/v1/ops/seats/${args[0]}`] : null),
     "end-seat": () => (args[0] && reason() ? ["POST", `/v1/ops/seats/${args[0]}/end`, { reason: reason(), grace: !now }] : null),
     release: () => (args[0] ? ["POST", `/v1/ops/seats/${args[0]}/release`, {}] : null),
+    "resume-mail": () => (args[0] && reason() ? ["POST", `/v1/ops/seats/${args[0]}/mail/resume`, { reason: reason() }] : null),
     rotate: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/rotate`, { reason: reason() }] : null),
     backup: () => (flags.has("out") ? ["POST", "/v1/ops/backup", {}] : null),
     restore: () => (args[0] ? ["POST", "/v1/ops/restore"] : null),

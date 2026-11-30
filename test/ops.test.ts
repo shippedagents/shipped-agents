@@ -311,6 +311,9 @@ test("the ops CLI ends seats, retries releases and writes a sealed backup to a f
   const sent = seen.find((r) => r.url.endsWith("/v1/ops/seats/999/end"))!;
   assert.deepEqual(await sent.json(), { reason: "The client asked to stop.", grace: false });
   assert.equal(await opsMain(["end-seat", "999"], { env, out, err: out }), 2, "a seat is ended with a reason");
+  assert.equal(await opsMain(["resume-mail", "999"], { env, out, err: out }), 2, "a pause is lifted with a reason");
+  assert.equal(await opsMain(["resume-mail", "999", "Reviewed", "the", "bounces."], { env, fetcher: d.fetcher(undefined, seen), out, err: out }), 1, "nobody holds seat 999");
+  assert.deepEqual(await seen.find((r) => r.url.endsWith("/v1/ops/seats/999/mail/resume"))!.json(), { reason: "Reviewed the bounces." });
   const dir = mkdtempSync(join(tmpdir(), "sa-seats-cli-"));
   try {
     const file = join(dir, "desk.sealed");
