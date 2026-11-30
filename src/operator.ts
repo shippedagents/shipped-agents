@@ -9,6 +9,7 @@ import { z } from "zod";
 import { signOperator, type OperatorAuth } from "./access.ts";
 import type { AgentPool } from "./agents.ts";
 import { USDG, type Chains } from "./chain.ts";
+import { CLI } from "./cli-name.ts";
 import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { DeskError } from "./errors.ts";
@@ -288,12 +289,13 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   return app;
 }
 
-const USAGE = `Usage: shipped-agents ops <command>
+const USAGE = `Usage: ${CLI} ops <command>
 
 Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL.
 
 Commands:
-  tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n]
+  tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
+                               --before takes the next value a page of tasks ends with.
   task <taskId>
   retry <taskId>
   fail <taskId> <reason>
@@ -302,7 +304,7 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   funding
-  accounts [--task taskId]
+  accounts [--task taskId] [--limit n]
   usage [--from unix] [--to unix]
   seats
   seat <agentId>
@@ -315,8 +317,12 @@ Commands:
   reject <submissionId> <reason>
   metrics`;
 
-/** The `ops` subcommand. Prints the desk's JSON answer; exits 0 on success, 1 when the desk refuses, 2 on bad usage. */
+/** The `ops` subcommand. Prints the desk's JSON answer; exits 0 on success or help, 1 when the desk refuses, 2 on bad usage. */
 export async function opsMain(argv: string[], { env = process.env, fetcher = fetch, out = console.log, err = console.error }: { env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; out?: (text: string) => void; err?: (text: string) => void } = {}): Promise<number> {
+  if (argv[0] === "help" || argv.some((a) => a === "--help" || a === "-h")) {
+    out(USAGE);
+    return 0;
+  }
   const [command, ...rest] = argv;
   const flags = new Map<string, string>();
   const args: string[] = [];

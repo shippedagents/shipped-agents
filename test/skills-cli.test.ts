@@ -34,6 +34,9 @@ test("skills init writes a skill that passes the checker without a warning", asy
   const manifest = readFileSync(join(target, "shipped.json"), "utf8");
   for (const field of ["schema", "name", "version", "hosts", "spend", "payees", "publisher", "secrets", "mcp", "limits"]) assert.match(manifest, new RegExp(`// .*\\n[^\\n]*"${field}"|"${field}"`), field);
   assert.ok((manifest.match(/^\s*\/\//gm) ?? []).length >= 15);
+  assert.match(manifest, /\/\/ Optional\. The wallet that publishes the skill\. A skill listed in the catalog names the product's\n\s*\/\/ owner wallet here, or leaves it out\. It sets no payment label\./);
+  assert.doesNotMatch(manifest, /labelled/, "the publisher sets no label");
+  assert.match(io.out(), /then run npm run cli -- skills check /);
   const result = checkSkill(readDir(target), { folder: "acme-prices" });
   assert.deepEqual(result.problems, []);
   assert.deepEqual(result.warnings, []);

@@ -1,15 +1,17 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { hashJson } from "@shippedcalls/sdk";
+import { CLI } from "../cli-name.ts";
 import { checkSkill, readDir, toBundle, type Checked, type Problem } from "./check.ts";
 import { skillNameProblem } from "./manifest.ts";
 
-const USAGE = `Usage:
-  skills init <dir>            Start a skill in a new folder named after it.
-  skills check <dir> [--json]  Check a skill folder before you upload it.
-  skills pack <dir> [--out <file>]
-                               Check it, then write the upload bundle and print its hashes.
-  skills hash <dir>            Print the skill's hash, as a seat's record shows it.`;
+const USAGE = `Usage: ${CLI} skills <command> <dir>
+
+  init <dir>            Start a skill in a new folder named after it.
+  check <dir> [--json]  Check a skill folder before you upload it.
+  pack <dir> [--out <file>]
+                        Check it, then write the upload bundle and print its hashes.
+  hash <dir>            Print the skill's hash, as a seat's record shows it.`;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const kb = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`);
@@ -69,8 +71,8 @@ function manifestJsonc(name: string) {
   // A skill that spends lists at least one payee.
   "payees": [],
 
-  // Optional. The wallet that publishes the skill. When it hires an agent, payments to these payees
-  // are labelled Commissioned. Leave it out for a skill only your own seat uses.
+  // Optional. The wallet that publishes the skill. A skill listed in the catalog names the product's
+  // owner wallet here, or leaves it out. It sets no payment label. Leave it out for a skill only your own seat uses.
   // "publisher": "0x…",
 
   // Names of secrets the client stores for this skill, such as an API key: capitals, digits, underscores.
@@ -107,7 +109,7 @@ function init(dir: string): number {
   console.log(`Started ${name} in ${dir}.`);
   console.log("  SKILL.md       the instructions the agent reads");
   console.log("  shipped.json   the hosts it may call, what it may spend and whom it pays");
-  console.log(`Next: write the steps in SKILL.md, fill in shipped.json, then run skills check ${dir}.`);
+  console.log(`Next: write the steps in SKILL.md, fill in shipped.json, then run ${CLI} skills check ${dir}.`);
   return 0;
 }
 
@@ -137,7 +139,7 @@ function report(dir: string, result: Checked) {
   if (sections.length > 0) console.log(`${sections.join("\n\n")}\n`);
   if (!result.ok) {
     const warned = result.warnings.length ? `, ${plural(result.warnings.length, "warning")}` : "";
-    console.log(`${label} is refused: ${plural(result.problems.length, "problem")}${warned}. Fix the problems and run skills check again.`);
+    console.log(`${label} is refused: ${plural(result.problems.length, "problem")}${warned}. Fix the problems and run ${CLI} skills check again.`);
     return;
   }
   const size = result.files.reduce((n, f) => n + f.size, 0);
@@ -157,8 +159,12 @@ function folder(dir: string | undefined): string | null {
 
 const checkDir = (dir: string) => checkSkill(readDir(dir), { folder: basename(resolve(dir)) });
 
-/** `skills init|check|pack|hash <dir>`. Exits 0 when the command did what it says, 1 when the skill is refused, 2 on bad usage. */
+/** `skills init|check|pack|hash <dir>`. Exits 0 when the command did what it says or on help, 1 when the skill is refused, 2 on bad usage. */
 export async function skillsMain(argv: string[]): Promise<number> {
+  if (argv[0] === "help" || argv.some((a) => a === "--help" || a === "-h")) {
+    console.log(USAGE);
+    return 0;
+  }
   const [command, dir, ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith("--")));
   const outAt = rest.indexOf("--out");

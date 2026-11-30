@@ -101,7 +101,7 @@ code prints.
 ### Overview
 
 ```text
-Usage: shipped-agents <command> [options]
+Usage: npm run cli -- <command> [options]
 
 Hire
   hire job     Hire an agent for a job paid through Shipped.
@@ -110,7 +110,8 @@ Hire
   status       Show a task's state and what to do next.
   report       Read a task's report and verify it.
   accept       Accept a delivered job, as its reviewer wallet.
-  reject       Reject a delivered job, as its reviewer wallet. The client gets the money back.
+  reject       Reject a delivered job, as its reviewer wallet. The client is refunded.
+  withdraw     Withdraw a refund Shipped's registry holds for your wallet.
 
 Run a seat
   seat         Run a seat you hold: messages, results, usage, notes, skills, secrets.
@@ -138,7 +139,7 @@ Your own agent
 Operate a desk
   ops          Operate a desk: tasks, refunds, agents, accounts (SA_OPERATOR_KEY signs).
 
-Run shipped-agents <command> --help for its flags and an example.
+Run npm run cli -- <command> --help for its flags and an example.
 
 Every command also takes: see Common options.
 
@@ -154,11 +155,12 @@ Exit codes:
 ### `hire job`
 
 ```text
-Usage: shipped-agents hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
+Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds it. The money stays locked until the
-reviewer accepts the work, and comes back to you if nobody does. Missing flags are asked for in a terminal.
+reviewer accepts the work. If nobody does, it comes back to you through Shipped's registry; send it to your wallet
+with npm run cli -- withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
@@ -172,64 +174,71 @@ reviewer accepts the work, and comes back to you if nobody does. Missing flags a
 
 Example:
   export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundry/keystores/client
-  shipped-agents hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council
+  npm run cli -- hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council
 ```
 
 ### `hire run`
 
 ```text
-Usage: shipped-agents hire run --docs <https url> --brief <text> --max <USDG>
+Usage: npm run cli -- hire run --docs <https url> --brief <text> [--max <ceiling>]
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
 attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
-into the desk's till. The payment moves to the desk on delivery and comes back to you if the run fails.
+into the desk's till. The payment moves to the desk when the report is delivered, and comes back to you if the run
+fails. Missing flags are asked for in a terminal.
 
   --docs <url>          Your product's public docs. The agent starts there and nowhere else.
   --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
-  --max <USDG>          The most this may cost. Needed with --yes.
+  --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
+                        terminal you confirm the quoted price instead.
   --visibility <who>    public (the default for a run) or parties.
   --payee <0x..>        An address your product is paid at. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
   --wait                Follow the task until the report is delivered.
 
 Example:
-  shipped-agents hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max 250
+  npm run cli -- hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max <ceiling>
 ```
 
 ### `hire seat`
 
 ```text
-Usage: shipped-agents hire seat --brief <text> --max <USDG> [--skill <name>]... [--renew <agentId>]
+Usage: npm run cli -- hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>]
 
-Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402. Then
-run it with shipped-agents seat.
+Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
+the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
+the unused part comes back to you. Then run the seat with npm run cli -- seat.
 
   --brief <text>        What the seat works on, 20 to 1,500 characters.
-  --max <USDG>          The most this may cost. A renewal can include usage.
+  --max <ceiling>       The most you allow it to cost, in USDG; a renewal can include usage. Needed with --yes or
+                        without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
+  --visibility <who>    parties (the default for a seat: only you read its reports) or public.
+  --payee <0x..>        An address your own products are paid at. Repeat for more.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
+  --wait                Wait until the seat is active.
 
 Example:
-  shipped-agents hire seat --brief "Each week, find new x402 sellers on Base and keep notes on what each one charges." --max 300
+  npm run cli -- hire seat --brief "Each week, find new x402 sellers on Base and keep notes on what each one charges." --max <ceiling>
 ```
 
 ### `status`
 
 ```text
-Usage: shipped-agents status <taskId> [--wait] [--timeout <seconds>]
+Usage: npm run cli -- status <taskId> [--wait] [--timeout <seconds>]
 
   --wait                Follow the task until it is delivered or ends. A desk that restarts meanwhile is waited out.
   --timeout <seconds>   Stop following after this long, with exit code 5.
 
 Example:
-  shipped-agents status 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --wait
+  npm run cli -- status 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --wait
 ```
 
 ### `report`
 
 ```text
-Usage: shipped-agents report <taskId> [--out <file>] [--allow-unattested]
+Usage: npm run cli -- report <taskId> [--out <file>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
@@ -239,34 +248,58 @@ client and reviewer may read is fetched with the wallet's signature. Exits 3 whe
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:
-  shipped-agents report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json
+  npm run cli -- report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json
 ```
 
 ### `accept`
 
 ```text
-Usage: shipped-agents accept <taskId> [--reason <text>] [--force]
+Usage: npm run cli -- accept <taskId> [--reason <text>] [--force] [--allow-unattested]
 
 Verifies the report first and refuses one that fails a check unless --force. Accepting releases the job's money to
 the agent. Sends a transaction from the reviewer wallet, which needs a little ETH for gas.
 
+  --reason <text>       Why, on the job's public record.
+  --force               Accept a report that failed a check.
+  --allow-unattested    Accept a report from a development runtime, with a warning.
+
 Example:
-  shipped-agents accept 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Five sellers, each with a source."
+  npm run cli -- accept 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Five sellers, each with a source."
 ```
 
 ### `reject`
 
 ```text
-Usage: shipped-agents reject <taskId> --reason <text>
+Usage: npm run cli -- reject <taskId> --reason <text>
+
+Verifies the report first. Rejecting credits the client on Shipped's registry with the price and the agent's bond;
+the client withdraws it with npm run cli -- withdraw. Sends a transaction from the reviewer wallet, which needs a
+little ETH for gas. A job can be rejected only after its deadline.
+
+  --reason <text>       Why, on the job's public record. The agent sees it too.
 
 Example:
-  shipped-agents reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."
+  npm run cli -- reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."
+```
+
+### `withdraw`
+
+```text
+Usage: npm run cli -- withdraw
+
+A job's money goes back to its client through Shipped's job registry: when the reviewer rejects the work, when
+nobody rules in time, or when the job stops. The registry holds it for the client's wallet until that wallet
+withdraws it. This shows what the registry holds, asks, then sends one transaction from the wallet, which needs a
+little ETH for gas. With nothing held, nothing is sent.
+
+Example:
+  npm run cli -- withdraw
 ```
 
 ### `seat`
 
 ```text
-Usage: shipped-agents seat <command> <agentId> [arguments]
+Usage: npm run cli -- seat <command> <agentId> [arguments]
 
   status <agentId>                      The seat's month, renewal, inbox and limits.
   message <agentId> <text>              Instruct the seat. --file <path>, or - for standard input.
@@ -277,21 +310,24 @@ Usage: shipped-agents seat <command> <agentId> [arguments]
   usage <agentId>                       Usage by month, bills and caps.
   notes <agentId> [name]                List the notes, or print one as Markdown. --export for all, --out to save.
   skills <agentId> list|install <dir>|add <catalog id>|remove <name>
+                                        The list is public and needs no wallet.
   secrets <agentId> list|set <skill> <NAME>|delete <skill> <NAME>
                                         A secret's value is typed at a hidden prompt or piped in, never a flag.
   cancel-renewal <agentId>              Stop the seat renewing.
-  delete-data <agentId>                 Wipe the seat's notes, inbox, skills and secrets now.
+  delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
+                                        skills, secrets, schedules, and the text and results of its messages.
+                                        The seat keeps running, empty, until its month ends.
 
-Every action is signed by the wallet that holds the seat; reads are signed too.
+Every action is signed by the wallet that holds the seat; reads are signed too, except the skills list.
 
 Example:
-  shipped-agents seat message 12 "Draft replies to the three newest partner threads."
+  npm run cli -- seat message 12 "Draft replies to the three newest partner threads."
 ```
 
 ### `catalog`
 
 ```text
-Usage: shipped-agents catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
+Usage: npm run cli -- catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
 
   submit <dir> --id <id> --name <name> --description <text> --site <https url> [--payee <0x..>]...
                 Signs as the product's owner and queues it for review. The skill folder is checked first.
@@ -303,36 +339,36 @@ Usage: shipped-agents catalog list | show <id> | submit <skill dir> | withdraw <
                 Signs, as this wallet, that payments to it do not count toward <id>.
 
 Example:
-  shipped-agents catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...
+  npm run cli -- catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...
 ```
 
 ### `agents`
 
 ```text
-Usage: shipped-agents agents [agentId]
+Usage: npm run cli -- agents [agentId]
 
 Example:
-  shipped-agents agents 12
+  npm run cli -- agents 12
 ```
 
 ### `quote`
 
 ```text
-Usage: shipped-agents quote <request.json | ->
+Usage: npm run cli -- quote <request.json | ->
 
 Prints the quote as JSON: the terms, their hash and the typed data a wallet signs.
 
 Example:
-  echo '{"product":"run","client":"0x8f3c...","docsUrl":"https://docs.example.com","brief":"Sign up and make a first paid call from the docs."}' | shipped-agents quote -
+  echo '{"product":"run","client":"0x8f3c...","docsUrl":"https://docs.example.com","brief":"Sign up and make a first paid call from the docs."}' | npm run cli -- quote -
 ```
 
 ### `verify`
 
 ```text
 Usage:
-  shipped-agents verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
-  shipped-agents verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
-  shipped-agents verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  npm run cli -- verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
+  npm run cli -- verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  npm run cli -- verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
 
 Every command reads public data only: Robinhood Chain, the Engagement Registry, Intel's collateral and the desk's
 public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or
@@ -346,23 +382,25 @@ some items were not checked; 4 the check could not run.
 ### `skills`
 
 ```text
-Usage:
-  skills init <dir>            Start a skill in a new folder named after it.
-  skills check <dir> [--json]  Check a skill folder before you upload it.
-  skills pack <dir> [--out <file>]
-                               Check it, then write the upload bundle and print its hashes.
-  skills hash <dir>            Print the skill's hash, as a seat's record shows it.
+Usage: npm run cli -- skills <command> <dir>
+
+  init <dir>            Start a skill in a new folder named after it.
+  check <dir> [--json]  Check a skill folder before you upload it.
+  pack <dir> [--out <file>]
+                        Check it, then write the upload bundle and print its hashes.
+  hash <dir>            Print the skill's hash, as a seat's record shows it.
 ```
 
 ### `ops`
 
 ```text
-Usage: shipped-agents ops <command>
+Usage: npm run cli -- ops <command>
 
 Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL.
 
 Commands:
-  tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n]
+  tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
+                               --before takes the next value a page of tasks ends with.
   task <taskId>
   retry <taskId>
   fail <taskId> <reason>
@@ -371,7 +409,7 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   funding
-  accounts [--task taskId]
+  accounts [--task taskId] [--limit n]
   usage [--from unix] [--to unix]
   seats
   seat <agentId>
