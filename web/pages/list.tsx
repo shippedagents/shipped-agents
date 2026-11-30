@@ -238,7 +238,7 @@ function Listed() {
             </p>
             <h4>Payees</h4>
             {listing.payees.length ? (
-              <ul class="stack-sm">
+              <ul class="stack-sm" style={{ listStyle: "none", padding: 0, margin: 0 }}>
                 {listing.payees.map((p) => (
                   <li key={p}>
                     <Addr value={p} />{" "}
