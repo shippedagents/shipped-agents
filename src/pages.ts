@@ -9,6 +9,7 @@ import type { Config } from "./config.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
 import type { Books } from "./ledger.ts";
+import { markSvg } from "./mark.ts";
 import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
 import { format } from "./policy.ts";
@@ -124,6 +125,14 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:#050506;-web
 body{margin:0;background:var(--paper);color:var(--ink);font:400 15.5px/1.6 var(--sans);overflow-wrap:break-word;font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
 ::selection{background:var(--ink);color:var(--paper)}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.site{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;min-height:64px;padding:12px max(var(--gutter),calc((100% - var(--col)) / 2));border-bottom:1px solid var(--line-strong);font-size:14px}
+.sa-lockup{display:inline-flex;align-items:center;gap:9px;color:var(--ink);text-decoration:none;white-space:nowrap}
+.sa-mark{flex:none}.sa-mark-line{fill:var(--ink)}.sa-mark-s{fill:var(--gold)}
+.sa-word{font:300 22px/1 var(--display);letter-spacing:-.02em}
+.sa-sub{padding-top:3px;font:400 11px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2)}
+.site nav{display:flex;flex-wrap:wrap;gap:2px}
+.site nav a{display:inline-flex;align-items:center;height:36px;padding:0 10px;border-radius:999px;color:var(--ink-2);font-weight:500;text-decoration:none}
+.site nav a:hover{color:var(--ink);background:var(--paper-2)}
 main{max-width:calc(var(--col) + 2 * var(--gutter));margin:0 auto;padding:48px var(--gutter) 72px}
 h1{margin:0 0 16px;font:300 clamp(38px,6vw,64px)/.98 var(--display);letter-spacing:-.03em;font-variation-settings:"opsz" 72;text-wrap:balance;overflow-wrap:break-word}
 h2{margin:56px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line-strong);font:300 32px/1.1 var(--display);letter-spacing:-.02em;font-variation-settings:"opsz" 72}
@@ -142,16 +151,15 @@ th{font:500 10.5px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase
 tbody tr:last-child>td{border-bottom:0}
 td code{font-size:12.5px}
 @media (max-width:560px){
+.site{gap:4px 16px}
+.site nav{margin-left:-10px}
+.sa-sub{display:none}
 main{padding:32px var(--gutter) 56px}
 h2{font-size:28px;margin-top:48px}
 }
 `;
 
 const CSS = `${BRAND_CSS}
-.site{display:flex;flex-wrap:wrap;align-items:center;gap:2px;min-height:64px;padding:12px max(var(--gutter),calc((100% - var(--col)) / 2));border-bottom:1px solid var(--line-strong);font-size:14px}
-.site a{display:inline-flex;align-items:center;height:36px;padding:0 10px;border-radius:999px;color:var(--ink-2);font-weight:500;text-decoration:none}
-.site a:first-child{margin-left:-10px}
-.site a:hover{color:var(--ink);background:var(--paper-2)}
 h3{margin:28px 0 8px;font:300 21px/1.2 var(--display);letter-spacing:-.01em;font-variation-settings:"opsz" 72}
 .lede{max-width:none;margin:0 0 24px;padding:0 max(0px,calc(100% - 64ch)) 24px 0;border-bottom:1px solid var(--line-strong);font-size:17px;line-height:1.55;color:var(--ink-2)}
 .notice strong{font-weight:500}
@@ -234,9 +242,12 @@ const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** The mark and wordmark the web app's header carries, linking to the desk's home. */
+export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, start">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
+
 /** The record's one stylesheet and frame: catalog, agent, product and numbers pages all use it. */
 export function layout(title: string, body: string) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><nav class="site" aria-label="Shipped Agents"><a href="/agents">Agents</a><a href="/catalog">Catalog</a><a href="/numbers">Numbers</a></nav><main>${body}</main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><header class="site">${LOCKUP}<nav aria-label="Shipped Agents"><a href="/agents">Agents</a><a href="/catalog">Catalog</a><a href="/numbers">Numbers</a></nav></header><main>${body}</main></body></html>`;
 }
 
 /** A table whose cells are already HTML. Each cell carries its header for the narrow layout. */

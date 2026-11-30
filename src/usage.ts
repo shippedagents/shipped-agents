@@ -6,7 +6,7 @@ import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
-import { BRAND_CSS } from "./pages.ts";
+import { BRAND_CSS, LOCKUP } from "./pages.ts";
 import type { Usage as RunUsage } from "./runs.ts";
 import type { Till } from "./settlement.ts";
 import type { Bill, UsageBill } from "./shapes.ts";
@@ -376,7 +376,7 @@ h1{font-size:clamp(36px,5vw,52px);line-height:1.02}
 h2{font-size:26px;margin-top:48px}
 td.n{text-align:right;font-family:var(--mono);font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
 th:not(:first-child){text-align:right}
-@media (max-width:560px){th,td{padding:9px 10px}th{white-space:normal}}
+@media (max-width:560px){th,td{padding:9px 10px}th,td.n{white-space:normal}}
 `;
 
 /** The usage statement as a page the seat's holder reads in a browser. */
@@ -401,7 +401,7 @@ ${spend}
   const notices = s.notices.slice(-3).map((n) => `<p class="notice">${escape(n.text)}</p>`).join("");
   const topups = s.topups.filter((t) => t.state === "paid").map((t) => `<tr><td>${escape(date(t.paidAt!))}</td><td class="n">${escape(money(t.amount))}</td><td class="n">${escape(money(t.applied))}</td></tr>`).join("");
   const markup = s.markupBps ? ` Charges include a ${s.markupBps / 100}% handling fee on cost.` : " Charges are at cost.";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Usage of seat ${escape(s.agentId)} · Shipped Agents</title><style>${PAGE_CSS}</style></head><body><main>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Usage of seat ${escape(s.agentId)} · Shipped Agents</title><style>${PAGE_CSS}</style></head><body><header class="site">${LOCKUP}</header><main>
 <h1>Usage of seat ${escape(s.agentId)}</h1>
 <p class="muted">For ${escape(s.client)}, as of ${escape(date(s.asOf))}.</p>
 <p>Your seat's usage is the model's cost for its work and what the agent paid from its wallet. Each month has an allowance for both. Usage is billed on your next renewal.${escape(markup)}</p>
