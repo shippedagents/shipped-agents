@@ -357,6 +357,8 @@ export function openStore(dataDir: string) {
       get: getTask,
       byPaymentKey: (key: string) => one<TaskRow>("select * from tasks where payment_key = ?", key),
       forQuote: (quoteId: string) => one<TaskRow>("select * from tasks where quote_id = ?", quoteId),
+      /** The task an engagement was opened for; a seat's messages share their seat's engagement and are not it. */
+      byEngagement: (engagementId: string) => one<TaskRow>("select * from tasks where engagement_id = ? and parent is null order by created_at limit 1", engagementId),
       inState: (...states: TaskState[]) => all<TaskRow>(`select * from tasks where state in (${states.map(() => "?").join(",")}) order by created_at`, ...states),
       forAgent: (agentId: string) => all<TaskRow>("select * from tasks where agent_id = ? order by created_at", agentId),
       children: (parent: string) => all<TaskRow>("select * from tasks where parent = ? order by created_at", parent),

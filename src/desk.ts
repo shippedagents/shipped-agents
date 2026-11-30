@@ -3,7 +3,7 @@ import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAdd
 import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
 import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
-import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
+import { DEEDS, LOG_SPAN, spending, USDG, type Chains, type GasPurpose } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -96,6 +96,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
   const termsOf = (task: TaskRow) => JSON.parse(store.quotes.get(baseOf(task).quote_id)!.terms) as Terms;
   const busy = new Set<string>();
+  const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
 
   /** The paid month a seat agent works in now, if a client holds it. */
   const seatOf = (agentId: string): TaskRow | null => {
@@ -436,7 +437,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (at >= message.deadline) throw new Permanent("The quote's signature expired before its engagement could be recorded.");
     let id: bigint | null;
     try {
-      ({ id } = await pool.deskWrites.openEngagement(message, termsURI(quote), task.signature as Hex));
+      ({ id } = await sends("engagement", task, () => pool.deskWrites.openEngagement(message, termsURI(quote), task.signature as Hex)));
     } catch (error) {
       // An earlier try that timed out may have landed in the meantime; the nonce says so.
       if (!(await pool.reader.nonceUsed(message.client, message.nonce))) throw error;
@@ -499,7 +500,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     store.tasks.update(task.id, { intent_block: Number(block), bond_seq: seq });
     let opened;
     try {
-      opened = await agent.shipped.jobs.open({
+      opened = await sends("job", task, () => agent.shipped.jobs.open({
         title: terms.title,
         brief,
         client: task.client,
@@ -509,7 +510,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         reviewWindow: terms.review!.window,
         reviewerFee: BigInt(terms.review!.reviewerFee),
         workerBond: bond,
-      });
+      }));
     } catch (error) {
       // Refused before anything was sent: the bond never left, and the next try starts clean.
       if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) {
@@ -548,7 +549,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const engagement = await pool.reader.engagement(BigInt(task.engagement_id));
       const at = (await reads.getBlock({ blockTag: "latest" })).timestamp;
       if (engagement.end === 0n || engagement.end > at) {
-        await pool.deskWrites.endEngagement(BigInt(task.engagement_id)).catch((error: unknown) => {
+        await sends("engagement", task, () => pool.deskWrites.endEngagement(BigInt(task.engagement_id!))).catch((error: unknown) => {
           if (revertOf(error)?.data?.errorName !== "AlreadyEnded") throw error;
         });
       }
@@ -619,7 +620,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
           const terms = termsOf(task);
           if ((terms.deadline ?? 0) + (terms.review?.window ?? 0) > now()) continue;
           const job = await agent.shipped.jobs.get(jobId);
-          if (job.state === "refundable") await agent.shipped.jobs.refund(jobId);
+          if (job.state === "refundable") await sends("job", task, () => agent.shipped.jobs.refund(jobId));
           continue;
         }
         const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)] });
@@ -683,7 +684,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     if (task.job_id) {
       const agent = pool.get(task.agent_id)!;
-      await agent.shipped.jobs.concede(task.job_id, reason.slice(0, 200)).catch((error: Error) => {
+      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason.slice(0, 200))).catch((error: Error) => {
         throw new DeskError(502, "concede_failed", `The job could not be conceded: ${scrub(error.message).slice(0, 200)}`);
       });
     }

@@ -408,9 +408,10 @@ Commands:
   agents
   retire <agentId> <reason>
   attest <agentId>
-  funding
+  funding [--batch <file>]
   alerts
-  accounts [--task taskId] [--limit n]
+  accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]
+           [--prices ETH=3150.25,USDG=1] [--limit n] [--csv <file> | --json <file>]
   usage [--from unix] [--to unix]
   seats
   seat <agentId>
@@ -427,6 +428,15 @@ Commands:
 
 backup writes the sealed archive to <file> and keeps it only once it arrived whole. restore sends one to a desk that
 waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
+
+funding --batch writes one Safe Transaction Builder file per chain that tops every wallet up to its floor, named
+<file> with the chain id before the extension, and prints what each one moves. Nothing is sent: load each file into
+the Safe in SA_TREASURY on that chain and sign it there once it shows the same Safe and transfers, with no warning
+that the file was changed.
+
+accounts covers the current UTC month unless a period is given; t is unix seconds or a date. --csv and --json write
+every task of the period to <file>; without them the answer lists the newest tasks, up to --limit (100). Amounts
+stay in their own asset; --prices adds the margin in dollars at the prices you give.
 ```
 
 <!-- /generated:cli -->

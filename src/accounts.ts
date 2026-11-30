@@ -1,0 +1,437 @@
+import type { DatabaseSync } from "node:sqlite";
+import { formatUnits, getAddress, parseUnits, TransactionReceiptNotFoundError, type Address, type Hash, type TransactionReceipt } from "viem";
+import { on, USDG, type Chains, type GasPurpose, type Meter, type SignedSend } from "./chain.ts";
+import { assetOf, chainRegistry, type Registry } from "./chains.ts";
+import type { Config } from "./config.ts";
+import type { Books } from "./ledger.ts";
+import { silent, type Logger } from "./log.ts";
+import { NATIVE } from "./policy.ts";
+import type { Product, Store, TaskRow } from "./store.ts";
+
+/**
+ * The gas every transaction this process signs cost, one row per signed version: written as it is signed, completed
+ * from its receipt. Of the versions that share a wallet's nonce only one can be mined; the others end as `replaced`,
+ * and a version whose nonce went to a transaction never booked here ends as `dropped`. Only mined rows cost anything,
+ * reverted ones included.
+ */
+export type GasState = "sent" | "mined" | "replaced" | "dropped";
+
+export interface GasRow {
+  chain_id: number;
+  tx: string;
+  wallet: string;
+  nonce: number;
+  purpose: GasPurpose | "other";
+  task_id: string | null;
+  agent_id: string | null;
+  state: GasState;
+  reverted: number;
+  gas_used: string | null;
+  price: string | null;
+  l1_fee: string | null;
+  /** In wei: gas used at the effective price, plus the L1 data fee a rollup's receipt states. */
+  fee: string | null;
+  block: number | null;
+  /** When the version was signed, unix seconds. */
+  at: number;
+}
+
+const GAS_SCHEMA = `
+create table if not exists gas (
+  chain_id integer not null, tx text not null, wallet text not null, nonce integer not null, purpose text not null,
+  task_id text, agent_id text, state text not null, reverted integer not null default 0, gas_used text, price text,
+  l1_fee text, fee text, block integer, at integer not null, primary key (chain_id, tx)
+);
+create index if not exists gas_state on gas(state, at);
+create index if not exists gas_nonce on gas(chain_id, wallet, nonce);
+create index if not exists gas_task on gas(task_id);
+create index if not exists gas_at on gas(at);
+create table if not exists job_settlements (
+  task_id text primary key, job_id text not null, price text not null, remainder_bps integer not null,
+  fee_bps integer not null, revenue text not null, at integer not null
+);
+`;
+
+/** How long a send is left to its own receipt wait before `reconcile` reads its receipt itself. */
+const SETTLE_AFTER = 30;
+
+const now = () => Math.floor(Date.now() / 1000);
+
+export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?: Logger; clock?: () => number } = {}) {
+  db.exec(GAS_SCHEMA);
+  const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
+  const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
+
+  function landed(chainId: number, receipt: TransactionReceipt) {
+    const l1 = (receipt as { l1Fee?: bigint | string | null }).l1Fee;
+    const l1Fee = l1 === undefined || l1 === null ? 0n : BigInt(l1);
+    const fee = receipt.gasUsed * receipt.effectiveGasPrice + l1Fee;
+    const tx = receipt.transactionHash.toLowerCase();
+    db.exec("begin immediate");
+    try {
+      const mined = run("update gas set state = 'mined', reverted = ?, gas_used = ?, price = ?, l1_fee = ?, fee = ?, block = ? where chain_id = ? and tx = ?", receipt.status === "success" ? 0 : 1, receipt.gasUsed.toString(), receipt.effectiveGasPrice.toString(), l1Fee.toString(), fee.toString(), Number(receipt.blockNumber), chainId, tx);
+      if (Number(mined.changes) === 1) run("update gas set state = 'replaced' where chain_id = ? and wallet = (select wallet from gas where chain_id = ? and tx = ?) and nonce = (select nonce from gas where chain_id = ? and tx = ?) and tx != ? and state = 'sent'", chainId, chainId, tx, chainId, tx, tx);
+      db.exec("commit");
+    } catch (error) {
+      db.exec("rollback");
+      throw error;
+    }
+  }
+
+  const meter: Meter = {
+    signed({ hash, chainId, wallet, nonce, use }: SignedSend) {
+      try {
+        run("insert into gas (chain_id, tx, wallet, nonce, purpose, task_id, agent_id, state, at) values (?, ?, ?, ?, ?, ?, ?, 'sent', ?) on conflict do nothing", chainId, hash.toLowerCase(), wallet.toLowerCase(), nonce, use?.purpose ?? "other", use?.taskId ?? null, use?.agentId ?? null, clock());
+      } catch (error) {
+        log.warn("gas: a signed transaction was not booked", { tx: hash, error });
+      }
+    },
+    landed(chainId, receipt) {
+      try {
+        landed(chainId, receipt);
+      } catch (error) {
+        log.warn("gas: a receipt was not booked", { tx: receipt.transactionHash, error });
+      }
+    },
+  };
+
+  /**
+   * Completes rows whose receipt no send path read: Shipped's SDK and the till wait on clients of their own, and a
+   * restart loses whatever was waiting. The wallet's nonce is read before the receipts, so a version mined in between
+   * is still found by its receipt. A chain that cannot be read leaves its rows for the next pass.
+   */
+  async function reconcile(chains: Chains, { limit = 200 } = {}) {
+    const open = all<GasRow>("select * from gas where state = 'sent' and at <= ? order by at limit ?", clock() - SETTLE_AFTER, limit);
+    const groups = new Map<string, GasRow[]>();
+    for (const row of open) {
+      const key = `${row.chain_id}:${row.wallet}:${row.nonce}`;
+      groups.set(key, [...(groups.get(key) ?? []), row]);
+    }
+    for (const rows of groups.values()) {
+      const { chain_id: chainId, wallet, nonce } = rows[0]!;
+      const reads = on(chains, chainId)?.reads;
+      if (!reads) continue;
+      try {
+        const versions = all<GasRow>("select * from gas where chain_id = ? and wallet = ? and nonce = ?", chainId, wallet, nonce);
+        const mined = versions.find((v) => v.state === "mined");
+        if (mined) {
+          run("update gas set state = 'replaced' where chain_id = ? and wallet = ? and nonce = ? and state = 'sent'", chainId, wallet, nonce);
+          continue;
+        }
+        const count = await reads.getTransactionCount({ address: getAddress(wallet), blockTag: "latest" });
+        let found = false;
+        for (const version of versions) {
+          const receipt = await reads.getTransactionReceipt({ hash: version.tx as Hash }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
+          if (!receipt) continue;
+          landed(chainId, receipt);
+          found = true;
+          break;
+        }
+        if (!found && count > nonce) run("update gas set state = 'dropped' where chain_id = ? and wallet = ? and nonce = ? and state = 'sent'", chainId, wallet, nonce);
+      } catch (error) {
+        log.warn("gas: receipts not read yet", { chain: chainId, wallet, nonce, error });
+      }
+    }
+  }
+
+  return {
+    meter,
+    reconcile,
+    rows: (taskId: string) => all<GasRow>("select * from gas where task_id = ? order by at", taskId),
+    /** The registry's split of a job the agent swept revenue for, so the accounts can state the registry's fee. */
+    settled(row: { taskId: string; jobId: string; price: bigint; remainderBps: number; feeBps: number; revenue: bigint }) {
+      run("insert into job_settlements (task_id, job_id, price, remainder_bps, fee_bps, revenue, at) values (?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing", row.taskId, row.jobId, row.price.toString(), row.remainderBps, row.feeBps, row.revenue.toString(), clock());
+    },
+  };
+}
+
+export type GasBook = ReturnType<typeof gasBook>;
+
+/**
+ * What the accounts book, each in its own asset and never converted:
+ *
+ * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers.
+ * - revenue: what reached the revenue wallet: the till's releases for runs and seats, and each job's sweep, which is
+ *   net of the registry's fee. registry_fee: that fee on the job's share of the price.
+ * - spend (by label: earned, commissioned, unmarked) and spend_open: an agent's settled payments, and the payments the
+ *   chain has not settled or failed yet.
+ * - model: the model's cost, in US dollars. gas: by purpose, in the chain's ETH.
+ * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked when the job opened, returned when it
+ *   paid and lost when it was rejected, left unreviewed, conceded or never funded. collected: what Shipped paid the
+ *   agent out, which holds Shipped's fee on the bond and any reviewer's fee as a shortfall.
+ * - margin: revenue less spend, model, gas and lost bonds, per asset.
+ */
+export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "collected"] as const;
+export type Item = (typeof ITEMS)[number];
+
+export interface Line {
+  item: Item | "margin";
+  label: string;
+  taskId: string | null;
+  agentId: string | null;
+  product: Product | null;
+  chainId: number | null;
+  /** The token's address; null for a chain's ETH and for dollars. */
+  asset: Address | null;
+  symbol: string;
+  decimals: number;
+  units: bigint;
+  at: number;
+}
+
+export interface Period {
+  from: number;
+  to: number;
+  label: string;
+}
+
+export interface Filters {
+  agent?: string;
+  product?: Product;
+  task?: string;
+}
+
+const MARGIN: Partial<Record<Item, 1n | -1n>> = { revenue: 1n, spend: -1n, model: -1n, gas: -1n, bond_lost: -1n };
+const LOST = new Set(["rejected", "silence", "conceded", "unfunded"]);
+
+const amount = (line: Pick<Line, "units" | "decimals">) => formatUnits(line.units, line.decimals);
+const iso = (unix: number) => new Date(unix * 1000).toISOString().replace(".000Z", "Z");
+
+
+/** A period from the operator's words: a UTC month or day, or a range in unix seconds or dates; this month by default. */
+export function periodOf(q: { month?: string; day?: string; from?: string; to?: string }, at = now()): Period {
+  const date = (value: string, key: string) => {
+    if (/^\d+$/.test(value)) return Number(value);
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : NaN;
+    if (Number.isNaN(parsed)) throw new RangeError(`${key} is unix seconds or a date such as 2026-11-30.`);
+    return parsed / 1000;
+  };
+  const given = [q.month, q.day, q.from ?? q.to].filter((v) => v !== undefined).length;
+  if (given > 1) throw new RangeError("Pick one period: month, day, or from and to.");
+  if (q.month !== undefined) {
+    const m = /^(\d{4})-(\d{2})$/.exec(q.month);
+    if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) throw new RangeError("month is a UTC month such as 2026-11.");
+    return { from: Date.UTC(Number(m[1]), Number(m[2]) - 1, 1) / 1000, to: Date.UTC(Number(m[1]), Number(m[2]), 1) / 1000, label: q.month };
+  }
+  if (q.day !== undefined) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(q.day) || Number.isNaN(Date.parse(`${q.day}T00:00:00Z`))) throw new RangeError("day is a UTC date such as 2026-11-30.");
+    const from = Date.parse(`${q.day}T00:00:00Z`) / 1000;
+    return { from, to: from + 86_400, label: q.day };
+  }
+  if (q.from !== undefined || q.to !== undefined) {
+    const from = q.from === undefined ? 0 : date(q.from, "from");
+    const to = q.to === undefined ? at + 1 : date(q.to, "to");
+    if (to <= from) throw new RangeError("to has to come after from.");
+    return { from, to, label: `${iso(from)} to ${iso(to)}` };
+  }
+  const d = new Date(at * 1000);
+  const from = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 1000;
+  return { from, to: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000, label: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}` };
+}
+
+/** Prices the operator supplies to convert a margin into dollars: `ETH=3150.25,USDG=1`. Dollars are always 1. */
+export function pricesOf(value: string | undefined): Map<string, bigint> | null {
+  if (!value) return null;
+  const prices = new Map<string, bigint>();
+  for (const part of value.split(",").map((p) => p.trim()).filter(Boolean)) {
+    const m = /^([A-Za-z0-9.]{1,16})=(\d+(?:\.\d{1,18})?)$/.exec(part);
+    if (!m) throw new RangeError(`prices: "${part}" is not SYMBOL=price, such as ETH=3150.25.`);
+    prices.set(m[1]!.toUpperCase(), parseUnits(m[2]!, 18));
+  }
+  return prices;
+}
+
+export const CSV_COLUMNS = ["period_from", "period_to", "task_id", "product", "agent_id", "client", "task_state", "item", "label", "chain_id", "asset", "symbol", "amount"] as const;
+
+export function accountsOf({ config, store, books, gas, registry = chainRegistry() }: { config: Pick<Config, "chainId" | "caps">; store: Store; books: Books; gas: GasBook; registry?: Registry }) {
+  const { db } = store;
+  const all = <T>(sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as T[];
+
+  /** Symbol and decimals of an asset, from the caps first, then the chain registry. */
+  function assetInfo(chainId: number, asset: Address, decimals?: number): { asset: Address | null; symbol: string; decimals: number } {
+    if (getAddress(asset) === NATIVE) return { asset: null, symbol: "ETH", decimals: 18 };
+    const rule = config.caps.find((r) => r.chainId === chainId && getAddress(r.asset) === getAddress(asset));
+    if (rule) return { asset: getAddress(asset), symbol: rule.symbol, decimals: rule.decimals };
+    const spec = assetOf(registry, chainId, asset);
+    if (spec) return { asset: spec.address, symbol: spec.symbol, decimals: spec.decimals };
+    if (getAddress(asset) === USDG) return { asset: USDG, symbol: "USDG", decimals: 6 };
+    return { asset: getAddress(asset), symbol: getAddress(asset), decimals: decimals ?? 0 };
+  }
+
+  const usdg = assetInfo(config.chainId, USDG);
+
+  /** Every line in `period`, before the filters on agent, product and task. */
+  function lines(period: Period): Line[] {
+    const out: Line[] = [];
+    const tasks = new Map<string, TaskRow | null>();
+    const taskOf = (id: string | null): TaskRow | null => {
+      if (!id) return null;
+      if (!tasks.has(id)) tasks.set(id, store.tasks.get(id) ?? null);
+      return tasks.get(id)!;
+    };
+    const topups = new Map(all<{ id: string; agent_id: string }>("select id, agent_id from seat_topups").map((t) => [`topup:${t.id}`, t.agent_id]));
+    const who = (taskId: string | null): { agentId: string | null; product: Product | null } => {
+      if (taskId && topups.has(taskId)) return { agentId: topups.get(taskId)!, product: "seat" };
+      const task = taskOf(taskId);
+      return { agentId: task?.agent_id ?? null, product: task?.product ?? null };
+    };
+    const inPeriod = (at: number) => at >= period.from && at < period.to;
+    const add = (line: Omit<Line, "agentId" | "product"> & Partial<Pick<Line, "agentId" | "product">>) => {
+      if (line.units === 0n || !inPeriod(line.at)) return;
+      const owner = who(line.taskId);
+      out.push({ ...line, agentId: line.agentId ?? owner.agentId, product: line.product ?? owner.product });
+    };
+    const home = { chainId: config.chainId, ...usdg };
+
+    for (const p of all<{ task_id: string; amount: string; created_at: number }>("select task_id, amount, created_at from till_payments where settle_tx is not null and created_at >= ? and created_at < ?", period.from, period.to)) {
+      add({ item: "taken", label: "", taskId: p.task_id, ...home, units: BigInt(p.amount), at: p.created_at });
+    }
+    for (const m of all<{ task_id: string; kind: string; value: string; created_at: number }>("select p.task_id, m.kind, m.value, m.created_at from till_moves m join till_payments p on p.id = m.payment_id where m.state = 'done' and m.created_at >= ? and m.created_at < ?", period.from, period.to)) {
+      add({ item: m.kind === "release" ? "revenue" : "refunded", label: "", taskId: m.task_id, ...home, units: BigInt(m.value), at: m.created_at });
+    }
+
+    const jobs = new Map(all<{ task_id: string; price: string; remainder_bps: number; revenue: string }>("select task_id, price, remainder_bps, revenue from job_settlements").map((j) => [j.task_id, j]));
+    const bonds = new Map<string, { units: bigint; chainId: number; asset: Address }>();
+    for (const agent of store.agents.list()) {
+      for (const e of books(agent.agent_id).payments()) {
+        const taskId = e.scope.startsWith("task:") ? e.scope.slice(5) : null;
+        const info = { chainId: e.chainId, ...assetInfo(e.chainId, e.asset, e.card?.decimals) };
+        const base = { taskId, agentId: e.agentId, ...info, units: BigInt(e.amount), at: e.at };
+        if (e.kind === "payment" && e.status !== "failed") add({ ...base, item: e.status === "settled" ? "spend" : "spend_open", label: e.mark ?? "unmarked" });
+        if (e.status !== "settled") continue;
+        if (e.kind === "bond") {
+          add({ ...base, item: "bond_locked", label: "" });
+          if (taskId) bonds.set(taskId, { units: (bonds.get(taskId)?.units ?? 0n) + base.units, chainId: e.chainId, asset: e.asset });
+        }
+        if (e.kind === "float") add({ ...base, item: "collected", label: "" });
+        if (e.kind === "sweep") {
+          add({ ...base, item: "revenue", label: "", product: "job" });
+          const job = taskId ? jobs.get(taskId) : undefined;
+          if (job) add({ ...base, item: "registry_fee", label: "", product: "job", units: (BigInt(job.price) * BigInt(job.remainder_bps)) / 10_000n - BigInt(job.revenue) });
+        }
+      }
+    }
+    for (const [taskId, bond] of bonds) {
+      const task = taskOf(taskId);
+      const item = task?.outcome === "accepted" ? "bond_returned" : task?.outcome && LOST.has(task.outcome) ? "bond_lost" : null;
+      if (!item) continue;
+      const ended = all<{ at: number }>("select at from task_events where task_id = ? and to_state in ('paid', 'refunded', 'failed') order by rowid desc limit 1", taskId)[0];
+      add({ item, label: "", taskId, chainId: bond.chainId, ...assetInfo(bond.chainId, bond.asset), units: bond.units, at: ended?.at ?? task!.updated_at });
+    }
+
+    for (const u of all<{ task_id: string; agent_id: string; cost: number; at: number }>("select task_id, agent_id, sum(cost_nanos) as cost, max(at) as at from run_usage where at >= ? and at < ? group by task_id, agent_id", period.from, period.to)) {
+      add({ item: "model", label: "", taskId: u.task_id, agentId: u.agent_id, chainId: null, asset: null, symbol: "USD", decimals: 9, units: BigInt(u.cost), at: u.at });
+    }
+
+    const tillTask = new Map<string, string>();
+    for (const t of all<{ tx: string; task_id: string }>("select lower(settle_tx) as tx, task_id from till_payments where settle_tx is not null union all select lower(m.tx) as tx, p.task_id from till_moves m join till_payments p on p.id = m.payment_id where m.tx is not null")) tillTask.set(t.tx, t.task_id);
+    const wallets = new Map(store.agents.list().map((a) => [a.wallet.toLowerCase(), a.agent_id]));
+    for (const g of all<GasRow>("select * from gas where state = 'mined' and at >= ? and at < ?", period.from, period.to)) {
+      const taskId = g.task_id ?? tillTask.get(g.tx) ?? null;
+      add({ item: "gas", label: g.purpose, taskId, agentId: g.agent_id ?? (taskId ? null : (wallets.get(g.wallet) ?? null)), chainId: g.chain_id, asset: null, symbol: "ETH", decimals: 18, units: BigInt(g.fee!), at: g.at });
+    }
+    return out;
+  }
+
+  const keyOf = (l: Line, withTask: boolean) => [withTask ? l.taskId : "", l.item, l.label, l.product, l.chainId, l.asset, l.symbol].join("|");
+
+  /** Lines summed by item, label, product and asset; per task too when `withTask`. */
+  function sum(list: Line[], withTask: boolean): Line[] {
+    const sums = new Map<string, Line>();
+    for (const l of list) {
+      const key = keyOf(l, withTask);
+      const prior = sums.get(key);
+      sums.set(key, prior ? { ...prior, units: prior.units + l.units, at: Math.max(prior.at, l.at) } : { ...l, ...(withTask ? {} : { taskId: null, agentId: null }) });
+    }
+    return [...sums.values()].sort((a, b) => ITEMS.indexOf(a.item as Item) - ITEMS.indexOf(b.item as Item) || a.label.localeCompare(b.label) || (a.product ?? "").localeCompare(b.product ?? "") || (a.chainId ?? 0) - (b.chainId ?? 0) || a.symbol.localeCompare(b.symbol));
+  }
+
+  /** Revenue less spend, model, gas and lost bonds, per asset; never across assets. */
+  function margin(list: Line[]): Line[] {
+    const per = new Map<string, Line>();
+    for (const l of list) {
+      const sign = MARGIN[l.item as Item];
+      if (!sign) continue;
+      const key = `${l.chainId}|${l.asset}|${l.symbol}`;
+      const prior = per.get(key) ?? { ...l, item: "margin" as const, label: "", units: 0n };
+      per.set(key, { ...prior, units: prior.units + sign * l.units });
+    }
+    return [...per.values()].sort((a, b) => (a.chainId ?? 0) - (b.chainId ?? 0) || a.symbol.localeCompare(b.symbol));
+  }
+
+  /** A margin in dollars at the operator's prices, or the symbols that have none. Exact to 18 decimals. */
+  function converted(lines: Line[], prices: Map<string, bigint>) {
+    const missing = [...new Set(lines.filter((l) => l.symbol !== "USD" && !prices.has(l.symbol.toUpperCase())).map((l) => l.symbol))];
+    if (missing.length) return { usd: null, missing };
+    const total = lines.reduce((sum, l) => sum + (l.units * (l.symbol === "USD" ? 10n ** 18n : prices.get(l.symbol.toUpperCase())!)) / 10n ** BigInt(l.decimals), 0n);
+    return { usd: formatUnits(total, 18), missing: [] as string[] };
+  }
+
+  function build(period: Period, filters: Filters) {
+    const span = filters.task ? { from: 0, to: now() + 1, label: "all time" } : period;
+    const kept = lines(span).filter((l) => (!filters.task || l.taskId === filters.task) && (!filters.agent || l.agentId === filters.agent) && (!filters.product || l.product === filters.product));
+    const byTask = new Map<string, Line[]>();
+    for (const l of sum(kept.filter((k) => k.taskId !== null), true)) byTask.set(l.taskId!, [...(byTask.get(l.taskId!) ?? []), l]);
+    const tasks = [...byTask.entries()]
+      .map(([taskId, list]) => ({ taskId, list, task: store.tasks.get(taskId) ?? null }))
+      .sort((a, b) => (b.task?.created_at ?? 0) - (a.task?.created_at ?? 0) || b.taskId.localeCompare(a.taskId));
+    const pending = db.prepare(`select count(*) as n from gas where state = 'sent' and at >= ? and at < ?${filters.task ? " and task_id = ?" : ""}`).get(...[span.from, span.to, ...(filters.task ? [filters.task] : [])]) as { n: number };
+    return { span, totals: sum(kept, false), tasks, overhead: sum(kept.filter((k) => k.taskId === null), false), pending: Number(pending.n) };
+  }
+
+  const view = (l: Line) => ({ item: l.item, label: l.label || null, chainId: l.chainId, asset: l.asset, symbol: l.symbol, amount: amount(l) });
+  const total = (l: Line) => ({ item: l.item, label: l.label || null, product: l.product, chainId: l.chainId, asset: l.asset, symbol: l.symbol, amount: amount(l) });
+
+  /**
+   * The accounts for a period, or for one task over all time, narrowed to an agent or a product. Tasks are listed
+   * newest first, up to `limit`; the totals always cover everything in the period.
+   */
+  function report(period: Period, filters: Filters = {}, { prices = null, limit = Infinity }: { prices?: Map<string, bigint> | null; limit?: number } = {}) {
+    const b = build(period, filters);
+    const net = margin(b.totals);
+    return {
+      period: b.span,
+      filters: { agent: filters.agent ?? null, product: filters.product ?? null, task: filters.task ?? null },
+      totals: b.totals.map(total),
+      margin: net.map(view),
+      converted: prices ? converted(net, prices) : null,
+      /** Costs that belong to no task, such as registering agents and renewing their evidence. */
+      overhead: b.overhead.map(total),
+      /** Transactions signed and not mined yet: their gas joins the totals once they are. */
+      pendingGas: b.pending,
+      taskCount: b.tasks.length,
+      tasks: b.tasks.slice(0, limit).map(({ taskId, list, task }) => ({
+        taskId,
+        product: list[0]!.product,
+        agentId: list[0]!.agentId,
+        client: task?.client ?? null,
+        state: task?.state ?? null,
+        outcome: task?.outcome ?? null,
+        createdAt: task?.created_at ?? null,
+        /** The quoted price in USDG; a seat's messages and top-ups have none of their own. */
+        price: task && !task.parent ? formatUnits(BigInt(store.quotes.get(task.quote_id)?.price ?? 0), usdg.decimals) : null,
+        lines: list.map(view),
+        margin: margin(list).map(view),
+      })),
+    };
+  }
+
+  /** The same as CSV: one row per task and figure with its margin, then the costs that belong to no task. */
+  function csv(period: Period, filters: Filters = {}): { text: string; rows: number } {
+    const b = build(period, filters);
+    const cell = (value: string | number | null) => {
+      const text = value === null ? "" : String(value);
+      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const rows: string[] = [];
+    const row = (task: TaskRow | null, taskId: string | null, owner: Pick<Line, "product" | "agentId">, l: Line) =>
+      rows.push([iso(b.span.from), iso(b.span.to), taskId, owner.product, owner.agentId, task?.client ?? null, task?.state ?? null, l.item, l.label || null, l.chainId, l.asset, l.symbol, amount(l)].map(cell).join(","));
+    for (const { taskId, list, task } of b.tasks) for (const l of [...list, ...margin(list)]) row(task, taskId, list[0]!, l);
+    for (const l of [...b.overhead, ...margin(b.overhead)]) row(null, null, l.item === "margin" ? { product: null, agentId: null } : l, l);
+    return { text: `${[CSV_COLUMNS.join(","), ...rows].join("\n")}\n`, rows: rows.length };
+  }
+
+  return { report, csv, lines };
+}
+
+export type Accounts = ReturnType<typeof accountsOf>;

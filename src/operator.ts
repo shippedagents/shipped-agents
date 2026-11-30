@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream, createWriteStream, renameSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, renameSync, rmSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { erc20Abi, formatEther, formatUnits, getAddress, type Address } from "viem";
+import { erc20Abi, formatEther, formatUnits, getAddress, isAddressEqual, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
+import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
 import type { AgentPool } from "./agents.ts";
 import type { Attention } from "./alerts.ts";
 import { USDG, type Chains } from "./chain.ts";
@@ -16,7 +17,7 @@ import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
-import type { Need } from "./funding.ts";
+import { batchChecksum, fundingBatches, type Batch, type Need } from "./funding.ts";
 import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
 import type { Logger } from "./log.ts";
@@ -35,7 +36,18 @@ export const taskQuery = z.strictObject({
   before: z.string().regex(/^\d+:[0-9a-f-]{36}$/i, "Pass the next value the page before ended with.").optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
-export const accountsQuery = z.strictObject({ task: z.uuid().optional(), limit: z.coerce.number().int().min(1).max(500).optional() });
+export const accountsQuery = z.strictObject({
+  month: z.string().optional().describe("A UTC month, such as 2026-11. The current month when no period is given."),
+  day: z.string().optional().describe("A UTC day, such as 2026-11-30."),
+  from: z.string().optional().describe("The start of a custom range: unix seconds or a date such as 2026-11-01."),
+  to: z.string().optional().describe("The end of a custom range, not included: unix seconds or a date. Now when left out."),
+  task: z.string().regex(/^(topup:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "Pass a task id, or a seat top-up's id as topup:<id>.").optional().describe("One task over all time; the period is ignored."),
+  agent: z.string().regex(/^\d+$/).optional(),
+  product: z.enum(["job", "run", "seat"]).optional(),
+  prices: z.string().optional().describe("Prices in dollars that convert the margin into one dollar figure, such as ETH=3150.25,USDG=1."),
+  limit: z.coerce.number().int().min(1).max(500).optional().describe("How many tasks the answer lists, newest first; the totals cover all of them."),
+});
+export const exportQuery = accountsQuery.omit({ limit: true }).extend({ format: z.enum(["csv", "json"]).default("json") });
 export const endSeatBody = reasonBody.extend({ grace: z.boolean().default(true).describe("Keep the seat's data for the grace period so the client can take it. False starts the wipe now.") });
 export const usageQuery = z.strictObject({ from: z.coerce.number().int().nonnegative().optional(), to: z.coerce.number().int().positive().optional() });
 
@@ -59,6 +71,10 @@ export interface OpsDeps {
   mail?: Pick<Mail, "paused" | "resume">;
   /** What needs a person, as the last pass found it. */
   alerts?: Pick<Attention, "list">;
+  /** Every wallet the desk runs, which a funding batch may pay and nothing else. */
+  wallets?: () => Address[];
+  /** The gas of every transaction the desk and its agents sent. */
+  gas?: GasBook;
   log: Logger;
 }
 
@@ -80,9 +96,10 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
+  const accounts = accountsOf({ config, store, books, gas, registry: chains.registry });
   const view = (task: TaskRow) => taskView(task, sources);
   const taskOf = (id: string) => {
     const task = UUID.test(id) ? store.tasks.get(id) : undefined;
@@ -264,36 +281,47 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
 
   app.get("/funding", async (c) => c.json({ needs: await funding() }));
 
+  app.get("/funding/batch", async (c) => {
+    if (!wallets) throw new DeskError(503, "unavailable", "Funding batches are not available on this desk.");
+    if (!config.treasury) throw new DeskError(409, "no_treasury", "No Safe is set: SA_TREASURY names the Safe that funds the desk's wallets, and each batch is built for it.");
+    return c.json(await fundingBatches({ config, chains, safe: config.treasury, needs: await funding(), wallets: wallets() }));
+  });
+
   app.get("/alerts", (c) => {
     if (!alerts) throw new DeskError(503, "unavailable", "Alerts are not available on this desk.");
     return c.json(alerts.list());
   });
 
+  /** A period, its filters and the operator's prices, from a query; a period that does not parse is a bad request. */
+  const scope = (q: z.infer<typeof accountsQuery>) => {
+    try {
+      return { period: periodOf(q), filters: { task: q.task, agent: q.agent, product: q.product }, prices: pricesOf(q.prices) };
+    } catch (error) {
+      throw new DeskError(400, "bad_request", (error as Error).message);
+    }
+  };
+
   app.get("/accounts", async (c) => {
     const q = parse(accountsQuery, c.req.query());
+    const { period, filters, prices } = scope(q);
+    await gas.reconcile(chains);
     const balance = (address: Address) => chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
     const [revenue, held] = await Promise.all([config.revenueWallet ? balance(config.revenueWallet) : Promise.resolve(null), till.balance()]);
-    const tasks = q.task ? [taskOf(q.task)] : store.tasks.list({ limit: q.limit ?? 100 });
     return c.json({
       revenue: config.revenueWallet ? { address: config.revenueWallet, usdg: formatUnits(revenue!, 6) } : null,
       till: { address: getAddress(till.address), usdg: formatUnits(held, 6), payments: till.totals() },
-      tasks: tasks.map((task) => ({ taskId: task.id, product: task.product, state: task.state, client: task.client, price: task.parent ? null : (JSON.parse(store.quotes.get(task.quote_id)!.terms) as { price: { amount: string } }).price.amount, spend: spendOf(task), model: usage.task(task).model })),
+      ...accounts.report(period, filters, { prices, limit: q.limit ?? 100 }),
     });
   });
 
-  /** What an agent's ledger shows for one task, by label: earned and commissioned purchases, bonds, sweeps. */
-  function spendOf(task: TaskRow) {
-    const agent = pool.get(task.agent_id);
-    if (!agent) return {};
-    const totals: Record<string, string> = {};
-    for (const entry of books(agent.id).payments((e) => e.scope === `task:${task.id}`)) {
-      if (entry.status === "failed") continue;
-      const label = entry.kind === "payment" ? (entry.mark ?? "unmarked") : entry.kind;
-      const key = entry.asset === USDG ? label : `${label}:${entry.asset}`;
-      totals[key] = (BigInt(totals[key] ?? "0") + BigInt(entry.amount)).toString();
-    }
-    return totals;
-  }
+  app.get("/accounts/export", async (c) => {
+    const q = parse(exportQuery, c.req.query());
+    const { period, filters, prices } = scope(q);
+    await gas.reconcile(chains);
+    if (q.format === "json") return c.json(accounts.report(period, filters, { prices }));
+    const name = `shipped-agents-accounts-${(filters.task ?? period.label).replace(/[^0-9A-Za-z-]+/g, "-")}.csv`;
+    return c.body(accounts.csv(period, filters).text, 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" });
+  });
 
   return app;
 }
@@ -312,9 +340,10 @@ Commands:
   agents
   retire <agentId> <reason>
   attest <agentId>
-  funding
+  funding [--batch <file>]
   alerts
-  accounts [--task taskId] [--limit n]
+  accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]
+           [--prices ETH=3150.25,USDG=1] [--limit n] [--csv <file> | --json <file>]
   usage [--from unix] [--to unix]
   seats
   seat <agentId>
@@ -330,7 +359,16 @@ Commands:
   metrics
 
 backup writes the sealed archive to <file> and keeps it only once it arrived whole. restore sends one to a desk that
-waits for it: a desk started with SA_RESTORE=1 on an empty data directory.`;
+waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
+
+funding --batch writes one Safe Transaction Builder file per chain that tops every wallet up to its floor, named
+<file> with the chain id before the extension, and prints what each one moves. Nothing is sent: load each file into
+the Safe in SA_TREASURY on that chain and sign it there once it shows the same Safe and transfers, with no warning
+that the file was changed.
+
+accounts covers the current UTC month unless a period is given; t is unix seconds or a date. --csv and --json write
+every task of the period to <file>; without them the answer lists the newest tasks, up to --limit (100). Amounts
+stay in their own asset; --prices adds the margin in dollars at the prices you give.`;
 
 /** The `ops` subcommand. Prints the desk's JSON answer; exits 0 on success or help, 1 when the desk refuses, 2 on bad usage. */
 export async function opsMain(argv: string[], { env = process.env, fetcher = fetch, out = console.log, err = console.error }: { env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; out?: (text: string) => void; err?: (text: string) => void } = {}): Promise<number> {
@@ -362,9 +400,17 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     agents: () => ["GET", "/v1/ops/agents"],
     retire: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/retire`, { reason: reason() }] : null),
     attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
-    funding: () => ["GET", "/v1/ops/funding"],
+    funding: () => ["GET", flags.has("batch") ? "/v1/ops/funding/batch" : "/v1/ops/funding"],
     alerts: () => ["GET", "/v1/ops/alerts"],
-    accounts: () => ["GET", `/v1/ops/accounts${query(["task", "limit"])}`],
+    accounts: () => {
+      const file = flags.has("csv") ? "csv" : flags.has("json") ? "json" : null;
+      if (flags.has("csv") && flags.has("json")) return null;
+      const keys = ["month", "day", "from", "to", "task", "agent", "product", "prices"];
+      if (!file) return ["GET", `/v1/ops/accounts${query([...keys, "limit"])}`];
+      const params = new URLSearchParams(query(keys).slice(1));
+      params.set("format", file);
+      return ["GET", `/v1/ops/accounts/export?${params}`];
+    },
     usage: () => ["GET", `/v1/ops/usage${query(["from", "to"])}`],
     seats: () => ["GET", "/v1/ops/seats"],
     seat: () => (args[0] ? ["GET", `/v1/ops/seats/${args[0]}`] : null),
@@ -394,7 +440,8 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const [method, path, payload] = route;
   const archive = command === "restore" ? args[0]! : null;
   try {
-    const desk = ((await (await fetcher(`${base}/v1/config`)).json()) as { publicUrl?: string }).publicUrl;
+    const config = (await (await fetcher(`${base}/v1/config`)).json()) as { publicUrl?: string; treasury?: string | null };
+    const desk = config.publicUrl;
     if (!desk) throw new Error("no publicUrl");
     const body = payload === undefined ? "" : JSON.stringify(payload);
     const digest = archive ? await fileDigest(archive) : bodyDigest(body);
@@ -416,6 +463,15 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       }
     }
     const text = await response.text();
+    if (command === "funding" && flags.has("batch") && response.ok) return writeBatches(JSON.parse(text) as { batches: Batch[]; refused: { chain: string; chainId: number; reason: string }[] }, flags.get("batch")!, config.treasury ?? null, { out, err });
+    const exported = command === "accounts" ? (flags.get("csv") ?? flags.get("json")) : undefined;
+    if (exported && response.ok) {
+      writeFileSync(`${exported}.part`, text, { mode: 0o600 });
+      renameSync(`${exported}.part`, exported);
+      const rows = flags.has("csv") ? text.split("\n").length - 2 : (JSON.parse(text) as { taskCount: number }).taskCount;
+      out(`Wrote ${rows} ${flags.has("csv") ? "rows" : "tasks"} of accounts to ${exported}.`);
+      return 0;
+    }
     if (path === "/metrics" && response.ok) out(text);
     else out(JSON.stringify(JSON.parse(text || "null"), null, 2));
     return response.ok ? 0 : 1;
@@ -423,6 +479,39 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     err(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
     return 1;
   }
+}
+
+/** `safe-batch.json` for chain 4663 is `safe-batch-4663.json`. */
+export const batchPath = (file: string, chainId: number) => (/\.json$/i.test(file) ? file.replace(/\.json$/i, `-${chainId}.json`) : `${file}-${chainId}.json`);
+
+/**
+ * Writes each batch the desk built after checking it again here: its checksum, its chain, and its Safe against the
+ * treasury the desk publishes. Prints what each file moves, for comparing with what the Safe shows.
+ */
+function writeBatches({ batches, refused }: { batches: Batch[]; refused: { chain: string; chainId: number; reason: string }[] }, file: string, treasury: string | null, { out, err }: { out: (text: string) => void; err: (text: string) => void }): number {
+  if (!batches.length && !refused.length) {
+    out("Every wallet holds its floor: there is nothing to fund.");
+    return 0;
+  }
+  let failed = refused.length > 0;
+  for (const b of batches) {
+    const where = `${b.chain} (chain ${b.chainId})`;
+    const why = b.file.meta.checksum !== batchChecksum(b.file) ? "its checksum does not match its contents" : b.file.chainId !== String(b.chainId) ? `it is for chain ${b.file.chainId}` : !treasury || !isAddressEqual(b.file.meta.createdFromSafeAddress, treasury as Address) || !isAddressEqual(b.safe, treasury as Address) ? `its Safe is not the treasury the desk publishes (${treasury ?? "none"})` : null;
+    if (why) {
+      err(`No batch written for ${where}: ${why}.`);
+      failed = true;
+      continue;
+    }
+    const path = batchPath(file, b.chainId);
+    writeFileSync(`${path}.part`, `${JSON.stringify(b.file, null, 2)}\n`, { mode: 0o644 });
+    renameSync(`${path}.part`, path);
+    out(`Safe ${b.safe} on ${where}: ${b.transfers.length} ${b.transfers.length === 1 ? "transfer" : "transfers"}, checksum ${b.file.meta.checksum}.`);
+    for (const t of b.transfers) out(`  ${t.amount} ${t.token} to ${t.to}, up to its floor of ${t.floor} ${t.token}: ${t.why}.`);
+    for (const t of b.totals) out(`  In all ${t.amount} ${t.token}. ${t.holds === null ? "What the Safe holds could not be read." : `The Safe holds ${t.holds} ${t.token}${t.enough ? "." : `, less than the batch moves: add the difference before signing.`}`}`);
+    out(`Wrote ${path}. Load it into the Transaction Builder of that Safe, and sign only if it shows the same Safe, chain and transfers, with no warning that the file was changed.`);
+  }
+  for (const r of refused) err(`No batch for ${r.chain} (chain ${r.chainId}): ${r.reason}`);
+  return failed ? 1 : 0;
 }
 
 async function fileDigest(path: string) {

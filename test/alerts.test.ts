@@ -56,7 +56,7 @@ test("each condition that needs a person is raised once, logged, and cleared onc
   state.stuck = [{ payment: { id: "p1", task_id: "t1", want: "refund", updated_at: NOW - 3_600 } as PaymentRow, error: "reverted" }];
   state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW - 60 }];
   state.failing = [{ agentId: "7", since: NOW - 900, error: "out of gas" }, { agentId: "8", since: NOW - 60, error: "timeout" }];
-  state.needs = [{ address: "0x00000000000000000000000000000000000000d1", amount: "0.0001", token: "ETH", chain: "Robinhood Chain", why: "desk: opens engagements" }];
+  state.needs = [{ address: "0x00000000000000000000000000000000000000d1", amount: "0.0001", token: "ETH", chain: "Robinhood Chain", why: "desk: opens engagements", chainId: 4663, asset: null, decimals: 18, floor: "100000000000000", units: "100000000000000" }];
   state.indexer = { ok: false, detail: "700 blocks behind the head." };
 
   assert.deepEqual(alerts.list(), { alerts: [], checkedAt: null });

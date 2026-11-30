@@ -4,7 +4,7 @@ import { getDomain } from "tldts";
 import { z } from "zod";
 import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
-import { chainsOf, confirm, on, SendError, submit, type Chains } from "./chain.ts";
+import { chainsOf, confirm, on, SendError, spending, submit, type Chains } from "./chain.ts";
 import { chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { SHIPPED_API } from "./indexer.ts";
@@ -434,8 +434,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           const tx = rule.asset === NATIVE ? { to, value } : { to: rule.asset, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, value] }) };
           const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
           try {
-            const hash = await submit(c.writes!, account, tx, onSigned);
-            const receipt = await confirm(c.reads, hash, { onSigned });
+            const receipt = await spending({ purpose: "payment", taskId, agentId: ctx.agentId }, async () => confirm(c.reads, await submit(c.writes!, account, tx, onSigned), { onSigned }));
             book.settle(entry.seq, receipt.transactionHash);
             return { paid: format(value, rule), chain: nameOf(chainId), to, tx: receipt.transactionHash, mark: entry.mark };
           } catch (error) {
@@ -577,7 +576,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         if (posted.length >= MAX_INTERIM) throw new ToolError("evidence_limit", `${MAX_INTERIM} pieces of interim evidence are posted already. Put further progress in the delivery.`);
         const document = canonical({ format: "shipped-agents/interim-evidence/v1", taskId, jobId: ctx.jobId, agentId: ctx.agentId, n: posted.length + 1, summary, url: url ?? null, at: now() });
         const row = ctx.interim.add(call?.id ?? `call-${posted.length + 1}`, document);
-        const { tx } = await ctx.jobs.evidence(ctx.jobId, row.uri, row.hash);
+        const { tx } = await spending({ purpose: "evidence", taskId, agentId: ctx.agentId }, () => ctx.jobs.evidence(ctx.jobId!, row.uri, row.hash));
         ctx.interim.posted(row.n, tx.hash);
         return { posted: row.n, uri: row.uri, hash: row.hash, tx: tx.hash };
       },
