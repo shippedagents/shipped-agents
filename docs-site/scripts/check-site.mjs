@@ -1,0 +1,102 @@
+// Checks the built site in dist/ the way a strict browser would load it:
+//
+// - every link, script, stylesheet and image on the site points at a file the build produced, and every #anchor at an
+//   element that exists on the target page;
+// - nothing loads from another origin (scripts, styles, fonts, images, frames, CSS url()), so the site makes no
+//   third-party request;
+// - no inline script, <style> element, style attribute or event handler is left, so the content security policy can
+//   forbid them all.
+//
+//   node scripts/check-site.mjs        exit 1 on any problem
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fromHtml } from "hast-util-from-html";
+
+const DIST = join(import.meta.dirname, "..", "dist");
+const SITE = "https://docs.shippedagents.com";
+const problems = [];
+const say = (file, message) => problems.push(`${relative(DIST, file)}: ${message}`);
+
+const files = [];
+(function walk(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) walk(path);
+    else files.push(path);
+  }
+})(DIST);
+
+function walkTree(node, visit) {
+  visit(node);
+  for (const child of node.children ?? []) walkTree(child, visit);
+  if (node.content) walkTree(node.content, visit);
+}
+
+const pages = new Map();
+for (const file of files.filter((f) => f.endsWith(".html"))) {
+  const tree = fromHtml(readFileSync(file, "utf8"));
+  const ids = new Set();
+  const refs = [];
+  walkTree(tree, (node) => {
+    if (node.type !== "element") return;
+    const p = node.properties;
+    if (p.id) ids.add(String(p.id));
+    if (node.tagName === "a" && p.name) ids.add(String(p.name));
+    if (node.tagName === "script" && !p.src && !/json/.test(String(p.type ?? "")) && node.children.length) say(file, "an inline script");
+    if (node.tagName === "style") say(file, "a <style> element");
+    if (p.style !== undefined) say(file, `a style attribute on <${node.tagName}>`);
+    for (const key of Object.keys(p)) if (/^on[a-z]/i.test(key)) say(file, `an inline event handler (${key})`);
+    if (node.tagName === "iframe" || node.tagName === "object" || node.tagName === "embed") say(file, `a <${node.tagName}>`);
+    const loads = { script: "src", img: "src", source: "src", video: "src", audio: "src" }[node.tagName];
+    if (loads && p[loads]) refs.push({ url: String(p[loads]), loads: true });
+    // The 404 page names /404/ as its own address, which no visitor reaches; every other canonical has to exist.
+    const canonical = (p.rel ?? []).includes("canonical");
+    if (node.tagName === "link" && p.href && !(canonical && file.endsWith("404.html"))) refs.push({ url: String(p.href), loads: !["canonical", "alternate", "me"].some((r) => (p.rel ?? []).includes(r)) });
+    if (node.tagName === "a" && p.href) refs.push({ url: String(p.href), loads: false });
+  });
+  pages.set(file, { ids, refs });
+}
+
+/** The file a same-site path is served from, or null. */
+function target(path) {
+  const clean = decodeURIComponent(path.split("#")[0].split("?")[0]);
+  const file = join(DIST, clean);
+  if (existsSync(file) && statSync(file).isFile()) return file;
+  if (existsSync(join(file, "index.html"))) return join(file, "index.html");
+  return null;
+}
+
+for (const [file, { refs }] of pages) {
+  for (const { url, loads } of refs) {
+    if (/^(mailto|tel):/.test(url)) continue;
+    const absolute = /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("//");
+    if (absolute && !url.startsWith(SITE)) {
+      if (loads) say(file, `loads ${url} from another origin`);
+      continue;
+    }
+    const path = url.startsWith(SITE) ? url.slice(SITE.length) || "/" : url.startsWith("#") ? `/${relative(DIST, file).replace(/index\.html$/, "")}${url}` : url.startsWith("/") ? url : `/${join(relative(DIST, file), "..", url)}`;
+    const found = target(path);
+    if (!found) {
+      say(file, `links to ${url}, which the build does not have`);
+      continue;
+    }
+    const anchor = url.includes("#") ? decodeURIComponent(url.split("#")[1]) : "";
+    if (anchor && anchor !== "_top" && found.endsWith(".html") && !pages.get(found)?.ids.has(anchor)) say(file, `links to ${url}, and that page has no #${anchor}`);
+  }
+}
+
+for (const file of files.filter((f) => f.endsWith(".css"))) {
+  for (const m of readFileSync(file, "utf8").matchAll(/url\(\s*["']?([^"')]+)/g)) {
+    if (/^(https?:)?\/\//.test(m[1]) && !m[1].startsWith(SITE)) say(file, `loads ${m[1]} from another origin`);
+  }
+}
+
+const expires = /^Expires: (.+)$/m.exec(readFileSync(join(DIST, ".well-known", "security.txt"), "utf8"))?.[1];
+if (!expires || Date.parse(expires) - Date.now() < 30 * 86_400_000) problems.push(".well-known/security.txt: Expires is missing or less than 30 days away; move it a year ahead.");
+
+if (problems.length) {
+  console.log(problems.join("\n"));
+  console.log(`\n${problems.length} problems in ${pages.size} pages.`);
+  process.exit(1);
+}
+console.log(`check-site: ${pages.size} pages; every link, anchor and asset resolves, nothing loads from another origin, nothing inline.`);

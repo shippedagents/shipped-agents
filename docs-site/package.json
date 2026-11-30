@@ -1,0 +1,34 @@
+{
+  "name": "shipped-agents-docs",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@astrojs/markdown-remark": "7.3.10",
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.13",
+    "github-slugger": "2.0.0",
+    "hast-util-from-html": "2.1.0",
+    "hast-util-to-html": "9.0.7",
+    "unist-util-visit": "5.1.0"
+  },
+  "devDependencies": {
+    "axe-core": "4.14.1",
+    "cspell": "10.6.0",
+    "mermaid": "12.4.0"
+  },
+  "description": "The documentation site for Shipped Agents, built from the repository's docs/ folder.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "dev": "node scripts/sync.mjs && astro dev",
+    "build": "node scripts/sync.mjs && astro build && node scripts/csp.mjs",
+    "preview": "astro preview",
+    "diagrams": "node scripts/diagrams.mjs",
+    "check": "node scripts/diagrams.mjs --check && node scripts/check-copy.mjs && npm run spell && node scripts/check-site.mjs && node scripts/check-a11y.mjs",
+    "serve": "node scripts/serve.mjs",
+    "brand-assets": "node scripts/brand-assets.mjs",
+    "spell": "cspell --no-progress -c cspell.json"
+  }
+}

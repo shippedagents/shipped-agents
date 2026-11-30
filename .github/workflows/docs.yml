@@ -1,0 +1,91 @@
+name: Docs
+
+# Builds docs.shippedagents.com from docs/ and checks it: the generated references match the code, every diagram is
+# drawn, the copy has none of the banned constructions and no unknown word, the built site has no broken link or
+# anchor, no inline code and no request to another origin, and axe finds no accessibility violation.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "docs-site/**"
+      - "contracts/README.md"
+      - "CHANGELOG.md"
+      - "SECURITY.md"
+      - ".env.example"
+      - "ops/docs-reference.ts"
+      - "ops/api-docs.ts"
+      - "src/**"
+      - "web/chrome.ts"
+      - "web/fonts/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "docs-site/**"
+      - "contracts/README.md"
+      - "CHANGELOG.md"
+      - "SECURITY.md"
+      - ".env.example"
+      - "ops/docs-reference.ts"
+      - "ops/api-docs.ts"
+      - "src/**"
+      - "web/chrome.ts"
+      - "web/fonts/**"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: Docs site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The history dates each page's "last updated" line.
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: docs-site/.node-version
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            docs-site/package-lock.json
+      - name: Install the repository's dependencies
+        run: npm ci --ignore-scripts
+      - name: The generated references match the code
+        run: |
+          node --disable-warning=ExperimentalWarning ops/docs-reference.ts --check
+          node --disable-warning=ExperimentalWarning ops/api-docs.ts --check
+      - name: Install the site's dependencies
+        working-directory: docs-site
+        run: npm ci --ignore-scripts
+      - name: Every diagram is drawn
+        working-directory: docs-site
+        run: node scripts/diagrams.mjs --check
+      - name: Copy
+        working-directory: docs-site
+        run: node scripts/check-copy.mjs
+      - name: Spelling, against the project's word list
+        working-directory: docs-site
+        run: npm run spell
+      - name: Build
+        working-directory: docs-site
+        run: npm run build
+      - name: Links, anchors, origins and inline code in the built site
+        working-directory: docs-site
+        run: node scripts/check-site.mjs
+      - name: Install the Chromium that playwright-core expects
+        run: npx playwright-core install --with-deps chromium
+      - name: Accessibility (axe, WCAG 2.2 AA) at desktop and phone widths
+        working-directory: docs-site
+        run: node scripts/check-a11y.mjs

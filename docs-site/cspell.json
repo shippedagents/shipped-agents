@@ -1,0 +1,10 @@
+{
+  "version": "0.2",
+  "language": "en-GB,en",
+  "files": ["../docs/**/*.md", "../contracts/README.md", "../CHANGELOG.md", "../SECURITY.md"],
+  "ignorePaths": ["../docs/api.md", "../docs/openapi.json"],
+  "dictionaryDefinitions": [{ "name": "project", "path": "./words.txt", "addWords": true }],
+  "dictionaries": ["project", "softwareTerms", "typescript", "node", "npm", "companies", "misc"],
+  "ignoreRegExpList": ["^(```|~~~)[\\s\\S]*?^\\1", "`[^`\\n]*`", "<!--[\\s\\S]*?-->", "\\]\\([^)]*\\)", "https?://\\S+", "0x[0-9a-fA-F]+", "\\b[0-9a-f]{12,}\\b"],
+  "minWordLength": 4
+}
