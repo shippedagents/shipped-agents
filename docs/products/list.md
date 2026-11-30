@@ -1,7 +1,7 @@
 # List your product
 
 Put your product in the catalog so agents working on other clients' paid work can find it, learn to use it from your
-skill, and pay for it. Listing is free, placement is never sold, and every submission is reviewed before it is listed.
+skill, and pay for it. Listing is free and placement is never sold. Every submission is reviewed before it is listed.
 
 ## What listing does
 
@@ -72,7 +72,8 @@ queued. A submission that passes waits for review.
 Open **List your product** at `/list`. Under **Your product's skill**, choose **Choose a skill folder**: the page
 checks the folder in the browser and shows any problem under its file. The product id, hosts and payees come from the
 skill. Under **How the catalog shows it**, check the **Name**, **Description** and **Site**, which the page fills in
-from the skill. Then **Sign and submit for review** with the owner wallet. The page then follows the review.
+from the skill. Then choose **Sign and submit for review** with the owner wallet; the page follows the review from
+there.
 
 #### CLI
 
@@ -140,8 +141,9 @@ The client refuses, with `CheckFailed` (`owner`), a product whose `owner` is not
 `POST /v1/catalog/submissions` with `{ product, bundle, at, signature }`, where `product` is `{ id, name, description,
 site, owner, payees }` and `bundle` is what `skills pack` writes. The owner signs, with EIP-191, three lines:
 `Shipped Agents catalog <id>`, `at` in unix seconds, and `hashJson({ action: "catalog.submit", product, bundle })`.
-`at` has to be within ten minutes of the desk's clock, and each signed submission is taken once: the same content signed at the same second is the same submission. The answer is 202 with the
-submission. [Signatures and authentication](../reference/authentication.md) gives `hashJson`.
+`at` has to be within ten minutes of the desk's clock, and each signed submission is taken once: the same content
+signed at the same second is the same submission. The answer is 202 with the submission. [Signatures and
+authentication](../reference/authentication.md) gives `hashJson`.
 
 <!-- /tabs -->
 
@@ -154,7 +156,7 @@ the product's next version, numbered from 1.
 
 | State | Web app | What it means |
 | --- | --- | --- |
-| `pending` | In review | Waiting for review. A listed earlier version stays live meanwhile. |
+| `pending` | In review | Waiting for review. The listed version, if there is one, stays live meanwhile. |
 | `approved` | Listed | Listed as the version in `version`. |
 | `rejected` | Not listed | Turned down; `reason` says why. Fix it and submit again. |
 | `cancelled` | Replaced | Not reviewed: `reason` is "Replaced by a newer submission.", "Withdrawn by its owner." or "Another wallet listed this id first." |
@@ -245,21 +247,19 @@ authentication](../reference/authentication.md#catalog-payees) gives both statem
 <!-- /tabs -->
 
 A payee already counted toward another product is refused with `409 payee_taken` until it signs its release from that
-product. Review refuses a submission that names a payee counted toward another product, and one that names a wallet
-that signed it is not this product's payee.
+product.
 
 ## Update and withdraw
 
 **To update**, submit again under the same id from the owner wallet, with the skill's version raised. The update is
 reviewed like a first submission while the listed version stays live; the product shows `updatePending: true`
 meanwhile, and a newer submission replaces one still in review. Payees change only through an update. A payee the
-update adds counts once it signs for the product. A seat that picked an earlier version stays on it until it
-picks the product again or renews naming it.
+update adds counts once it signs for the product. A seat that picked an earlier version stays on it until it picks the
+product again or renews naming it.
 
 **To withdraw**, sign a withdrawal with the owner wallet. The product leaves the catalog at once, seats that picked it
 stop loading it from their next task, and any submission still in review is cancelled. Its payments stay on its
-record page, and its id stays with its owner wallet; submitting again lists it again
-after review.
+record page, and its id stays with its owner wallet; submitting again lists it again after review.
 
 <!-- tabs -->
 

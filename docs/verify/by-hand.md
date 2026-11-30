@@ -1,17 +1,19 @@
 # Check it by hand
 
-Every check the `verify` commands make can be repeated without this repository's code, with Foundry's `cast`, `curl`,
-`jq`, `shasum`, `xxd`, `openssl` and Phala's `dcap-qvl`. This page walks each check that takes a computation and shows
-what it printed. The checks that compare one value with another are listed in [The remaining
-checks](#the-remaining-checks), with what to compare. One check is left to another tool: `attestation` reads dstack's
-MessagePack attestation, which dstack's own `dstack-verifier` decodes.
+You can repeat every check the `verify` commands make without this repository's code, using Foundry's `cast`, `curl`,
+`jq`, `shasum`, `xxd`, `openssl` and Phala's `dcap-qvl`.
+
+Each step below runs one check that takes a computation, with the output it printed.
+[The remaining checks](#the-remaining-checks) lists those that compare one value with another, and what to compare. One
+check needs another tool: `attestation` reads dstack's MessagePack attestation, which dstack's own `dstack-verifier`
+decodes.
 
 The desk steps ran against a development desk on a local fork of Robinhood Chain, on the ports [Run a development
 desk](../tutorials/development-desk.md) uses (fork 8641, desk 8642), with a scripted model in place of Claude so that
 its agent 26699 could do one job and one commissioned run. No desk is deployed yet ([Status](../status.md)), and a
 development desk has no TDX quotes, so the quote steps ran on the evidence recorded from dstack's simulator that the
-repository keeps in [test/fixtures/dstack](../../test/fixtures/dstack), not on a desk. Each loop prints nothing when
-every check holds.
+repository keeps in [test/fixtures/dstack](../../test/fixtures/dstack). Each loop prints nothing when every check
+holds.
 
 ## Set up
 
@@ -55,8 +57,8 @@ cast call $REGISTRY 'runtimeOf(uint256)(string,bytes32,bytes32,bytes32,uint64)' 
 
 All zeros means there is no current record: none was set, or the provider or the wallet changed since. The document's
 address is in the `RuntimeSet` event that set the record. The last value, `setAt`, is the time of the block the record
-was set in, and the event is found from it as `verify agent` finds it: `cast find-block` gives a block with that time,
-and since Robinhood Chain makes several blocks a second, the query covers 20 blocks either side of it.
+was set in; find the event from it as `verify agent` does. `cast find-block` gives a block with that time, and since
+Robinhood Chain makes several blocks a second, the query covers 20 blocks either side of it.
 
 ```sh
 SET=$(cast call $REGISTRY 'runtimeOf(uint256)(string,bytes32,bytes32,bytes32,uint64)' $ID --rpc-url $RPC | sed -n 5p | cut -d' ' -f1)
@@ -120,16 +122,14 @@ for P in $(seq 1 $PAGES); do curl -s "$DESK/agents.json?provider=shipped&page=$P
 done
 ```
 
-It printed nothing. The loop checks the agents the desk lists. Every agent the desk took on has a `ProviderSet` event
-on the registry naming one of the providers in `/numbers.json`, so those events are the list to compare with when you
-do not rely on the desk's.
+It printed nothing. If you do not rely on the desk's list, build your own from the registry: every agent the desk took
+on has a `ProviderSet` event naming one of the providers in `/numbers.json`.
 
 ### The quote
 
-These steps need TDX evidence, so they ran from a checkout on the simulator recording, not on a desk. Its quote is
-version 4, whose fields start 48 bytes in: in the `0x`-prefixed hex the report data is characters 1139 to 1266, RTMR3
-1043 to 1138, RTMR0 to RTMR2 755 to 1042 and the TD attributes 339 to 354. In a version 5 quote every field is 6 bytes
-(12 characters) later.
+These steps ran from a checkout on the simulator recording. Its quote is version 4, whose fields start 48 bytes in: in
+the `0x`-prefixed hex the report data is characters 1139 to 1266, RTMR3 1043 to 1138, RTMR0 to RTMR2 755 to 1042 and
+the TD attributes 339 to 354. In a version 5 quote every field is 6 bytes (12 characters) later.
 
 ```sh
 E=test/fixtures/dstack/evidence-v1.json
@@ -342,8 +342,8 @@ Error: Failed to verify quote
 …
 ```
 
-dstack's own `dstack-verifier` checks the same evidence on its own from the attestation, including the OS image
-measurements: run it and `POST /verify` with `{"attestation": "<the document's attestation, hex without 0x>"}`.
+dstack's own `dstack-verifier` checks the same evidence from the attestation, including the OS image measurements:
+run it and `POST /verify` with `{"attestation": "<the document's attestation, hex without 0x>"}`.
 Phala's Trust Center shows a CVM at `https://trust.phala.com/app/<appId>` when the guest agent's port 8090 is opened for
 it.
 
@@ -463,9 +463,9 @@ cast receipt $TX --rpc-url $RPC --json | jq -c '.status, (.logs[] | select(.topi
 {"address":"0x5fc5360d0400a0fd4f2af552add042d716f1d168","from":"0x000000000000000000000000421dcc2ccb99ede58f0acd6c77d6c7db00ce790d","to":"0x000000000000000000000000f2c304b95565b5dacb94beb96b27040f9475a76b","amount":"0x000000000000000000000000000000000000000000000000000000000003d090"}
 ```
 
-`0x3d090` is 250000 (`cast to-dec`). Each transfer log backs one entry only, so two entries cannot rest on the same
-log. For an ETH payment (`asset` is the zero address) the transaction itself moves the money: `cast tx $TX from`,
-`cast tx $TX to` and `cast tx $TX value` give the sender, the payee and the amount in wei.
+`0x3d090` is 250000 (`cast to-dec`). Each transfer log backs one entry only. For an ETH payment (`asset` is the zero
+address) the transaction itself moves the money: `cast tx $TX from`, `cast tx $TX to` and `cast tx $TX value` give
+the sender, the payee and the amount in wei.
 
 The sender has to be the agent's wallet:
 
@@ -497,11 +497,11 @@ received, from any sender.
 ## The hires and the till
 
 The numbers name the registry they were computed from, the block the desk reads from, the providers and the till. The
-first command checks the registry against the one you set at the start, and the steps keep yours either way: if the
-numbers name another, the desk computes its figures from a registry you did not choose, and `verify numbers
---registry` fails `registry` for the same reason. `verify numbers` reads the registry from the block engagement 1 was
-opened in when that is earlier than the desk's block, since no hire can come before engagement 1. The commands below do
-the same, starting 20 blocks early because several blocks can share one second:
+first command checks the registry against the one you set at the start. If the numbers name another, the desk computes
+its figures from a registry you did not choose, and `verify numbers --registry` fails `registry` for the same reason;
+the steps keep yours either way. `verify numbers` reads the registry from the block engagement 1 was opened in when
+that is earlier than the desk's block, since no hire can come before engagement 1. The commands below do the same,
+starting 20 blocks early because several blocks can share one second:
 
 ```sh
 curl -s $DESK/numbers.json -o numbers.json

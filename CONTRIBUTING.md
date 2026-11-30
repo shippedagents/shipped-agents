@@ -1,7 +1,6 @@
 # Contributing
 
-Thank you for taking the time to improve Shipped Agents. This page covers how to propose a change, how to set up the
-repository, the checks every change passes, and how changes to the most sensitive parts are reviewed.
+Thank you for taking the time to improve Shipped Agents.
 
 Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). Security issues never go in a public issue or
 pull request: see [SECURITY.md](SECURITY.md).
@@ -73,7 +72,8 @@ When a route or its schema changes, regenerate the API reference with `npm run a
 `docs/api.md` is stale). When a setting, a command's help, an error code or an MCP tool changes, regenerate the
 references taken from the code with `node --disable-warning=ExperimentalWarning ops/docs-reference.ts`: it reads
 `.env.example` and scans `src/`, `ops/` and `test/`, stops when the code reads a setting `.env.example` does not list or
-the other way round, and CI runs it with `--check`. When the contract changes, regenerate the ABI and bytecode with `npm run abi`.
+the other way round, and CI runs it with `--check`. When the contract changes, regenerate the ABI and bytecode with
+`npm run abi`.
 
 ## Sensitive areas
 

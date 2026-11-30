@@ -205,9 +205,9 @@ It does not show:
 
 ## Against a development desk
 
-A development desk runs outside any TEE and records evidence of type `dev`. Its `appCompose` is
-`{"runner":"dev","note":"not a trusted execution environment"}`, and it has no quote, event log or attestation. Twelve
-lines can run on it, as above; none of the quote's checks appear, and neither does `intel`. Without
+A development desk runs outside any TEE. Its evidence is of type `dev`, with
+`{"runner":"dev","note":"not a trusted execution environment"}` as its `appCompose` and no quote, event log or
+attestation. Twelve lines can run on it, as above; none of the quote's checks appear, and neither does `intel`. Without
 `--allow-unattested`, `attested` fails and the command exits with 1:
 
 ```text
@@ -217,10 +217,9 @@ Failed (1)
 FAILED: attested
 ```
 
-With it, `attested` is listed as not checked, so the best a development desk can reach is exit 3. It can never be
-`VERIFIED`.
+With it, `attested` is listed as not checked, so a development desk reaches exit 3 at best and never `VERIFIED`.
 
-When the runtime record points to a document that no longer answers, the run stops at `fetch`. On the same fork, agent
+When the document the runtime record points to does not answer, the run stops at `fetch`. On the same fork, agent
 26694 was registered by a desk whose data had since been deleted:
 
 ```text

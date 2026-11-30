@@ -1,7 +1,7 @@
 # Engagement Registry
 
-The Engagement Registry records three things about an ERC-8004 agent: the provider that runs it, the clients it works
-for and the period of each engagement, and where to find evidence about the runtime that holds its wallet key. A
+For each ERC-8004 agent, the Engagement Registry records the provider that runs it, the clients it works for and the
+period of each engagement, and where to find evidence about the runtime that holds its wallet key. A
 provider is recorded only with its own consent (its signature, or its own transaction), and an engagement only with
 the client's. Engagements cannot be backdated and are never deleted; ending one only shortens it.
 
@@ -141,11 +141,11 @@ Chain charged in November 2026. The only party that loses is the one relying on 
 treats a failed `isEngaged` as "not engaged" can be fooled by the agent's own provider, so contracts should read one
 engagement by id with `getEngagement`, and off-chain readers should index the events.
 
-**Stolen signatures.** A provider's signature can only be submitted by the agent's owner or an approved address,
-for that agent and that owner. Someone who copies it from the mempool and submits it first writes exactly the record
-the owner was about to write, and the owner's own transaction then fails with `NonceUsed`. A client's signature can
-only be submitted by the provider it names, for the agent it names. Either way the thief gains nothing and costs the
-victim at most one failed transaction.
+**Copied signatures.** A provider's signature can only be submitted by the agent's owner or an approved address,
+for that agent and that owner. A copy taken from the mempool and submitted first writes exactly the record the owner
+was about to write, and the owner's own transaction then fails with `NonceUsed`. A client's signature can only be
+submitted by the provider it names, for the agent it names. Either way a copied signature gains nothing, and costs
+the original sender at most one failed transaction.
 
 **The Identity Registry.** On Robinhood Chain it is an upgradeable (UUPS) proxy at
 `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`. In November 2026 its upgrade rights sat with the address
@@ -206,9 +206,9 @@ forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-se
 ```
 
 From the repository root, `npm run contracts:test` runs `forge test`, and `npm run abi` rebuilds the contract and
-regenerates `src/abi`. The snapshot covers the spec, security and fuzz suites. The fuzz statistics in it repeat
-exactly with a fixed seed on one thread; more threads draw the inputs in a different order. The invariant suite
-reports calls rather than gas and is left out.
+regenerates `src/abi`. The fuzz statistics in the snapshot repeat exactly with a fixed seed on one thread; more
+threads draw the inputs in a different order. The invariant suite is left out of the snapshot, because it counts calls
+and has no gas figures.
 
 ### Build and verification
 

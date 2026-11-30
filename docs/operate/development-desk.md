@@ -1,7 +1,7 @@
 # Run a desk with your own settings
 
-Start the desk yourself with `npm run desk`, on a local fork of Robinhood Chain, with settings and an operator wallet
-you choose. The reference sections cover development mode, the data folder, resetting and common failures.
+Start the desk yourself with `npm run desk` on a local fork of Robinhood Chain, with your own settings and an operator
+wallet you hold.
 
 [Run a development desk](../tutorials/development-desk.md) starts the same desk from a script that picks every setting
 for you. Use this page when you want to hold the operator key, change a setting, or keep a desk running between
@@ -9,13 +9,15 @@ sessions. Every setting is in [Configuration](../reference/configuration.md).
 
 ## Before you start
 
-You need the setup from [Run a development desk](../tutorials/development-desk.md#before-you-start) (Node 24, anvil
-1.5.1 in `~/foundry-1.5.1`, a checkout with `npm ci` and `npm run build:web` done), plus Foundry's `forge` 1.8.1 (the
-version CI builds the contract with) and `cast`: `forge` builds the Engagement Registry and `cast` makes wallets and
-talks to the fork. `foundryup --install v1.8.1` installs both (and makes 1.8.1 your active Foundry); the anvil the fork
-needs stays in its own folder. `forge build` prints lint notes about the contract's style, which change nothing in the
-build. The commands below run from the checkout; `npm run cli --` runs the command line there, and `-s` keeps npm's own
-lines out of output you pipe.
+You need the setup from [Run a development desk](../tutorials/development-desk.md#before-you-start): Node 24, anvil
+1.5.1 in `~/foundry-1.5.1`, and a checkout with `npm ci` and `npm run build:web` done. You also need Foundry's `forge`
+1.8.1, the version CI builds the contract with, to build the Engagement Registry, and `cast`, which makes wallets and
+talks to the fork. `foundryup --install v1.8.1` installs both and makes 1.8.1 your active Foundry, while the anvil the
+fork needs stays in its own folder. `forge build` prints lint notes about the contract's style, which change nothing in
+the build.
+
+The commands below run from the checkout, where `npm run cli --` runs the command line and `-s` keeps npm's own lines
+out of output you pipe.
 
 ## Start a fork
 
@@ -26,8 +28,8 @@ In a terminal of its own:
   --port 8641 --chain-id 4663 --block-time 2 --silent
 ```
 
-`--block-time 2` mines a block every two seconds. The desk's indexer reads the registry 20 blocks behind the head, and a
-fork without it mines only when a transaction arrives.
+`--block-time 2` mines a block every two seconds. The desk's indexer reads the registry 20 blocks behind the head, and
+without the flag a fork mines only when a transaction arrives.
 
 ## Deploy the Engagement Registry
 
@@ -90,15 +92,17 @@ of the web app it serves (trimmed here):
 {"time":"2026-11-30T13:06:01.408Z","level":"info","msg":"listening","service":"shipped-agents","port":8642,"config":{"chainId":4663,"publicUrl":"http://[redacted]","runtime":"dev","engagementRegistry":"0x1447d9aBa03a3A5c6D14A80108d8600705A9964d",…},"web":"ca47e31ab131e3c63a4eeecb371d06a37a6ea22bb8dadc5a27e685728eba045a"}
 ```
 
-Every URL in a log line is cut to its scheme, because RPC URLs can carry keys. The data folder is `./data` in the
-checkout, which git ignores. In development mode the desk listens on 127.0.0.1 only, at `SA_PORT`. To reach it from
-another machine, or from outside a container through a published port, set `SA_HOST=0.0.0.0`.
+Every URL in a log line is cut to its scheme, because RPC URLs can carry keys.
+
+The desk keeps its data in `./data` in the checkout, which git ignores. In development mode it listens on 127.0.0.1
+only, at `SA_PORT`; to reach it from another machine, or from outside a container through a published port, set
+`SA_HOST=0.0.0.0`.
 
 ## Fund the agents
 
 When it starts, the desk creates its own wallet and the till's; on its first pass it creates a wallet for each agent it
-keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment the treasury sends what
-is needed; on a fork you send it yourself. In a second terminal, with the operator's key:
+keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment, whoever holds the
+treasury sends what is needed; on a fork you send it yourself. In a second terminal, with the operator's key:
 
 ```sh
 export SA_OPERATOR_KEY=0x...
@@ -252,11 +256,12 @@ the treasury (none), the caps and the seat settings. [Configuration](../referenc
 `SA_DEV=1` runs the same code with these differences:
 
 - **Keys.** The desk seals keys with a random local key, `dev-seal.key` in the data folder, instead of a key from
-  dstack's key service. Anyone who can read the data folder can open the sealed keys.
+  dstack's key service. (dstack is the open-source software Phala Cloud uses to run a container in a confidential VM
+  and give it keys and quotes.) Anyone who can read the data folder can open the sealed keys.
 - **Evidence.** Agents record runtime evidence of type `dev`, with no hardware quote. Reports are attested as `dev`.
   `verify` fails that evidence unless given `--allow-unattested`.
 - **The runtime check.** Outside development mode the desk refuses to start unless every setting comes from the
-  measured compose file; in development mode nothing is measured.
+  measured compose file (the release's compose file, which dstack measures). In development mode nothing is measured.
 - **Prices.** Without `SA_PRICE_JOB_MIN`, `SA_PRICE_JOB_MAX`, `SA_PRICE_RUN` and `SA_PRICE_SEAT` the desk uses small
   test prices. Outside development mode all four are required.
 - **What it tells readers.** `/v1/config` says `"runtime": "dev"`, the web app's top line says "Development desk:
@@ -267,8 +272,8 @@ Quotes, signatures, x402 payments, the till, the agents' spend policy and the le
 ### The model key
 
 Without `SA_ANTHROPIC_API_KEY` the desk serves every page and answers quotes, and `/ready` fails `model`. Accepting a
-job or paying for a run or a seat is refused with 503 `screening_unavailable`, because every brief is screened by the
-model first and nothing is charged. [Rehearse a whole hire](../tutorials/rehearse-a-hire.md) shows work without a key.
+job or paying for a run or a seat is refused with 503 `screening_unavailable`, and nothing is charged: every brief is
+screened by the model first. [Rehearse a whole hire](../tutorials/rehearse-a-hire.md) shows work without a key.
 
 ### Mail
 
@@ -279,9 +284,10 @@ no mail. The sending and waking limits are in [Configuration](../reference/confi
 Every request to the provider goes through the network guard: https only, public addresses only, one request, 20
 seconds and at most 8 MB for an API answer, 256 KB for an attachment. A provider address set in `SA_EMAIL_API_BASE`
 (Mailgun's EU region, for example) has to meet the same rule. With Resend, a sender passes the checks on its API's
-SPF, DKIM and DMARC verdicts. With Mailgun, only on Mailgun's own `X-Mailgun-Spf` and `X-Mailgun-Dkim-Check-Result`
-headers, each counted when it appears exactly once; Mailgun adds them only when the domain's spam filter is set to
-"Mark spam with MIME headers", so set it, or no Mailgun mail passes the sender checks and none wakes a seat.
+SPF, DKIM and DMARC verdicts. With Mailgun, it passes only on Mailgun's own `X-Mailgun-Spf` and
+`X-Mailgun-Dkim-Check-Result` headers, each counted when it appears exactly once. Mailgun adds them only when the
+domain's spam filter is set to "Mark spam with MIME headers". Set it: otherwise no Mailgun mail passes the sender
+checks, and none wakes a seat.
 
 ### The web app
 
@@ -329,7 +335,7 @@ otherwise, with each check's result:
 | `proxies` | `SA_TRUSTED_PROXIES` is set; its detail says whether client addresses come from the PROXY protocol header or a forwarded header. In development mode it passes unset |
 | `rpc` | the chain answers with its block number within 5 seconds |
 | `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY` |
-| `agent` | a job agent that is not retired has recorded evidence |
+| `agent` | a pool agent that is not retired has recorded evidence |
 | `model` | `SA_ANTHROPIC_API_KEY` is set |
 | `payments` | always; its detail says whether x402 is on and names the till |
 | `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |

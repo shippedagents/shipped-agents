@@ -1,8 +1,7 @@
 # Examples
 
-Complete requests and programs for the common integrations: read the desk's settings, quote, read terms and an
-agent's record, verify an agent, check a skill, connect MCP and A2A clients, and hire a job from code, each with the
-output it printed.
+Working requests and programs for each common integration, from reading the desk's settings to hiring a job from
+code, each with the output it printed.
 
 Each one ran against a development desk on a local fork of Robinhood Chain; [Status](../status.md) says what is live.
 
@@ -27,7 +26,7 @@ kept running: desk http://127.0.0.1:8632, fork http://127.0.0.1:8631
 
 Set the addresses once, and save the TypeScript programs below in the checkout's root folder, so that they import
 `./src/client.ts` and its dependencies resolve. The CLI runs from the checkout as `npm run cli -- <command>`; nothing
-is on npm yet. The commands below add `-s`, which keeps npm's own lines out of output you pipe.
+is on npm. The commands below add `-s`, which keeps npm's own lines out of output you pipe.
 
 ```sh
 export DESK=http://127.0.0.1:8632 RPC=http://127.0.0.1:8631
@@ -356,7 +355,7 @@ agent 26694: pool, idle, runtime dev
 ```
 
 Without the version pin the client opens with `initialize` and negotiates 2025-11-25, which the desk also serves.
-Only a `quote` call spends a quote-bucket token, so this program spends none. [MCP](mcp.md) covers both servers, the
+Only a `quote` call spends a quote-bucket token, so this program spends none. [MCP](mcp.md) covers the desk's server, the
 one that signs on your own machine, and a client configuration.
 
 ## Ask for a quote over A2A

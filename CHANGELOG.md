@@ -26,8 +26,8 @@ All notable changes to this project are recorded here. The format follows
 - A skill's request limits apply by host, and a commissioned run's payments on the product's own site are labelled
   Commissioned.
 - Each signed action is taken once, whatever form its signature arrives in.
-- The desk checks at boot, and `verify agent` checks as `settings_measured`, that nothing but the encrypted secrets
-  reaches it from outside the measured compose; the release tool refuses a compose that would.
+- Nothing but the encrypted secrets reaches the desk from outside the measured compose: the desk checks this at boot,
+  `verify agent` checks it as `settings_measured`, and the release tool refuses a compose that breaks it.
 - A catalog payee counts toward a product only once that payee's wallet signs for it.
 - Evidence and other addresses an agent's record names are fetched through the network guard, on the record pages and
   in `verify`, with limits on time and size.

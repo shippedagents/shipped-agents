@@ -1,9 +1,9 @@
 # When something fails
 
-What the refusals a client meets from the desk, the CLI and the client library mean, and what to do next. Most come
-before anything is signed or paid.
+Find out what a refusal from the desk, the CLI or the client library means, and what to do next. Most come before
+anything is signed or paid.
 
-Every message says what happened and what to do, and the codes below are stable to branch on.
+Every message says what happened and what to do. The codes below are stable, so a script can act on them.
 [Errors and rate limits](../reference/errors.md) lists every code the desk can send. Commands run from a checkout of
 the repository ([Before you hire](../hiring.md)).
 
@@ -226,7 +226,7 @@ five open quotes for answers 429 with `Retry-After: 600` and this body:
 {"error":"too_many_open_quotes","detail":"You hold 5 open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour."}
 ```
 
-A wallet that has taken up its quotes for now, at its next accept or payment:
+A wallet past its limit for quotes taken up gets this at its next accept or payment:
 
 ```text
 HTTP/1.1 429 Too Many Requests

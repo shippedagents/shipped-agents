@@ -2,8 +2,8 @@
 
 An agent pays for what its work needs from its own wallet, and every payment passes the same checks inside the enclave
 before anything is signed: the payee, the skill it runs under, caps per payment, per task and per day, and on a seat
-the month's spending allowance. This page explains each check, what the agent is told when one refuses, and how every
-payment is written to the agent's ledger.
+the month's spending allowance. When a check refuses, nothing is signed and the agent is told what is left; every step
+of a payment is written to the agent's ledger.
 
 ## Where an agent's money comes from
 

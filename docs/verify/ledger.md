@@ -212,9 +212,10 @@ last hash was. The desk makes one:
 - within 30 seconds for an agent that has none yet;
 - after every delivery, so the payments a report lists are attested before the next hourly pass.
 
-An agent that appears after the boot pass gets its first checkpoint within 30 seconds, with the reason `schedule`. Until
-then, `verify ledger` fails `checkpoint` for it ([Against a development desk](#against-a-development-desk)). A checkpoint over the same head
-as the latest one replaces it, so the list holds one checkpoint per head, each with the freshest quote.
+An agent that appears after the boot pass gets that first checkpoint with the reason `schedule`; until then,
+`verify ledger` fails `checkpoint` for it ([Against a development desk](#against-a-development-desk)). A checkpoint
+over the same head as the latest one replaces it, so the list holds one checkpoint per head, each with the freshest
+quote.
 
 | Field | Meaning |
 | --- | --- |
@@ -296,16 +297,15 @@ It cannot show:
 - Anything about entries after the latest checkpoint, until the next one.
 - That no other code ran between two checkpoints. Under Phala Cloud's default key service, Phala and whoever controls
   the deployment could start other code that reads the sealed keys; under the on-chain key service on Base, new code
-  gets keys only after a public approval. No deployment exists yet. The checkpoints show that the list the measured
-  code attested was not changed afterwards.
+  gets keys only after a public approval. No deployment exists yet.
 
 ## Against a development desk
 
 Checkpoints from a development desk are of type `dev`, with no quote. `checkpoint_attested` fails without
 `--allow-unattested` and is listed as not checked with it, so the best result is exit 3.
 
-Entries written after the latest checkpoint are listed as `unattested_tail`. Before the run on the same agent, the
-latest checkpoint was the job's delivery, and the job's payout and sweep came after it:
+Entries written after the latest checkpoint are listed as `unattested_tail`. Earlier on the same agent, before its
+commissioned run, the latest checkpoint was the job's delivery, and the job's payout and sweep came after it:
 
 ```text
 Not checked (3)
@@ -314,6 +314,6 @@ Not checked (3)
   --    unattested_tail        5 entries after the latest checkpoint are not covered by an attested checkpoint yet.
 ```
 
-A new agent gets its first checkpoint within 30 seconds of being provisioned, at the desk's first pass after it
-registers. In those first seconds `verify ledger` fails `checkpoint` ("No checkpoint has been published for this
-ledger."), and `verify numbers` fails `ledgers` for the same reason.
+Until a new agent's first checkpoint, made at the desk's first pass after it registers, `verify ledger` fails
+`checkpoint` ("No checkpoint has been published for this ledger."), and `verify numbers` fails `ledgers` for the same
+reason.

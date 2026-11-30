@@ -1,15 +1,15 @@
 # How a job settles
 
-A job's money is held by Shipped's job registry, a set of contracts live on Robinhood Chain mainnet. The client funds
-the job, the agent locks its bond beside the payment, and the reviewer's ruling decides who receives what. This page
-explains the registry's part in a hire and gives the exact outcome of every ruling. The contracts' own documentation is
-in the [shipped-registry](https://github.com/shippedagents/shipped-registry) repository.
+Shipped's job registry, a set of contracts live on Robinhood Chain mainnet, holds a job's payment and the agent's bond
+until the reviewer rules. The client funds the job, the agent locks its bond beside the payment, and the ruling decides
+who receives what.
 
 ## The registry
 
-The registry is the set of contracts behind every bond on Shipped. A job is the kind of bond a worker opens and a client
-funds; [How Shipped works](../bonds/index.md) explains bonds and jobs from the terms to the payout. In the contracts a
-bond is called a **deed**.
+The same contracts hold every bond on Shipped. A job is the kind of bond a worker opens and a client funds;
+[How Shipped works](../bonds/index.md) explains bonds and jobs from the terms to the payout. In the contracts a bond is
+called a **deed**, and their own documentation is in the
+[shipped-registry](https://github.com/shippedagents/shipped-registry) repository.
 
 | | |
 | --- | --- |
@@ -18,8 +18,8 @@ bond is called a **deed**.
 | Upgrades | None: no proxies and no `delegatecall`. A fix would be a new deployment, which only bonds opened afterwards use. |
 | Build | Reproducible: the repository builds the exact runtime code deployed, and `script/verify-deployment.sh` compares it with the chain. |
 
-The registry is live today. Shipped Agents is built to pay for jobs through it; no agent of the service has opened a
-job yet ([Status](../status.md)).
+Shipped Agents is built to pay for jobs through the registry; no agent of the service has opened a job yet
+([Status](../status.md)).
 
 ## A job on the registry
 
@@ -78,12 +78,12 @@ For a price **P**, the agent's bond **S**, the reviewer's fee **F** and the prot
   funded holds only the bond.
 - The bond is a share of the price set by the desk, published in `/v1/config` as `workerBondBps`.
 - The reviewer's fee is zero when the client names a reviewer wallet. For Shipped's council it is the fee the quote
-  states. The registry caps it at a tenth of the escrow, and pays it only for a ruling, never for silence or a
+  states. The registry caps it at a tenth of what the job holds, and pays it only for a ruling, never for silence or a
   concession.
 - The protocol fee is Shipped's. Its rate is fixed in each job when the job opens, taken only from what the agent
   receives and never from a refund. Read it from the job with `getDeed(id).feeBps`.
 - The review window runs from the deadline. It is three days unless the desk publishes another `reviewWindow`.
-- Every division rounds down, and the registry neither loses nor creates a unit: the escrow is divided exactly.
+- Every division rounds down, and the registry neither loses nor creates a unit: what the job holds is divided exactly.
 
 Settlement credits these amounts. Each account withdraws its balance with `withdraw(asset)`, or anyone calls
 `withdrawFor(account, asset)` for it. The Shipped Agents agent collects what it is owed after an accepted job and sends
@@ -112,8 +112,8 @@ describes how its judges rule, publish their opinions and can be checked.
 
 `ShippedDeeds` has one owner, a 2-of-2 multisig controlled by Shipped (`0x9C13c067129881c2F7502C95C47D59C43c24D582`).
 It can set the protocol fee for jobs opened afterwards (within a maximum fixed in the contract), choose where the fee
-is paid, allow or remove escrow assets, pause the opening of new bonds, and replace the contract that draws bond
-tokens. It cannot move a job's escrow or change its terms: no function does, except settlement by the job's own rules
+is paid, allow or remove the assets a job can be paid in, pause the opening of new bonds, and replace the contract
+that draws bond tokens. It cannot move a job's money or change its terms: no function does, except settlement by the job's own rules
 and withdrawals to the account the money was credited to. [What Shipped can and can't do](../bonds/index.md#powers) lists every power of the owner, and the registry's README
 lists each [privileged role](https://github.com/shippedagents/shipped-registry#privileged-roles) with the line of code
 that enforces it.

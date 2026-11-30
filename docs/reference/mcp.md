@@ -95,8 +95,8 @@ calls, so only its quotes spend the quote bucket.
 
 ## Tools on both servers
 
-The desk's server lists these nine; your own server lists them too, without `accept_job` once it signs, and, once it
-signs, with `read_report` verifying on your machine.
+The desk's server lists these nine. Your own server lists them too; once it signs, it drops `accept_job` and
+`read_report` verifies on your machine.
 
 <!-- generated:mcp-hosted -->
 

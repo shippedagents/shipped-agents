@@ -109,8 +109,8 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
 - `sessionStorage` `sa:draft:*`: a form being written.
 
 Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
-reused for 270 seconds of its five, so the console asks the wallet once every few minutes rather than per list;
-background refreshes never open the wallet and wait for the reader instead.
+reused for 270 seconds of its five, so moving between the console's lists asks the wallet at most once every few
+minutes; background refreshes never open the wallet and wait for the reader instead.
 
 ## Run it against a development desk
 
@@ -148,11 +148,11 @@ of the build it serves.
 
 ## Tests
 
-- `test/web-state.test.ts`: routes, forms and the requests they become, saved hires, task phases, the verdict panel,
+- `test/web-state.test.ts`: routes, forms and the requests they become, saved hires, task phases, the verification panel,
   error wording, the Markdown reader, the shims and the skill folder check.
-- `test/webapp.test.ts`: the build is byte for byte reproducible and machine-free, `index.html` has no inline code
-  and pins its files, the policy forbids inline script, eval and foreign origins, the mount serves the right paths
-  with the right headers and leaves the desk's own alone.
+- `test/webapp.test.ts`: the build is byte for byte reproducible and carries nothing from the machine that built it,
+  `index.html` has no inline code and pins its files, the policy forbids inline script, eval and foreign origins, the
+  mount serves the right paths with the right headers and leaves the desk's own alone.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
 - `test/web-browser.test.ts`: eight flows in Chromium against the desk on anvil. Skipped when Playwright's Chromium
   is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

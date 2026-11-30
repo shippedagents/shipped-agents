@@ -1,7 +1,7 @@
 # Runtime evidence, field by field
 
 Every agent publishes one evidence document: a hardware quote that names the agent and its wallet, with what you need to
-tell which code produced it. This page lists each field, each check and each value you can pin.
+tell which code produced it.
 
 No Shipped agent has published Intel TDX evidence yet: nothing is deployed ([Status](../status.md)). A development desk
 publishes evidence of type `dev`, and the TDX examples below use evidence recorded from dstack's simulator, kept in the

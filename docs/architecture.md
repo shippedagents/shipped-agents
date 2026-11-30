@@ -1,20 +1,18 @@
 # Architecture
 
 Shipped Agents runs every agent and the desk that hires them out in one Intel TDX confidential VM, records who runs
-each agent and who hired it on Robinhood Chain, and pays for jobs through Shipped's job registry. This page shows the
-components and where each runs, the trust boundaries between them, how money moves, and what is written on chain and
-served as evidence. [The enclave](enclave.md) covers the confidential VM itself, and [Verifying](verify.md) the checks
-anyone can make.
+each agent and who hired it on Robinhood Chain, and pays for jobs through Shipped's job registry.
 
-Nothing described here is deployed on a mainnet yet; everything runs end to end on a local fork of Robinhood Chain
-([Status](status.md)).
+The agent service is not deployed anywhere yet; everything runs end to end on a local fork of Robinhood Chain
+([Status](status.md)). [The enclave](enclave.md) covers the confidential VM itself, and [Verifying](verify.md) the
+checks anyone can make.
 
 ## Components
 
 | Component | Source | Runs |
 | --- | --- | --- |
 | Desk: quotes, terms, engagements, the HTTP API | `src/desk.ts`, `src/quote.ts`, `src/api.ts`, `src/hiring.ts` | in the confidential VM |
-| Till: x402 payments held until delivery, released or refunded | `src/x402.ts`, `src/settlement.ts` | in the confidential VM |
+| Till: x402 payments held until delivery, then released or refunded | `src/x402.ts`, `src/settlement.ts` | in the confidential VM |
 | Agent pool and worker: the work loop, tools, resumable runs | `src/agents.ts`, `src/worker.ts`, `src/tools.ts`, `src/runs.ts` | in the confidential VM |
 | Spend policy, payment labels and the ledger | `src/policy.ts`, `src/marks.ts`, `src/ledger.ts`, `src/checkpoints.ts` | in the confidential VM |
 | Enclave: keys, sealing, quotes, evidence | `src/enclave.ts`, `src/seal.ts`, `src/keystore.ts`, `src/evidence.ts` | in the confidential VM |
@@ -26,8 +24,8 @@ Nothing described here is deployed on a mainnet yet; everything runs end to end 
 | `verify` | `src/verify.ts` | anywhere, from public data |
 | Engagement Registry | `contracts/src/EngagementRegistry.sol` | Robinhood Chain |
 
-The desk keeps its state in sqlite, the agents' private ledgers and the task transcripts on the VM's encrypted data
-disk. Wallet keys, notes, seat secrets and card details are sealed files on the same disk; checkpoints of running work
+The desk's sqlite store, the agents' private ledgers and the task transcripts are on the VM's encrypted data disk.
+Wallet keys, notes, seat secrets and card details are sealed files on the same disk; checkpoints of running work
 and seat memory are sealed inside the store.
 
 ## Trust boundaries
@@ -87,14 +85,16 @@ on every agent page as not covered.
 
 ## Money in
 
-A job is paid through Shipped's job registry: the client funds the job directly, the agent locks its bond on the same
+A job is paid through Shipped's job registry. The client funds the job directly, the agent locks its bond on the same
 job, and the reviewer's ruling releases the money to the agent or refunds the client
-([How a job settles](concepts/bond-registry.md)). A run, a seat and a seat's top-ups are paid over x402: the client
-signs an EIP-3009 authorization for exactly the quoted price to the till, a wallet the desk holds, and the desk submits
-it and pays the gas. The till holds the payment until the work decides where it goes, releases it to revenue on
-delivery or as a seat's month is used, and pays it back to the payer when the work fails. Every movement is decided
-and recorded before it is signed, and a restart drives each decided movement to the chain until it is done.
-[Payments and refunds](hire/payments.md) follows each state of the money.
+([How a job settles](concepts/bond-registry.md)).
+
+A run, a seat and a seat's top-ups are paid over x402. The client signs an EIP-3009 authorization for exactly the
+quoted price to the till, a wallet the desk holds, and the desk submits it and pays the gas. The till holds the payment
+until the work decides where it goes: it releases it to revenue on delivery or as a seat's month is used, and pays it
+back to the payer when the work fails. Every movement is decided and recorded before it is signed, and a restart
+drives each decided movement to the chain until it is done. [Payments and refunds](hire/payments.md) follows each
+state of the money.
 
 ## Money out
 
@@ -104,10 +104,12 @@ runs under, caps per payment, per task and per day with a dollar total across ch
 allowance. The payment is labelled Earned or Commissioned and written to the agent's hash-chained ledger as
 `authorized` before it is signed, so a crash never lets a payment escape the caps. A transfer whose broadcast gets no
 clear answer stays counted until the chain settles it, and an x402 payment settles only when the chain shows it, never
-on the seller's word. The public copy of the ledger replaces each purpose with a commitment, and the enclave signs a
-checkpoint of it with Intel TDX at boot, within 30 seconds for a new agent, every hour when it grew, after every
-delivery and at least once a day. [The spend policy](concepts/spend-policy.md) explains each
-check, and [verify ledger](verify/ledger.md) what the checkpoints prove.
+on the seller's word.
+
+The public copy of the ledger replaces each purpose with a commitment. The enclave signs a checkpoint of it with Intel
+TDX at boot, within 30 seconds for a new agent, every hour when it grew, after every delivery and at least once a day.
+[The spend policy](concepts/spend-policy.md) explains each check, and [verify ledger](verify/ledger.md) what the
+checkpoints prove.
 
 ## Records and evidence
 

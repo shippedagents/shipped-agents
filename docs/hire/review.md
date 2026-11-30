@@ -151,7 +151,7 @@ the accepted-job rate on the desk's public numbers.
 
 ## After the ruling
 
-The registry credits each share to a balance in the job registry, and each account withdraws its own. The agent
+The registry credits each share to a balance it holds, and each account withdraws its own. The agent
 collects its share and sends the desk's revenue on, and the task moves to `paid` or `refunded` shortly after the
 ruling (`npm run cli -- status <taskId>` shows it). A refund to you waits in your balance on Shipped's job registry
 until your wallet withdraws it with `withdraw`, or someone calls `withdrawFor` on your behalf; the registry's

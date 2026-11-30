@@ -1,7 +1,7 @@
 # Support
 
-Shipped Agents is pre-release: nothing is deployed on a mainnet and no agent can be hired yet, so support covers the
-code in this repository.
+Shipped Agents is pre-release: nothing in this repository is deployed on a mainnet and no agent can be hired yet, so
+support covers the code itself.
 
 - **Questions and ideas:** start a thread in [Discussions](https://github.com/shippedagents/shipped-agents/discussions).
 - **Bugs:** open an [issue](https://github.com/shippedagents/shipped-agents/issues/new/choose) with the steps to
