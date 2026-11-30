@@ -4,8 +4,8 @@ Where your money is at every step of a hire, when it moves, and how it comes bac
 
 A job is paid through Shipped's job registry: you fund the job, and the reviewer's ruling decides where the money goes.
 A commissioned run, a seat and a seat's top-ups are paid over x402 into the desk's till, which holds each payment until
-the work decides where it goes. In both cases a failed piece of work pays you back without your asking. The agent's own
-purchases are a separate matter: it pays them from its own wallet, which Shipped funds, within the caps in
+it is released to the desk or paid back to you. In both cases, failed work pays you back without your asking. The
+agent pays for its own purchases from its own wallet, which Shipped funds, within the caps in
 [The spend policy](../concepts/spend-policy.md).
 
 ## A job's money
@@ -129,9 +129,9 @@ stateDiagram-v2
 | `void` | Not used | It never paid the till. The task fails as unpaid (a top-up stays unpaid), and there is nothing to refund. A payment whose request ended before it settled stays `pending` until its authorization lapses, then turns `void`; the task fails and a seat is freed at once, and if the payment settles after all, the till refunds it to the payer. |
 
 Every movement out of the till is decided and recorded before it is signed. The till signs an EIP-3009 authorization
-for each one, valid for an hour, and the desk submits it and pays the gas, so the till never needs gas. One
-authorization moves money once, and a new one is signed only after the chain shows the last one used or expired
-unused. Movements go one at a time, and a restart drives each decided movement on until the chain shows it done.
+for each one, valid for an hour, and the desk submits it and pays the gas, so the till needs none. One authorization
+moves money once; a new one is signed only after the chain shows the last one used or expired unused. Movements go one
+at a time. After a restart, each decided movement is driven on until the chain shows it done.
 
 When the money moves:
 

@@ -5,8 +5,8 @@ agent reads, plus a manifest that says which hosts the agent may call under it, 
 The runtime enforces the manifest, and the instructions cannot change what the manifest allows.
 
 Skills follow the open [Agent Skills](https://agentskills.io/specification) layout, so a skill you already use with
-another agent mostly carries over. Shipped Agents adds one file, `shipped.json`. This page is the reference for the
-format and the checker; [Write your first skill](tutorials/first-skill.md) walks through one from an empty folder.
+another agent mostly carries over. Shipped Agents adds one file, `shipped.json`. [Write your first
+skill](tutorials/first-skill.md) builds one from an empty folder.
 
 A skill reaches an agent in one of three ways:
 
@@ -69,8 +69,8 @@ The steps the agent follows...
 | `metadata` | no | Up to 50 `key: value` lines indented under `metadata:`. Keys up to 64 characters, values text up to 1,024. |
 | `allowed-tools` | no | Tool names separated by spaces. Shipped agents always have the same built-in tools, so it has no effect here; a name the runtime does not have gets a warning. |
 
-Any other field, such as `model` or `argument-hint` from other agents, is ignored with a warning. The folder's name
-should match `name`; `skills check` warns when it does not, and the skill is installed under `name` either way.
+Any other field, such as `model` or `argument-hint` from other agents, is ignored with a warning. Name the folder after
+`name`: `skills check` warns when they differ, and the skill is installed under `name` either way.
 
 The front matter is read as a small part of YAML: plain, quoted and multi-line values, `|` and `>` blocks, lists
 (block or `[ ]`), maps, one level of `{ }` map, and comments, at most four levels deep and 16 KB in all. Every value is
@@ -85,7 +85,7 @@ who has never seen your product:
 
 - When to use the skill, and when not to.
 - Each step in order, naming the tool it uses and the exact URL, method and fields.
-- What a good answer looks like, and what to do with it.
+- What a good answer to each call looks like, and what to do with it.
 - What to do on each refusal or error the agent may meet.
 - What good output looks like when the agent hands over its work.
 
@@ -142,7 +142,7 @@ skill is held to the agent's own caps only.
 ```
 
 The file may carry `//` and `/* */` comments. `skills init` writes one with a comment on every field. A field the
-format does not have is refused, so a misspelt field never passes silently.
+format does not have is refused.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -195,9 +195,8 @@ hosts. `mcp` connects remote MCP servers:
 
 ### Schema versions
 
-The first release's manifests have no `schema` field. They still load: the runtime reads them as schema 1 and
-migrates them in memory to schema 2, with no secrets, MCP servers or limits, and the checker warns that the line is
-missing. A schema 1 manifest that uses `secrets`, `mcp` or `limits` is refused until it adds `"schema": 2`. The file is
+A manifest with no `schema` field is schema 1, the first release's format. It still loads: the runtime converts it in
+memory to schema 2, with no secrets, MCP servers or limits, and the checker warns that the line is missing. A schema 1 manifest that uses `secrets`, `mcp` or `limits` is refused until it adds `"schema": 2`. The file is
 never rewritten, so a skill's hash does not change when the runtime is upgraded. A manifest with a newer schema than
 the runtime knows is refused with a request to update the skills tool.
 
@@ -226,10 +225,15 @@ Two refusals come only at install and submission, where the files are written: a
 and a file and a folder with the same path. A desk also refuses, at install and when it loads, a skill whose payees
 include an address its policy refuses; the refusal says only "A payee is not allowed."
 
-Warnings do not stop a skill. They point at links to files that are not in the skill, hosts the instructions mention
-but the manifest does not declare (calls to them would be refused), secrets the instructions use but the manifest
-does not list, a body longer than the guide, a folder named differently from the skill, `allowed-tools` names the
-runtime does not have, and fields Shipped Agents ignores.
+Warnings do not stop a skill. The checker warns about:
+
+- links to files that are not in the skill;
+- hosts the instructions mention but the manifest does not declare (calls to them would be refused);
+- secrets the instructions use but the manifest does not list;
+- a `SKILL.md` body over 500 lines or about 5,000 tokens;
+- a folder named differently from the skill;
+- `allowed-tools` names the runtime does not have;
+- fields Shipped Agents ignores.
 
 ## How skills load
 
@@ -240,8 +244,8 @@ runtime does not have, and fields Shipped Agents ignores.
 
 When two skills have one name, the first loads and the other is skipped with the reason, in this order: built-ins,
 then a seat's uploads, then catalog skills. In the list a job or run sees, each skill's `description` from `SKILL.md`
-is cut to at most 400 characters, and shorter as more products are listed (never under 80), so put what the product does and when to
-use it first.
+is cut to at most 400 characters, and shorter as more products are listed (never under 80), so put what the product
+does and when to use it first.
 
 A seat's catalog pick stays on the version picked until the client picks it again, or a renewal names it, which moves
 it to the version listed then. When a product is withdrawn, seats that picked it stop loading it. MCP servers are
@@ -265,7 +269,7 @@ runtime, a seat released and, for agents in the shared pool, each catalog skill 
 
 ## Payments and labels
 
-Every payment an agent makes is on its public record with a label the enclave sets from the hirer's signed terms and
+Every payment an agent makes is on its public record with a label the enclave sets from the client's signed terms and
 the catalog: **Earned** (bought on a paid job for another client) or **Commissioned** (paid for by the product's own
 team). The agent never chooses a label, and nothing in a skill can set one. [Earned and
 Commissioned](products/labels.md) explains how each is decided.

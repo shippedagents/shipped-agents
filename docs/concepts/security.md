@@ -1,17 +1,16 @@
 # Security
 
-Shipped Agents moves money on behalf of the people who hire its agents, so the design keeps every decision that
-matters checkable: who signed what, which code holds an agent's keys, and where each payment went. This page explains
-the measures in the code, what each one covers, and how to report a problem. What the enclave does not protect is set
-out in [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
+Shipped Agents is built to move money for the people who hire its agents, so the design keeps every decision that
+matters checkable: who signed what, which code holds an agent's keys, and where each payment went. What the enclave
+does not protect is set out in [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
 
-## No accounts, no passwords, no API keys
+## Every caller signs with its wallet
 
 A caller proves who it is by signing with its wallet. A client consents to a hire with an EIP-712 signature over the
 exact engagement; reads of a private report or a seat need a signature over a short message that names the task or the
 seat and the time; every action on a seat carries a signature over a hash of its content, usable once within ten
-minutes; an operator signs the method, path, time, a single-use nonce and a hash of the body, valid for a minute. There
-is nothing to steal from the desk that would let someone act as a client. [Signatures and
+minutes; an operator signs the method, path, time, a single-use nonce and a hash of the body, valid for a minute. The
+desk holds no credential that would let anyone act as a client. [Signatures and
 authentication](../reference/authentication.md) gives each message byte for byte.
 
 Signatures from smart accounts are checked on chain (ERC-1271, and ERC-6492 before the account is deployed). A chain
@@ -57,7 +56,7 @@ check.
 
 Every request an agent's tools make, every request to the seat mail provider and every attachment address a provider
 names goes through one network guard. It allows https only, resolves the host itself and connects to exactly the
-address it checked, refuses any address that is not on the public internet (loopback, private, link-local,
+address it checked. It refuses any address that is not on the public internet (loopback, private, link-local,
 carrier-grade NAT, documentation and cloud metadata ranges, and IPv6 forms that embed an IPv4 address: mapped,
 translated, NAT64, 6to4 and Teredo), follows no redirect, and caps the time and the size of each answer. A task may make
 a limited number of requests ([Configuration](../reference/configuration.md) lists the `SA_NET_` settings).

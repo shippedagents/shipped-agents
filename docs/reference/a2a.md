@@ -127,9 +127,9 @@ shown, the price cut from the text and the quote cut to three fields):
 
 The quote artifact holds the whole quote: `quoteId`, `terms`, `termsHash`, `termsURI`, `typedData` and `next`. Read
 the terms at `termsURI`, check they hash to `termsHash`, and sign `typedData`
-([Signatures and authentication](authentication.md#the-engagement)). A message without a quote request in a data part
-is answered with a `message` that explains how to ask. A request the desk refuses is answered with a `message` holding
-the desk's reason; for a malformed request, followed by the same explanation:
+([Signatures and authentication](authentication.md#the-engagement)). A message with no quote request in a data part
+gets a `message` back that explains how to ask. A refused request gets a `message` with the desk's reason. A
+malformed one gets the same explanation after it:
 
 ```text
 title: Invalid input: expected string, received undefined; brief: Write the brief in 20 to 1,500 characters.; amount: …
@@ -195,7 +195,7 @@ await shipped.jobs.fund(fund.jobId, agreement);
 ```
 
 Funding needs USDG and a little ETH for gas in the client wallet. These answers come from a development desk set to
-take every brief and with a scripted model, as the rehearsal runs. A development desk without a model key cannot
+take every brief, with a scripted model, the setup the rehearsal uses. A development desk without a model key cannot
 review briefs, so it answers the signature with `input-required` and the message "The desk could not review this brief
 just now. Try again in a minute. Nothing was charged."
 

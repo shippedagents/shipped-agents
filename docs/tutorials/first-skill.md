@@ -1,7 +1,7 @@
 # Write your first skill
 
 Write a skill that teaches an agent to buy daily prices from a paid API, check it until it passes, and pack it for
-upload. You need Node and a checkout of the repository, and no desk or wallet.
+upload. You need Node and a checkout of the repository; no desk or wallet.
 
 ## What you will build
 

@@ -29,8 +29,8 @@ You need macOS or Linux with:
 | anvil, from Foundry | 1.5.1 | the local fork |
 | git, curl and jq | any recent | the code and the requests below |
 
-CI runs the fork scripts on anvil 1.5.1, and these pages use the same version. Download it into a folder of its own, so
-the Foundry you already use stays as it is (`foundryup --install v1.5.1` would make 1.5.1 your active version instead):
+The fork scripts are tested on anvil 1.5.1, the version these pages use. Download it into a folder of its own, so the
+Foundry you already use stays as it is (`foundryup --install v1.5.1` would make 1.5.1 your active version instead):
 
 ```sh
 mkdir -p ~/foundry-1.5.1
@@ -139,8 +139,8 @@ Open http://127.0.0.1:8642 in a browser. It is the app a client hires through. I
 reports are not attested**, and the prices on the three cards are the development desk's test values.
 
 The page reads the chain through your fork, the local node the desk itself uses, while your wallet keeps its own
-Robinhood Chain endpoints, so use the page here to look around rather than to hire. [Rehearse a whole
-hire](rehearse-a-hire.md) shows a hire from start to finish.
+Robinhood Chain endpoints, so use the page here only to look around. [Rehearse a whole hire](rehearse-a-hire.md)
+shows a hire from start to finish.
 
 ### The desk's settings
 

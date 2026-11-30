@@ -179,8 +179,8 @@ SDK while funding pass through unchanged, and the amount is given back to `limit
 ### `commissionRun(request, options?)` and `takeSeat(request, options?)`
 
 Commission a run, or take or renew a seat: quote, check, `confirm`, sign the engagement, pay over x402. Both take the
-`hireJob` options and `maxPrice`, the most this payment may be in USDG. They return `{ hire, task }`, the task
-usually in `paying`.
+`hireJob` options and `maxPrice`, the most this payment may be in USDG. They return `{ hire, task }`: the task
+is in `paying` after a new payment, and as it stands when a hire is resumed.
 
 Beyond the quote checks, a run's price must be the desk's published run price, and a seat's bill its published fee plus
 any usage it itemises (usage appears only on a renewal). The payment is checked before the wallet signs it:

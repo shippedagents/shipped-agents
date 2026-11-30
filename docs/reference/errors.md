@@ -1,8 +1,7 @@
 # Errors and rate limits
 
-Every refusal from the desk is an HTTP status with a short code to branch on and a sentence that says what to do next.
-This page gives the shape, when to try again, the rate limits and request sizes, and every code the desk's routes
-answer with, by the routes each comes from.
+Every refusal from the desk is an HTTP status, a short code your program can check and a sentence that says what to do
+next.
 
 ## The error shape
 
@@ -18,7 +17,7 @@ x-request-id: docs-example-0001
 {"error":"not_found","detail":"Nothing is at GET /v1/nope. The API is described at http://127.0.0.1:8632/openapi.json."}
 ```
 
-`error` is stable: branch on it. `detail` is written for the person or agent reading it and may change. A few answers
+`error` is stable, so check it in code. `detail` is written for the person or agent reading it and may change. A few answers
 add a field, such as the `taskId` of a seat message the desk already has (`409 replayed`). Every answer carries
 `x-request-id`: the desk uses yours when it is 8 to 64 letters, digits, dots, dashes or underscores, and makes one
 otherwise. Quote it when you report a problem.
@@ -48,9 +47,9 @@ detail in the task's status ([A2A](a2a.md#errors)).
 | `410 quote_expired`, `409 quote_used` | Ask for a new quote. |
 | Any other `4xx` | Change what the detail names. Sending it again unchanged gets the same answer. |
 
-You can send a request again. Accepting a quote, paying for one and sending a seat message return the same task when
-sent again, and charge or sign nothing twice. A repeated quote request makes a new quote, which counts toward the
-quotes a wallet may hold open. The client library retries `429`, `502`, `504`, `503 shutting_down` and network errors
+A request that accepts a quote, pays for one or sends a seat message can be sent again: it returns the same task and
+charges or signs nothing twice. A repeated quote request makes a new quote, which counts toward the quotes a wallet may
+hold open. The client library retries `429`, `502`, `504`, `503 shutting_down` and network errors
 by itself ([Retries](library.md#retries)).
 
 ## Rate limits

@@ -4,10 +4,8 @@ A release puts a new image of the desk into the one Phala Cloud CVM that runs ev
 digest, the compose file that names it is measured by dstack and approved on chain before the CVM may receive its keys,
 and every agent then records fresh evidence for the new code.
 
-This page also covers the one-time setup, the image and compose file themselves, the secrets, rollback, key and wallet
-rotation, and backups, and says who signs what at each step. No release has been made, and the image has not been
-booted on a real confidential VM ([Status](status.md)): what follows is the procedure for the first release and every
-one after it.
+No release has been made, and the image has not been booted on a real confidential VM ([Status](status.md)): what
+follows is the procedure for the first release and every one after it.
 
 Terms are defined in [The enclave](enclave.md#terms). Two more:
 
@@ -59,16 +57,16 @@ build, and keeps a local `web/dist` out, so the web app in the image is always t
   inside the CVM through a Cloudflare DNS challenge, sets a CAA record for it, and forwards to the desk on port 8080.
 
 Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
-reads it only from the network the two services share, so rate limits count each client rather than the ingress. The
+reads it only from the network the two services share, so rate limits apply to each client's own address. The
 template writes the settings that go with this, `SA_PROXY_PROTOCOL` and `SA_TRUSTED_PROXIES`, itself.
 
 ## Secrets
 
-These values reach the CVM as encrypted variables rather than in the measured compose, because they are secret:
+These values are secret, so they reach the CVM as encrypted variables, outside the measured compose:
 
 | Variable | What it is |
 | --- | --- |
-| `SA_ANTHROPIC_API_KEY` | the model key the agents and the brief screen use |
+| `SA_ANTHROPIC_API_KEY` | the model key the agents and the brief review use |
 | `SA_RPC_URL` | Robinhood Chain RPC endpoints, which can carry an API key |
 | `SA_RPC_URL_<chainId>` | RPC endpoints for each other chain agents pay on, such as `SA_RPC_URL_8453` for Base |
 | `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
@@ -170,10 +168,9 @@ curl -s localhost:8080/health                                          # {"ok":t
 In development mode the desk listens on 127.0.0.1 only, so a desk in a container reached through a published port
 needs `SA_HOST=0.0.0.0`.
 
-Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request. It checks that
-the image runs Node and holds the web build, boots the desk from it read-only in development mode against a local
-chain (the health, readiness, record and web routes have to answer, and the desk has to stop cleanly), and builds it a
-second time to compare. It does not push the image.
+CI builds the image for linux/amd64 on every push to `main` and every pull request. It checks that the image runs Node
+and holds the web build, and boots the desk from it read-only in development mode against a local chain: the health,
+readiness, record and web routes have to answer, and the desk has to stop cleanly. It does not push the image.
 
 ### Write the release compose
 
@@ -196,7 +193,7 @@ each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), 
 - `SA_DEV`, and an `SA_PUBLIC_URL` that is not https;
 - a missing required setting, and any value the desk's own configuration loader rejects;
 - a setting the desk does not read ("NAME is not a setting the desk reads.");
-- caps, a dollar total, dollar assets or chains the desk's spending policy would refuse at boot, with the policy's own
+- caps, a dollar total, dollar assets or chains the desk's spend policy would refuse at boot, with the policy's own
   message;
 - an `SA_DATA_DIR` outside the volume mounted at `/data`, where the sealed keys and the store would not survive a
   restart, and an `SA_PORT` other than 8080, the port the template routes to and checks;
@@ -234,9 +231,9 @@ measured compose or arrives from the environment instead, and re-seals anything 
 Each agent's evidence names the compose hash it was produced under, so after an upgrade every agent needs fresh
 evidence and a new runtime record from the desk (gas only, paid by the desk). The agent pool does this on its own: on
 every pass of its loop it renews evidence that names another compose hash than the one running, that is older than 20
-days, or whose hash the Engagement Registry does not hold because recording it did not go through. One agent's failure
-does not hold up the others; it is logged as `pool: agent not attested` and retried on the next pass, and ten minutes
-of it raise the `attestation_failing` alert. `npm run cli -- ops attest <agentId>` renews one agent's evidence at once
+days, or whose hash the Engagement Registry does not hold because recording it did not go through. Each agent is
+handled on its own: a failure is logged as `pool: agent not attested` and retried on the next pass, and ten minutes of
+it raise the `attestation_failing` alert. `npm run cli -- ops attest <agentId>` renews one agent's evidence at once
 ([Operate a desk](operate/operations.md#renew-an-agents-evidence)). Then check each agent:
 
 ```sh
@@ -258,7 +255,7 @@ old code then asks for the new epoch's key, which works as long as the old hash 
 ## Key epoch rotation
 
 Rotate the app's key epoch after a suspected leak of a derived key, or on a schedule. Rotation protects what is sealed
-afterwards; anything an attacker already copied stays readable with the old key, so a suspected leak of wallet keys
+afterwards; anything already copied stays readable with the old key, so a suspected leak of wallet keys
 also needs a wallet rotation.
 
 1. The Safe allows the running compose hash at the next epoch: `addComposeHashAtEpoch(N + 1, 0x<hash>)`. It stays

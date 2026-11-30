@@ -18,7 +18,7 @@ A report is one JSON document, format `shipped-agents/report/v1`:
 | `deliverable` | The work: a heading, a one-line `summary`, the `body` in Markdown, `stuck` (every place the agent got stuck), and `payments` (each payment it made, with its label, payee, amount in base units, purpose, transaction and status). Also the task, product, agent, agent wallet, client, engagement, job and terms hash it belongs to, the heads of the work log and of the agent's ledger, and the delivery time. |
 | `deliverableHash` | The keccak256 of the deliverable as canonical JSON. |
 | `transcript` | The whole work log, line by line: the brief the agent was given, each tool call and its result, the end of the run and the delivery. Each line carries the hash of the line before it. |
-| `attestation` | Where the report was made: `type` (`tdx`, or `dev` on a development desk), the TDX quote and dstack's attestation, and `reportData`, the keccak256 of the deliverable hash and the transcript's last hash. |
+| `attestation` | Where the report was made: `type` (`tdx`, or `dev` on a development desk), the TDX quote and dstack's attestation, and `reportData`, the keccak256 of the deliverable hash and the work log's last hash. |
 
 Each payment's label is `earned`, `commissioned`, or none for movements that carry no label. Secrets a seat stored are
 scrubbed from the work log before it is written.

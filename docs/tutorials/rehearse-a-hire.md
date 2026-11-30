@@ -5,8 +5,8 @@ model in place of Claude. It takes about ten minutes, most of it reading.
 
 ## What the rehearsal does
 
-`npm run rehearse:fork` runs the desk's own code, the same desk, till, agent pool, worker, spend policy and ledger a
-release runs, in development mode inside one script. It forks Robinhood Chain mainnet and works against the live
+`npm run rehearse:fork` runs the same desk, till, agent pool, worker, spend policy and ledger a release runs, in
+development mode, inside one script. It forks Robinhood Chain mainnet and works against the live
 ERC-8004 Identity Registry, Shipped's live job registry and live USDG. Every sender is a fresh key or an account the
 fork impersonates, so nothing reaches the real network.
 
@@ -15,7 +15,7 @@ These things differ from a deployed desk:
 - **The model is scripted.** Each agent's turns are fixed in advance: write a note, pay for a dataset, try a payment
   over the cap, deliver. Every one of those tool calls still runs through the agent's real tools, the spend policy and
   the ledger. No model key is needed.
-- **Every brief is taken.** Without a model key the desk's brief screening would refuse them all; screening has its own
+- **Every brief is taken.** Without a model key the desk's brief review would refuse them all; the review has its own
   tests.
 - **The seat's partner API is a mock host** inside the script, which answers only when the right key arrives in the
   request.
@@ -135,7 +135,7 @@ the till.
 
 Both clients get a quote naming the same idle seat agent: an open quote does not reserve a seat. Both pay at the same
 moment. One payment is taken; the other is refused before the desk settles it, so its authorization is never used and
-that client keeps every unit. The winner's fee waits in the till.
+that client keeps all of its money. The winner's fee waits in the till.
 
 The operator then reads the desk's accounts through an operator route signed by its wallet (the `[desk] ops: request`
 line): the revenue wallet, what the till holds, and one payment each held, refunded and released.

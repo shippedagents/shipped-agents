@@ -1,7 +1,7 @@
 # Configuration
 
-Every setting the desk, the CLI and the repository's tooling read, with its kind, its default and the code that reads
-it. The tables are generated from the code, so they list exactly what it reads.
+Look up any setting the desk, the CLI or the repository's tooling reads: where it comes from in a release, its default,
+what it does and the code that reads it. The tables are generated from the code, so they list exactly what it reads.
 
 ## How settings reach the desk
 
@@ -36,8 +36,8 @@ The **Kind** column says where a setting comes from in a release:
 
 `GET /v1/config` serves the settings clients rely on: the chain, the public address, the runtime (`dev` or `tdx`), the
 Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps, the
-model, whether a mail provider is set and whether card buying is on, and the seat settings. Mail answers only when its
-provider, key, webhook secret and domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
+model, whether a mail provider is set and whether card buying is on, and the seat settings. Mail shows as on only when
+its provider, key, webhook secret and domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
 webhook secrets and the blocked payees are never served or logged.
 
 ## Units

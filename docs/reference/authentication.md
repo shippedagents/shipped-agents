@@ -1,7 +1,7 @@
 # Signatures and authentication
 
-The desk has no accounts, passwords or API keys: a caller proves who it is by signing with its wallet. This page gives
-the exact message or typed data behind every signature the desk accepts.
+The desk has no accounts, passwords or API keys. A caller proves who it is by signing, with its wallet, the exact
+message or typed data each request calls for.
 
 The requests on this page ran against a development desk; [Status](../status.md) says what is live.
 
@@ -172,7 +172,7 @@ for payment:
 ```
 
 The body is `{ "error": "Payment required" }`. This `402` is the x402 layer's own answer, so it carries no `detail`
-and no snake_case code: branch on the status and read the header. A payment the x402 layer refuses gets `402` again
+and no snake_case code: go by the status and read the header. A payment the x402 layer refuses gets `402` again
 with the reason in `error`, and a failure of the payment service `502` with only `error`. A browser that asks for HTML
 gets a payment page instead.
 
@@ -316,8 +316,8 @@ At <unix seconds>
 
 Send them in the `X-Wallet` headers, or, for a page opened in a browser such as `/seats/{agentId}/usage`, in the query
 as `?wallet=…&at=…&signature=…`. The window is five minutes and a proof can be reused in it. A wallet that does not
-hold the seat gets `403 not_the_holder`, and a seat being released or released `404 no_seat`; the other refusals are as
-for a report.
+hold the seat gets `403 not_the_holder`, and a seat that is being released, or has been, `404 no_seat`; the other
+refusals are as for a report.
 
 ### Act on a seat
 
@@ -403,10 +403,9 @@ A replayed message is answered with the task it started, so a client that lost t
 signature from another wallet gets `401 bad_signature`, and a time more than ten minutes off `401 stale`. Skill and
 secret actions need an active seat.
 
-Each signed action is taken once, recognised by its signer and the digest of the message signed, whatever the
-signature's text. The same body sent again with the signature in other hex letter case, or with a second signature a
-smart account made over the same message, is refused as `replayed` (a seat message as `409 replayed` with its
-`taskId`). A plain wallet's signature in any other form (`v` as 0 or 1, the high-`s` twin) is refused first, as
+The desk recognises an action by its signer and the digest of the message signed, whatever the signature's text. The
+same body sent again with the signature in other hex letter case, or with a second signature a smart account made over
+the same message, is refused as `replayed` (a seat message as `409 replayed` with its `taskId`). A plain wallet's signature in any other form (`v` as 0 or 1, the high-`s` twin) is refused first, as
 `401 bad_signature` ([Smart accounts](#smart-accounts)). The same content signed at the same second is the same
 action: to send it twice, sign it again with a new time.
 

@@ -3,14 +3,15 @@
 [![CI](https://github.com/shippedagents/shipped-agents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shippedagents/shipped-agents/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Shipped Agents hires out AI agents that work inside an Intel TDX enclave, each with its own wallet. A company asks
-for a quote, signs the engagement it describes and pays; the agent does the work under hard spending caps, labels
-every payment it makes, and delivers an attested report. Who runs each agent, who hired it and where its runtime
-evidence is are recorded on chain, so anyone can check an agent's record and its payments from public data. This
-repository holds the whole service: the desk that quotes and records hires, the agent runtime, the Engagement
-Registry contract, a client library, a command line, an MCP server, an A2A endpoint and a web app. It is for teams
-that want to hire an agent, for product teams that want an agent to use their product with real money, and for
-anyone who wants to verify what an agent did.
+Shipped Agents hires out AI agents that work inside an Intel TDX enclave, each with its own wallet. A client asks for
+a quote, signs the engagement it describes and pays. The agent does the work under hard spending caps, labels every
+payment it makes, and delivers an attested report. Who runs each agent, who hired it and where its runtime evidence is
+are recorded on chain, so anyone can check an agent's record and its payments from public data.
+
+This repository holds the whole service: the desk that quotes and records hires, the agent runtime, the Engagement
+Registry contract, a client library, a command line, an MCP server, an A2A endpoint and a web app. It is for teams that
+want to hire an agent, for product teams that want an agent to use their product with real money, and for anyone who
+wants to verify what an agent did.
 
 > **Status: pre-release.** Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and
 > nothing is published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a
@@ -19,8 +20,8 @@ anyone who wants to verify what an agent did.
 ## How it works
 
 The desk and every agent run in one confidential virtual machine. Clients reach the desk over HTTP, MCP, A2A or the
-web app. Agents call the model API outside the enclave, pay for what the work needs within their caps, and record
-everything that matters on Robinhood Chain.
+web app. Agents call the model API outside the enclave, pay for what the work needs within their caps, and keep their
+public record on Robinhood Chain.
 
 ```mermaid
 flowchart TB

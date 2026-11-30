@@ -142,7 +142,7 @@ the agent URI recorded for the agent on the Identity Registry. A pool agent on a
 | `image` | An SVG badge with the agent's number, as a data URI. |
 | `services` | The agent's page, the A2A card, the hosted MCP server with its protocol version, and the agent's wallet as a CAIP-10 account. |
 | `x402Support` | True when the desk takes x402 payments (it has a revenue wallet). |
-| `active` | False once the agent is retired. A retired agent also leaves the domain list above. |
+| `active` | False once the agent is retired. A retired agent also drops out of `/.well-known/agent-registration.json`. |
 | `supportedTrust` | `["tee-attestation"]` on a desk in an enclave; empty on a development desk. |
 | `engagementRegistry` | The Engagement Registry as a CAIP-10 account, when the desk has one. |
 
