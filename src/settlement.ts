@@ -164,13 +164,10 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   const chainTime = async () => (await reads.getBlock({ blockTag: "latest" })).timestamp;
   const used = (authorizer: string, nonce: string, blockNumber?: bigint) => reads.readContract({ address: asset, abi: tokenAbi, functionName: "authorizationState", args: [authorizer as Address, nonce as Hex], blockNumber });
 
-  async function txOf(authorizer: string, nonce: string, fromBlock: number): Promise<Hash | null> {
-    try {
-      const logs = await reads.getLogs({ address: asset, event: authorizationUsed, args: { authorizer: authorizer as Address, nonce: nonce as Hex }, fromBlock: BigInt(fromBlock), toBlock: "latest" });
-      return logs[0]?.transactionHash ?? null;
-    } catch {
-      return null;
-    }
+  /** The transaction that used an authorization, from its logs up to `head`, or up to a fresh head. A failed read throws. */
+  async function txOf(authorizer: string, nonce: string, fromBlock: number, head?: bigint): Promise<Hash | null> {
+    const to = head ?? (await reads.getBlock({ blockTag: "latest" })).number;
+    return (await usedLog(authorizer as Address, nonce as Hex, BigInt(fromBlock), to))?.transactionHash ?? null;
   }
 
   /** The log of a nonce being used between two blocks, read in spans the RPC accepts. */
@@ -253,7 +250,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   /** True, and the movement recorded as done, once the chain shows the authorization used. */
   async function landed(move: MoveRow, blockNumber?: bigint): Promise<boolean> {
     if (!(await used(till.address, move.nonce, blockNumber))) return false;
-    finish(move, move.tx ? (move.tx as Hash) : await txOf(till.address, move.nonce, move.block));
+    finish(move, move.tx ? (move.tx as Hash) : await txOf(till.address, move.nonce, move.block, blockNumber));
     return true;
   }
 
