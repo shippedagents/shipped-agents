@@ -121,6 +121,7 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `secret_missing` | The client has not stored … for … yet. Report it as stuck. | `src/secrets.ts` |
 | `secret_needs_skill` | Set skill to the skill that lists …, so the runtime knows where the secret may go. | `src/secrets.ts` |
 | `secret_not_declared` | … does not list … under secrets, so it cannot send it. | `src/secrets.ts` |
+| `secret_unreadable` | The stored … for … cannot be opened, so the client has to store it again. Report it as stuck. | `src/secrets.ts` |
 | `secret_wrong_host` | Secrets go only over https, to a skill's host on the standard port. (and 1 more) | `src/secrets.ts` |
 | `too_often` | Times in a schedule are at least an hour apart. | `src/seats.ts` |
 | `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog, or upload your own once the seat is yours. | `src/desk.ts` |

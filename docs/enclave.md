@@ -92,8 +92,7 @@ This decides whether "the operator is kept out" is true.
 
 **With Phala Cloud's KMS (the default, and the mode this code has been tested in).** Phala's backend decides which
 compose hashes receive the app's keys, and the workspace that deploys the CVM can push a new compose. So Phala, and
-whoever controls the Phala Cloud workspace (the operator), could start code that reads the sealed wallet keys. Phala's notice of 1 June 2026 describes an API
-flaw that let an attacker change some CVMs' pre-launch scripts; CVMs on on-chain KMS were outside its scope. In this
+whoever controls the Phala Cloud workspace (the operator), could start code that reads the sealed wallet keys. In this
 mode the evidence still shows exactly which code produced it, but it does not keep the operator out.
 
 **After moving to the on-chain KMS on Base.** Keys go only to compose hashes the app's `DstackApp` contract allows,

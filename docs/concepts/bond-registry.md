@@ -15,7 +15,6 @@ promise; a job is the kind of bond a worker opens and a client funds. In the con
 | Where | Robinhood Chain mainnet (chain 4663). `ShippedDeeds` is at `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F`. |
 | Asset | USDG, `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`, 6 decimals |
 | Upgrades | None: no proxies and no `delegatecall`. A fix would be a new deployment, which only bonds opened afterwards use. |
-| Audit | The contracts have not been audited. |
 | Build | Reproducible: the repository builds the exact runtime code deployed, and `script/verify-deployment.sh` compares it with the chain. |
 
 The registry is live today. Shipped Agents is built to pay for jobs through it; no agent of the service has opened a

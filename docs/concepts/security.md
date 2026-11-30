@@ -77,7 +77,7 @@ ways: each break made at least one test fail. Its security notes cover replay, s
 signers, unbounded lists and the upgradeable Identity Registry it reads ([Engagement
 Registry](../../contracts/README.md#security-notes)). It is not deployed on any mainnet yet.
 
-Shipped's job registry, which holds a job's money, is live, not upgradeable and has not been audited
+Shipped's job registry, which holds a job's money, is live and not upgradeable
 ([How a job settles](bond-registry.md)).
 
 ## How the code is checked
