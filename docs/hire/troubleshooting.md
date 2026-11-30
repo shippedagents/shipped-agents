@@ -166,7 +166,8 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `The review window of job <id> has closed, so it can no longer be ruled on. No ruling was sent. Anyone can now refund the client.` (`window_closed`) | A ruling after the review window. | Nothing to rule on: the job settles as if nobody ruled. |
 | `Shipped's registry holds no USDG for <wallet>. Nothing was sent.` (exit 0) | `withdraw` with nothing held. | Nothing to do: a refund shows once its job settles. |
 | `Shipped's registry owes <wallet> no USDG. Nothing was withdrawn.` (`nothing_owed`) | The balance was withdrawn between `withdraw`'s read and its transaction, by a second `withdraw` or a `withdrawFor` call. | Nothing to do: the money went to the same wallet. |
-| `The report failed verification (…). Nothing was sent.` (exit 3) | `accept` on a report that fails a check. | Read it with `npm run cli -- report <taskId>` first ([Read and verify a report](reports.md)); `accept --force` accepts it anyway. |
+| `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. …` (exit 3) | `accept` without `--allow-unattested` on a development desk, whose reports carry no attestation. | Read it with `npm run cli -- report <taskId> --allow-unattested`, then accept again with `--allow-unattested`. |
+| `The report failed verification (…). Nothing was sent.` (exit 3) | `accept` on a report that fails any other check. | Read it with `npm run cli -- report <taskId>` first ([Read and verify a report](reports.md)); `accept --force` accepts it anyway. |
 
 ### Seats
 
