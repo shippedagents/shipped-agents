@@ -144,6 +144,12 @@ test("the checker warns about long bodies, broken links and a folder that does n
   assert.deepEqual(checkSkill([file("SKILL.md", "---\nname: lookup\ndescription: Looks up.\n---\n\n# Lookup\n"), file("shipped.json", manifest())], { folder: "lookup" }).warnings, []);
 });
 
+test("a link whose percent-escapes do not decode refuses the skill instead of stopping the checker", () => {
+  const garbled = skill("name: lookup\ndescription: Looks up.", "# Lookup\n\nSee [the notes](notes%E0%A4.md).\n", [file("notes.md", "# Notes\n")]);
+  assert.equal(garbled.ok, false);
+  assert.deepEqual(garbled.problems.map((p) => `${p.path}: ${p.message}`), ["SKILL.md: Links to notes%E0%A4.md, whose percent-escapes do not decode. Write the path as it is, or escape it correctly."]);
+});
+
 test("a YAML error in SKILL.md is a problem that names the line, and the skill keeps its name", () => {
   const result = skill("name: lookup\ndescription: Use when: asked");
   assert.equal(result.ok, false);

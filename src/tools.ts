@@ -1,5 +1,6 @@
 import { encodeFunctionData, erc20Abi, getAddress, isAddress, parseUnits, type Address, type Hash, type PublicClient, type WalletClient } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
+import { getDomain } from "tldts";
 import { z } from "zod";
 import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
@@ -17,6 +18,7 @@ import type { Policy } from "./policy.ts";
 import { injectSecrets, type Vault } from "./secrets.ts";
 import { checkRequests, checkSkillSpend, type LimitedSkill } from "./skills/limits.ts";
 import type { Store } from "./store.ts";
+import type { Line } from "./transcript.ts";
 
 export interface ActiveSkill {
   name: string;
@@ -71,7 +73,10 @@ export interface ToolContext {
   book: Ledger;
   products: readonly Product[];
   skills: readonly ActiveSkill[];
-  /** Hosts of the hirer's own product (a commissioned run's docs). Payments made through them are commissioned. */
+  /**
+   * Hosts of the hirer's own product (a commissioned run's docs). Payments made through their site are commissioned,
+   * and so are payments to a catalog product with a host on it.
+   */
   ownHosts: readonly string[];
   notes: Notebook;
   jobs: JobsClient;
@@ -79,6 +84,8 @@ export interface ToolContext {
   seat: string | null;
   /** The guard every outbound request goes through. One per task, so its request budget is the task's. */
   net?: Net;
+  /** The task's transcript as earlier runs left it, so a resumed run counts each skill's requests on from there. */
+  history?: readonly Line[];
   /** The task's own Shipped job, if it has one. */
   jobId?: string | null;
   interim?: Interim;
@@ -135,10 +142,16 @@ function unitsOf(amount: string, decimals: number): { units: bigint; cut: boolea
   return { units: parseUnits(`${whole}.${fraction.slice(0, decimals) || "0"}`, decimals), cut: /[1-9]/.test(fraction.slice(decimals)) };
 }
 
-const sameSite = (host: string, own: string) => {
-  const base = own.split(".").slice(-2).join(".");
-  return host === own || host === base || host.endsWith(`.${base}`);
-};
+/**
+ * A host's site is its registrable domain, port included. A host with none, such as an address or a public suffix
+ * like github.io, is a site of its own, so other tenants of a shared suffix are never the same site.
+ */
+function siteOf(host: string) {
+  const { hostname, port } = new URL(`https://${host}`);
+  return `${getDomain(hostname, { allowPrivateDomains: true }) ?? hostname}:${port}`;
+}
+
+const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
 
 const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|ld\+json|problem\+json|.*\+json|.*\+xml))/i;
 
@@ -149,6 +162,24 @@ function scrubbed(error: unknown, redact: (value: unknown) => unknown): ToolErro
 }
 
 const sentence = (text: string) => text.replace(/\.$/, "");
+
+/** Refusals `http_request` returns before it counts a request against a skill's limit. */
+const UNCOUNTED = /^(bad_input|unknown_skill|skill_needed|host_not_declared|over_skill_requests|secret_|card_|bad_header|bad_reference|headers_too_large)/;
+
+/**
+ * Requests made under each skill so far in a task, from its transcript, so a restart does not hand a skill its whole
+ * per-task limit again. A call refused before it was counted is left out.
+ */
+function requestsMade(lines: readonly Line[], skillFor: (input: { url?: unknown; skill?: unknown }) => string | null): Map<string, number> {
+  const refused = new Set(lines.filter((l) => l.type === "tool_result" && l.name === "http_request" && !l.ok && UNCOUNTED.test(String((l.output as { error?: unknown } | null)?.error ?? ""))).map((l) => (l as { id: string }).id));
+  const made = new Map<string, number>();
+  for (const line of lines) {
+    if (line.type !== "tool_call" || line.name !== "http_request" || refused.has(line.id)) continue;
+    const skill = skillFor((line.input ?? {}) as { url?: unknown; skill?: unknown });
+    if (skill) made.set(skill, (made.get(skill) ?? 0) + 1);
+  }
+  return made;
+}
 
 export function buildTools(ctx: ToolContext): ToolSpec[] {
   const { config, policy, book, account } = ctx;
@@ -188,6 +219,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!skill) throw new PolicyError("unknown_skill", `No active skill is called ${name}. Active skills: ${ctx.skills.map((s) => s.name).join(", ") || "none"}.`);
     return skill;
   };
+  const declaring = (host: string) => ctx.skills.filter((s) => s.hosts.includes(host));
+  const ownSite = (host: string) => ctx.ownHosts.some((own) => sameSite(host, own));
+  // A run's terms say the client owns the product its docs are for, so a catalog product on that site is the client's.
+  const hirer: Hirer = { client: ctx.hirer.client, own: [...ctx.hirer.own, ...ctx.skills.flatMap((s) => (s.product && s.hosts.some(ownSite) ? [s.product.owner] : []))] };
   const limited = (skill: ActiveSkill): LimitedSkill => ({ name: skill.name, builtIn: skill.builtIn, payees: skill.payees, spend: skill.spend.map((s) => ({ ...s, perDay: s.perDay ?? null })), limits: skill.limits });
 
   /** What a skill spent in one asset: on this task, and over the last day on any of the agent's work. Cards are not its spend. */
@@ -218,7 +253,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   function authorize(p: Payment, dry = false): Authorized | null {
     checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, self);
     checkSkillSpend(p.skill ? limited(p.skill) : null, { chainId: p.chainId, asset: p.asset, to: p.to, amount: p.value }, p.skill ? skillSpent(p.skill, p.chainId, p.asset) : { job: 0n, day: 0n });
-    const marked = markOf(p.to, ctx.hirer, ctx.products);
+    const marked = markOf(p.to, hirer, ctx.products);
     const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call };
     if (dry) {
       book.preview(policy, self, auth);
@@ -227,7 +262,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return book.authorize(policy, self, auth);
   }
 
-  const allowedHost = (host: string) => ctx.skills.some((s) => s.hosts.includes(host)) || ctx.ownHosts.some((own) => sameSite(host, own));
+  const allowedHost = (host: string) => declaring(host).length > 0 || ownSite(host);
 
   const pinned = (chainId: number, asset: Address) => {
     const rule = ruleFor(policy, chainId, asset);
@@ -345,19 +380,23 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
    * pays its merchant, so a merchant whose skill, product or own site names a payee the policy refuses gets none.
    */
   function merchantMark(host: string): { mark: Mark; product: string | null } {
-    const skills = ctx.skills.filter((s) => s.hosts.includes(host));
+    const skills = declaring(host);
     const product = skills.find((s) => s.product)?.product ?? null;
     const known = product ? ctx.products.find((p) => p.id === product.id) : undefined;
     const owner = known?.owner ?? product?.owner ?? null;
-    const own = new Set([ctx.hirer.client, ...ctx.hirer.own].map((a) => getAddress(a)));
-    const ownSite = ctx.ownHosts.some((o) => sameSite(host, o));
-    const payees = [...skills.flatMap((s) => s.payees), ...(known?.payees ?? []), ...(owner ? [owner] : []), ...(ownSite ? own : [])];
+    const own = new Set([hirer.client, ...hirer.own].map((a) => getAddress(a)));
+    const onSite = ownSite(host);
+    const payees = [...skills.flatMap((s) => s.payees), ...(known?.payees ?? []), ...(owner ? [owner] : []), ...(onSite ? own : [])];
     if (payees.some((a) => blocks(policy, a))) throw new PolicyError("payee_not_allowed", `${PAYEE_NOT_ALLOWED} Nothing was paid.`);
-    if (ownSite || (owner && own.has(getAddress(owner)))) return { mark: "commissioned", product: product?.id ?? null };
+    if (onSite || (owner && own.has(getAddress(owner)))) return { mark: "commissioned", product: product?.id ?? null };
     return { mark: "earned", product: product?.id ?? null };
   }
 
-  const made = new Map<string, number>();
+  const made = requestsMade(ctx.history ?? [], ({ url, skill }) => {
+    if (typeof skill === "string" && skill) return skill;
+    const found = typeof url === "string" && URL.canParse(url) ? declaring(new URL(url).host) : [];
+    return found.length === 1 ? found[0]!.name : null;
+  });
   const lookup = (skill: string, name: string) => (ctx.seat && ctx.vault ? ctx.vault.reveal(ctx.seat, skill, name) : null);
   const defaultChain = transferChains.includes(home) ? home : transferChains[0];
   const transferSymbols = [...new Set(transferable.map(symbolOf))];
@@ -412,14 +451,17 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         headers: z.record(z.string(), z.string()).optional(),
         body: z.string().max(100_000).optional().describe("The request body, as text; set content-type in headers"),
         purpose: z.string().min(3).max(200).describe("Why this call is needed; it labels any payment"),
-        skill: z.string().optional().describe("The active skill whose host this is; its payees, limits and secrets then apply"),
+        skill: z.string().optional().describe("The active skill this call is made under; its payees, limits and secrets apply. Needed only when several active skills declare the host: otherwise the one that declares it applies"),
         maxPay: amount.optional().describe("The most this call may pay, in the asset of the payment: USDG and USDC are dollars, e.g. 0.25"),
       }),
       run: async (input, call) => {
         const url = new URL(input.url);
-        const skill = skillOf(input.skill);
-        const viaOwnHost = ctx.ownHosts.some((own) => sameSite(url.host, own));
-        const declared = skill ? skill.hosts.includes(url.host) || viaOwnHost : allowedHost(url.host);
+        const viaOwnHost = ownSite(url.host);
+        const found = declaring(url.host);
+        if (!input.skill && found.length > 1) throw new PolicyError("skill_needed", `Several active skills declare ${url.host} (${found.map((s) => s.name).join(", ")}). Set skill to the one this call is made under.`);
+        // A request to a skill's host is made under that skill, named or not, so its payees and limits always hold.
+        const skill = skillOf(input.skill) ?? found[0] ?? null;
+        const declared = skill?.hosts.includes(url.host) || viaOwnHost;
         if (!declared) throw new PolicyError("host_not_declared", `${url.host} is not declared by any active skill. Call only the hosts your skills list${ctx.ownHosts.length ? ` or the product's own site (${ctx.ownHosts.join(", ")})` : ""}; for other public pages use web search or fetch, if available, or report this as a place you got stuck.`);
         const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: input.body ?? null }, (id) => ctx.cards?.open(id, who) ?? null);
         const secrets = injectSecrets({ url: url.href, headers: cards.headers, body: cards.body }, skill ? { name: skill.name, hosts: skill.hosts, secrets: skill.secrets ?? [] } : null, lookup);
@@ -624,7 +666,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         run: async (input, call) => {
           const host = input.host.toLowerCase();
           const skill = skillOf(input.skill);
-          const usable = (skill ? skill.hosts.includes(host) : allowedHost(host)) || ctx.ownHosts.some((own) => sameSite(host, own));
+          const usable = (skill ? skill.hosts.includes(host) : allowedHost(host)) || ownSite(host);
           if (!usable) throw new PolicyError("host_not_declared", `${host} is not declared by any active skill, so a card for it could never be used. Nothing was paid.`);
           const marked = merchantMark(host);
           const out = await desk.buy({ merchant: input.merchant, host, amount: input.amount, purpose: input.purpose }, { ...who, book, policy, mark: marked.mark, product: marked.product, skill: skill?.name ?? null, net, call: call?.id ?? null });
