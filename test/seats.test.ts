@@ -183,6 +183,8 @@ test("every signed seat action takes effect once, however its signature is spell
 
   await once("POST", `${base}/topups`, { model: "1000000", spend: "0", ...(await signed({ action: "usage.topup", model: "1000000", spend: "0" })) });
   assert.equal(statementSchema.parse(await (await read(client, agentId, `${base}/usage`)).json()).topups.length, 1, "one top-up order");
+  await d.travel(holding().ends_at - now() - 2 * DAY);
+  await renew(client, agentId);
   await once("POST", `${base}/renewal/cancel`, await signed({ action: "renewal.cancel" }));
   await once("POST", `${base}/data/delete`, await signed({ action: "data.delete" }));
 
@@ -561,9 +563,9 @@ test("an operator sees a seat's paused mail and lets it send again", async () =>
 });
 
 test("the client deletes the seat's data before the end, and the seat runs on empty", async () => {
-  await listProduct("acme-notes");
-  const { client, agentId, holding } = await buy(undefined, { skills: ["acme-notes"] });
-  assert.deepEqual(d.seatSkills.list(agentId).catalog.map((c) => c.name), ["acme-notes"]);
+  await listProduct("acme-ledger");
+  const { client, agentId, holding } = await buy(undefined, { skills: ["acme-ledger"] });
+  assert.deepEqual(d.seatSkills.list(agentId).catalog.map((c) => c.name), ["acme-ledger"]);
   d.notes(agentId).write("plan", "Call Acme on Tuesday.");
   const msg = sentSchema.parse(await (await send(client, agentId, "Remember Acme's preferences.")).json());
   const busy = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
