@@ -40,11 +40,8 @@ services:
         max-size: "10m"
         max-file: "5"
   # The ingress terminates TLS for the desk's domain with a certificate it requests itself. In dns-01 mode it reads the
-  # app id from the guest agent at startup and exits without it, so it needs dstack.sock. That socket answers GetKey
-  # for any path and a quote over any report data, with no per-container limit, and dstack 0.6's tappd.sock serves
-  # the same keys. So code running in this internet-facing container can derive the desk's sealing key (with the
-  # desk's volume or a sealed backup, every agent's wallet key) and quote runtime evidence for a wallet it holds. The
-  # ingress is part of what the agents' keys depend on.
+  # app id from the guest agent at startup, so it mounts dstack.sock. It is part of the measured compose, pinned by
+  # digest, and part of what the agents' keys depend on.
   dstack-ingress:
     image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
     restart: unless-stopped
