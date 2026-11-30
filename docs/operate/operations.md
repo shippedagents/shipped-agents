@@ -786,6 +786,7 @@ rows are among them, so an alert on `warn` and `error` alone does not see them:
 | `ops: rotating an agent's wallet` (warn) | An operator started a rotation, with the reason. |
 | `task <id>: concede failed: …` (info) | A failed job's concession did not reach the chain. The job's terms still refund the client, by a rejection or once the review window closes; read the task with `ops task`. |
 | `task <id>: dropped a torn final line of <n> bytes from <path>` (info) | A transcript whose last line was cut short by a stop was repaired when it was opened again. No action unless it repeats. |
+| `task <id>: transcript: …` (info) | A failed task's last transcript line could not be written. Its money path does not depend on it: the job is still conceded and a run still refunded. Read the task with `ops task`. |
 
 In the release compose, Docker keeps the desk's logs in up to five files of 10 MB each. The release deploys the CVM
 with `--no-public-logs`, so its container logs are not published

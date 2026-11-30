@@ -262,6 +262,13 @@ Seats get an inbox only when `SA_EMAIL_PROVIDER` is `resend` or `mailgun`, with 
 `SA_EMAIL_WEBHOOK_SECRET` and `SA_EMAIL_DOMAIN`. Without a provider, `/v1/config` says `"email": false` and seats have
 no mail. The sending and waking limits are in [Configuration](../reference/configuration.md#mail-for-seats).
 
+Every request to the provider goes through the network guard: https only, public addresses only, one request, 20
+seconds and at most 8 MB for an API answer, 256 KB for an attachment. A provider address set in `SA_EMAIL_API_BASE`
+(Mailgun's EU region, for example) has to meet the same rule. With Resend, a sender passes the checks on its API's
+SPF, DKIM and DMARC verdicts. With Mailgun, only on Mailgun's own `X-Mailgun-Spf` and `X-Mailgun-Dkim-Check-Result`
+headers, each counted when it appears exactly once; Mailgun adds them only when the domain's spam filter is set to
+"Mark spam with MIME headers", so set it, or no Mailgun mail passes the sender checks and none wakes a seat.
+
 ### The web app
 
 The desk serves the build in `SA_WEB_DIR` (default `web/dist`) whenever one is there, and logs its tree hash in the
