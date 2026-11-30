@@ -6,8 +6,8 @@ import { caip10, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
-import type { Product } from "./store.ts";
-import type { Bill } from "./shapes.ts";
+import type { Product, QuoteRow } from "./store.ts";
+import type { Bill, TermsBill } from "./shapes.ts";
 
 export const QUOTE_TTL = 3_600;
 const DAY = 86_400;
@@ -81,8 +81,8 @@ export interface Terms {
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
   ownPayees: Address[];
-  /** A seat's price, itemised: the month's fee and the usage billed since the last bill. */
-  bill?: Bill | null;
+  /** A seat's price: the month's fee and the usage billed since the last bill, as a total. */
+  bill?: TermsBill | null;
   /** A renewal: the engagement of the seat month it continues. */
   renews?: string | null;
   issuedAt: number;
@@ -100,6 +100,8 @@ export interface SeatTerms {
 
 export interface Quote {
   terms: Terms;
+  /** A seat's bill, itemised, for its holder only: the terms are public and carry the totals. */
+  bill: Bill | null;
   /** The terms document exactly as served at `termsURI`; `termsHash` is its keccak256. */
   document: string;
   termsHash: Hash;
@@ -171,6 +173,7 @@ export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\
 export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms }): Quote {
   const { config, now } = ctx;
   const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config);
+  const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
   let end: number;
   if (request.product === "job") {
@@ -205,7 +208,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: ((price * BigInt(config.workerBondBps)) / 10_000n).toString() } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
-    ...(request.product === "seat" ? { bill: ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }, renews: ctx.seat?.renews ?? null } : {}),
+    ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
   };
@@ -234,8 +237,11 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     nonce: freshNonce(),
     deadline: BigInt(terms.validUntil),
   };
-  return { terms, document, termsHash, termsURI, message, typedData: engagementTypedData(config.chainId, ctx.registry, message) };
+  return { terms, bill, document, termsHash, termsURI, message, typedData: engagementTypedData(config.chainId, ctx.registry, message) };
 }
+
+/** A seat month's bill, itemised, from its quote: the terms carry only the totals. */
+export const seatBill = (row: Pick<QuoteRow, "bill" | "price">): Bill => (row.bill ? (JSON.parse(row.bill) as Bill) : { fee: row.price, usage: null, total: row.price });
 
 /** The message as stored: bigints as decimal strings. */
 export const messageToJson = (m: EngagementMessage) => JSON.stringify(m, (_k, v) => (typeof v === "bigint" ? v.toString() : v));

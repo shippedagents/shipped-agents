@@ -42,7 +42,7 @@ export interface Delivery {
 
 /** The clock and the model budget of the run the tools work in, all times unix seconds. */
 export interface Budget {
-  /** When the client needs the work: a job's deadline, or null when the terms set none. */
+  /** When the client needs the work: a job's or a run's deadline, or null when the terms set none. */
   deadline: number | null;
   /** When the runtime ends the run, with whatever has been delivered by then. */
   cutoff: number;

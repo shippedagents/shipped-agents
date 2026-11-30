@@ -77,6 +77,8 @@ export interface QuoteRow {
   terms_hash: string;
   message: string;
   price: string;
+  /** A seat's bill, itemised, as JSON: read by its holder only, while the terms are public. */
+  bill: string | null;
   expires_at: number;
   status: "open" | "accepted" | "expired";
   created_at: number;
@@ -132,8 +134,6 @@ export interface HoldingRow {
   /** The end of the last paid month that opened. */
   ends_at: number;
   grace_until: number | null;
-  /** 0 once the client cancelled renewal. */
-  renew: number;
   ended_by: "expiry" | "operator" | "client" | null;
   reason: string | null;
   /** Usage up to here is on a paid bill or settled against top-ups. */
@@ -207,7 +207,7 @@ create table if not exists pending (
 );
 create table if not exists seat_holdings (
   id text primary key, agent_id text not null, client text not null, state text not null, opened_at integer not null,
-  ends_at integer not null, grace_until integer, renew integer not null default 1, ended_by text, reason text,
+  ends_at integer not null, grace_until integer, ended_by text, reason text,
   billed_through integer not null, retire integer not null default 0, wipe_attempts integer not null default 0,
   wipe_next integer not null default 0, wipe_error text, released_at integer, updated_at integer not null
 );
@@ -228,6 +228,7 @@ const ADDED: Record<string, Record<string, string>> = {
   },
   quotes: {
     caller: "text",
+    bill: "text",
   },
   tasks: {
     envelope: "text",
@@ -327,8 +328,8 @@ export function openStore(dataDir: string) {
       remove: (keyName: string) => run("delete from pending where key_name = ?", keyName),
     },
     quotes: {
-      add: (row: Omit<QuoteRow, "created_at" | "status">) =>
-        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.expires_at, now()),
+      add: (row: Omit<QuoteRow, "created_at" | "status" | "bill"> & { bill?: string | null }) =>
+        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, bill, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.bill ?? null, row.expires_at, now()),
       get: (id: string) => one<QuoteRow>("select * from quotes where id = ?", id),
       byTermsHash: (hash: string) => one<QuoteRow>("select * from quotes where terms_hash = ?", hash.toLowerCase()),
       /** Marks the quote accepted once; a second caller gets false. A quote is used once, whatever happens next. */

@@ -917,122 +917,6 @@
                                     {
                                       "type": "object",
                                       "properties": {
-                                        "from": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "to": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "model": {
-                                          "type": "object",
-                                          "properties": {
-                                            "turns": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "inputTokens": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "outputTokens": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "cost": {
-                                              "type": "string",
-                                              "pattern": "^\\d+$",
-                                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                            }
-                                          },
-                                          "required": [
-                                            "turns",
-                                            "inputTokens",
-                                            "outputTokens",
-                                            "cost"
-                                          ],
-                                          "additionalProperties": false
-                                        },
-                                        "spend": {
-                                          "type": "array",
-                                          "items": {
-                                            "type": "object",
-                                            "properties": {
-                                              "label": {
-                                                "type": "string"
-                                              },
-                                              "chainId": {
-                                                "type": "integer",
-                                                "minimum": -9007199254740991,
-                                                "maximum": 9007199254740991
-                                              },
-                                              "asset": {
-                                                "type": "string"
-                                              },
-                                              "symbol": {
-                                                "type": "string"
-                                              },
-                                              "amount": {
-                                                "type": "string",
-                                                "pattern": "^\\d+$",
-                                                "description": "In the asset's own smallest unit."
-                                              },
-                                              "cost": {
-                                                "anyOf": [
-                                                  {
-                                                    "type": "string",
-                                                    "pattern": "^\\d+$",
-                                                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                                  },
-                                                  {
-                                                    "type": "null"
-                                                  }
-                                                ],
-                                                "description": "In USDG units. Null for an asset that is not a dollar stablecoin, which is not billed."
-                                              }
-                                            },
-                                            "required": [
-                                              "label",
-                                              "chainId",
-                                              "asset",
-                                              "symbol",
-                                              "amount",
-                                              "cost"
-                                            ],
-                                            "additionalProperties": false
-                                          }
-                                        },
-                                        "cost": {
-                                          "type": "string",
-                                          "pattern": "^\\d+$",
-                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                        },
-                                        "markupBps": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "markup": {
-                                          "type": "string",
-                                          "pattern": "^\\d+$",
-                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                        },
-                                        "charge": {
-                                          "type": "string",
-                                          "pattern": "^\\d+$",
-                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                        },
-                                        "credit": {
-                                          "type": "string",
-                                          "pattern": "^\\d+$",
-                                          "description": "Paid already by top-ups."
-                                        },
                                         "due": {
                                           "type": "string",
                                           "pattern": "^\\d+$",
@@ -1040,15 +924,6 @@
                                         }
                                       },
                                       "required": [
-                                        "from",
-                                        "to",
-                                        "model",
-                                        "spend",
-                                        "cost",
-                                        "markupBps",
-                                        "markup",
-                                        "charge",
-                                        "credit",
                                         "due"
                                       ],
                                       "additionalProperties": false
@@ -1057,7 +932,7 @@
                                       "type": "null"
                                     }
                                   ],
-                                  "description": "Usage since the last bill, for a renewal."
+                                  "description": "For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."
                                 },
                                 "total": {
                                   "type": "string",
@@ -1071,7 +946,7 @@
                                 "total"
                               ],
                               "additionalProperties": false,
-                              "description": "A seat's price, itemised."
+                              "description": "A seat's price: the month's fee and the usage it bills."
                             },
                             {
                               "type": "null"
@@ -1508,122 +1383,6 @@
                                         {
                                           "type": "object",
                                           "properties": {
-                                            "from": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "to": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "model": {
-                                              "type": "object",
-                                              "properties": {
-                                                "turns": {
-                                                  "type": "integer",
-                                                  "minimum": -9007199254740991,
-                                                  "maximum": 9007199254740991
-                                                },
-                                                "inputTokens": {
-                                                  "type": "integer",
-                                                  "minimum": -9007199254740991,
-                                                  "maximum": 9007199254740991
-                                                },
-                                                "outputTokens": {
-                                                  "type": "integer",
-                                                  "minimum": -9007199254740991,
-                                                  "maximum": 9007199254740991
-                                                },
-                                                "cost": {
-                                                  "type": "string",
-                                                  "pattern": "^\\d+$",
-                                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                                }
-                                              },
-                                              "required": [
-                                                "turns",
-                                                "inputTokens",
-                                                "outputTokens",
-                                                "cost"
-                                              ],
-                                              "additionalProperties": false
-                                            },
-                                            "spend": {
-                                              "type": "array",
-                                              "items": {
-                                                "type": "object",
-                                                "properties": {
-                                                  "label": {
-                                                    "type": "string"
-                                                  },
-                                                  "chainId": {
-                                                    "type": "integer",
-                                                    "minimum": -9007199254740991,
-                                                    "maximum": 9007199254740991
-                                                  },
-                                                  "asset": {
-                                                    "type": "string"
-                                                  },
-                                                  "symbol": {
-                                                    "type": "string"
-                                                  },
-                                                  "amount": {
-                                                    "type": "string",
-                                                    "pattern": "^\\d+$",
-                                                    "description": "In the asset's own smallest unit."
-                                                  },
-                                                  "cost": {
-                                                    "anyOf": [
-                                                      {
-                                                        "type": "string",
-                                                        "pattern": "^\\d+$",
-                                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                                      },
-                                                      {
-                                                        "type": "null"
-                                                      }
-                                                    ],
-                                                    "description": "In USDG units. Null for an asset that is not a dollar stablecoin, which is not billed."
-                                                  }
-                                                },
-                                                "required": [
-                                                  "label",
-                                                  "chainId",
-                                                  "asset",
-                                                  "symbol",
-                                                  "amount",
-                                                  "cost"
-                                                ],
-                                                "additionalProperties": false
-                                              }
-                                            },
-                                            "cost": {
-                                              "type": "string",
-                                              "pattern": "^\\d+$",
-                                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                            },
-                                            "markupBps": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "markup": {
-                                              "type": "string",
-                                              "pattern": "^\\d+$",
-                                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                            },
-                                            "charge": {
-                                              "type": "string",
-                                              "pattern": "^\\d+$",
-                                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                            },
-                                            "credit": {
-                                              "type": "string",
-                                              "pattern": "^\\d+$",
-                                              "description": "Paid already by top-ups."
-                                            },
                                             "due": {
                                               "type": "string",
                                               "pattern": "^\\d+$",
@@ -1631,15 +1390,6 @@
                                             }
                                           },
                                           "required": [
-                                            "from",
-                                            "to",
-                                            "model",
-                                            "spend",
-                                            "cost",
-                                            "markupBps",
-                                            "markup",
-                                            "charge",
-                                            "credit",
                                             "due"
                                           ],
                                           "additionalProperties": false
@@ -1648,7 +1398,7 @@
                                           "type": "null"
                                         }
                                       ],
-                                      "description": "Usage since the last bill, for a renewal."
+                                      "description": "For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."
                                     },
                                     "total": {
                                       "type": "string",
@@ -1662,7 +1412,7 @@
                                     "total"
                                   ],
                                   "additionalProperties": false,
-                                  "description": "A seat's price, itemised."
+                                  "description": "A seat's price: the month's fee and the usage it bills."
                                 },
                                 {
                                   "type": "null"
@@ -2319,122 +2069,6 @@
                                 {
                                   "type": "object",
                                   "properties": {
-                                    "from": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "to": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "model": {
-                                      "type": "object",
-                                      "properties": {
-                                        "turns": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "inputTokens": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "outputTokens": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "cost": {
-                                          "type": "string",
-                                          "pattern": "^\\d+$",
-                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                        }
-                                      },
-                                      "required": [
-                                        "turns",
-                                        "inputTokens",
-                                        "outputTokens",
-                                        "cost"
-                                      ],
-                                      "additionalProperties": false
-                                    },
-                                    "spend": {
-                                      "type": "array",
-                                      "items": {
-                                        "type": "object",
-                                        "properties": {
-                                          "label": {
-                                            "type": "string"
-                                          },
-                                          "chainId": {
-                                            "type": "integer",
-                                            "minimum": -9007199254740991,
-                                            "maximum": 9007199254740991
-                                          },
-                                          "asset": {
-                                            "type": "string"
-                                          },
-                                          "symbol": {
-                                            "type": "string"
-                                          },
-                                          "amount": {
-                                            "type": "string",
-                                            "pattern": "^\\d+$",
-                                            "description": "In the asset's own smallest unit."
-                                          },
-                                          "cost": {
-                                            "anyOf": [
-                                              {
-                                                "type": "string",
-                                                "pattern": "^\\d+$",
-                                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                              },
-                                              {
-                                                "type": "null"
-                                              }
-                                            ],
-                                            "description": "In USDG units. Null for an asset that is not a dollar stablecoin, which is not billed."
-                                          }
-                                        },
-                                        "required": [
-                                          "label",
-                                          "chainId",
-                                          "asset",
-                                          "symbol",
-                                          "amount",
-                                          "cost"
-                                        ],
-                                        "additionalProperties": false
-                                      }
-                                    },
-                                    "cost": {
-                                      "type": "string",
-                                      "pattern": "^\\d+$",
-                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                    },
-                                    "markupBps": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "markup": {
-                                      "type": "string",
-                                      "pattern": "^\\d+$",
-                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                    },
-                                    "charge": {
-                                      "type": "string",
-                                      "pattern": "^\\d+$",
-                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                    },
-                                    "credit": {
-                                      "type": "string",
-                                      "pattern": "^\\d+$",
-                                      "description": "Paid already by top-ups."
-                                    },
                                     "due": {
                                       "type": "string",
                                       "pattern": "^\\d+$",
@@ -2442,15 +2076,6 @@
                                     }
                                   },
                                   "required": [
-                                    "from",
-                                    "to",
-                                    "model",
-                                    "spend",
-                                    "cost",
-                                    "markupBps",
-                                    "markup",
-                                    "charge",
-                                    "credit",
                                     "due"
                                   ],
                                   "additionalProperties": false
@@ -2459,7 +2084,7 @@
                                   "type": "null"
                                 }
                               ],
-                              "description": "Usage since the last bill, for a renewal."
+                              "description": "For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."
                             },
                             "total": {
                               "type": "string",
@@ -2473,7 +2098,7 @@
                             "total"
                           ],
                           "additionalProperties": false,
-                          "description": "A seat's price, itemised."
+                          "description": "A seat's price: the month's fee and the usage it bills."
                         },
                         {
                           "type": "null"
@@ -4780,7 +4405,7 @@
                     },
                     "renews": {
                       "type": "boolean",
-                      "description": "False once the client cancelled renewal."
+                      "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
                     },
                     "endedBy": {
                       "anyOf": [
@@ -5235,7 +4860,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6118,7 +5743,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6683,7 +6308,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6849,7 +6474,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7729,7 +7354,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8087,7 +7712,7 @@
     },
     "/v1/seats/{agentId}/renewal/cancel": {
       "post": {
-        "summary": "Cancel renewal. A renewal paid for a month that has not started is refunded in full. Sign hashJson({ action: \"renewal.cancel\" }).",
+        "summary": "Take back a paid renewal whose month has not started; its fee is refunded in full. Nothing renews by itself. Sign hashJson({ action: \"renewal.cancel\" }).",
         "tags": [
           "seats"
         ],
@@ -8179,7 +7804,7 @@
                         },
                         "renews": {
                           "type": "boolean",
-                          "description": "False once the client cancelled renewal."
+                          "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
                         },
                         "endedBy": {
                           "anyOf": [
@@ -8465,7 +8090,7 @@
             }
           },
           "409": {
-            "description": "That signature was already used.",
+            "description": "No paid renewal to take back, one is being recorded, or that signature was already used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8475,7 +8100,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8657,7 +8282,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8803,14 +8428,15 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
                           },
-                          "markdown": {
-                            "type": "string"
+                          "url": {
+                            "type": "string",
+                            "description": "Where to download the note as Markdown."
                           }
                         },
                         "required": [
                           "name",
                           "bytes",
-                          "markdown"
+                          "url"
                         ],
                         "additionalProperties": false
                       }
@@ -9308,7 +8934,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9473,7 +9099,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9630,7 +9256,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9802,7 +9428,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9991,7 +9617,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10157,7 +9783,7 @@
             }
           },
           "410": {
-            "description": "The seat's month ended. Renew to continue.",
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15447,122 +15073,6 @@
                           {
                             "type": "object",
                             "properties": {
-                              "from": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              "to": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              "model": {
-                                "type": "object",
-                                "properties": {
-                                  "turns": {
-                                    "type": "integer",
-                                    "minimum": -9007199254740991,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "inputTokens": {
-                                    "type": "integer",
-                                    "minimum": -9007199254740991,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "outputTokens": {
-                                    "type": "integer",
-                                    "minimum": -9007199254740991,
-                                    "maximum": 9007199254740991
-                                  },
-                                  "cost": {
-                                    "type": "string",
-                                    "pattern": "^\\d+$",
-                                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                  }
-                                },
-                                "required": [
-                                  "turns",
-                                  "inputTokens",
-                                  "outputTokens",
-                                  "cost"
-                                ],
-                                "additionalProperties": false
-                              },
-                              "spend": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "label": {
-                                      "type": "string"
-                                    },
-                                    "chainId": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "asset": {
-                                      "type": "string"
-                                    },
-                                    "symbol": {
-                                      "type": "string"
-                                    },
-                                    "amount": {
-                                      "type": "string",
-                                      "pattern": "^\\d+$",
-                                      "description": "In the asset's own smallest unit."
-                                    },
-                                    "cost": {
-                                      "anyOf": [
-                                        {
-                                          "type": "string",
-                                          "pattern": "^\\d+$",
-                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ],
-                                      "description": "In USDG units. Null for an asset that is not a dollar stablecoin, which is not billed."
-                                    }
-                                  },
-                                  "required": [
-                                    "label",
-                                    "chainId",
-                                    "asset",
-                                    "symbol",
-                                    "amount",
-                                    "cost"
-                                  ],
-                                  "additionalProperties": false
-                                }
-                              },
-                              "cost": {
-                                "type": "string",
-                                "pattern": "^\\d+$",
-                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                              },
-                              "markupBps": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              "markup": {
-                                "type": "string",
-                                "pattern": "^\\d+$",
-                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                              },
-                              "charge": {
-                                "type": "string",
-                                "pattern": "^\\d+$",
-                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
-                              },
-                              "credit": {
-                                "type": "string",
-                                "pattern": "^\\d+$",
-                                "description": "Paid already by top-ups."
-                              },
                               "due": {
                                 "type": "string",
                                 "pattern": "^\\d+$",
@@ -15570,15 +15080,6 @@
                               }
                             },
                             "required": [
-                              "from",
-                              "to",
-                              "model",
-                              "spend",
-                              "cost",
-                              "markupBps",
-                              "markup",
-                              "charge",
-                              "credit",
                               "due"
                             ],
                             "additionalProperties": false
@@ -15587,7 +15088,7 @@
                             "type": "null"
                           }
                         ],
-                        "description": "Usage since the last bill, for a renewal."
+                        "description": "For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."
                       },
                       "total": {
                         "type": "string",
@@ -15601,7 +15102,7 @@
                       "total"
                     ],
                     "additionalProperties": false,
-                    "description": "A seat's price, itemised."
+                    "description": "A seat's price: the month's fee and the usage it bills."
                   },
                   {
                     "type": "null"
@@ -15960,7 +15461,7 @@
           },
           "renews": {
             "type": "boolean",
-            "description": "False once the client cancelled renewal."
+            "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
           },
           "endedBy": {
             "anyOf": [

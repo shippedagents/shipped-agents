@@ -15,6 +15,8 @@ import { seatUsage } from "../src/usage.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
+import type { Terms } from "../src/quote.ts";
+import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
@@ -181,6 +183,8 @@ test("every signed seat action takes effect once, however its signature is spell
 
   await once("POST", `${base}/topups`, { model: "1000000", spend: "0", ...(await signed({ action: "usage.topup", model: "1000000", spend: "0" })) });
   assert.equal(statementSchema.parse(await (await read(client, agentId, `${base}/usage`)).json()).topups.length, 1, "one top-up order");
+  await d.travel(holding().ends_at - now() - 2 * DAY);
+  await renew(client, agentId);
   await once("POST", `${base}/renewal/cancel`, await signed({ action: "renewal.cancel" }));
   await once("POST", `${base}/data/delete`, await signed({ action: "data.delete" }));
 
@@ -253,7 +257,7 @@ test("a seat's spending allowance is what can still be paid before the charge fo
   assert.ok(marked.charge(left) <= 2_000_000n && marked.charge(left + 1n) > 2_000_000n, String(left));
 });
 
-test("a renewal in the last week joins the month at its end, bills the usage itemised in its terms, and uses the credit", async () => {
+test("a renewal in the last week joins the month at its end, bills the usage in its terms and itemises it for the holder only", async () => {
   const { client, agentId, taskId, holding } = await buy();
   const early = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
   assert.equal(early.status, 409);
@@ -269,19 +273,21 @@ test("a renewal in the last week joins the month at its end, bills the usage ite
   await d.travel(end - now() - 6 * DAY);
   const { q, taskId: next } = await renew(client, agentId);
   const terms = termsSchema.parse(q.terms);
-  const bill = terms.bill!;
-  assert.equal(bill.fee, SEAT.toString());
-  assert.equal(bill.usage!.model.cost, "750000");
-  assert.deepEqual(bill.usage!.spend.map((s) => [s.label, s.amount]), [["earned", "250000"]]);
-  assert.equal(bill.usage!.due, "1000000");
-  assert.equal(bill.total, (SEAT + 1_000_000n).toString());
-  assert.equal(terms.price.amount, bill.total);
+  assert.deepEqual(terms.bill, { fee: SEAT.toString(), usage: { due: "1000000" }, total: (SEAT + 1_000_000n).toString() }, "the public terms carry the totals only");
+  assert.equal(terms.price.amount, terms.bill!.total);
   assert.equal(terms.renews, d.store.tasks.get(taskId)!.engagement_id);
+  const published = await (await d.request(`/v1/terms/${q.termsHash}`)).text();
+  assert.doesNotMatch(published, /"model"|"spend"|"credit"|"charge"/, "nothing of the usage itself is published");
+  const statement = statementSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/usage`)).json());
+  const bill = statement.bills.find((b) => b.taskId === next)!.usage!;
+  assert.equal(bill.model.cost, "750000");
+  assert.deepEqual(bill.spend.map((s) => [s.label, s.amount]), [["earned", "250000"]]);
+  assert.equal(bill.due, "1000000");
 
   const engagement = await d.w.reader.engagement(BigInt(d.store.tasks.get(next)!.engagement_id!));
   assert.equal(Number(engagement.start), end, "the new month starts where the old one ends: no gap, no overlap");
   assert.equal(holding().ends_at, end + 30 * DAY);
-  assert.equal(holding().billed_through, bill.usage!.to);
+  assert.equal(holding().billed_through, bill.to);
   await d.holdings.tick();
   await settled(() => d.till.forTask(next)[0]!.released === "1000000", "the billed usage to move to revenue");
 
@@ -483,7 +489,14 @@ test("an operator ends a seat early: the fee for the time used moves to revenue 
   assert.equal(d.store.tasks.get(taskId)!.state, "ended");
   const renewal = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
   assert.equal(((await renewal.json()) as { error: string }).error, "seat_closed");
-  assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).endedBy, "operator");
+  const view = seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json());
+  assert.equal(view.endedBy, "operator");
+  assert.match(view.next!, /^This seat was ended early and cannot be renewed\. Take what you need from it before \d{4}-\d\d-\d\d, when its data is wiped\.$/);
+  const message = await send(client, agentId, "Are you still there?");
+  assert.equal(message.status, 410);
+  const refused = (await message.json()) as { error: string; detail: string };
+  assert.equal(refused.error, "seat_ended");
+  assert.match(refused.detail, /^This seat was ended early on \d{4}-\d\d-\d\d and cannot be renewed\. Its data is kept until \d{4}-\d\d-\d\d, then wiped\. To continue, take a new seat\.$/);
 });
 
 test("an operator ending a seat early stops the messages it is running", async () => {
@@ -501,14 +514,21 @@ test("an operator ending a seat early stops the messages it is running", async (
 
 test("cancelling renewal refunds a renewal paid for a month that has not started, and keeps the usage it paid for", async () => {
   const { client, agentId, holding } = await buy();
+  const view = async () => seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json());
+  const cancel = async () => d.post(`/v1/seats/${agentId}/renewal/cancel`, await act(client, agentId, hashJson({ action: "renewal.cancel" })));
+  assert.equal((await view()).renews, false, "nothing renews by itself");
+  const nothing = await cancel();
+  assert.equal(nothing.status, 409);
+  assert.deepEqual(await nothing.json(), { error: "no_renewal", detail: "This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote." });
   const msg = sentSchema.parse(await (await send(client, agentId, "One thing before the month ends.")).json());
   spendModel(agentId, msg.taskId, 0.5);
   finish(msg.taskId);
   const end = holding().ends_at;
   await d.travel(end - now() - 2 * DAY);
   const { taskId: next } = await renew(client, agentId);
+  assert.equal((await view()).renews, true, "a paid month follows this one");
   const before = await d.balance(client.address);
-  const res = await d.post(`/v1/seats/${agentId}/renewal/cancel`, await act(client, agentId, hashJson({ action: "renewal.cancel" })));
+  const res = await cancel();
   assert.equal(res.status, 200, await res.clone().text());
   const body = (await res.json()) as { seat: { renews: boolean; endsAt: number }; refunded: string[] };
   assert.deepEqual(body.refunded, [next]);
@@ -543,11 +563,14 @@ test("an operator sees a seat's paused mail and lets it send again", async () =>
 });
 
 test("the client deletes the seat's data before the end, and the seat runs on empty", async () => {
-  const { client, agentId, holding } = await buy();
+  await listProduct("acme-ledger");
+  const { client, agentId, holding } = await buy(undefined, { skills: ["acme-ledger"] });
+  assert.deepEqual(d.seatSkills.list(agentId).catalog.map((c) => c.name), ["acme-ledger"]);
   d.notes(agentId).write("plan", "Call Acme on Tuesday.");
   const msg = sentSchema.parse(await (await send(client, agentId, "Remember Acme's preferences.")).json());
   const busy = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
   assert.equal(busy.status, 409, "it waits for the message that is running");
+  assert.equal(((await busy.json()) as { detail: string }).detail, "A message is still running. Delete the data once it finishes.");
   finish(msg.taskId);
   const res = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
   const report = wipeSchema.parse(await res.json());
@@ -556,15 +579,21 @@ test("the client deletes the seat's data before the end, and the seat runs on em
   assert.equal(d.notes(agentId).list().length, 0);
   assert.equal(d.store.tasks.get(msg.taskId)!.brief, null);
   assert.equal(holding().state, "active");
-  assert.equal((await send(client, agentId, "Start fresh.")).status, 202);
+  const fresh = sentSchema.parse(await (await send(client, agentId, "Start fresh.")).json());
+  // The worker loads the next message's skills with the terms of the month it belongs to.
+  const task = d.store.tasks.get(fresh.taskId)!;
+  const source: SkillSource = d.seatSkills.source();
+  source(task, JSON.parse(d.store.quotes.get(d.store.tasks.get(task.parent!)!.quote_id)!.terms) as Terms);
+  assert.deepEqual(d.seatSkills.list(agentId).catalog, [], "the picks named in the quote stay deleted");
 });
 
 test("the notebook exports as Markdown, one note at a time and as one document", async () => {
   const { client, agentId } = await buy();
   d.notes(agentId).write("partners", "Acme prefers mail before noon.");
   d.notes(agentId).write("open-questions", "- Pricing for Q1\n- Who signs");
-  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: { name: string; markdown: string }[] };
+  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: Record<string, unknown>[] };
   assert.deepEqual(list.notes.map((n) => n.name), ["open-questions", "partners"]);
+  assert.deepEqual(list.notes[1], { name: "partners", bytes: 30, url: `http://desk.test/v1/seats/${agentId}/notes/partners` });
   const one = await read(client, agentId, `/v1/seats/${agentId}/notes/partners`);
   assert.equal(one.headers.get("content-type"), "text/markdown; charset=utf-8");
   assert.equal(await one.text(), "# partners\n\nAcme prefers mail before noon.\n");
@@ -646,6 +675,16 @@ test("a seat quote's catalog skills must be listed, and a pick made at purchase 
   const { agentId } = await buy(undefined, { skills: ["acme-prices"] });
   assert.ok(d.seatSkills.list(agentId).catalog.some((c) => c.name === "acme-prices"));
 });
+
+async function listProduct(id: string) {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const bundle = toBundle(skillFiles(id, { publisher: owner.address }));
+  const product: ProductInput = { id, name: id, description: `${id} sells daily figures agents can read while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: [] };
+  const at = now();
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
+  assert.equal((await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) })).status, 200);
+}
 
 function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): Entry[] {
   const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });

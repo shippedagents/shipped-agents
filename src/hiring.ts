@@ -11,7 +11,7 @@ export * from "./shapes.ts";
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 
-export function quoteView(q: Quote, config: Config): QuoteView {
+export function quoteView(q: Omit<Quote, "bill">, config: Config): QuoteView {
   const at = `${config.publicUrl}/v1/quotes/${q.terms.quoteId}`;
   return {
     quoteId: q.terms.quoteId,
