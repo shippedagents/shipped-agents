@@ -411,7 +411,7 @@ export function pages(options: PagesOptions) {
 
     const result = checkEvidence(served, { chainId: config.chainId, identityRegistry, agentId: id, agentWallet: wallet, binding, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, pins });
     const age = now() - Number(runtime.setAt);
-    const checks = [...result.checks, { name: "age", ok: age <= MAX_AGE_DAYS * DAY, detail: `Recorded ${Math.floor(age / DAY)} days ago.` }];
+    const checks = [...result.checks, { name: "age", ok: age <= MAX_AGE_DAYS * DAY, detail: `Recorded ${plural(Math.floor(age / DAY), "day")} ago.` }];
     const open = result.open.filter((c) => !DISCLOSURES.has(c.name));
     const uncovered = result.open.filter((c) => DISCLOSURES.has(c.name));
     const view = { ...base, runtime: summary, open, uncovered };

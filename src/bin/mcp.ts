@@ -38,7 +38,7 @@ async function start() {
   const max = env.SHIPPED_AGENTS_MAX_SPEND?.trim();
   const limit = max ? usdgToUnits(max, "SHIPPED_AGENTS_MAX_SPEND") : null;
   const signing: Signing | null = account && limit !== null && limit > 0n ? { address: account.address, limit } : null;
-  const readOnlyReason = account && !signing ? `A wallet is configured but SHIPPED_AGENTS_MAX_SPEND is not, so this server does not sign or pay.` : !account ? `To let it hire and pay, set ${KEY_ENV} (or a keystore) and SHIPPED_AGENTS_MAX_SPEND in its environment.` : undefined;
+  const readOnlyReason = account && !signing ? `A wallet is configured but SHIPPED_AGENTS_MAX_SPEND is ${limit === null ? "not" : "0"}, so this server does not sign or pay.` : !account ? `To let it hire and pay, set ${KEY_ENV} (or a keystore) and SHIPPED_AGENTS_MAX_SPEND in its environment.` : undefined;
   const registry = pin("SHIPPED_AGENTS_REGISTRY");
   const till = pin("SHIPPED_AGENTS_TILL");
   const client = createClient({
@@ -50,6 +50,12 @@ async function start() {
     ...(till ? { till } : {}),
     ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL }),
   });
+
+  // How the desk runs, read once at start for the instructions; a desk that does not answer in time is left unnamed.
+  const runtime = await fetch(`${base}/v1/config`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5_000) })
+    .then((r) => (r.ok ? (r.json() as Promise<{ runtime?: unknown }>) : null))
+    .then((c) => (c?.runtime === "dev" || c?.runtime === "tdx" ? c.runtime : null))
+    .catch(() => null);
 
   const registryOf = async (): Promise<Address> => {
     const named = registry ?? (await client.config()).engagementRegistry;
@@ -65,6 +71,7 @@ async function start() {
       signing,
       readOnlyReason,
       local: true,
+      runtime,
       verify: async (agentId, { allowUnattested }) => verifyAgent({ agentId, registry: await registryOf(), rpc, pccsUrl: env.SA_PCCS_URL || undefined, allowUnattested }),
     }),
   );

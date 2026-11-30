@@ -155,7 +155,7 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
   if (!runtime || !ownerWallet) return result({ provider, engagements });
 
   const age = now - Number(runtime.setAt);
-  add("age", age <= maxAgeDays * DAY, `The evidence was recorded ${Math.floor(age / DAY)} days ago; the limit is ${maxAgeDays}.`);
+  add("age", age <= maxAgeDays * DAY, `The evidence was recorded ${plural(Math.floor(age / DAY), "day")} ago; the limit is ${maxAgeDays}.`);
 
   const evidenceURI = await runtimeEvent(reads, getAddress(registry), id, runtime.setAt, runtime.evidenceHash);
   const summary = { evidenceType: runtime.evidenceType, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, binding: runtime.binding, setAt: Number(runtime.setAt), evidenceURI, appId: null as Hex | null };
@@ -429,7 +429,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   }
   try {
     entries = parseExport(text);
-    add("export", true, `Downloaded ${entries.length} entries, each in canonical form.`);
+    add("export", true, `Downloaded ${plural(entries.length, "entry", "entries")}, each in canonical form.`);
   } catch (error) {
     add("export", false, (error as Error).message);
     return finish();
@@ -440,7 +440,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
 
   const headAt = (count: number) => (count === 0 ? zeroHash : entries[count - 1]?.hash);
   const prefixes = list.checkpoints.filter((c) => headAt(c.count) !== c.head || c.count > entries.length);
-  add("checkpoint_history", prefixes.length === 0, prefixes.length ? `Checkpoint ${prefixes[0]!.n} names head ${prefixes[0]!.head} after ${prefixes[0]!.count} entries, which this export does not have.` : `Every one of the ${list.checkpoints.length} checkpoints names a head this export has.`);
+  add("checkpoint_history", prefixes.length === 0, prefixes.length ? `Checkpoint ${prefixes[0]!.n} names head ${prefixes[0]!.head} after ${plural(prefixes[0]!.count, "entry", "entries")}, which this export does not have.` : `Every one of the ${list.checkpoints.length} checkpoints names a head this export has.`);
 
   if (!list.latest) {
     add("checkpoint", false, "No checkpoint has been published for this ledger.");
@@ -455,8 +455,8 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     unchecked.push(...result.open);
     if (doc) {
       checkpoint = { count: doc.count, head: doc.head, ledgerHead: doc.ledgerHead, at: doc.at, reason: doc.reason, type: doc.attestation.type };
-      add("checkpoint_head", doc.count <= entries.length && headAt(doc.count) === doc.head, `The latest checkpoint covers ${doc.count} entries and its head is the export's head after them.`);
-      if (entries.length > doc.count) unchecked.push({ name: "unattested_tail", ok: false, detail: `${entries.length - doc.count} entries after the latest checkpoint are not covered by an attested checkpoint yet.` });
+      add("checkpoint_head", doc.count <= entries.length && headAt(doc.count) === doc.head, `The latest checkpoint covers ${plural(doc.count, "entry", "entries")} and its head is the export's head after ${doc.count === 1 ? "it" : "them"}.`);
+      if (entries.length > doc.count) unchecked.push({ name: "unattested_tail", ok: false, detail: `${plural(entries.length - doc.count, "entry", "entries")} after the latest checkpoint ${entries.length - doc.count === 1 ? "is" : "are"} not covered by an attested checkpoint yet.` });
       if (doc.attestation.type === "tdx" && doc.attestation.quote && result.checks.every((c) => c.ok)) {
         try {
           const verdict = await verifyQuote(doc.attestation.quote, pccsUrl);
@@ -513,7 +513,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   }
   const bad = payments.filter((p) => !p.ok);
   add("transactions", bad.length === 0, bad.length ? `${bad.length} of ${payments.length} settled entries do not match a transaction. The first is entry ${bad[0]!.seq}: ${bad[0]!.detail}` : `Each of the ${payments.length} settled entries matches its transaction on chain.`);
-  if (pending) unchecked.push({ name: "pending", ok: false, detail: `${pending} payments are not settled yet, so they have no transaction to check.` });
+  if (pending) unchecked.push({ name: "pending", ok: false, detail: pending === 1 ? "1 payment is not settled yet, so it has no transaction to check." : `${pending} payments are not settled yet, so they have no transaction to check.` });
   if (unreachable) unchecked.push({ name: "other_chains", ok: false, detail: `${unreachable} settled entries are on chains with no RPC given. Pass --chain-rpc <chainId>=<url>.` });
   if (entries.some((e) => e.type === "authorized" && e.via)) warnings.push("Some payments were made from the desk's card wallet named in each entry, which the desk publishes as one of its own wallets.");
   return finish();
@@ -809,7 +809,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       jobs.set(hire.job.id, null);
     }
   }
-  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's job registry. The first is ${jobProblems[0]}.` : "Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.");
+  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${plural(jobProblems.length, "job")} ${jobProblems.length === 1 ? "does" : "do"} not match Shipped's job registry. The first is ${jobProblems[0]}.` : "Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.");
 
   // Purchases are made on hires, so every hired agent's ledger has to be there.
   const agents = new Set(opened.map((e) => e.agentId));

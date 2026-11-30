@@ -149,6 +149,7 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByLabel("Send the seat a message").fill("Summarise today's partner threads in five lines.");
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.getByText("This month's allowance is used").waitFor({ timeout: 20_000 });
+  await page.getByText("New messages are refused until you top up or the next month starts.").waitFor();
   assert.equal(await page.getByRole("link", { name: "Top up", exact: true }).count(), 1, "the notice follows the desk's code, whatever its wording");
   await page.unroute(messages);
   const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";

@@ -64,7 +64,7 @@ export interface SeatSettings {
   releaseEvery: number;
   /** Added to model cost and spend when they are billed, in basis points. */
   markupBps: number;
-  /** What a seat may use in a month before new messages wait for a top-up: model cost and the agent's spend. */
+  /** What a seat may use in a month before new messages are refused until a top-up: model cost and the agent's spend. */
   modelCap: bigint;
   spendCap: bigint;
   /** The share of an allowance at which the client is warned, in percent. */

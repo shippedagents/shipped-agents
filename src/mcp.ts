@@ -10,6 +10,7 @@ import type { Config } from "./config.ts";
 import { DeskError } from "./desk.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
+import { SEAT_DAYS } from "./quote.ts";
 import { checkSkill, fromBundle, MAX_FILES, MAX_TOTAL } from "./skills/check.ts";
 import { verifyAgent } from "./verify.ts";
 
@@ -41,8 +42,11 @@ export interface McpOptions {
   readOnlyReason?: string;
   /** The server runs on the hirer's own machine (the stdio server), so it verifies reports itself, key or no key. */
   local?: boolean;
-  /** The desk runs in development mode, so the instructions say its agents are not in an enclave. */
-  dev?: boolean;
+  /**
+   * How the desk runs, as its config says: `dev` makes the instructions say its agents are not in an enclave, and
+   * null, for a desk that could not be read, makes them claim nothing about where its agents run.
+   */
+  runtime?: "tdx" | "dev" | null;
 }
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
@@ -74,17 +78,18 @@ export const deskVerifier = (config: Config): Verify => async (agentId, { allowU
 };
 
 const RUNTIME = {
-  enclave: "Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held.",
+  tdx: "Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held.",
   dev: "Shipped Agents hires out AI agents. This desk runs in development mode, not in an enclave: its agents' runtime evidence is marked dev and proves nothing about where they run.",
+  unknown: "Shipped Agents hires out AI agents. Where an agent runs is in its runtime evidence, which verify_agent checks.",
 };
 
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
 - job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The money is locked in a Shipped job and released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. If nobody accepts it, the money goes back to the client.
 - run: a commissioned run. An agent uses the client's own product from its public docs, with real money, and delivers an attested report of everything it did and where it got stuck.
-- seat: an agent that works only for one client for 30 days, taking instructions as messages.
+- seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
 
-export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, dev = false }: McpOptions): McpServer {
+export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
   const verifies = Boolean(client && (signs || local));
   const left = () => (signing && client ? signing.limit - client.spent() : 0n);
@@ -92,7 +97,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${dev ? RUNTIME.dev : RUNTIME.enclave} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
@@ -333,7 +338,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "take_seat",
     {
       title: "Take a monthly seat",
-      description: "Take a seat: an agent that works only for the user for 30 days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; seat_usage itemises it.",
+      description: `Take a seat: an agent that works only for the user for ${SEAT_DAYS} days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; seat_usage itemises it.`,
       inputSchema: z.object({
         brief: z.string().describe("What the seat works on, 20 to 1,500 characters."),
         skills: z.array(z.string()).optional().describe("Catalog skill ids to load, up to 20. list_catalog shows them."),

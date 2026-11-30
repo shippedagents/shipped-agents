@@ -296,6 +296,10 @@ test("an unknown command or option exits as a usage error, and every command's h
   assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--max", "2", "--yes"]), EXIT.usage);
   assert.match(t.text(), /set SHIPPED_AGENTS_KEY to its private key, or pass --keystore/);
   assert.equal(await t.run(["status", "not-a-task"]), EXIT.usage);
+  assert.equal(await t.run(["catalog", "frob", "acme"]), EXIT.usage);
+  assert.match(t.text(), /There is no catalog command frob; see npm run cli -- catalog --help\./);
+  assert.equal(await t.run(["catalog", "show"]), EXIT.usage);
+  assert.match(t.text(), /catalog show needs its argument/);
 
   const overview = terminal(null);
   assert.equal(await overview.run(["--help"]), EXIT.ok);

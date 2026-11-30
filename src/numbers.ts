@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import type { Indexer } from "./indexer.ts";
 import type { Mark } from "./marks.ts";
 import { escape, layout, RECORD_HEADERS, REPOSITORY, table } from "./pages.ts";
+import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
 import type { Outcome, Store } from "./store.ts";
 
@@ -370,7 +371,7 @@ export function numbersPage(doc: NumbersDocument): string {
   const demand = doc.figures.filter((f) => f.id !== "payments_by_label");
   const labels = doc.figures.find((f) => f.id === "payments_by_label");
   const wallets = doc.excluded.length
-    ? table(`${doc.excluded.length} wallets Shipped Agents runs`, ["Wallet", "Role"], doc.excluded.map((w) => [`<code>${escape(w.address)}</code>`, escape(ROLES[w.role])]))
+    ? table(`${plural(doc.excluded.length, "wallet")} Shipped Agents runs`, ["Wallet", "Role"], doc.excluded.map((w) => [`<code>${escape(w.address)}</code>`, escape(ROLES[w.role])]))
     : "<p>No wallets are listed.</p>";
   return layout(
     "Numbers · Shipped Agents",

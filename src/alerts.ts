@@ -4,6 +4,7 @@ import type { Config } from "./config.ts";
 import type { Mail } from "./email.ts";
 import type { Need } from "./funding.ts";
 import type { Logger } from "./log.ts";
+import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
@@ -60,7 +61,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, l
       if (loop.failures >= LOOP_FAILURES) alerts.push({ kind: "loop_failing", key: `loop:${name}`, detail: `The ${name} loop failed ${loop.failures} passes in a row: ${loop.error}`, since: loop.since });
     }
     for (const h of store.seats.inState("releasing").filter((h) => h.wipe_attempts >= 3)) {
-      alerts.push({ kind: "release_stuck", key: `seat:${h.agent_id}`, detail: `Seat ${h.agent_id}'s release failed ${h.wipe_attempts} times: ${h.wipe_error ?? "no reason recorded"}`, since: h.updated_at });
+      alerts.push({ kind: "release_stuck", key: `seat:${h.agent_id}`, detail: `Seat ${h.agent_id}'s release failed ${plural(h.wipe_attempts, "time")}: ${h.wipe_error ?? "no reason recorded"}`, since: h.updated_at });
     }
     for (const { payment, error } of till.stuck(at - MOVEMENT_STUCK)) {
       alerts.push({ kind: "movement_stuck", key: `payment:${payment.id}`, detail: `The ${payment.want} of task ${payment.task_id}'s payment has not reached the chain${error ? `: ${error}` : "."}`, since: payment.updated_at });

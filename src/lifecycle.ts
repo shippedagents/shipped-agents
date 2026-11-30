@@ -6,6 +6,7 @@ import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import { spending } from "./gas.ts";
 import { silent, type Logger } from "./log.ts";
+import { plural } from "./plural.ts";
 import { seatBill, type Terms } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
 import type { Till } from "./settlement.ts";
@@ -131,7 +132,7 @@ export function deskWipers({ store, dataDir, skills, vault, runs, notebook, mail
         const remembered = store.tasks.remembered(tasks);
         const checkpoints = runs.remembered(tasks);
         return [
-          ...(remembered ? [`${remembered} messages with their text or results`] : []),
+          ...(remembered ? [`${plural(remembered, "message")} with ${remembered === 1 ? "its" : "their"} text or results`] : []),
           ...(checkpoints ? [`${checkpoints} run checkpoints, deliveries or evidence`] : []),
           ...transcripts(tasks).filter((f) => lstatSync(f, { throwIfNoEntry: false })).map((f) => `transcript ${f}`),
         ];

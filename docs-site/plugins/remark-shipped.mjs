@@ -9,10 +9,14 @@
 // - <a id="x"></a> on the line before a heading: the heading's id, for a section that keeps an address its title's slug
 //   would not give it;
 // - a heading that skips a level (#### under ##) is set one level below the heading before it;
-// - the first paragraph: the page's lead, set under the title.
+// - the first paragraph: the page's lead, set under the title;
+// - tables generated from the code (every table of the HTTP API pages, and those between <!-- generated:x --> markers):
+//   weighed lightly in search, since they repeat words such as "required" in every row.
 //
 // rehypeShipped then puts each table in a box that scrolls on its own when the table is wider than the page, and marks
-// long unbroken code in a cell (an address, a hash) so it may wrap anywhere while short names stay whole.
+// long unbroken code in a cell (an address, a hash) so it may wrap anywhere while short names stay whole. It also sets
+// how search weighs a page: section headings at Pagefind's highest weight, and the page's main sections as a
+// `sections` field that the site's ranking (astro.config.mjs) weighs like the title.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { visit } from "unist-util-visit";
@@ -115,6 +119,17 @@ function figure(svg) {
   return `<figure class="sa-diagram"${title ? ` aria-labelledby="${title}"` : ""} style="--sa-diagram-width: ${Math.ceil((width * 12) / 14)}px">${svg}</figure>`;
 }
 
+const LIGHT = "0.1";
+
+function generatedTables(tree, source) {
+  let generated = source === "src/openapi.ts";
+  for (const node of tree.children) {
+    const marker = node.type === "html" ? /^<!-- (\/?)generated:[\w-]+ -->$/.exec(node.value.trim()) : null;
+    if (marker) generated = !marker[1];
+    else if (generated && node.type === "table") node.data = { ...node.data, hProperties: { ...node.data?.hProperties, dataPagefindWeight: LIGHT } };
+  }
+}
+
 export default function remarkShipped() {
   return (tree, file) => {
     const source = file.data.astro?.frontmatter?.source;
@@ -133,6 +148,7 @@ export default function remarkShipped() {
     tabs(tree);
     anchors(tree);
     levels(tree);
+    generatedTables(tree, source);
     const lead = tree.children[0];
     // The lead says what the page is for, so search weighs its words above the body's.
     if (lead?.type === "paragraph") lead.data = { ...lead.data, hProperties: { className: ["sa-lead"], dataPagefindWeight: "6" } };
@@ -143,6 +159,14 @@ const textOf = (node) => (node.type === "text" ? node.value : (node.children ?? 
 
 export function rehypeShipped() {
   return (tree) => {
+    const sections = [];
+    visit(tree, "element", (node) => {
+      if (node.tagName === "h2") sections.push(textOf(node).trim());
+      if (node.tagName === "h2" || node.tagName === "h3") node.properties.dataPagefindWeight = "10";
+    });
+    // Pagefind reads `key:value` pairs split at commas, so a heading's own commas and colons become spaces.
+    const first = tree.children.find((n) => n.type === "element");
+    if (first && sections.length) first.properties.dataPagefindMeta = `sections:${sections.map((s) => s.replace(/[,:]/g, " ")).join(". ")}`;
     visit(tree, "element", (node, index, parent) => {
       if (node.tagName === "code" && ["td", "th", "a"].includes(parent?.tagName) && /^\S{28,}$/.test(textOf(node))) {
         node.properties.className = [...(node.properties.className ?? []), "sa-long"];

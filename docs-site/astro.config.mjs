@@ -8,6 +8,17 @@ import codeTheme from "./src/code-theme.mjs";
 
 const SITE = "https://docs.shippedagents.com";
 
+// Sample code repeats its words (a skill that looks up prices says "price" dozens of times), so search weighs code
+// blocks lightly instead of letting them outrank the page that explains the thing.
+const lightInSearch = {
+  name: "light-in-search",
+  hooks: {
+    postprocessRenderedBlockGroup: ({ renderData }) => {
+      renderData.groupAst.properties.dataPagefindWeight = "0.1";
+    },
+  },
+};
+
 const sidebar = SECTIONS.map((section) => ({
   label: section.label,
   items: section.pages.map((page) =>
@@ -53,7 +64,11 @@ export default defineConfig({
         { tag: "meta", attrs: { name: "theme-color", content: "#050506" } },
         { tag: "meta", attrs: { name: "color-scheme", content: "dark" } },
       ],
+      // A page's main sections (rehypeShipped writes them as `sections`) count like its title, so the page whose section
+      // answers a search leads the results. scripts/check-search.mjs holds the queries this has to keep right.
+      pagefind: { ranking: { metaWeights: { title: 5, sections: 5 } } },
       expressiveCode: {
+        plugins: [lightInSearch],
         themes: [codeTheme],
         useDarkModeMediaQuery: false,
         themeCssSelector: () => ":root",

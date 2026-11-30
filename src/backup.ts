@@ -124,7 +124,8 @@ async function* signedBody(body: ReadableStream<Uint8Array>, digest: string) {
 /**
  * Before the desk makes any key, with SA_RESTORE set and nothing in the data directory: wait for an operator to send
  * a backup (`ops restore`), restore it, and return so the desk boots from it. Until then the desk's port answers
- * /health, /ready and `POST /v1/ops/restore` only. A data directory that holds a desk boots as it is.
+ * /health, /ready, `GET /v1/config` (its public URL, which `ops restore` signs for) and `POST /v1/ops/restore` only.
+ * A data directory that holds a desk boots as it is.
  */
 export async function awaitRestore({ config, enclave, reads, log }: { config: Config; enclave: Pick<Enclave, "sealer" | "sealerAt">; reads: Pick<PublicClient, "verifyMessage" | "getCode">; log: Logger }) {
   const holding = occupied(config.dataDir);
