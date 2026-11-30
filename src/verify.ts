@@ -665,7 +665,7 @@ async function historyStart(reads: PublicClient, registry: Address, from: bigint
  * Recomputes every public number from Robinhood Chain and the public exports and compares it with what the desk
  * publishes. Hires come from the Engagement Registry's events and must match the hires export one for one; each x402
  * payment and each till movement is looked up on chain, and every outflow of the till must be one the export lists;
- * jobs are read from Shipped's deeds registry; label totals come from the agents' ledgers, each checked as
+ * jobs are read from Shipped's job registry; label totals come from the agents' ledgers, each checked as
  * `verify ledger` does. The figures are then computed with the same function the desk uses.
  */
 export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, jobOf }: {
@@ -904,8 +904,8 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
     return values.help ? EXIT.verified : EXIT.usage;
   }
 
-  // The command line's own names come first. The desk's names for the registry and the RPC were documented for verify,
-  // so they still work.
+  // The command line's own names come first; the desk's names for the registry and the RPC also work, as docs/verify.md
+  // says.
   const named = env.SHIPPED_AGENTS_REGISTRY || env.SA_ENGAGEMENT_REGISTRY;
   if (!values.registry && named && !isAddress(named, { strict: false })) {
     console.error(`${env.SHIPPED_AGENTS_REGISTRY ? "SHIPPED_AGENTS_REGISTRY" : "SA_ENGAGEMENT_REGISTRY"} is not an address. Set it to the Engagement Registry's address, or unset it to read the registry from the desk.`);

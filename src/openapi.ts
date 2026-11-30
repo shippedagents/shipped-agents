@@ -8,7 +8,7 @@ import { quoteRequest } from "./quote.ts";
 import { contactsBody, pageQuery, scheduleBody, seatMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 
-/** The request bodies the routes validate with. Every one is a schema the handler parses, not a copy of it. */
+/** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
 
 const uuid = z.uuid();

@@ -310,7 +310,7 @@ export interface PagesOptions {
   desk: Address;
   /** Published values to check evidence against: release compose hashes, app id, KMS, OS images, boot measurements. */
   pins?: Pins;
-  /** Wallets Shipped runs. Payments on their jobs are kept out of a product's earned total. */
+  /** Wallets Shipped Agents runs. Payments on their jobs are kept out of a product's earned total. */
   excluded?: () => readonly { address: Address; role: string }[];
   verifyQuote?: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
   /** Fetches another provider's evidence document. Guarded against private addresses and large answers by default. */
@@ -964,7 +964,7 @@ const missing = (c: Context, json: boolean, what: string) =>
   json ? c.json({ error: "not_found", detail: `${what} Every agent is listed at /agents.json.` }, 404, { "access-control-allow-origin": "*" }) : c.html(notFoundPage(what), 404, RECORD_HEADERS);
 
 /**
- * The record's routes. Mount after removing api.ts's own `/agents`, `/agents/:id` and `/agents/:id/data.json`:
+ * The record's routes, for a desk whose api.ts views leave out `agentsIndex`, `agentPage` and `agentData`:
  * - `GET /agents`, `/agents.json` (`?page`, `?provider=shipped|0x…`, `?sort=recent|id`)
  * - `GET /agents/:id`, `/agents/:id/data.json` (`?page`)
  * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`

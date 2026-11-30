@@ -223,7 +223,10 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     return last ? last.owner !== null && same(last.owner, owner) : same(payee, owner);
   }
 
-  /** Payees that count toward another product, listed now or before. A payee nobody proved holds no product's place. */
+  /**
+   * Payees that count toward another product, listed now or before. A payee that does not count toward its product
+   * leaves it free for another.
+   */
   function takenPayees(except: string): Map<string, string> {
     const taken = new Map<string, string>();
     for (const row of all<{ product: string; payees: string; owner: string }>("select s.product, s.payees, p.owner from catalog_submissions s join catalog_products p on p.id = s.product where s.state = 'approved' and s.product != ?", except)) {
@@ -660,8 +663,8 @@ ${items.length ? `<ul class="products">${items.join("")}</ul>` : "<p class=\"mut
 }
 
 /**
- * A listed product's page without the record's totals, which `/products/:id` serves with the same layout. The catalog's
- * `/catalog/:id` should redirect there; until it does, this page links to it.
+ * A listed product's page without the record's totals. `/products/:id` serves the same layout with them, and this page
+ * links there.
  */
 export function productPage(p: ProductDetail): string {
   return productDocument({ id: p.id, name: p.name, listing: p, totals: null, payments: null, shown: null, legend: [] });

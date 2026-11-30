@@ -130,7 +130,7 @@ export interface Net {
   fetch: typeof fetch;
   /** Whether the guard cut this response's body off at the size limit. */
   truncated: (response: Response) => boolean;
-  /** Requests made so far, and the limits. */
+  /** Requests made so far. */
   used: () => number;
   limits: NetLimits;
 }
@@ -152,7 +152,8 @@ export function guard({ limits: overrides = {}, resolve = systemResolve, allow =
       throw new NetError("dns_failed", `${host} could not be resolved (${(error as NodeJS.ErrnoException).code ?? "no answer"}).`);
     }
     if (answers.length === 0) throw new NetError("dns_failed", `${host} has no address.`);
-    // Every answer has to be public: a mixed answer is how rebinding attacks hedge their bets.
+    // Every answer has to be public, though only the first is used: a host with any private address is not a public
+    // host.
     for (const answer of answers) check(host, answer.address, answer.family);
     return answers[0]!;
   }

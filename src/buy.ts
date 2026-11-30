@@ -14,7 +14,10 @@ import { redactor } from "./secrets.ts";
 
 export type Verdict = "accepted" | "not_accepted" | "unknown";
 
-/** What a card is: never shown to the model, never written anywhere but its sealed file. */
+/**
+ * A card's number, expiry, code and billing address: never shown to the model, never written anywhere but its sealed
+ * file.
+ */
 export interface CardSecret {
   number: string;
   expMonth: string;
@@ -41,9 +44,8 @@ export interface Issued {
 }
 
 /**
- * A seller of prepaid cards over x402. Free calls only, except `order`, which the card buyer pays through the
- * runtime's x402 client, inside the card limits and the ledger. A second seller fits here: Bitrefill would need
- * `upto` payments and SIWX sign-in, which the runtime does not do yet (see `docs/progress/payments.md`).
+ * A seller of prepaid cards over x402. Free calls only, except `order`, which the card buyer pays through the runtime's
+ * x402 client, inside the card limits and the ledger.
  */
 export interface CardSeller {
   id: string;
@@ -127,10 +129,10 @@ function sessionOf(raw: unknown, now: number): Session | null {
 export const LASO_PAY_TO: Address = "0x3291e96b3bff7ed56e3ca8364273c5b4654b2b37";
 
 /**
- * Laso Finance's USA prepaid card (`docs/research/cards.md`): `GET /get-card?amount=` paid over x402 in USDC on Base,
- * for its face value and no fee, $5 to $1,000 in cents. The order goes out without `wait`, so the paid call returns at
- * once with a pending card, which is then polled at `GET /get-card-data`: holding the paid call open for Laso's 40 s
- * would outlast the outbound guard's timeout and lose the card id with the money spent.
+ * Laso Finance's USA prepaid card: `GET /get-card?amount=` paid over x402 in USDC on Base, for its face value and no
+ * fee, $5 to $1,000 in cents. The order goes out without `wait`, so the paid call returns at once with a pending card,
+ * which is then polled at `GET /get-card-data`: holding the paid call open for Laso's 40 s would outlast the outbound
+ * guard's timeout and lose the card id with the money spent.
  */
 export function laso({ origin = "https://laso.finance", payTo = LASO_PAY_TO }: { origin?: string; payTo?: Address | null } = {}): CardSeller {
   const base = new URL(origin);

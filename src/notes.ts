@@ -9,7 +9,7 @@ export const MAX_NOTES = 200;
 /** Where the notebook of `scope` lives under the data directory. */
 export const notebookRoot = (dir: string, scope: string) => join(dir, "notes", scope.replace(/[^a-z0-9-]/gi, "_"));
 
-/** A sealed notebook for one seat or one task. Nothing in it is readable outside the enclave. */
+/** A notebook for one seat or one task: each note is sealed with the desk's seal key before it touches disk. */
 export function notebook(dir: string, scope: string, sealer: Sealer) {
   const root = notebookRoot(dir, scope);
   mkdirSync(root, { recursive: true, mode: 0o700 });

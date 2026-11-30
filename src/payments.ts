@@ -26,7 +26,7 @@ export interface Resolution {
 function readsOf(source: PublicClient | Chains, entry: Authorized): PublicClient {
   const found = on(source, entry.chainId)?.reads;
   if (found) return found;
-  // A client built by hand without a chain is taken to be the payment's own, as it always was before there were two.
+  // A client built by hand without a chain is taken to be the payment's own.
   if (!("writer" in source) && !source.chain) return source;
   throw new Error(`Payment ${entry.seq} was made on chain ${entry.chainId}, and no client for that chain is connected. It stays open and counts against the caps.`);
 }
@@ -157,9 +157,10 @@ export const chainOfOffer = (offer: Offer): number | null => {
 export const offerKey = (offer: Offer) => canonical({ scheme: offer.scheme, network: offer.network, asset: offer.asset, amount: offer.amount, payTo: offer.payTo, maxTimeoutSeconds: offer.maxTimeoutSeconds, extra: offer.extra ?? null });
 
 /**
- * Why an offer cannot be signed for whatever the caps say, or null: only `exact` over EIP-3009, on a chain and in a
- * token `pinned` names a signing domain for, under exactly that domain, for a whole amount, within the window limit.
- * The token is looked up by its address on that chain; a symbol, name or decimals the seller states count for nothing.
+ * Why an offer cannot be signed however much the caps allow, or null. Only `exact` over EIP-3009 is signed, on a chain
+ * and in a token `pinned` names a signing domain for, under exactly that domain, for a whole amount, within the window
+ * limit. The token is looked up by its address on that chain; a symbol, name or decimals the seller states count for
+ * nothing.
  */
 export function shapeProblem(offer: Offer, pinned: (chainId: number, asset: Address) => (Domain & { symbol: string }) | null): string | null {
   if (offer.scheme !== "exact") return `the ${offer.scheme} scheme is not accepted, only exact`;
@@ -372,7 +373,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
     settled = null;
   }
   const hash = settled?.transaction && /^0x[0-9a-fA-F]{64}$/.test(settled.transaction) ? (settled.transaction as Hash) : null;
-  // A seller's word that the payment settled on another network than it was signed for is not taken.
+  // A seller's report that the payment settled on a network other than the one it was signed for is ignored.
   const sameNetwork = !settled?.network || settled.network === `eip155:${paying.chainId}`;
   // Only the chain settles a payment; the transaction the seller names is where it is read first. Until then the
   // signed authorization is usable until it expires, so it stays spent.

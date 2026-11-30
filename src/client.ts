@@ -105,7 +105,7 @@ export interface ClientOptions {
   verifyQuote?: QuoteVerifier;
   /** Verifies an agent from public data. Needs Node; `src/client/node.ts` supplies it. */
   verifyAgent?: (agentId: string, options: { allowUnattested: boolean; registry: Address; chainId: number }) => Promise<AgentCheck>;
-  /** The deeds contract Shipped jobs live on. Shipped's own by default. */
+  /** Shipped's job registry contract, where jobs live. Shipped's own by default. */
   deeds?: Address;
   now?: () => number;
 }
@@ -547,11 +547,6 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
-   * Fetches a task's report and verifies it: against its public envelope, the job's evidence on chain, the attestation,
-   * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
-   * and `verdict.ok` false; it is never passed silently.
-   */
-  /**
    * The report and its envelope exactly as the desk serves them, unverified. A report only its parties read needs
    * `headers` holding a read proof, or the client's wallet to sign one.
    */
@@ -571,6 +566,11 @@ export function createClient(options: ClientOptions = {}) {
     return { task, raw, envelopeRaw, report: parse(raw), envelope: parse(envelopeRaw) };
   }
 
+  /**
+   * Fetches a task's report and verifies it: against its public envelope, the job's evidence on chain, the attestation,
+   * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
+   * and `verdict.ok` false; it is never passed silently.
+   */
   async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
     const { task, raw, envelopeRaw } = await readRaw(taskId, headers);
     const f = await facts();

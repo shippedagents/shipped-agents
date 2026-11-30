@@ -306,7 +306,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const result = lifecycle.draining ? { ok: false, checks: { shutdown: { ok: false, detail: "The desk is shutting down." } } } : await ready();
     return c.json(result, result.ok ? 200 : 503);
   });
-  /** A scraper's bearer token, held against the sha256 the measured compose names; a signature is the other way in. */
+  /**
+   * A scraper's bearer token, checked against the sha256 in the measured compose. An operator signature also opens
+   * /metrics.
+   */
   const scraper = (header: string | undefined) => {
     if (!config.metricsToken || !header?.startsWith("Bearer ")) return false;
     return timingSafeEqual(createHash("sha256").update(header.slice(7)).digest(), config.metricsToken);

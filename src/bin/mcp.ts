@@ -10,8 +10,8 @@ import { createMcpServer, type Signing } from "../mcp.ts";
 import { verifyAgent } from "../verify.ts";
 
 /**
- * A hirer's own MCP server over stdio. Quotes and tasks go to the desk over HTTP; reports, skill checks and agent
- * verification are checked here, against the chain, so none of them rests on the desk's word, with or without a key.
+ * A hirer's own MCP server over stdio. Quotes and tasks go to the desk over HTTP. Reports, skills and agents are
+ * checked here, reports and agents against the chain, so none of them rests on the desk's word, with or without a key.
  * It signs and pays only with a key and a spending limit from its environment:
  *
  *   SHIPPED_AGENTS_KEY or SHIPPED_AGENTS_KEYSTORE with SHIPPED_AGENTS_PASSPHRASE   the wallet

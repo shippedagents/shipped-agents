@@ -53,7 +53,10 @@ export interface Config {
 
 /** How a seat's month runs and what its usage costs. Every duration is in seconds and every amount in USDG units. */
 export interface SeatSettings {
-  /** After the last paid month ends: messages are refused, the data is kept and the client can still renew. */
+  /**
+   * How long a seat waits after its last paid month ends. Messages are refused meanwhile, the data is kept and the
+   * client can still renew.
+   */
   grace: number;
   /** How long before the end of the month a renewal can be quoted. */
   renewWindow: number;
@@ -164,39 +167,8 @@ const list = (value: string | undefined): Address[] =>
   });
 
 /**
- * Every setting is an environment variable. Read here:
- *
- * - Runtime: SA_DATA_DIR (./data), SA_DEV (1 outside a TEE), SA_HOST (127.0.0.1 in development, every interface
- *   otherwise), SA_PORT (8080), SA_PUBLIC_URL, SA_CHAIN_ID (4663),
- *   SA_RPC_URL (comma-separated; never printed), SA_PCCS_URL.
- * - Record and money: SA_ENGAGEMENT_REGISTRY, SA_REGISTRY_FROM_BLOCK, SA_REVENUE_WALLET (x402 is off without it),
- *   SA_TREASURY; SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN and SA_PRICE_SEAT in USDG, required outside development
- *   mode (DEV_PRICES otherwise); SA_WORKER_BOND_BPS (1000), SA_REVIEW_WINDOW (3 days, seconds), SA_CAPS (JSON asset rules), SA_IDLE_SEATS (1).
- * - SA_BLOCKED_PAYEES (or BLOCKED_PAYEES): addresses agents may never pay, comma-separated. A secret. Outside
- *   development mode the desk does not boot without it; set it empty to block none.
- * - Seats: SA_SEAT_GRACE (7 days), SA_SEAT_RENEW_WINDOW (7 days) and SA_SEAT_RELEASE_EVERY (7 days), in seconds;
- *   SA_USAGE_MARKUP_BPS (0); SA_SEAT_MODEL_CAP (50) and SA_SEAT_SPEND_CAP (50), in USDG a month; SA_SEAT_WARN_PERCENT
- *   (80); SA_TOPUP_MIN (1) and SA_TOPUP_MAX (500), in USDG; SA_SEAT_SCHEDULES (5), SA_SEAT_RUNS_PER_DAY (12),
- *   SA_SEAT_SCHEDULE_GAP (3,600 seconds) and SA_SEAT_SCHEDULE_LATE (1,800 seconds).
- * - Model: SA_ANTHROPIC_API_KEY, SA_MODEL, SA_EFFORT (high), SA_MAX_ITERATIONS (40).
- * - Mail and cards: SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_DOMAIN, SA_EMAIL_WEBHOOK_SECRET, SA_EMAIL_PER_DAY (20),
- *   SA_BUY_SELLER_URL.
- * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_METRICS_TOKEN_SHA256 (the sha256 of a
- *   bearer token that also reads /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
- *   ranges trusted to name the client; empty means the socket address is the client), SA_CLIENT_IP_HEADER
- *   (x-forwarded-for), SA_PROXY_PROTOCOL (0; 1 when the trusted proxies send a PROXY protocol v2 header instead),
- *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds), SA_RESTORE (0; 1 waits for
- *   a backup before the first start on an empty data directory), SA_ALERT_WEBHOOK_URL and SA_ALERT_WEBHOOK_SECRET (where
- *   what needs a person is also sent, signed).
- *
- * Read by the modules that use them: SA_CHAINS, SA_PAY_CHAINS and SA_RPC_URL_<id> (never printed) in chains.ts;
- * SA_CAPS_TOTAL and SA_DOLLAR_ASSETS in policy.ts; SA_CARD_SELLER, SA_CARD_LASO_URL, SA_CARD_LASO_PAY_TO, SA_CARD_MAX,
- * SA_CARD_PER_JOB, SA_CARD_PER_DAY, SA_CARD_DESK_PER_DAY and SA_CARD_WAIT_SECONDS in buy.ts;
- * SA_RECEIPT_TIMEOUT_MS (180,000) and SA_TX_STUCK_MS (45,000) in chain.ts;
- * SA_NET_MAX_BYTES, SA_NET_TIMEOUT_MS, SA_NET_IDLE_MS and SA_NET_REQUESTS in net.ts; SA_MAX_TOKENS_PER_TURN, SA_COMPACT_AT,
- * SA_TASK_MAX_INPUT_TOKENS and SA_TASK_MAX_OUTPUT_TOKENS in model.ts; SA_WORKERS (4), SA_TASK_MAX_SECONDS (7,200),
- * SA_DEADLINE_MARGIN_SECONDS (900) and SA_WORK_ATTEMPTS (3) in worker.ts. The operator CLI reads SA_OPERATOR_KEY and
- * SHIPPED_AGENTS_URL.
+ * Every setting is an environment variable. .env.example lists each one with its default, and ops/docs-reference.ts
+ * stops when the code reads a setting it does not list, or it lists one nothing reads.
  *
  * In a TDX release every setting but the secrets is written into the measured compose (ops/release-compose.ts) and the
  * desk refuses to boot otherwise. Secrets, from encrypted variables only: SA_ANTHROPIC_API_KEY, SA_RPC_URL and each

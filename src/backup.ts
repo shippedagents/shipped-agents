@@ -102,8 +102,8 @@ export async function archive({ dataDir, sealer, log }: { dataDir: string; seale
 }
 
 /**
- * Clears what a stop left of a backup in the data directory, and finishes moving a restore that unpacked whole into
- * place, or drops one that did not. Runs before anything opens the data directory.
+ * Removes the staging folders an interrupted backup left in the data directory. A restore that unpacked completely is
+ * moved into place; one that did not is dropped. Runs before anything opens the data directory.
  */
 export function tidy(dataDir: string, log: Logger) {
   if (!existsSync(dataDir)) return;

@@ -11,7 +11,7 @@ import type { Outcome, Store } from "./store.ts";
 
 export const NUMBERS_FORMAT = "shipped-agents/numbers/v1";
 
-/** A wallet Shipped runs, and why it is on the list. None of them counts toward any demand figure. */
+/** A wallet Shipped Agents runs, and why it is on the list. None of them counts toward any demand figure. */
 export interface ShippedWallet {
   address: Address;
   role: "agent" | "desk" | "till" | "treasury" | "revenue" | "operator" | "card";
@@ -41,11 +41,11 @@ export interface Hire {
   payment: { payer: Address; amount: string; tx: Hash } | null;
   /** What the till sent on from that payment: to the revenue wallet, or back to the payer. */
   moves: { kind: "release" | "refund"; to: Address; amount: string; tx: Hash }[];
-  /** The Shipped job a job was paid through; its outcome is read from Shipped's deeds registry. */
+  /** The Shipped job a job was paid through; its outcome is read from Shipped's job registry. */
   job: { id: string; outcome: Outcome | null } | null;
 }
 
-/** What Shipped's deeds registry says about a job. */
+/** What Shipped's job registry says about a job. */
 export interface JobFacts {
   worker: Address;
   client: Address;
@@ -68,7 +68,7 @@ const deedAbi = parseAbi([
 ]);
 const SETTLED = 4;
 
-/** Reads a job from Shipped's deeds registry. Settled jobs never change, so they are kept once read. */
+/** Reads a job from Shipped's job registry. Settled jobs never change, so they are kept once read. */
 export function deedJobs(reads: Pick<PublicClient, "readContract">, deeds: Address = DEEDS): JobOf {
   const settled = new Map<string, JobFacts>();
   return async (jobId) => {
@@ -83,11 +83,11 @@ export function deedJobs(reads: Pick<PublicClient, "readContract">, deeds: Addre
   };
 }
 
-// Ruling numbers of Shipped's deeds registry, as the desk reads them.
+// Ruling numbers of Shipped's job registry, as the desk reads them.
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
 
 /**
- * How a job ended, from the deeds registry alone. A job settled with no ruling the table knows was refunded without a
+ * How a job ended, from the job registry alone. A job settled with no ruling the table knows was refunded without a
  * ruling: either its client never funded it or its reviewer stayed silent, and the chain does not say which.
  */
 export function jobOutcome(facts: JobFacts): Outcome | "open" | "refunded_unruled" {
@@ -98,7 +98,10 @@ export function jobOutcome(facts: JobFacts): Outcome | "open" | "refunded_unrule
   return "refunded_unruled";
 }
 
-/** What a hire paid Shipped and kept paying: a payment less refunds, or a job's amount times the worker's share. */
+/**
+ * What a hire paid Shipped Agents and did not get back: a payment less refunds, or a job's amount times the worker's
+ * share.
+ */
 export function keptOf(hire: Hire, job: JobFacts | null): bigint {
   if (hire.product === "job") {
     if (!job || !job.settled || job.remainderBps === 0) return 0n;
@@ -142,8 +145,8 @@ const sumBy = (items: { chainId: number; asset: Address; amount: bigint }[]): Am
 };
 
 /**
- * Every public figure, from the hires, the jobs as Shipped's registry reports them, the agents' public ledgers and
- * the wallets Shipped runs. The desk publishes these; `verify numbers` runs the same function on what it checked on
+ * Every public figure, from the hires, the jobs as Shipped's registry reports them, the agents' public ledgers and the
+ * wallets Shipped Agents runs. The desk publishes these; `verify numbers` runs the same function on what it checked on
  * chain and compares.
  */
 export function figures({ hires, jobs, payments, excluded, display }: { hires: readonly Hire[]; jobs: ReadonlyMap<string, JobFacts | null>; payments: readonly Pick<RecordPayment, "kind" | "status" | "label" | "client" | "chainId" | "asset" | "amount">[]; excluded: readonly ShippedWallet[]; display: (amount: Amount) => string }): Figure[] {
@@ -213,8 +216,8 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
 }
 
 /**
- * The wallets Shipped runs: every agent wallet (current, earlier and still being provisioned), the desk, the till,
- * the treasury, the revenue wallet, the operators and the card wallet.
+ * The wallets Shipped Agents runs: every agent wallet (current, earlier and still being provisioned), the desk, the
+ * till, the treasury, the revenue wallet, the operators and the card wallet.
  */
 export function shippedWallets({ config, store, index, desk, till, card }: { config: Config; store: Store; index?: Indexer; desk: Address; till?: Address | null; card?: Address | null }): () => ShippedWallet[] {
   return () => {

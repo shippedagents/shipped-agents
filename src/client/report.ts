@@ -167,7 +167,7 @@ export interface ChainContext {
   /** The chain `reads` serves. Payments the report lists on other chains are not checked here. */
   chainId: number;
   registry: Address;
-  /** The deeds contract jobs live on. Shipped's own unless a test says otherwise. */
+  /** Shipped's job registry contract, where jobs live. Shipped's own unless a test says otherwise. */
   deeds?: Address;
 }
 

@@ -34,7 +34,7 @@ export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "des
 const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
 const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
-/** Gas an agent should hold before it opens a job: a little over one approve and one create. */
+/** Gas an agent needs before it opens a job: a little over one approve and one create. */
 const JOB_GAS = MIN_GAS / 5n;
 const DAY = 86_400;
 /**
@@ -43,7 +43,7 @@ const DAY = 86_400;
  */
 const RENEW_CLOSE = 900;
 
-// Ruling numbers of Shipped's deeds registry, and what each means for a job.
+// Ruling numbers of Shipped's job registry, and what each means for a job.
 const OUTCOMES: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
 const deedAbi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
@@ -152,7 +152,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${lapsed} jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it.`);
   }
 
-  /** Nothing proves the client a quote request names, so its open quotes count per address that asks. */
+  /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
   function admitQuote(client: Address, caller: string) {
     admit(client);
     const open = store.quotes.openCount(client, caller);
@@ -184,7 +184,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return agent;
   }
 
-  /** A quote for `caller`, the network address that asked. */
   function quote(input: unknown, caller: string): Quote {
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
@@ -448,7 +447,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     store.tasks.update(task.id, { engagement_id: id.toString() });
   }
 
-  /** The job the agent opened for this task, found from the agent's minted deeds when a crash lost its id. */
+  /** The job the agent opened for this task, found from the job tokens minted to the agent when a crash lost its id. */
   async function findJob(agent: Agent, milestone: string, fromBlock: bigint): Promise<{ id: string; tx: Hash } | null> {
     // A fresh head: viem's getBlockNumber may answer from a cache older than the job's block, and a job not found is
     // opened again.
@@ -610,7 +609,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     void till.drive(paymentId).catch((error: Error) => log.warn("till: movement will be retried", { payment: paymentId, error }));
   }
 
-  /** Records how a job ended, and finalizes a delivered job its reviewer left past the window so the client is refunded. */
+  /**
+   * Records how a job ended, and finalises a delivered job its reviewer left past the window so the client is refunded.
+   */
   async function outcomes() {
     for (const task of store.tasks.openOutcomes()) {
       const jobId = task.job_id!;

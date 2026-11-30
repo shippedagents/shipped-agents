@@ -40,9 +40,8 @@ export function localFacilitator(chains: Chains, account: LocalAccount): Facilit
 }
 
 /**
- * The one place the desk picks who settles its x402 payments. Today that is the desk's own facilitator on every network
- * it takes payment on; a hosted facilitator (which is what lists a seller in the x402 Bazaar) would be chosen here, per
- * network. Without a revenue wallet the desk takes no x402 payments at all.
+ * Who settles the desk's x402 payments: the desk's own facilitator, on every network it takes payment on. Without a
+ * revenue wallet the desk takes no x402 payments.
  */
 export function facilitatorFor(config: Pick<Config, "revenueWallet" | "chainId">, chains: Chains, desk: LocalAccount): FacilitatorClient | null {
   if (!config.revenueWallet) return null;

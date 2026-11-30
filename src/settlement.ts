@@ -16,7 +16,7 @@ import type { Logger } from "./log.ts";
  * - the till never needs gas;
  * - a movement is recorded, signed and stored before anything is sent, and a restart resumes it from the record;
  * - one authorization moves money at most once (its nonce), and a new one is signed only after the chain shows the old
- *   one was used or can no longer be (its validBefore has passed unused). A movement is never sent twice.
+ *   one was used or can no longer be (its validBefore has passed unused).
  *
  * A payment can also move in parts: a seat's fee goes to revenue as its month is used, and when a seat ends early the
  * unused part goes back to the payer. Each part is its own movement, one at a time, and the parts never add up to more
@@ -184,17 +184,17 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
    * What the chain says, at `head`, about a client's authorization: the transaction that paid the till with it, the
    * reason nothing reached the till, or null while it can still settle. A read that fails throws.
    *
-   * Its nonce being used is not enough. The payer can use the nonce without paying, by cancelling the authorization or
-   * by signing another transfer with it. USDG logs the transfer an authorization makes right after marking its nonce
-   * used, so that Transfer has to move exactly the authorized amount from the payer to the till.
+   * A used nonce alone does not mean the till was paid: cancelling the authorization, or another transfer signed with
+   * the same nonce, uses it too. USDG logs the transfer an authorization makes right after marking its nonce used, so
+   * that Transfer has to move exactly the authorized amount from the payer to the till.
    */
   async function arrival(auth: Authorization, fromBlock: number, head: { number: bigint; timestamp: bigint }): Promise<{ tx: Hash } | { reason: string } | null> {
     const lapsed = (by: number) => head.timestamp > BigInt(auth.validBefore) + BigInt(by);
     if (!(await used(auth.from, auth.nonce, head.number))) return lapsed(0) ? { reason: "The payment was never settled." } : null;
     const unpaid = { reason: "The authorization was used without paying the till." };
     const entry = await usedLog(auth.from, auth.nonce as Hex, BigInt(fromBlock), head.number);
-    // Used by no transaction the logs show: cancelled, or the node answering is behind. Decided once any settlement
-    // would have shown.
+    // No log shows a transaction that used it: the authorization was cancelled, or the node is behind. Decide only once
+    // any settlement would have shown.
     if (!entry) return lapsed(SETTLE_GRACE) ? unpaid : null;
     const { logs } = await reads.getTransactionReceipt({ hash: entry.transactionHash });
     const [transfer] = parseEventLogs({ abi: [transferEvent], logs: logs.filter((l) => l.logIndex === entry.logIndex + 1 && isAddressEqual(l.address, asset)) });
@@ -258,7 +258,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   async function push(move: MoveRow) {
     if (await landed(move)) return;
     if (move.tx) {
-      // Sent before: wait for that transaction rather than send the authorization again.
+      // Sent before: give that transaction time to land before sending the authorization again.
       await reads.waitForTransactionReceipt({ hash: move.tx as Hash, timeout: receiptTimeout }).catch(() => null);
       if (await landed(move)) return;
     }
@@ -311,8 +311,8 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
 
   /**
    * Records what should happen to a task's payment: release to revenue or refund to the payer, all of what is left in
-   * the till or `amount` of it. A decision stands once made; a refund asked for while a release is under way (or the
-   * other way round) is refused rather than raced.
+   * the till or `amount` of it. A decision stands once made: a refund asked for while a release is under way, or the
+   * other way round, is refused.
    */
   function decide(taskId: string, kind: MoveKind, reason: string, amount?: bigint): PaymentRow | null {
     return tx(() => {
@@ -371,10 +371,10 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     stuck: (before: number) => all<PaymentRow>("select * from till_payments where state = 'held' and want is not null and updated_at < ? order by updated_at", before).map((payment) => ({ payment, error: live(payment.id)?.error ?? null })),
 
     /**
-     * Decides a task's payment's next step toward `release` in all to revenue and, when `final`, the rest back to the
-     * payer: a seat's fee as its month is used, or what is left of it when the month is cut short. `push` moves it;
-     * while a step is under way nothing more is decided, so the release and the refund of the rest go one after the
-     * other over passes. Safe to call on every pass.
+     * Decides the next step for a task's payment: toward `release` in total to revenue and, when `final`, the rest back
+     * to the payer. That is a seat's fee as its month is used, or what is left of it when the month is cut short.
+     * `push` moves it; while a step is under way nothing more is decided, so the release and the refund of the rest go
+     * one after the other, a pass apart. Safe to call on every pass.
      */
     toward(taskId: string, release: bigint, final: boolean, reason: string): PaymentRow | null {
       const payment = all<PaymentRow>("select * from till_payments where task_id = ? and state = 'held' order by created_at", taskId).at(-1);

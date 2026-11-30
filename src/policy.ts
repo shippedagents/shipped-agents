@@ -176,7 +176,9 @@ export function ruleFor(policy: Policy, chainId: number, asset: Address): AssetR
   return policy.rules.find((rule) => rule.chainId === chainId && rule.asset === wanted);
 }
 
-/** The whole refusal for a blocked payee. It never names the payee, the list or the reason, so nothing about either leaks. */
+/**
+ * The whole refusal for a blocked payee. It names neither the payee, the list nor the reason, so none of them leaks.
+ */
 export const PAYEE_NOT_ALLOWED = "This payee is not allowed.";
 
 export const blocks = (policy: Pick<Policy, "blocked">, address: string) => isAddress(address, { strict: false }) && policy.blocked.includes(getAddress(address));

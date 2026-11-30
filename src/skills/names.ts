@@ -1,8 +1,9 @@
 /**
- * Whether a catalog name passes for one of Shipped's own skills. A listed product sits beside the built-in skills in
- * every agent's prompt, so a name that reads as a built-in (pay-v2, official-email, n0tes, delivr) could be taken for
- * the runtime's own. Exact matches after spelling tricks, one-letter misses of the longer names, and built-in names
- * dressed as official are refused; names that merely contain a common word, such as email-verify, are not.
+ * Whether a catalog name passes for one of the built-in skills of Shipped Agents. A listed product sits beside the
+ * built-in skills in every agent's prompt, so a name that reads as a built-in (pay-v2, official-email, n0tes, delivr)
+ * could be taken for the runtime's own. Exact matches after spelling tricks, one-letter misses of the longer names, and
+ * built-in names dressed as official are refused; names that merely contain a common word, such as email-verify, are
+ * not.
  */
 
 const LEET: Record<string, string> = { "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", $: "s" };

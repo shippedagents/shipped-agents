@@ -272,7 +272,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
 
 export type SeatSkills = ReturnType<typeof seatSkills>;
 
-/** The record for the pages owner: `skillRecord(agentId)` once the seat skills are open. */
+/** The skill record lookup the public pages take: `skillRecord(seatSkills)(agentId)`. */
 export const skillRecord = (skills: SeatSkills) => (agentId: string) => skills.record(agentId);
 
 export interface SeatSkillRoutes {

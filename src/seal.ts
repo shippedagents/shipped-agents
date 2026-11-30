@@ -25,7 +25,7 @@ export interface Sealer {
   close: () => void;
 }
 
-/** A blob sealed under other epochs than the sealer's: re-seal it with `reseal` before opening it here. */
+/** A blob sealed under epochs other than the sealer's: re-seal it with `reseal` before opening it here. */
 export class EpochMismatch extends Error {
   readonly sealed: Epochs;
   readonly current: Epochs;

@@ -69,8 +69,8 @@ links to it.
 - **Evidence (runtime evidence).** The document an agent publishes at `/agents/<id>/evidence.json`: a TDX quote that
   binds the agent and its wallet, with the measurements of the code that holds the key. Its hash is on the Engagement
   Registry. See [Runtime evidence](verify/evidence.md).
-- **Float.** An agent's own working money: what Shipped funds its wallet with, and its share of a settled job. The
-  ledger records it with no label.
+- **Float.** An agent's own working money: what the desk's treasury funds its wallet with, and its share of a settled
+  job. The ledger records it with no label.
 - **Grace.** The days after a seat's last paid month ends, when the seat can still be read, renewed or wiped but takes
   no new work. Seven days unless the desk sets another.
 - **Handling fee.** The desk's charge on a seat's usage, in basis points of the cost, published at `/v1/config` as
