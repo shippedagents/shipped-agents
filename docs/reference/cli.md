@@ -245,7 +245,8 @@ Usage: npm run cli -- report <taskId> [--out <file>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
-client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails.
+client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails, unless the only
+failure is one --allow-unattested allows.
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.

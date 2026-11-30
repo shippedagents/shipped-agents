@@ -246,8 +246,10 @@ Fetches the report and its envelope exactly as served and verifies them. Returns
 envelopeRaw, task }`, where `raw` is the report's bytes, the bytes its hash covers. A `parties` report is read with a
 read signature from the wallet (`no_wallet` without one).
 
-`verdict` is `{ ok, checks, failures, notChecked, warnings }`. `ok` is true only when every check made passed; what
-could not be checked is listed in `notChecked`, never as passed. The checks are `envelope`, `deliverable`, `transcript`,
+`verdict` is `{ ok, checks, failures, notChecked, warnings }`. `ok` is true when no check failed, or when the only
+failure is the `enclave` check on a development runtime's report and `allowUnattested` allowed it; that check stays
+failed in `checks`, is left out of `failures`, and `warnings` says it was allowed. What could not be checked is listed
+in `notChecked`, never as passed. The checks are `envelope`, `deliverable`, `transcript`,
 `attestation`, `task`, `terms` (when you pass the `termsHash` you signed), `engagement`, `evidence` (a job),
 `payments` (when the report lists settled payments), `enclave`, `runtime` and `intel`.
 [Read and verify a report](../hire/reports.md) says what each establishes.

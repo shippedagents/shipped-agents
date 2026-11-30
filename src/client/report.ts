@@ -24,10 +24,14 @@ export interface Report {
 export type QuoteVerifier = (quote: Hex) => Promise<{ ok: boolean; status: string; advisories: string[]; reason?: string }>;
 
 export interface Verdict {
-  /** True only when every check passed. A check that could not be made is listed under `notChecked`, never as passed. */
+  /**
+   * True when no check failed, or when the only failure is the enclave check on a development runtime's report and
+   * `allowUnattested` allowed it: `checks` still lists it as failed, and `warnings` says it was allowed. A check that
+   * could not be made is listed under `notChecked`, never as passed.
+   */
   ok: boolean;
   checks: Check[];
-  /** Names of the checks that failed. */
+  /** Names of the checks that failed, less one `allowUnattested` allowed. */
   failures: string[];
   /** What could not be checked here, and why. */
   notChecked: { name: string; detail: string }[];
