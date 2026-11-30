@@ -27,8 +27,8 @@ after(async () => {
 });
 
 /** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
-const it = (name: string, run: () => Promise<void>, { todo }: { todo?: string } = {}) =>
-  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache", timeout: 120_000, todo }, async () => {
+const it = (name: string, run: () => Promise<void>) =>
+  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache", timeout: 120_000 }, async () => {
     try {
       await run();
     } catch (error) {
@@ -137,6 +137,11 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
   assert.match(await page.locator(".thread").textContent() ?? "", /Draft replies to the three newest partner threads\./);
+  const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  world.store.tasks.update(world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id, { notice });
+  await page.reload();
+  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.locator(".thread [role=status]").getByText(notice).waitFor({ timeout: 20_000 });
 
   await page.getByRole("link", { name: "Skills" }).click();
   const { dir } = skillFolder(client.account.address, "price-notes");
@@ -367,18 +372,6 @@ it("seat notes: none at first, each listed and opened, all exported as one file,
   await page.getByText(/^prices · /).click();
   await page.getByText("The notebook has no note with that name.").waitFor({ timeout: 20_000 });
   assert.deepEqual(world.notes(seatId).list(), ["weekly-sellers"]);
-  assert.deepEqual(problems, []);
-  await context.close();
-});
-
-it("seat mail contacts on a desk without mail: no inbox and no contacts", async () => {
-  const client = await world.wallet({ usdgUnits: 10_000_000n });
-  const { page, problems, context } = await world.open({ wallet: client });
-  const { seatId } = await openSeat(world, page);
-  await seatTab(page, "Mail contacts");
-  await page.getByText("No contacts yet.").waitFor({ timeout: 20_000 });
-  await page.getByText("This seat has no inbox yet. It writes only to the addresses allowed here, and only mail from them wakes it.", { exact: true }).waitFor();
-  assert.deepEqual(world.mail.contacts({ agentId: seatId, client: client.account.address }), []);
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -653,43 +646,49 @@ it("a submission closed before review is stamped by why it closed", async () => 
   await context.close();
 });
 
-it(
-  "seat mail contacts on a desk without mail say so before anything is signed, with no address form to send",
-  async () => {
-    const client = await world.wallet({ usdgUnits: 10_000_000n });
-    const { page, context } = await world.open({ wallet: client });
-    const { seatId } = await openSeat(world, page);
-    const signed = client.calls.filter((c) => c === "personal_sign").length;
-    await seatTab(page, "Mail contacts");
-    await page.getByText("This desk has no mail yet").or(page.getByText("No contacts yet.")).first().waitFor({ timeout: 20_000 });
-    assert.equal(await page.getByText("This desk has no mail yet").count(), 1, "the desk's mail is off, and the page says so up front");
-    assert.equal(await page.getByRole("button", { name: /^Sign and allow/ }).count(), 0, "no action the desk always refuses");
-    assert.equal(client.calls.filter((c) => c === "personal_sign").length, signed);
-    assert.deepEqual(world.mail.contacts({ agentId: seatId, client: client.account.address }), []);
-    await context.close();
-  },
-  { todo: "defect: on a desk without mail the contacts form asks for a wallet signature, then the desk always refuses it with 503 mail_off; seat.inbox is null and config.email is false before that (web/pages/seat-tools.tsx:467)" },
-);
+it("seat mail contacts on a desk without mail say so before anything is signed, with no address form to send", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  const { seatId } = await openSeat(world, page);
+  const signed = client.calls.filter((c) => c === "personal_sign").length;
+  await seatTab(page, "Mail contacts");
+  await page.getByText("No contacts yet.").waitFor({ timeout: 20_000 });
+  await page.getByText("This seat has no inbox yet. It writes only to the addresses allowed here, and only mail from them wakes it.", { exact: true }).waitFor();
+  assert.equal(await page.getByText("This desk has no mail yet").count(), 1, "the desk's mail is off, and the page says so up front");
+  await page.getByText("Seat inboxes are not switched on here, so contacts cannot be added. Messages and schedules work as usual.").waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Sign and allow/ }).count(), 0, "no action the desk always refuses");
+  assert.equal(await page.getByLabel("Allow addresses").count(), 0);
+  assert.equal(client.calls.filter((c) => c === "personal_sign").length, signed, "nothing more was signed");
+  assert.deepEqual(world.mail.contacts({ agentId: seatId, client: client.account.address }), []);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
 
-it(
-  "a seat note that no longer opens leaves the seat's other notes listed, readable and exported",
-  async () => {
-    const client = await world.wallet({ usdgUnits: 10_000_000n });
-    const { page, context } = await world.open({ wallet: client });
-    const { seatId } = await openSeat(world, page);
-    world.notes(seatId).write("prices", "Example Prices charges 0.05 USDG a request.");
-    world.notes(seatId).write("weekly-sellers", "Three new sellers this week, each with a **source**.");
-    writeFileSync(join(notebookRoot(world.dataDir, `seat-${seatId}`), "prices.sealed"), "cut short");
-    await seatTab(page, "Notes");
-    const exportAll = page.getByRole("button", { name: "Export all notes" });
-    await exportAll.or(page.getByRole("alert")).first().waitFor({ timeout: 20_000 });
-    assert.deepEqual(await page.getByRole("alert").allTextContents(), []);
-    await page.getByText(/^prices · /).waitFor();
-    await page.getByText(/^weekly-sellers · /).click();
-    await page.locator(".disclosure-body strong").getByText("source").waitFor({ timeout: 20_000 });
-    const [download] = await Promise.all([page.waitForEvent("download"), exportAll.click()]);
-    assert.match(readFileSync((await download.path())!, "utf8"), /\n## weekly-sellers\n\nThree new sellers this week, each with a \*\*source\*\*\.\n/);
-    await context.close();
-  },
-  { todo: "defect: one note whose sealed file does not open makes the notes list and the export answer 500, hiding every other note (src/seats.ts:445, src/seats.ts:462)" },
-);
+it("a seat note that no longer opens is listed as unreadable and left out of the export, the other notes stay readable, and one signature removes it", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  const { seatId } = await openSeat(world, page);
+  world.notes(seatId).write("prices", "Example Prices charges 0.05 USDG a request.");
+  world.notes(seatId).write("weekly-sellers", "Three new sellers this week, each with a **source**.");
+  writeFileSync(join(notebookRoot(world.dataDir, `seat-${seatId}`), "prices.sealed"), "cut short");
+  await seatTab(page, "Notes");
+  const exportAll = page.getByRole("button", { name: "Export all notes" });
+  await exportAll.or(page.getByRole("alert")).first().waitFor({ timeout: 20_000 });
+  assert.deepEqual(await page.getByRole("alert").allTextContents(), []);
+  await page.getByText("This note's stored copy can no longer be opened, so it is left out of the export. Remove it; the agent can write it again.").waitFor();
+  await page.getByText(/^weekly-sellers · /).click();
+  await page.locator(".disclosure-body strong").getByText("source").waitFor({ timeout: 20_000 });
+  const [download] = await Promise.all([page.waitForEvent("download"), exportAll.click()]);
+  const exported = readFileSync((await download.path())!, "utf8");
+  assert.match(exported, /\n## weekly-sellers\n\nThree new sellers this week, each with a \*\*source\*\*\.\n/);
+  assert.match(exported, /1 note\. Left out because their stored copies can no longer be opened: prices\./);
+  const signed = client.calls.filter((c) => c === "personal_sign").length;
+  await page.getByRole("button", { name: "Remove it" }).click();
+  await page.getByText("The note prices is removed. The agent can write it again.").waitFor({ timeout: 20_000 });
+  assert.equal(client.calls.filter((c) => c === "personal_sign").length, signed + 1);
+  assert.deepEqual(world.notes(seatId).list(), ["weekly-sellers"]);
+  await page.getByText(/^weekly-sellers · /).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Remove it" }).count(), 0);
+  assert.deepEqual(problems, []);
+  await context.close();
+});

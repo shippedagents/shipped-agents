@@ -13,6 +13,7 @@ export const contentHash = {
   putSecret: (skill: string, name: string, value: string): Hash => hashJson({ action: "secret.put", skill, name, value }),
   deleteSecret: (skill: string, name: string): Hash => hashJson({ action: "secret.delete", skill, name }),
   listSecrets: (): Hash => hashJson({ action: "secret.list" }),
+  deleteNote: (name: string): Hash => hashJson({ action: "note.delete", name }),
   submitProduct: (product: unknown, bundle: unknown): Hash => hashJson({ action: "catalog.submit", product, bundle }),
   withdrawProduct: (id: string): Hash => hashJson({ action: "catalog.withdraw", product: id }),
 };

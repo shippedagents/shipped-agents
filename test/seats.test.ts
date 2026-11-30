@@ -18,6 +18,7 @@ import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
 import type { Terms } from "../src/quote.ts";
 import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
+import { notebookRoot } from "../src/notes.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
@@ -36,8 +37,9 @@ const flaky: Wiper = {
   left: () => [],
 };
 
+let fundsAsked = 0;
 before(async () => {
-  d = await deskWorld({ env: { SA_SEAT_RELEASE_EVERY: "3600", SA_SEAT_MODEL_CAP: "2", SA_SEAT_SPEND_CAP: "2", SA_EMAIL_DOMAIN: "mail.agents.test" }, wipers: [flaky] });
+  d = await deskWorld({ env: { SA_SEAT_RELEASE_EVERY: "3600", SA_SEAT_MODEL_CAP: "2", SA_SEAT_SPEND_CAP: "2", SA_EMAIL_DOMAIN: "mail.agents.test" }, wipers: [flaky], needsFunds: () => void fundsAsked++ });
 });
 after(() => d.stop());
 
@@ -603,6 +605,62 @@ test("the notebook exports as Markdown, one note at a time and as one document",
   assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
   assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/missing`)).status, 404);
   assert.match(notebookMarkdown("1", client.address, [], 0), /The notebook is empty\./);
+});
+
+test("a seat that starts and a top-up that settles each ask for the treasury's funds at once", async () => {
+  const before = fundsAsked;
+  const { client, agentId } = await buy();
+  assert.equal(fundsAsked, before + 1, "the seat's agent needs its float as soon as the seat starts");
+  const order = await d.post(`/v1/seats/${agentId}/topups`, { model: "0", spend: "1000000", ...(await act(client, agentId, hashJson({ action: "usage.topup", model: "0", spend: "1000000" }))) });
+  const { topup } = (await order.json()) as { topup: { id: string } };
+  assert.equal((await pay(client, `/v1/seats/${agentId}/topups/${topup.id}/pay`)).status, 202);
+  await until(() => d.usage.get(topup.id)!.state === "paid", "the top-up to settle");
+  assert.equal(fundsAsked, before + 2, "a settled top-up raises what the agent may spend, so it asks again");
+  assert.equal((await pay(client, `/v1/seats/${agentId}/topups/${topup.id}/pay`)).status, 200);
+  await d.desk.tick();
+  assert.equal(fundsAsked, before + 2, "paying again, or the desk's next pass, asks for nothing more");
+});
+
+test("what the desk tells the holder about a message, such as a payment that waited for funds, is shown with it and wiped with it", async () => {
+  const { client, agentId } = await buy();
+  const sent = await send(client, agentId, "Buy this week's partner dataset.");
+  const { taskId } = (await sent.json()) as { taskId: string };
+  const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  assert.equal(messageSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/messages/${taskId}`)).json()).notice, null);
+  d.store.tasks.update(taskId, { notice });
+  assert.equal(messageSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/messages/${taskId}`)).json()).notice, notice);
+  assert.equal(d.store.tasks.remembered([taskId]), 1);
+  d.store.tasks.forget([taskId]);
+  assert.equal(d.store.tasks.get(taskId)!.notice, null);
+  assert.equal(d.store.tasks.remembered([taskId]), 0);
+});
+
+test("a note that no longer opens is listed as unreadable, left out of the export and refused alone, and its holder removes it", async () => {
+  const { client, agentId } = await buy();
+  d.notes(agentId).write("partners", "Acme prefers mail before noon.");
+  d.notes(agentId).write("prices", "Example Prices charges 0.05 USDG a request.");
+  writeFileSync(join(notebookRoot(d.dataDir, `seat-${agentId}`), "prices.sealed"), "cut short");
+  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: Record<string, unknown>[] };
+  assert.deepEqual(list.notes, [
+    { name: "partners", bytes: 30, url: `http://desk.test/v1/seats/${agentId}/notes/partners` },
+    { name: "prices", bytes: null, unreadable: true, url: `http://desk.test/v1/seats/${agentId}/notes/prices` },
+  ]);
+  const one = await read(client, agentId, `/v1/seats/${agentId}/notes/prices`);
+  assert.equal(one.status, 409);
+  assert.deepEqual(await one.json(), { error: "note_unreadable", detail: "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again." });
+  assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/partners`)).status, 200);
+  const all = await (await read(client, agentId, `/v1/seats/${agentId}/notebook`)).text();
+  assert.match(all, /1 note\. Left out because their stored copies can no longer be opened: prices\.\n/);
+  assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
+
+  const remove = async (name: string, by = client) => d.post(`/v1/seats/${agentId}/notes/${name}/delete`, await act(by, agentId, hashJson({ action: "note.delete", name })));
+  assert.equal((await remove("prices", privateKeyToAccount(generatePrivateKey()))).status, 401, "only the holder removes a note");
+  assert.deepEqual(d.notes(agentId).list(), ["partners", "prices"]);
+  const removed = await remove("prices");
+  assert.deepEqual([removed.status, await removed.json()], [200, { deleted: "prices" }]);
+  assert.deepEqual(d.notes(agentId).list(), ["partners"]);
+  assert.equal((await remove("missing")).status, 404);
+  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }], 0), /0 notes\. Left out because their stored copies can no longer be opened: prices\.\n$/);
 });
 
 test("schedules are limited, run as ordinary messages under the caps, and a firing missed by downtime is skipped", async () => {

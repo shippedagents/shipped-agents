@@ -31,6 +31,13 @@ export function notebook(dir: string, scope: string, sealer: Sealer) {
       if (!existsSync(path) && sealed().length >= MAX_NOTES) throw new Error(`A notebook holds at most ${MAX_NOTES} notes.`);
       writeAtomic(path, sealer.seal(Buffer.from(text), label(name)));
     },
+    /** Overwrites and removes one note. False when there is no such note. */
+    remove(name: string): boolean {
+      const path = pathOf(name);
+      if (!existsSync(path)) return false;
+      shred(path);
+      return true;
+    },
     /** Overwrites and removes every note and the notebook's folder; the notebook is unusable after. Returns how many notes there were. */
     wipe(): number {
       const count = existsSync(root) ? sealed().length : 0;

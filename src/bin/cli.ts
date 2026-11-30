@@ -480,7 +480,7 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
       if (text === null) {
         const { notes } = await client.seat.notes.list(agentId);
         if (values.json) show(notes);
-        else io.out(notes.length ? notes.map((n) => `${n.name}  ${n.bytes} bytes`).join("\n") : "The seat has no notes yet.");
+        else io.out(notes.length ? notes.map((n) => (n.unreadable ? `${n.name}  cannot be opened: remove it in the seat console, and the agent can write it again` : `${n.name}  ${n.bytes} bytes`)).join("\n") : "The seat has no notes yet.");
         return EXIT.ok;
       }
       if (values.out) {

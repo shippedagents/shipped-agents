@@ -194,6 +194,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_pending` | This submission is …. | `/v1/catalog` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `not_started` | This seat's next month starts on …. | `/v1/seats`, renewal quotes, `/v1/ops` |
+| `note_unreadable` | Varies. | `/v1/seats` |
 | `nothing_to_retry` | Nothing to retry: the task is ….… | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `payee_taken` | Payments to … count toward …. Sign its release from … with that wallet first. | `/v1/catalog` |
 | `paying` | The payment is still settling. Wait for it to settle or lapse. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

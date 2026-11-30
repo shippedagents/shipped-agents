@@ -105,6 +105,8 @@ export interface TaskRow {
   /** For a report only its parties may read: what is served publicly in its place and posted as evidence. */
   envelope: string | null;
   error: string | null;
+  /** What the runtime tells the client about how the task ran, such as a payment that waited for funds. */
+  notice: string | null;
   failed_from: TaskState | null;
   outcome: Outcome | null;
   /** Tries of the current desk step, and when the next one is due (unix seconds). */
@@ -168,7 +170,7 @@ type HoldingPatch = Partial<Omit<HoldingRow, "id" | "agent_id" | "client" | "ope
 
 export type NewTask = Pick<TaskRow, "id" | "product" | "quote_id" | "engagement_id" | "agent_id" | "client" | "job_id" | "payment_key" | "signature" | "parent" | "brief" | "state">;
 
-type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "error" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "engagement_ended_at">>;
+type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "engagement_ended_at">>;
 
 export interface TaskEvent {
   task_id: string;
@@ -239,6 +241,7 @@ const ADDED: Record<string, Record<string, string>> = {
     intent_block: "integer",
     bond_seq: "integer",
     engagement_ended_at: "integer",
+    notice: "text",
   },
 };
 
@@ -402,11 +405,11 @@ export function openStore(dataDir: string) {
       },
       /** Removes what a client wrote and what came back from these tasks. The rows stay for the accounts. */
       forget: (ids: readonly string[]) => {
-        for (const id of ids) run("update tasks set brief = null, deliverable = null, report = null, envelope = null, updated_at = ? where id = ?", now(), id);
+        for (const id of ids) run("update tasks set brief = null, deliverable = null, report = null, envelope = null, notice = null, updated_at = ? where id = ?", now(), id);
       },
       /** How many of these tasks still hold content `forget` removes. */
       remembered: (ids: readonly string[]) =>
-        ids.length === 0 ? 0 : Number(one<{ n: number }>(`select count(*) as n from tasks where id in (${ids.map(() => "?").join(",")}) and (brief is not null or deliverable is not null or report is not null or envelope is not null)`, ...ids)!.n),
+        ids.length === 0 ? 0 : Number(one<{ n: number }>(`select count(*) as n from tasks where id in (${ids.map(() => "?").join(",")}) and (brief is not null or deliverable is not null or report is not null or envelope is not null or notice is not null)`, ...ids)!.n),
     },
     seats: {
       /** The holding that is not released yet, if any: there is at most one per agent. */

@@ -707,27 +707,23 @@ test("a skill's request limit holds across a restart, whether or not the request
   assert.equal(w.store.tasks.get(id)!.state, "delivered");
 });
 
-test(
-  "two jobs of one agent settled in the same pass withdraw from Shipped's registry once",
-  { todo: "defect: each settle reads owed() and calls collect(), so the second withdrawal reverts on chain and that sweep waits for a retry (src/worker.ts:451-455); seen on a fork in ops/rehearse-fork.ts, jobs-at-once" },
-  async () => {
-    const w = await world();
-    let collects = 0;
-    // A read answers with the chain as it was when it was sent.
-    const owed = async () => {
-      const now = collects ? "0" : "21780000";
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return now;
-    };
-    agentIn(w, "1", { get: async () => ({ state: "paid" }), evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }), owed, collect: async () => {
-      collects++;
-      throw new Error("stopped after the withdrawal");
-    } });
-    for (const jobId of ["81", "82"]) {
-      const id = taskIn(w, "1", { product: "job", state: "working", jobId, deadline: Math.floor(Date.now() / 1000) + 86_400 });
-      w.store.tasks.move(id, "working", "delivered", { report: "{}" });
-    }
-    await workerIn(w, stub([]).driver).worker.tick();
-    assert.equal(collects, 1);
-  },
-);
+test("two jobs of one agent settled in the same pass withdraw from Shipped's registry once", async () => {
+  const w = await world();
+  let collects = 0;
+  // A read answers with the chain as it was when it was sent.
+  const owed = async () => {
+    const now = collects ? "0" : "21780000";
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return now;
+  };
+  agentIn(w, "1", { get: async () => ({ state: "paid" }), evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }), owed, collect: async () => {
+    collects++;
+    throw new Error("stopped after the withdrawal");
+  } });
+  for (const jobId of ["81", "82"]) {
+    const id = taskIn(w, "1", { product: "job", state: "working", jobId, deadline: Math.floor(Date.now() / 1000) + 86_400 });
+    w.store.tasks.move(id, "working", "delivered", { report: "{}" });
+  }
+  await workerIn(w, stub([]).driver).worker.tick();
+  assert.equal(collects, 1);
+});
