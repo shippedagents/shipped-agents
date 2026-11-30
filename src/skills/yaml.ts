@@ -374,13 +374,13 @@ class Parser {
         return text.slice(1, end);
       }
       const next = this.all[this.i];
-      if (!next || (next.text !== "" && next.indent <= indent && !next.text.startsWith(closeChar))) throw new YamlError(line.n, `The list has no closing ${closeChar}.`);
+      if (!next || (next.text !== "" && next.indent <= indent && !next.text.startsWith(closeChar))) throw new YamlError(line.n, `The ${open === "{" ? "mapping" : "list"} has no closing ${closeChar}.`);
       this.i++;
       text += ` ${next.text}`;
     }
   }
 
-  private items(inner: string, line: Line): string[] {
+  private items(inner: string, line: Line, kind: "list" | "mapping"): string[] {
     const items: string[] = [];
     let current = "";
     let inQuote: string | null = null;
@@ -396,7 +396,7 @@ class Parser {
         continue;
       }
       if (c === '"' || c === "'") inQuote = c;
-      if (c === "[" || c === "{" || c === "]" || c === "}") throw new YamlError(line.n, "Lists inside lists are not read.");
+      if (c === "[" || c === "{" || c === "]" || c === "}") throw new YamlError(line.n, kind === "list" ? "Lists inside lists are not read." : "Lists and mappings inside a mapping are not read.");
       if (c === ",") {
         items.push(current.trim());
         current = "";
@@ -406,7 +406,7 @@ class Parser {
     }
     if (current.trim() !== "" || items.length > 0) items.push(current.trim());
     if (items.length > 0 && items.at(-1) === "") items.pop();
-    if (items.some((item) => item === "")) throw new YamlError(line.n, "The list has an empty item between two commas.");
+    if (items.some((item) => item === "")) throw new YamlError(line.n, `The ${kind} has an empty ${kind === "list" ? "item" : "entry"} between two commas.`);
     return items;
   }
 
@@ -422,12 +422,12 @@ class Parser {
   }
 
   private flowSequence(rest: string, line: Line, indent: number): string[] {
-    return this.items(this.flow(rest, line, indent, "[", "]"), line).map((item) => this.scalar(item, line));
+    return this.items(this.flow(rest, line, indent, "[", "]"), line, "list").map((item) => this.scalar(item, line));
   }
 
   private flowMapping(rest: string, line: Line, indent: number, name: string): Mapping {
     const map: Mapping = {};
-    for (const item of this.items(this.flow(rest, line, indent, "{", "}"), line)) {
+    for (const item of this.items(this.flow(rest, line, indent, "{", "}"), line, "mapping")) {
       const pair = /^("[^"]*"|'[^']*'|[^:]+?)[ \t]*:(?:[ \t]+(.*))?$/.exec(item);
       if (!pair) throw new YamlError(line.n, `Each entry of ${name} is written key: value.`);
       const key = this.scalar(pair[1]!, line);

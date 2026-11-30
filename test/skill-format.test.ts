@@ -87,6 +87,10 @@ test("YAML that could expand, hide or mislead is refused with its line in SKILL.
   yamlError("name: x\n...\nmore: y", /one document/);
   yamlError("- a\n- b", /not a list/);
   yamlError("tools: - a", /next line/);
+  yamlError("tools: [a, b", /: The list has no closing \]\.$/);
+  yamlError("metadata: {author: me", /: The mapping has no closing }\.$/);
+  yamlError("metadata: {tags: [a]}", /: Lists and mappings inside a mapping are not read\.$/);
+  yamlError("metadata: {a: 1,, b: 2}", /: The mapping has an empty entry between two commas\.$/);
   yamlError("tools:\n  - a: b", /plain values/);
   yamlError("name: @x", /cannot start with @/);
   yamlError("  name: x", /left edge/);
