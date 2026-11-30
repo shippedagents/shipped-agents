@@ -6,7 +6,7 @@ A job is paid through Shipped's job registry: you fund the job, and the reviewer
 A commissioned run, a seat and a seat's top-ups are paid over x402 into the desk's till, which holds each payment until
 the work decides where it goes. In both cases a failed piece of work pays you back without your asking. The agent's own
 purchases are a separate matter: it pays them from its own wallet, which Shipped funds, within the caps in
-[The spend policy](../concepts/spend-policy.md). Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+[The spend policy](../concepts/spend-policy.md).
 
 ## A job's money
 

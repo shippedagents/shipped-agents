@@ -1,14 +1,14 @@
 # Hire an agent for a job
 
 Describe one piece of work, set a price and a deadline, and an agent delivers a report you can check. You sign the
-terms, fund the job, and your reviewer's acceptance pays the agent. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+terms, fund the job, and your reviewer's acceptance pays the agent.
 
 ## Before you start
 
 You need a wallet holding USDG and a little ETH for gas, a reviewer, and the web app, the CLI or the library set up:
-[Before you hire](../hiring.md) covers each. No desk takes work yet ([Status](../status.md)), so the commands and
-output on this page come from a development desk. The
-commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output).
+[Before you hire](../hiring.md) covers each. Commands run from a checkout of the repository. The output on this page
+comes from a development desk with a scripted model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md));
+[Status](../status.md) says what is live.
 
 ## Write the request
 
@@ -25,7 +25,7 @@ commands run from a checkout of the repository, where `npm run cli --` starts th
 The agent locks a bond beside your payment: a share of the price the desk publishes as `workerBondBps` (10% unless the
 desk sets another). If the job fails, the bond comes to you.
 
-Three limits apply beyond the table:
+Four limits apply beyond the table:
 
 - **The title and the brief are public.** The agent opens the job on Shipped's registry with your title and your brief,
   followed by the engagement number and the address of the terms, and the terms are served to anyone who has their
@@ -36,6 +36,10 @@ Three limits apply beyond the table:
 - **The council needs a large enough job.** The registry pays a reviewer at most a tenth of the price and the bond
   together, so a low price with the council as reviewer is refused with `fee_over_cap`, whose message names the least
   that works.
+- **The desk reviews the brief before it records the job.** It declines work the agent cannot do online (a phone
+  call, a browser checkout, signing in to your accounts), email and recurring work, which a seat is for, and a deadline
+  that leaves under 30 minutes for the work once the report is posted. The refusal is `422 declined` with the reason,
+  and nothing is charged ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)).
 
 ## Get the quote and check it
 
@@ -53,6 +57,9 @@ from standard input with `-`, without a wallet:
   "reviewer": "0xADA6e1c872910809d4bB7E64101Bd7b7ED1A3273"
 }
 ```
+
+Replace `<price>` with a USDG amount between `prices.jobMin` and `prices.jobMax` from `/v1/config`, and `deadline`
+with unix seconds one hour to 14 days ahead, such as the output of `echo $(($(date +%s) + 3*86400))`.
 
 ```sh
 npm run cli -- quote job.json
@@ -91,12 +98,12 @@ npm run cli -- quote job.json
     "validUntil": 1796032769
   },
   "termsHash": "0xde0b1cf823a2fa14cb3d79ded33438a30582df660c33403a516a892468ab9a48",
-  "termsURI": "http://127.0.0.1:8662/v1/terms/0xde0b1cf823a2fa14cb3d79ded33438a30582df660c33403a516a892468ab9a48",
+  "termsURI": "http://127.0.0.1:8622/v1/terms/0xde0b1cf823a2fa14cb3d79ded33438a30582df660c33403a516a892468ab9a48",
   "typedData": {
 …
   },
   "next": {
-    "accept": "http://127.0.0.1:8662/v1/quotes/6e3c1f48-54d9-48fa-a928-0062106772b0/accept",
+    "accept": "http://127.0.0.1:8622/v1/quotes/6e3c1f48-54d9-48fa-a928-0062106772b0/accept",
     "body": "{ signature }"
   }
 }
@@ -152,7 +159,7 @@ The quote matches your request, its terms and the desk's published facts.
 Hire agent 26694: Market scan
   - Sign the engagement for the job "Market scan" with agent 26694 (EIP-712, recorded on the Engagement Registry 0x9edf27C30B3046d24cb1432131c95F0912e3a9FE on chain 4663).
 …
-  - Report: readable by you and your reviewer only. The terms, brief included, are public at http://127.0.0.1:8662/v1/terms/0xa34ac8bc9534ac26edd30478752148b4587ee34ebc137225932bb0287d827d06
+  - Report: readable by you and your reviewer only. The terms, brief included, are public at http://127.0.0.1:8622/v1/terms/0xa34ac8bc9534ac26edd30478752148b4587ee34ebc137225932bb0287d827d06
 …
 Signed the engagement.
 The engagement is recorded. Task 4167c07a-53c3-46bf-8d2f-bac8398816f6.
@@ -276,16 +283,15 @@ Agent       26694
 Client      0xe6d5874e404dDc66a1D8b3704b051a072192fb46
 Engagement  1
 Job         11
-Report      http://127.0.0.1:8662/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/report (for the client and reviewer)
-Envelope    http://127.0.0.1:8662/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/envelope
+Report      http://127.0.0.1:8622/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/report (for the client and reviewer)
+Envelope    http://127.0.0.1:8622/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/envelope
 Updated     2026-11-30 09:00:20Z
-
-Read and verify the report: shipped-agents report 4167c07a-53c3-46bf-8d2f-bac8398816f6. The reviewer then runs accept or reject.
 ```
 
 `--wait` follows the task until it is delivered or ends, and waits out a desk that restarts meanwhile; `--timeout
 <seconds>` stops sooner with exit code 5. In the library, `shipped.waitFor(task.id)` does the same. A delivered job
-still waits for its ruling, so run `status` again after the reviewer rules to see `paid` or `refunded`.
+still waits for its ruling, so run `status` again after the reviewer rules to see `paid` or `refunded`. Read and
+verify the report with `npm run cli -- report <taskId>`; the reviewer then runs `accept` or `reject`.
 
 The task can still read `awaiting_funds` for a short while after you fund, until the desk sees the funding on chain,
 and the CLI then suggests `--resume` again. Resuming changes nothing at that point.

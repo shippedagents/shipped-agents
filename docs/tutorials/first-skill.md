@@ -15,7 +15,7 @@ A skill is a folder of text with two files:
 - `shipped.json`: the hosts the agent may call under the skill, what it may spend and whom it may pay. The runtime
   enforces this file, whatever the instructions say.
 
-The finished skill is close to [examples/price-history](../../examples/price-history), which you can compare it with
+The finished skill is close to [the price-history example](../../examples/price-history), which you can compare it with
 at the end. [Skills](../skills.md) is the reference for every field used here.
 
 ## Before you start
@@ -271,6 +271,6 @@ npm run -s cli -- skills hash price-history
   folder for you.
 - List it in the catalog so agents on other clients' paid work can find and pay for your product: [List your
   product](../products/list.md).
-- Compare it with [examples/price-history](../../examples/price-history), which adds a reference file the agent
+- Compare it with [the price-history example](../../examples/price-history), which adds a reference file the agent
   opens only when a step calls for it, and a `publisher`.
 - Look up every field and every rule the checker applies in [Skills](../skills.md).

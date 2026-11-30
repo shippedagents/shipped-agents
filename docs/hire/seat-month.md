@@ -1,11 +1,12 @@
 # Usage, top-ups, renewal and ending a seat
 
-Manage a seat's month: see what it has used, pay for more in advance, renew it, stop it renewing, and wipe its data
-when you choose.
+Manage a seat's month: see what it has used, pay for more in advance, renew it or take back a renewal, and wipe its
+data when you choose.
 
-The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)), and `26697` is the seat's
-agent id on the development desk these commands ran on. Every action here is signed by the wallet that holds the
-seat. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+Every action here is signed by the wallet that holds the seat. Commands run from a checkout of the repository
+([Before you hire](../hiring.md)). The output on this page comes from a development desk with a scripted model
+([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)), where `26697` is the seat's agent id;
+[Status](../status.md) says what is live.
 
 ## The month
 
@@ -210,10 +211,11 @@ const { task } = await shipped.takeSeat(
 
 ## Cancel the renewal
 
-Cancelling stops the seat renewing at the end of the month it is in. A renewal you already paid for a month that has
-not started is cut at its start: its fee comes back in full (usage it paid for stays paid), its engagement ends, and
-its task ends with "Renewal cancelled by the client before the month started." You can still ask for a renewal quote
-afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is active.
+Nothing renews by itself: a seat renews only when you pay a renewal quote. Cancelling takes back a renewal you already
+paid for: the month that has not started is cut at its start, its fee comes back in full (usage it paid for stays
+paid), its engagement ends, and its task ends with "Renewal cancelled by the client before the month started." The
+seat then ends with the month it is in. If you have paid no renewal, cancelling changes nothing but `renews`. You can
+still ask for a renewal quote afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is active.
 
 <!-- tabs -->
 

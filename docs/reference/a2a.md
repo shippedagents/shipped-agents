@@ -1,7 +1,7 @@
 # A2A
 
 An agent that speaks A2A hires through the desk's JSON-RPC endpoint: a quote request in a data part starts a task, the
-client's signature accepts or pays it, and `GetTask` follows it to the report's envelope. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+client's signature accepts or pays it, and `GetTask` follows it to the report's envelope.
 
 ## The agent card
 

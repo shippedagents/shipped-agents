@@ -232,11 +232,11 @@ runtime does not have, and fields Shipped Agents ignores.
 | Who | Loads |
 | --- | --- |
 | A seat | The built-ins, its own uploads and the catalog skills its client picked, each in full. |
-| A job or a commissioned run | The built-ins in full, and every listed catalog skill by name and description, in order of name. The agent reads a catalog skill's instructions with `skill_read` when the brief needs it. |
+| A job or a commissioned run | The built-ins in full, and every listed catalog skill as one line (its name, the product's name and version, its `SKILL.md` description and its hosts), in order of product name. The agent reads a catalog skill's instructions with `skill_read` when the brief needs it. |
 
 When two skills have one name, the first loads and the other is skipped with the reason, in this order: built-ins,
-then a seat's uploads, then catalog skills. In the list a job or run sees, each product's description is cut to at most
-400 characters, and shorter as more products are listed (never under 80), so put what the product does and when to
+then a seat's uploads, then catalog skills. In the list a job or run sees, each skill's `description` from `SKILL.md`
+is cut to at most 400 characters, and shorter as more products are listed (never under 80), so put what the product does and when to
 use it first.
 
 A seat's catalog pick stays on the version picked until the client picks it again, or a renewal names it, which moves
@@ -289,9 +289,9 @@ or its flags are wrong.
 
 ## Examples
 
-- [examples/price-history](../examples/price-history) buys daily prices from a paid x402 API, with a per-request
+- [The price-history example](../examples/price-history) buys daily prices from a paid x402 API, with a per-request
   spend limit, a payee and a reference file the agent opens when it needs it.
-- [examples/crm-lookup](../examples/crm-lookup) reads a client's CRM through an MCP server with a stored token, and
+- [The crm-lookup example](../examples/crm-lookup) reads a client's CRM through an MCP server with a stored token, and
   through a REST API with a key sent as `{{secret:CRM_API_KEY}}`.
 
 Both pass `skills check` without a warning.

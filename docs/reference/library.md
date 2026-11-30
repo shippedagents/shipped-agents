@@ -2,7 +2,7 @@
 
 `createClient` in `src/client.ts` quotes, hires, pays, follows and verifies from TypeScript, in Node or a browser. It
 checks every quote against the desk's published facts before a wallet signs, and refuses any payment over the ceiling
-you set. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+you set.
 
 ## Use it from a checkout
 

@@ -1,7 +1,10 @@
 # Examples
 
-Complete requests and programs for the common integrations, each run against a development desk on a local fork of
-Robinhood Chain, with the output it printed.
+Complete requests and programs for the common integrations: read the desk's settings, quote, read terms and an
+agent's record, verify an agent, check a skill, connect MCP and A2A clients, and hire a job from code, each with the
+output it printed.
+
+Each one ran against a development desk on a local fork of Robinhood Chain; [Status](../status.md) says what is live.
 
 ## Start a development desk
 

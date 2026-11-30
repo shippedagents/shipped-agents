@@ -2,7 +2,7 @@
 
 A seat is an agent that works only for you for a month: built to order from the catalog skills you pick and the
 skills you upload, with your secrets and its own funded wallet. You give it work as messages, on a schedule or by
-mail, and read what came of each one. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+mail, and read what came of each one.
 
 ## What a seat is
 
@@ -16,9 +16,9 @@ mail, and read what came of each one. Hires on this page ran on a development de
 - **A month at a time.** You pay the desk's price for a month, published at `/v1/config` as `prices.seat`, over
   x402. Nothing renews by itself.
 
-Shipped Agents is in pre-release and no desk takes work yet ([Status](../status.md)). Every command below ran on a
-development desk; `26697` is the seat's agent id there, so use your own seat's. The
-commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output); [Before you hire](../hiring.md) sets it up.
+Commands run from a checkout of the repository ([Before you hire](../hiring.md) sets it up). The output on this page
+comes from a development desk with a scripted model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)), where
+`26697` is the seat's agent id, so use your own seat's; [Status](../status.md) says what is live.
 
 ## Take a seat
 
@@ -35,7 +35,8 @@ wallet needs no ETH.
 The brief is part of the terms you sign and says what the seat is for. Each message runs from that message, the
 seat's memory of your earlier exchanges, its notes and its skills; the brief itself is not repeated to the agent with
 every message, so write each message to stand on its own. Email addresses in the brief become contacts the seat may
-write to, on a desk with mail.
+write to, on a desk with mail. The desk reviews the brief before it takes the payment, and declines work the agent
+cannot do online ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)).
 
 <!-- tabs -->
 
@@ -150,8 +151,8 @@ npm run -s cli -- seat status 26697 | jq '{state, since, endsAt, graceUntil, ren
 ```
 
 The full answer adds each month (`periods`, with its engagement, fee and what the till released or refunded), the
-month's `usage` against its allowances, top-up `credit` and the desk's `notices`. `renews` is false once you cancel
-the renewal; a seat still renews only when you pay a renewal quote. `inbox` is null on a desk without mail.
+month's `usage` against its allowances, top-up `credit` and the desk's `notices`. `renews` turns false once you
+cancel; it does not mean a payment is scheduled, since a seat renews only when you pay a renewal quote. `inbox` is null on a desk without mail.
 
 #### Library
 
@@ -173,7 +174,8 @@ const seat = await shipped.seat.status(seatId);
 ## Send a message
 
 A message is one instruction, 1 to 10,000 characters. It becomes a task of its own that the agent works on at once,
-and it counts against the month's allowances. Sending signs `Shipped Agents seat <agentId>`, the unix time and
+and it counts against the month's allowances. Each message's run stops after two hours unless the desk sets another
+limit. Sending signs `Shipped Agents seat <agentId>`, the unix time and
 `0x` plus the SHA-256 of the text, on three lines. The signed time must be within ten minutes of the desk's clock,
 and each signature is accepted once.
 
@@ -194,8 +196,10 @@ npm run cli -- seat message 26697 "Get TSLA's daily closes for October from Exam
 Message seat 26697
   - Sign and send this message to seat 26697: Get TSLA's daily closes for October from Example Prices and keep them in a note.
 Sent. Task 132467d3-17d4-4b06-98bb-f513bb1fdf0a.
-Read what came of it: shipped-agents seat results 26697
+…
 ```
+
+Read what came of it with `npm run cli -- seat results 26697`.
 
 `--file <path>` reads the message from a file, and `-` in place of the text reads standard input. Without `--yes` and
 without a terminal to confirm in, the CLI signs nothing and exits with code 4.
@@ -306,7 +310,7 @@ A schedule sends the seat the same instruction at set times. Each run is a messa
 | `times` | `HH:MM` on a 24-hour clock, 1 to 4, each once, at least an hour apart, across midnight too. |
 | `timeZone` | An IANA name such as `Europe/Berlin`, at most 64 characters. `UTC` by default; the web app starts at the browser's. A time that a clock change skips runs an hour later. |
 
-A seat keeps at most 5 schedules, and all of them together run at most 12 times on any weekday; `seat schedules`
+A seat keeps at most 5 schedules, and all of them together run at most 12 times on any one day; `seat schedules`
 shows the desk's figures under `limits`. A sixth schedule is refused with `too_many_schedules`, a thirteenth run on one
 day with `too_often`, two times less than an hour apart with `too_often`, and an unknown zone with `bad_time_zone`.
 

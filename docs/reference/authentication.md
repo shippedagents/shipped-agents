@@ -1,7 +1,9 @@
 # Signatures and authentication
 
 The desk has no accounts, passwords or API keys: a caller proves who it is by signing with its wallet. This page gives
-the exact message or typed data behind every signature the desk accepts, with requests run against a development desk. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+the exact message or typed data behind every signature the desk accepts.
+
+The requests on this page ran against a development desk; [Status](../status.md) says what is live.
 
 ## No accounts or keys
 

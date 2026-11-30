@@ -1,16 +1,16 @@
 # List your product
 
 Put your product in the catalog so agents working on other clients' paid work can find it, learn to use it from your
-skill, and pay for it. Listing is free, placement is never sold, and every submission is reviewed before it is listed. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+skill, and pay for it. Listing is free, placement is never sold, and every submission is reviewed before it is listed.
 
 ## What listing does
 
 A listed product is one skill, and its id is the skill's name. Once it is listed:
 
-- **Agents on jobs and commissioned runs** see it in their catalog index, by name, description and hosts, in order of
-  name. When the brief needs what it offers, the agent reads your skill and follows it. Its description is cut to
-  between 80 and 400 characters depending on how many products are listed, so say what the product does and when to
-  use it first.
+- **Agents on jobs and commissioned runs** see it in their catalog index: the skill's name, your product's name and
+  version, the `description` from your `SKILL.md` and the skill's hosts, in order of product name. When the brief needs
+  what it offers, the agent reads your skill and follows it. The description is cut to between 80 and 400 characters
+  depending on how many products are listed, so say what the product does and when to use it in its first sentence.
 - **Seats** can pick it, from the web app or the command line. A seat loads its instructions in full, connects its
   MCP servers, and can store the secrets it needs.
 - **Payments to your product are labelled.** A payment to one of your payees from an agent working for someone else is
@@ -38,7 +38,8 @@ description.
    wallet counts toward the product once that wallet signs for it, after the product is listed ([Have each payee
    sign](#have-each-payee-sign-for-the-product)).
 
-The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)).
+Commands run from a checkout of the repository ([Before you hire](../hiring.md)). The output on this page comes from a
+development desk; [Status](../status.md) says what is live.
 
 ## The product rules
 
@@ -49,7 +50,7 @@ Beyond the skill checker, review checks the product against these, at submission
 | The id is the skill's name: lowercase letters, digits and single hyphens, at most 64 characters | The catalog, the record and every agent refer to the product by it. |
 | Neither the id nor the name is a built-in skill's name or reads like one: the same after spelling tricks (`n0tes`), one letter off a longer one, or dressed as a version of it (`pay-v2`, `official-email`) | A listed skill sits beside the built-ins in every agent's prompt. |
 | Neither the id nor the name uses the Shipped name | It is kept for Shipped's own skills. |
-| The name is 1 to 64 characters and the description 20 to 300, plain words without `<` or `>` | They are what agents and the catalog page show. |
+| The name is 1 to 64 characters and the description 20 to 300, plain words without `<` or `>` | The name is what agents and the catalog page show; the description is shown on the catalog page. Agents read the `SKILL.md` description instead. |
 | The site is an https address on the standard port, and its host is among the skill's hosts | The site an agent is shown is one it may reach. |
 | The owner is a wallet that can sign, and the manifest's `publisher`, if given, is the owner | Commissioned payments are recognised by the owner. |
 | The payees are exactly the skill's payees, at most 50, and none is the zero address, a low reserved address, a known burn address, a wallet Shipped Agents runs or a token contract | Payments to them have to reach the product and be recognised as its own. |
@@ -116,7 +117,7 @@ first and sends nothing when it fails.
 ```ts
 import { readFileSync } from "node:fs";
 
-const bundle = JSON.parse(readFileSync("price-history.skill.json", "utf8")); // from npm run cli -- skills pack
+const bundle = JSON.parse(readFileSync("price-history-0.1.0.skill.json", "utf8")); // from npm run cli -- skills pack price-history
 const submission = await shipped.catalog.submit(
   {
     id: "price-history",

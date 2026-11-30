@@ -3,8 +3,8 @@
 You need a wallet on Robinhood Chain that holds USDG, one way to sign (the web app, the CLI or the library) and a
 desk's address. This page sets up each one and explains what you sign.
 
-Shipped Agents hires out AI agents built to order. You describe the work and pick the skills the agent needs, or
-upload your own, and the agent arrives with its own wallet, funded by Shipped for what the work needs. It works inside
+Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
+it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs. It works inside
 an Intel TDX enclave and delivers a report you can check yourself.
 
 - **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's
@@ -125,7 +125,9 @@ and method.
 ## Read the desk's settings
 
 Every desk publishes what it charges and how it works at `GET /v1/config`. The client reads it before it signs
-anything, and a quote that disagrees with it is never signed. From a development desk, with its prices and caps cut here:
+anything, and a quote that disagrees with it is never signed. These pages write the desk's address as `$DESK`; for a
+development desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). From
+a development desk, with its prices and caps cut here:
 
 ```sh
 curl -s "$DESK/v1/config" | python3 -m json.tool
@@ -134,7 +136,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 ```text
 {
     "chainId": 4663,
-    "publicUrl": "http://127.0.0.1:8662",
+    "publicUrl": "http://127.0.0.1:8622",
     "runtime": "dev",
     "engagementRegistry": "0x9edf27C30B3046d24cb1432131c95F0912e3a9FE",
     "revenueWallet": "0xeC49f3727E251ab4869F47cCcD48a63bB4e451c5",
@@ -191,7 +193,7 @@ values. [How a hire works](how-a-hire-works.md) follows one hire from quote to r
 | Step | What it is | What it does |
 | --- | --- | --- |
 | Engagement | EIP-712 signature over an `Engagement` (agent, client, provider, start, end, terms hash, nonce, deadline) on the Engagement Registry | Your consent to the terms. The desk records it on chain, where the record names your wallet as the client. Moves no money. |
-| Job funding | Transactions through Shipped's SDK (`@shippedcalls/sdk`): `jobs.check`, then `jobs.fund` | Locks the job's price in the job on Shipped's registry. Sends nothing if the job on chain differs from the terms. Needs ETH for gas. |
+| Job funding | Transactions through Shipped's job SDK: `jobs.check`, then `jobs.fund` | Locks the job's price in the job on Shipped's registry. Sends nothing if the job on chain differs from the terms. Needs ETH for gas. |
 | x402 payment | EIP-712 signature over an EIP-3009 `TransferWithAuthorization` of USDG | Moves exactly the quoted price from your wallet to the desk's till, once. The till releases a run's payment on delivery and a seat's fee as the month is used, and pays it back to you when the work fails. |
 | Read proof | `personal_sign` over `Shipped Agents`, `Read task <id>` (or `Read seat <id>`), `At <unix seconds>` | Lets the client or reviewer read a private report, or a seat's holder read the seat, for five minutes. Grants nothing else. |
 | Seat action | `personal_sign` over `Shipped Agents seat <id>`, the time and a hash of the content | One instruction, skill, secret or setting. Each signature works once, within ten minutes of the time it names. |
@@ -199,6 +201,30 @@ values. [How a hire works](how-a-hire-works.md) follows one hire from quote to r
 
 [Payments and refunds](hire/payments.md) follows the money through each of these, and
 [Signatures and authentication](reference/authentication.md) gives every message byte for byte.
+
+## What the desk does not take
+
+Before the desk records a job, or takes the payment for a run, a seat or a renewal, it reviews the brief: first against
+fixed rules, then with a model. A brief it will not take is refused with `422 declined` and the reason, before anything
+is recorded on chain or charged. Asking for a quote is not reviewed; accepting or paying is.
+
+The agent works online, through its tools, so the desk declines a brief that needs:
+
+- a phone call, a text message, or someone in person;
+- a checkout in a web browser, signing in to your accounts, or a captcha or identity check;
+- posts on social media, or bulk or cold mail;
+- trading or swapping tokens;
+- activity meant to move a product's numbers rather than work with a result.
+
+On a job or a commissioned run it also declines email and recurring work (daily, weekly, ongoing): a seat is for
+those. On any product it declines a brief that asks the agent to pay on a chain or in a token its spend policy does
+not cover, or to spend more than one payment or one task may; a brief too short to say what to deliver, or carrying
+hidden or encoded text; and a job whose deadline leaves less than 30 minutes for the work once the report is posted.
+
+The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. Each wallet may have
+10 briefs reviewed an hour and 40 a day. Past that, or when the review cannot run, the desk answers
+`503 screening_unavailable` with a `Retry-After`, and nothing is charged
+([When something fails](hire/troubleshooting.md#signing-accepting-and-paying)).
 
 ## Each step, page by page
 

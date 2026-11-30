@@ -1,7 +1,7 @@
 # verify numbers
 
 `verify numbers` recomputes every public figure from Robinhood Chain and the agents' public ledgers, with the same
-function the desk uses, and compares each one with what the desk publishes at `/numbers.json`. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+function the desk uses, and compares each one with what the desk publishes at `/numbers.json`.
 
 ## Run it
 

@@ -1,7 +1,7 @@
 # verify ledger
 
 `verify ledger` downloads an agent's public ledger and its checkpoints, recomputes the hash chain, checks it against
-the latest checkpoint the runtime signed, and looks up every settled payment on chain. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+the latest checkpoint the runtime signed, and looks up every settled payment on chain.
 
 ## Run it
 
