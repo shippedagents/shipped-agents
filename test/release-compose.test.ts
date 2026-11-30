@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderCompose, type Release } from "../ops/release-compose.ts";
+import { renderCompose, SETTINGS, type Release } from "../ops/release-compose.ts";
+import { USDG } from "../src/chain.ts";
 import { DEV_PRICES } from "../src/config.ts";
+import { assertMeasured } from "../src/enclave.ts";
+import { isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
 
 const root = join(import.meta.dirname, "..");
 const template = readFileSync(join(root, "deploy", "docker-compose.template.yml"), "utf8");
@@ -14,13 +17,15 @@ const release: Release = { ...recorded, settings: { ...recorded.settings, ...DEV
 
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
-  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints and the required prices. The
-  // first two arrive as encrypted variables and the prices are measured settings; the next simulator recording
-  // measures all of them and nothing else changes.
-  const added = /^ {6}(SA_BLOCKED_PAYEES|SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n/gm;
-  assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\}$/m);
+  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints, the required prices and the
+  // ingress without tappd.sock. The first two arrive as encrypted variables and the prices are measured settings;
+  // comments aside, the next simulator recording measures all of them and nothing else changes.
+  const added = /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]*\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n/gm;
+  const comments = /^ *#.*\n/gm;
+  const recorded = (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file;
+  assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");
   assert.match(rendered, /^ {6}SA_RPC_URL_8453: \$\{SA_RPC_URL_8453\}$/m, "Base, a chain agents pay on, gets its RPC endpoints encrypted too");
-  assert.equal(rendered.replace(added, ""), (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file);
+  assert.equal(rendered.replace(added, "").replace(comments, ""), recorded.replace("      - /var/run/tappd.sock:/var/run/tappd.sock\n", "").replace(comments, ""));
   assert.ok(!/\{\{/.test(rendered));
   assert.match(rendered, /SA_REVENUE_WALLET: "0x[0-9a-fA-F]{40}"/);
 });
@@ -32,10 +37,60 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_BLOCKED_PAYEES: "0x00000000000000000000000000000000000000ee" } }), /SA_BLOCKED_PAYEES is a secret/);
   assert.throws(with_({ settings: { SA_RPC_URL_8453: "https://base.example" } }), /SA_RPC_URL_8453 is a secret/);
   assert.throws(with_({ settings: { SA_DEV: "1" } }), /SA_DEV/);
-  assert.throws(with_({ settings: { SA_TREASURY: "${SA_TREASURY}" } }), /dollar signs/);
+  assert.throws(with_({ settings: { SA_TREASURY: "${SA_TREASURY}" } }), /a dollar sign/);
   assert.throws(with_({ settings: { SA_REVENUE_WALLET: "0x1234" } }), /not an address/);
   assert.throws(with_({ settings: { SA_PUBLIC_URL: "http://desk.shippedagents.com" } }), /https/);
   assert.throws(with_({ settings: { SA_TREASURY: "" } }), /SA_TREASURY is required/);
   assert.throws(with_({ gatewayDomain: "gateway domain" }), /not a domain/);
   assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_BUY_SELLER_URL: "" } }), /SA_BUY_SELLER_URL/, "an empty setting is left out");
+});
+
+test("a release sets JSON settings, and the desk boots with exactly the values it wrote", () => {
+  const settings = {
+    SA_CAPS: JSON.stringify([{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "1000000", perJob: "2000000", perDay: "3000000" }]),
+    SA_CAPS_TOTAL: '{"perPayment": "1", "perJob": "2", "perDay": "3"}',
+    SA_LIMITS: '{"quoteIp": {"burst": 5, "perMinute": 0.5}, "openQuotes": 3}',
+    SA_CHAINS: '[{"id": 8453, "name": "Base"}]',
+    SA_MODEL: "claude opus",
+  };
+  const rendered = renderCompose(template, { ...release, settings: { ...release.settings, ...settings } });
+  assert.match(rendered, /^ {6}SA_CAPS: '\[\{"chainId":4663,/m, "a value with double quotes is single-quoted");
+  assert.match(rendered, /^ {6}SA_MODEL: "claude opus"$/m);
+  const environment = measuredEnvironment(rendered, SERVICE)!;
+  for (const [name, value] of Object.entries(settings)) assert.equal(environment.get(name), value, name);
+  const secrets = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "http://127.0.0.1:8545", SA_EMAIL_API_KEY: "", SA_EMAIL_WEBHOOK_SECRET: "", SA_BLOCKED_PAYEES: "", SA_RPC_URL_8453: "" };
+  const env = { ...release.settings, ...settings, ...secrets };
+  assert.doesNotThrow(() => assertMeasured(JSON.stringify({ docker_compose_file: rendered, allowed_envs: Object.keys(secrets) }), env));
+
+  const with_ = (extra: Record<string, string>) => () => renderCompose(template, { ...release, settings: { ...release.settings, ...extra } });
+  assert.throws(with_({ SA_CAPS: JSON.stringify([{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "3", perJob: "2", perDay: "1" }]) }), /grow from a payment to a job to a day/, "caps the desk's policy refuses");
+  for (const value of ["it's", "a\\b", "line\nbreak", "tab\there", "caf\u00e9"]) assert.throws(with_({ SA_MODEL: value }), /single quote, a dollar sign, a backslash or a character outside printable ASCII/, value);
+});
+
+test("a release refuses names the desk does not read, a data directory off the volume and a port the template does not route to", () => {
+  const with_ = (extra: Record<string, string>) => () => renderCompose(template, { ...release, settings: { ...release.settings, ...extra } });
+  for (const name of ["SA_CAP", "SA_EFORT", "SA_NOT_A_SETTING", "SA_OPERATOR_KEY", "NODE_OPTIONS"]) assert.throws(with_({ [name]: "x" }), new RegExp(`${name} is not a setting the desk reads`));
+  assert.throws(with_({ BLOCKED_PAYEES: "0x00000000000000000000000000000000000000ee" }), /BLOCKED_PAYEES is a secret/);
+  for (const dir of ["/tmp/data", "./data", "/data/../tmp", "/database"]) assert.throws(with_({ SA_DATA_DIR: dir }), /SA_DATA_DIR must be on the volume mounted at \/data/, dir);
+  assert.doesNotThrow(with_({ SA_DATA_DIR: "/data/desk" }));
+  assert.throws(with_({ SA_PORT: "9090" }), /SA_PORT must be 8080/);
+  assert.doesNotThrow(with_({ SA_PORT: "" }), "an empty setting is left out and the desk listens on 8080");
+  assert.match(template, /^ {6}- shipped-agents-data:\/data$/m, "the volume the data directory has to be on");
+  assert.match(template, /TARGET_ENDPOINT: "shipped-agents:8080"/);
+  assert.match(template, /http:\/\/127\.0\.0\.1:8080\/health/);
+});
+
+test("the release settings are every name the desk reads but SA_DEV and the secrets", () => {
+  const read = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith(".ts")) for (const [name] of readFileSync(path, "utf8").matchAll(/\bSA_[A-Z0-9_]*[A-Z0-9]\b/g)) read.add(name);
+    }
+  };
+  walk(join(root, "src"));
+  // The operator CLI signs with SA_OPERATOR_KEY; the desk never reads it.
+  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !isSecretSetting(name)).sort();
+  assert.deepEqual(desk, [...SETTINGS].sort());
 });

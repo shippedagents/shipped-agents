@@ -4,20 +4,45 @@
 //
 // The output, deploy/releases/<release>/docker-compose.yml, is the file `phala deploy -c` takes. Everything in it but
 // the secrets is literal, so the compose hash dstack measures fixes the image and every setting. The script refuses an
-// image that is not pinned by digest, a setting that is a secret or not one the desk reads, and values the desk's own
-// config loader rejects. It prints the file's sha256; the compose hash itself is the one `phala deploy --prepare-only`
+// image that is not pinned by digest, a setting that is a secret or not one the desk reads, values the desk's own
+// config loader or spending policy rejects, a data directory off the volume the template mounts and a port the
+// template does not route to. Values are written double-quoted, or single-quoted when they hold a double quote, as
+// JSON settings do. It prints the file's sha256; the compose hash itself is the one `phala deploy --prepare-only`
 // prints for this file, recorded next to it as compose-hash.txt.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chainRegistry } from "../src/chains.ts";
 import { loadConfig } from "../src/config.ts";
-import { composeImages, isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
+import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
+import { capSettings, policyOf } from "../src/policy.ts";
 
 const IMAGE = /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:\/[a-z0-9][a-z0-9._-]*)+(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$/;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
-const VALUE = /^[^\s"'$\\]*$/;
+// Printable ASCII but a single quote, a dollar sign and a backslash, so a value is one YAML scalar with no escapes.
+const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
+
+/** Every setting the desk reads that a release may write: all but SA_DEV and the secrets. The tests keep it in step with src/. */
+export const SETTINGS: ReadonlySet<string> = new Set(
+  `SA_DATA_DIR SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
+   SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
+   SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_REVIEW_WINDOW SA_IDLE_SEATS
+   SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
+   SA_SEAT_GRACE SA_SEAT_RENEW_WINDOW SA_SEAT_RELEASE_EVERY SA_USAGE_MARKUP_BPS SA_SEAT_MODEL_CAP SA_SEAT_SPEND_CAP
+   SA_SEAT_WARN_PERCENT SA_TOPUP_MIN SA_TOPUP_MAX SA_SEAT_SCHEDULES SA_SEAT_RUNS_PER_DAY SA_SEAT_SCHEDULE_GAP
+   SA_SEAT_SCHEDULE_LATE SA_SEAT_MEMORY_CHARS
+   SA_MODEL SA_EFFORT SA_MAX_ITERATIONS SA_MAX_TOKENS_PER_TURN SA_COMPACT_AT SA_TASK_MAX_INPUT_TOKENS SA_TASK_MAX_OUTPUT_TOKENS
+   SA_WORKERS SA_TASK_MAX_SECONDS SA_DEADLINE_MARGIN_SECONDS SA_WORK_ATTEMPTS
+   SA_SCREEN_MODEL SA_SCREEN_TIMEOUT_MS SA_SCREEN_PER_CLIENT_HOUR SA_SCREEN_PER_CLIENT_DAY SA_SCREEN_PER_HOUR
+   SA_SCREEN_CACHE_DAYS SA_SCREEN_MIN_WORK_MINUTES
+   SA_NET_MAX_BYTES SA_NET_TIMEOUT_MS SA_NET_IDLE_MS SA_NET_REQUESTS
+   SA_EMAIL_PROVIDER SA_EMAIL_DOMAIN SA_EMAIL_API_BASE SA_EMAIL_PER_DAY SA_EMAIL_PER_HOUR SA_EMAIL_PER_RECIPIENT_DAY
+   SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS
+   SA_BUY_SELLER_URL SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
+   SA_CARD_DESK_PER_DAY SA_CARD_WAIT_SECONDS
+   SA_OPERATORS SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_CORS_ORIGINS SA_LIMITS`.split(/\s+/),
+);
 
 export interface Release {
   release: string;
@@ -35,10 +60,10 @@ export function renderCompose(template: string, release: Release): string {
   }
   const settings = Object.entries(release.settings).filter(([, value]) => value !== "").sort(([a], [b]) => a.localeCompare(b));
   for (const [name, value] of settings) {
-    if (!/^SA_[A-Z0-9_]+$/.test(name)) throw new Error(`${name} is not a desk setting.`);
     if (isSecretSetting(name)) throw new Error(`${name} is a secret: pass it as an encrypted variable, never in the release file.`);
     if (name === "SA_DEV") throw new Error("SA_DEV has no place in a release.");
-    if (!VALUE.test(value)) throw new Error(`${name} has a value with spaces, quotes, dollar signs or backslashes.`);
+    if (!SETTINGS.has(name)) throw new Error(`${name} is not a setting the desk reads.`);
+    if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }
   const values = Object.fromEntries(settings);
   const config = loadConfig(values);
@@ -47,10 +72,17 @@ export function renderCompose(template: string, release: Release): string {
   for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_DATA_DIR"]) {
     if (!values[required]) throw new Error(`${required} is required.`);
   }
+  // The template mounts the desk's only persistent volume at /data, and routes to and health-checks port 8080.
+  const dataDir = posix.normalize(values.SA_DATA_DIR!);
+  if (dataDir !== "/data" && !dataDir.startsWith("/data/")) throw new Error(`SA_DATA_DIR must be on the volume mounted at /data, not ${values.SA_DATA_DIR}: anywhere else the sealed keys and the store are gone after a restart.`);
+  if (config.port !== 8080) throw new Error("SA_PORT must be 8080, the port the template routes to and health-checks.");
+  const chains = chainRegistry(values);
+  policyOf(config.caps, [], { ...capSettings(values), registry: chains });
 
-  const block = settings.map(([name, value]) => `      ${name}: "${value}"`).join("\n");
+  const quote = (value: string) => (value.includes('"') ? `'${value}'` : `"${value}"`);
+  const block = settings.map(([name, value]) => `      ${name}: ${quote(value)}`).join("\n");
   // Every chain agents pay on besides the home chain may have its own RPC endpoints, which are secrets like the home one.
-  const rpcs = [...chainRegistry(values).chains.keys()].filter((id) => id !== config.chainId).sort((a, b) => a - b).map((id) => `      SA_RPC_URL_${id}: \${SA_RPC_URL_${id}}\n`).join("");
+  const rpcs = [...chains.chains.keys()].filter((id) => id !== config.chainId).sort((a, b) => a - b).map((id) => `      SA_RPC_URL_${id}: \${SA_RPC_URL_${id}}\n`).join("");
   const out = template
     .replace("{{IMAGE}}", release.image)
     .replace("{{SETTINGS}}", block)
@@ -59,11 +91,9 @@ export function renderCompose(template: string, release: Release): string {
     .replace("{{GATEWAY_DOMAIN}}", release.gatewayDomain);
   if (/\{\{[A-Z_]+\}\}/.test(out)) throw new Error("The template has a placeholder this script does not fill.");
 
-  const environment = measuredEnvironment(out, SERVICE);
-  if (!environment) throw new Error(`The rendered compose has no environment for ${SERVICE}.`);
-  for (const [name, value] of environment) {
-    if (name.startsWith("SA_") && !isSecretSetting(name) && value.includes("$")) throw new Error(`${name} would be read from the environment.`);
-  }
+  if (!measuredEnvironment(out, SERVICE)) throw new Error(`The rendered compose has no environment for ${SERVICE}.`);
+  const unmeasured = unmeasuredInputs({ docker_compose_file: out });
+  if (unmeasured.length) throw new Error(`The rendered compose is not fixed by its measurement: ${unmeasured.join("; ")}.`);
   const loose = composeImages(out).filter((image) => !image.includes("@sha256:"));
   if (loose.length) throw new Error(`Images not pinned by digest: ${loose.join(", ")}.`);
   return out;

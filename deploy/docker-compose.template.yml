@@ -2,8 +2,9 @@
 # writes the image digest and every setting from a release file into deploy/releases/<release>/docker-compose.yml, and
 # that file is what gets deployed and measured. dstack hashes the app compose built from it, and every agent's
 # evidence names that hash, so anything written here is fixed by the attestation. Only the secrets stay ${...}: they
-# arrive as encrypted environment variables, which are not measured, and the desk refuses to boot if any other setting
-# arrives that way.
+# arrive as encrypted environment variables, which are not measured, and each may only be the value of the variable of
+# its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
+# from the environment. SA_BLOCKED_PAYEES has to be set, empty or not: compose stops when it is missing.
 services:
   shipped-agents:
     image: {{IMAGE}}
@@ -25,7 +26,7 @@ services:
       SA_RPC_URL: ${SA_RPC_URL}
       SA_EMAIL_API_KEY: ${SA_EMAIL_API_KEY}
       SA_EMAIL_WEBHOOK_SECRET: ${SA_EMAIL_WEBHOOK_SECRET}
-      SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES}
+      SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it to the payees agents may never pay, or empty to block none}
 {{CHAIN_RPCS}}
     healthcheck:
       test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
@@ -38,6 +39,12 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+  # The ingress terminates TLS for the desk's domain with a certificate it requests itself. In dns-01 mode it reads the
+  # app id from the guest agent at startup and exits without it, so it needs dstack.sock. That socket answers GetKey
+  # for any path and a quote over any report data, with no per-container limit, and dstack 0.6's tappd.sock serves
+  # the same keys. So code running in this internet-facing container can derive the desk's sealing key (with the
+  # desk's volume or a sealed backup, every agent's wallet key) and quote runtime evidence for a wallet it holds. The
+  # ingress is part of what the agents' keys depend on.
   dstack-ingress:
     image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
     restart: unless-stopped
@@ -52,7 +59,6 @@ services:
       CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
     volumes:
       - /var/run/dstack.sock:/var/run/dstack.sock
-      - /var/run/tappd.sock:/var/run/tappd.sock
       - cert-data:/etc/letsencrypt
       - evidences:/evidences
 volumes:
