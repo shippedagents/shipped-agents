@@ -20,8 +20,8 @@ You need:
 
 - Node 24 (the code is TypeScript that Node runs directly; there is no build step for the server);
 - [Foundry](https://getfoundry.sh): `forge` for the contracts and `anvil` for the unit tests, which start a local
-  chain. CI uses Foundry 1.8.1. The fork tooling needs anvil 1.5.x, because anvil 1.8 cannot run calls on a fork of
-  Robinhood Chain;
+  chain. CI runs both on Foundry 1.8.1. The fork tooling is tested on anvil 1.5.1, which the Fork rehearsal job pins.
+  anvil 1.8.1 runs it too, except that a call made before the fork mines its first block fails there;
 - for the web app's browser tests, the Chromium build that `playwright-core` 1.65.1 expects:
   `npx playwright-core install chromium`. Without it those tests are skipped.
 
@@ -63,7 +63,7 @@ also run the fork rehearsal and the smoke desk locally:
 
 ```sh
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
-export ANVIL_BIN=<path to anvil 1.5.x>
+export ANVIL_BIN=<path to anvil 1.5.1>
 npm run rehearse:fork
 npm run smoke:desk
 ```

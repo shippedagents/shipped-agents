@@ -15,7 +15,8 @@ import { keystore } from "../src/keystore.ts";
 import { bindingOf, engagementRegistryAbi, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "../src/registry.ts";
 import { rotateWallet } from "../src/wallets.ts";
 
-// anvil 1.8 answers every eth_call on a Robinhood Chain fork with "Excess blob gas not set"; 1.5 works.
+// anvil 1.8 answers an eth_call on a Robinhood Chain fork with "Excess blob gas not set" until the fork mines its first
+// block; 1.5 answers at once.
 const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil");
 const PORT = 8631;
 const LOCAL = `http://127.0.0.1:${PORT}`;
