@@ -6,6 +6,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { getAddress, hashTypedData, isAddress, isHex, verifyTypedData, type Address, type Hex } from "viem";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
+import { DeskError } from "./errors.ts";
 import type { Product } from "./marks.ts";
 import { escape, layout, productDocument, REPOSITORY } from "./pages.ts";
 import { checkSkill, fromBundle, readDir, toBundle, type Bundle, type Checked, type Problem } from "./skills/check.ts";
@@ -155,7 +156,10 @@ export interface CatalogOptions {
    */
   blocked?: () => readonly Address[];
   verify?: Verify;
-  /** Checks a payee's EIP-712 statement. An EOA check by default; pass `signedTyped` to accept smart accounts too. */
+  /**
+   * Checks a payee's EIP-712 statement. An EOA check by default; pass `signedTyped` to accept smart accounts too. A
+   * DeskError it throws, such as a chain that cannot be read, is the answer.
+   */
   verifyTyped?: (args: { address: Address; typed: object; signature: Hex }) => Promise<boolean>;
   /** The desk's public URL and chain, which a payee's statement names. */
   desk: string;
@@ -178,7 +182,9 @@ function payeeProblem(address: Address, reserved: readonly Address[]): string | 
  * "List your product": a publisher submits a product with its skill, signed by the product's owner wallet; an operator
  * approves or rejects it; an approved submission becomes the next version and is listed. Updates go through review
  * again while the listed version stays live. Every product that was ever listed keeps its payees in `products()`, so
- * a withdrawn or updated product's old payees still mark payments correctly.
+ * a withdrawn or updated product's old payees still mark payments correctly. A payee counts there only once its wallet
+ * has signed for the product (the owner's own wallet needs no second signature), so a product cannot take over the
+ * sales of a wallet it does not control.
  */
 export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = () => [], blocked = () => [], verify, verifyTyped = ({ address, typed, signature }) => verifyTypedData({ address, ...typed, signature } as never), desk, chainId, now = () => Math.floor(Date.now() / 1000) }: CatalogOptions) {
   db.exec(SCHEMA);
@@ -333,9 +339,12 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
   const named = (productId: string, payee: Address, owner?: Address) =>
     all<{ payees: string; owner: string }>("select payees, owner from catalog_submissions where product = ? and state in ('pending', 'approved')", productId).some((r) => (!owner || same(r.owner, owner)) && list(r.payees).some((p) => same(p, payee)));
 
-  /** Records a payee's statement once: the same signed statement, however it is spelled, is refused the second time. */
-  async function state(payee: Address, typed: object, signature: Hex, product: string, owner: Address | null, deadline: number) {
-    const ok = await verifyTyped({ address: payee, typed, signature }).catch(() => false);
+  /** Records a payee's statement once: the same signed statement, however its signature is spelled, is refused the second time. */
+  async function record(payee: Address, typed: object, signature: Hex, product: string, owner: Address | null, deadline: number) {
+    const ok = await verifyTyped({ address: payee, typed, signature }).catch((error: unknown) => {
+      if (error instanceof DeskError) throw error;
+      return false;
+    });
     if (!ok) throw new CatalogError(401, "bad_signature", `The signature is not ${payee}'s over this statement. Sign it with that wallet, for this product and this desk.`);
     const digest = hashTypedData(typed as never);
     const added = run("insert or ignore into catalog_payee_statements (payee, digest, product, owner, deadline, signature, at) values (?, ?, ?, ?, ?, ?, ?)", payee, digest, product, owner, deadline, signature, now());
@@ -430,7 +439,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       if (!named(productId, who, owner)) throw new CatalogError(404, "not_found", `No submission of ${productId} by ${owner} names ${who} as a payee.`);
       const holder = takenPayees(productId).get(who.toLowerCase());
       if (holder) throw new CatalogError(409, "payee_taken", `Payments to ${who} count toward ${holder}. Sign its release from ${holder} with that wallet first.`);
-      await state(who, payeeTypedData(chainId, { product: productId, owner, desk, deadline: BigInt(parsed.data.deadline) }), parsed.data.signature as Hex, productId, owner, parsed.data.deadline);
+      await record(who, payeeTypedData(chainId, { product: productId, owner, desk, deadline: BigInt(parsed.data.deadline) }), parsed.data.signature as Hex, productId, owner, parsed.data.deadline);
       return { product: productId, payee: who, state: "signed" };
     },
 
@@ -440,7 +449,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       if (!parsed.success) throw new CatalogError(400, "bad_request", "Send { deadline, signature }: the payee wallet's EIP-712 signature over PayeeRelease { product, desk, deadline }.");
       const who = statementPayee(payee, parsed.data.deadline);
       if (!named(productId, who)) throw new CatalogError(404, "not_found", `No submission of ${productId} names ${who} as a payee.`);
-      await state(who, payeeReleaseTypedData(chainId, { product: productId, desk, deadline: BigInt(parsed.data.deadline) }), parsed.data.signature as Hex, productId, null, parsed.data.deadline);
+      await record(who, payeeReleaseTypedData(chainId, { product: productId, desk, deadline: BigInt(parsed.data.deadline) }), parsed.data.signature as Hex, productId, null, parsed.data.deadline);
       return { product: productId, payee: who, state: "released" };
     },
 
