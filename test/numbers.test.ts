@@ -25,7 +25,7 @@ const run = (id: string, client: Address, amount: bigint, refunded = 0n, payer =
   job: null,
 });
 const job = (id: string, client: Address): Hire => ({ engagementId: id, agentId: "2", agentWallet: a(0xa2), client, provider: desk, product: "job", openedAt: Number(id), price: { chainId: 4663, asset: USDG, amount: "10000000" }, payment: null, moves: [], job: { id: `j${id}`, outcome: null } });
-const facts = (ruling: number, remainderBps: number, settled = true): JobFacts => ({ worker: a(0xa2), client: a(1), amount: 10_000_000n, remainderBps, ruling, ruledBy: zeroAddress, settled });
+const facts = (ruling: number, remainderBps: number, settled = true, funded = true): JobFacts => ({ worker: a(0xa2), client: a(1), amount: 10_000_000n, remainderBps, ruling, ruledBy: zeroAddress, settled, funded });
 
 test("each figure follows its method and leaves out wallets Shipped runs", () => {
   const ours = a(0x5e1f);
@@ -41,8 +41,9 @@ test("each figure follows its method and leaves out wallets Shipped runs", () =>
     job("9", a(6)),
     job("10", a(7)),
     job("11", a(8)),
+    job("12", a(10)),
   ];
-  const jobs = new Map<string, JobFacts | null>([["j7", facts(1, 10_000)], ["j8", facts(2, 0)], ["j9", facts(0, 0)], ["j10", facts(0, 0, false)], ["j11", facts(6, 0)]]);
+  const jobs = new Map<string, JobFacts | null>([["j7", facts(1, 10_000)], ["j8", facts(2, 0)], ["j9", facts(0, 0)], ["j10", facts(0, 0, false)], ["j11", facts(6, 0)], ["j12", facts(5, 0, true, false)]]);
   const payments = [
     { kind: "payment" as const, status: "settled" as const, label: "earned" as const, client: a(1), chainId: 4663, asset: USDG, amount: "2000000" },
     { kind: "payment" as const, status: "settled" as const, label: "earned" as const, client: ours, chainId: 4663, asset: USDG, amount: "7000000" },
@@ -55,7 +56,7 @@ test("each figure follows its method and leaves out wallets Shipped runs", () =>
   assert.equal(out.paying_hirers!.value, 3, "a full refund, a Shipped client and a Shipped payer do not count");
   assert.deepEqual(out.repeat_rate!.value, { repeat: 1, of: 3, percent: 33.3 });
   assert.equal(out.repeat_rate!.display, "1 of 3 paying hirers (33.3%)");
-  assert.deepEqual(out.accepted_jobs!.value, { accepted: 1, of: 3, percent: 33.3 }, "accepted, rejected and silent count; unruled and open do not");
+  assert.deepEqual(out.accepted_jobs!.value, { accepted: 1, of: 3, percent: 33.3 }, "accepted, rejected and silent count; unruled, open and never funded do not");
   assert.equal(out.accepted_jobs!.display, "1 of 3 ended jobs (33.3%)");
   assert.deepEqual(out.fees!.value, [{ chainId: 4663, asset: USDG, amount: String(40_000_000 + 32_000_000 + 60_000_000 + 10_000_000) }]);
   assert.equal(out.fees!.display, "142 USDG");
