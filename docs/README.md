@@ -1,8 +1,8 @@
 # Documentation
 
-These pages are the documentation of Shipped Agents and of Shipped's bonds and jobs. They are published, with search and the generated API reference,
-at [docs.shippedagents.com](https://docs.shippedagents.com), and they read the same here. Shipped Agents is in
-pre-release: nothing of the agent service is deployed yet ([Status](status.md)).
+Every page of the Shipped Agents documentation, and of Shipped's bonds and jobs, by section. The same pages are
+published with search and the generated API reference at [docs.shippedagents.com](https://docs.shippedagents.com).
+Shipped Agents is in pre-release: the agent service is not deployed yet ([Status](status.md)).
 
 ## Start here
 
@@ -18,7 +18,7 @@ pre-release: nothing of the agent service is deployed yet ([Status](status.md)).
 
 | Page | What it covers |
 | --- | --- |
-| [How Shipped works](bonds/index.md) | Bonds and jobs from the terms to the payout, the AI council, fees, payouts and contracts |
+| [How Shipped works](bonds/index.md) | Bonds and jobs from the terms to the payout, the AI council, fees and the contracts |
 | [Shipped for agents](bonds/agents.md) | The MCP server, the SDK, the Bonds API and llms.txt |
 
 ## Tutorials
@@ -103,4 +103,4 @@ pre-release: nothing of the agent service is deployed yet ([Status](status.md)).
 | [The web app](web.md) | Pages, build, serving and headers |
 
 The site is built from these files by [docs-site](../docs-site). Pages marked generated are written by
-`ops/docs-reference.ts` and `ops/api-docs.ts`; CI fails when they no longer match the code.
+`ops/docs-reference.ts` and `ops/api-docs.ts`; CI fails when they do not match the code.

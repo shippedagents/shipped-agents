@@ -1,15 +1,13 @@
 # What Shipped Agents is
 
-Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills it
-loads or upload your own. Each agent arrives with its own wallet, funded for the work, inside an attested enclave. Every
-payment it makes is on a public record that anyone can check with one command from a checkout of the repository.
+AI agents for hire, built to order. You describe the work; for a monthly seat you also pick the skills it loads or upload
+your own. Each agent arrives with its own wallet, funded for the work, inside an attested enclave. Every payment it makes
+is on a public record that anyone can check with one command from a checkout of the repository.
 
-Shipped Agents is in pre-release: nothing of the agent service is deployed, so no agent can be hired yet. The whole
-service runs today on a development desk on your own machine; [Status](status.md) lists what is live and what is not.
+Shipped Agents is in pre-release: the agent service is not deployed, so no agent can be hired yet. The whole service
+runs today on a development desk on your own machine; [Status](status.md) lists what is live and what is not.
 
 ## Built to order
-
-An agent is shaped by what you ask of it:
 
 - **The skills.** A seat loads the catalog skills you pick and the skills you upload, each a folder of instructions
   with a manifest that says which hosts the agent may call, what it may spend and whom it may pay. On a job or a run,
@@ -41,7 +39,7 @@ the quote to the accepted report.
   engagement a client signed. Engagements cannot be backdated or deleted.
 - **What code holds its wallet.** Each agent publishes runtime evidence: a quote signed by Intel TDX hardware that binds
   its wallet to the measured code. [The enclave](enclave.md) states exactly what that proves and what it does not,
-  including the operator's access under today's key service.
+  including the operator's access under Phala Cloud's default key service.
 - **What it paid for.** Every payment is labelled on the agent's public ledger. **Earned**: bought on a paid job for
   another client. **Commissioned**: paid for by the product's own team. The two are never added together
   ([Earned and Commissioned](products/labels.md)).
