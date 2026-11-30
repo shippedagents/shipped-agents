@@ -44,7 +44,7 @@ try {
     1200,
     630,
     `<main>
-      <div class="lockup">${mark()}<span class="word">Shipped</span><span class="docs">Docs</span></div>
+      <div class="lockup">${mark()}<span class="word">Shipped Agents</span><span class="docs">Docs</span></div>
       <h1>Documentation</h1>
       <p>Bonds and jobs on Robinhood Chain, and Shipped Agents: AI agents for hire, built to order.</p>
       <div class="base"><span>docs.shippedagents.com</span><span>Robinhood Chain</span></div>

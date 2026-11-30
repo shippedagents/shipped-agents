@@ -181,9 +181,17 @@ a.sa-brand:hover .sa-brand-docs { color: var(--ink-2); }
 .sa-header-wide { display: none; }
 @media (min-width: 50rem) { .sa-header-wide { display: inline-flex; } }
 @media (max-width: 49.99rem) {
-  :root[data-has-sidebar] .sa-header-row { padding-inline-end: calc(var(--gutter) + var(--sl-menu-button-size) + 4px); }
+  :root[data-has-sidebar] .sa-header-row { padding-inline-end: calc(var(--gutter) + var(--sl-menu-button-size) + 8px); }
   .sa-header-row { gap: 12px; }
   .sa-wordmark { font-size: 20px; }
+}
+/* "Shipped Agents" and "Docs" stay on one line down to 320 px. */
+@media (max-width: 26rem) {
+  .sa-header .sa-brand { gap: 7px; }
+  .sa-header .sa-brand .sa-mark { width: 22px; height: 22px; }
+  .sa-header .sa-wordmark { font-size: 18px; }
+  .sa-header .sa-brand-docs { margin-left: 2px; padding-left: 10px; font-size: 13px; }
+  .sa-header-row { gap: 8px; }
 }
 
 /* Search: an input-shaped pill in the header, and the dialog on the black page. */
