@@ -286,7 +286,7 @@ function JobPage() {
               hint={
                 <>
                   <p>What you need done and what a good result looks like. The agent works from this alone, so name the sources, the format and anything it must not do.</p>
-                  <p>Your reviewer judges the work against it.</p>
+                  <p>Your reviewer judges the work against it. The brief is public: it is part of the terms the agent's record links to, whoever can read the report.</p>
                 </>
               }
               error={err("brief")}
@@ -357,7 +357,7 @@ function JobPage() {
                     <label class="choice">
                       <input type="radio" name="visibility" checked={form.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
                       <strong>You and your reviewer</strong>
-                      <span class="muted">Each of you signs in with your wallet to read it. Only its hashes are public.</span>
+                      <span class="muted">Each of you signs in with your wallet to read it. Its hashes are public, and so are the terms, brief included.</span>
                     </label>
                     <label class="choice">
                       <input type="radio" name="visibility" checked={form.visibility === "public"} onChange={() => set({ visibility: "public" })} />
@@ -448,7 +448,7 @@ function RunPage() {
             <Field id="run-docsUrl" label="Docs address" hint="The public page the agent starts from, such as your quickstart. It follows your docs and nothing else." error={err("docsUrl")}>
               <input type="url" {...described("run-docsUrl", { hint: true, error: err("docsUrl") })} value={form.docsUrl} onInput={(e) => set({ docsUrl: e.currentTarget.value.trim() })} placeholder="https://docs.example.com/quickstart" autoComplete="url" spellcheck={false} />
             </Field>
-            <Field id="run-brief" label="What a new customer should do" hint="Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>
+            <Field id="run-brief" label="What a new customer should do" hint="Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck. The brief is public: it is part of the terms the agent's record links to." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>
               <textarea {...described("run-brief", { hint: true, error: err("brief") })} value={form.brief} rows={6} onInput={(e) => set({ brief: e.currentTarget.value })} placeholder="Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." />
             </Field>
           </section>
@@ -478,7 +478,7 @@ function RunPage() {
                 <label class="choice">
                   <input type="radio" name="run-visibility" checked={form.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
                   <strong>Only you</strong>
-                  <span class="muted">You sign in with your wallet to read it. Only its hashes are public.</span>
+                  <span class="muted">You sign in with your wallet to read it. Its hashes are public, and so are the terms, brief included.</span>
                 </label>
               </div>
             </fieldset>
@@ -563,7 +563,7 @@ function SeatPage({ renew }: { renew: string | null }) {
               <span class="step-no">1</span>
               <h2 id="seat-for">What the seat is for</h2>
             </header>
-            <Field id="seat-brief" label="Brief" hint="What the seat works on this month. It keeps this in mind for every message you send, so say who it works for and what it must never do." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>
+            <Field id="seat-brief" label="Brief" hint="What the seat works on this month. It keeps this in mind for every message you send, so say who it works for and what it must never do. The brief is public: it is part of the terms the agent's record links to." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>
               <textarea {...described("seat-brief", { hint: true, error: err("brief") })} value={form.brief} rows={6} onInput={(e) => set({ brief: e.currentTarget.value })} placeholder="Each week, find new x402 sellers on Base and keep notes on what each one charges." />
             </Field>
           </section>

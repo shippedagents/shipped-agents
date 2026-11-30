@@ -67,6 +67,9 @@ test("without a client it lists the quote-and-read tools, with their inputs", as
   const quote = tools.find((t) => t.name === "quote")!;
   assert.deepEqual([...(quote.inputSchema.required ?? [])].sort(), ["brief", "client", "product"]);
   assert.ok(quote.inputSchema.properties?.docsUrl);
+  const described = (name: string) => (quote.inputSchema.properties?.[name] as { description?: string }).description ?? "";
+  assert.match(described("visibility"), /Either way the terms, brief included, are public/, "where the client chooses who reads the report");
+  assert.match(described("brief"), /The brief is public/);
   for (const t of tools) assert.doesNotMatch(t.description ?? "", /—/, `${t.name}: no em dashes in a description`);
 });
 
@@ -200,6 +203,7 @@ test("with a key and a limit it hires, pays and states both in every signing too
     assert.match(description, new RegExp(`Wallet ${signer.address}; 14 of 14 USDG left`), name);
   }
   assert.ok(!tools.some((t) => t.name === "accept_job"), "hire_job replaces the bare accept");
+  for (const name of ["hire_job", "commission_run", "take_seat"]) assert.match((tools.find((t) => t.name === name)!.inputSchema.properties?.visibility as { description?: string }).description ?? "", /terms, brief included, are public/, name);
 
   const hired = body(await call(mcp, "hire_job", { title: "Weekly gas report", brief: "A one-page report on median gas for the past week, with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: "council" }));
   assert.equal(hired.jobId, "77");
