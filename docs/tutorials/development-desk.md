@@ -25,12 +25,11 @@ You need macOS or Linux with:
 | Tool | Version | Used for |
 | --- | --- | --- |
 | Node.js | 24 | the desk, the CLI and the scripts (Node runs the TypeScript directly) |
-| anvil, from Foundry | 1.5.x | the local fork |
+| anvil, from Foundry | 1.5.1 | the local fork |
 | git, curl and jq | any recent | the code and the requests below |
 
-The fork needs anvil 1.5.x: anvil 1.8 cannot run calls on a Robinhood Chain fork. Download anvil 1.5.1 into a folder of
-its own, so the Foundry you already use stays as it is (`foundryup --install v1.5.1` would make 1.5.1 your active
-version instead):
+CI runs the fork scripts on anvil 1.5.1, and these pages use the same version. Download it into a folder of its own, so
+the Foundry you already use stays as it is (`foundryup --install v1.5.1` would make 1.5.1 your active version instead):
 
 ```sh
 mkdir -p ~/foundry-1.5.1
@@ -46,6 +45,9 @@ Commit SHA: b0a9dd9ceda36f63e2326ce530c10e6916f4b8a2
 ```
 
 On an Intel Mac, replace `darwin_arm64` with `darwin_amd64`; on Linux, with `linux_amd64` or `linux_arm64`.
+
+The fork scripts run the anvil that `ANVIL_BIN` names. When it is unset, they run `~/.foundry/versions/stable/anvil`,
+whatever version that is.
 
 The fork reads Robinhood Chain from its public RPC endpoint while it runs, so keep a network connection.
 
@@ -69,9 +71,9 @@ npm run build:web
 
 ```text
 web: 27 files in web/dist
-  app.URYJ22HG.js 1122734 bytes, 253314 brotli
+  app.YLWFJFZJ.js 1136239 bytes, 256371 brotli
   styles.AADGDUU6.css 30254 bytes, 6233 brotli
-  tree sha256 8c50d890a82ad762ed3bf6e1a1a97007439871282cff85511343eee0b2e3b4e1
+  tree sha256 ca47e31ab131e3c63a4eeecb371d06a37a6ea22bb8dadc5a27e685728eba045a
 ```
 
 The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine.

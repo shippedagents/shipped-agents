@@ -28,7 +28,8 @@ These things differ from a deployed desk:
 - **No public pages.** The script starts the desk's core without the record pages, the numbers, MCP, A2A or the web
   app; [Run a development desk](development-desk.md) serves them.
 
-Amounts in the output that would read as the desk's prices or fees are cut (`…`).
+Amounts in the output that would read as the desk's prices or fees are cut (`…`): they are the rehearsal's own test
+values, and no desk publishes prices before hiring opens.
 
 ## Run it
 
@@ -152,8 +153,9 @@ line): the revenue wallet, what the till holds, and one payment each held, refun
   with a notice that the month's spending has passed 80%.
 - **Renewal.** The clocks move to the last week of the month. A renewal quote itemises the month's fee and the usage
   billed on top, inside the signed terms. Once paid, the new month's engagement starts exactly where the first ends.
-- **Grace.** The clocks move past the second month. The seat is in grace: new messages are refused, and the client can
-  still read everything the seat holds.
+- **Grace.** The clocks move past the second month. The seat is in grace: a new instruction is refused with
+  `seat_ended`, mail that arrives waits without waking the seat (the "messages wait" in the output above), and the
+  client can still read everything the seat holds.
 - **Release.** The clocks move past grace. The desk wipes the seat's notes, memory, skills, secret and message
   contents, checks on disk and in its database that nothing is left, and ends the engagements. Both months' fees have
   reached the revenue wallet in steps as each month passed.

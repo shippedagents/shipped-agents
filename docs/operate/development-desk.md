@@ -41,11 +41,11 @@ DEPLOY_RPC_URL=http://127.0.0.1:8641 DEPLOYER_KEY=0x... node ops/deploy-registry
 ```json
 {
   "chainId": 4663,
-  "address": "0x477ec9dcc42420fc92c811f4f2f7ad71ccc56064",
+  "address": "0x1447d9aba03a3a5c6d14a80108d8600705a9964d",
   "identityRegistry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
-  "deployer": "0x9Bf125B85F8635b584b2f1443605319fB0196b83",
-  "tx": "0x9d5e540309cddc46d14f47834e602ae1966dc6ea66deebf7304b57e8e35508fe",
-  "block": "126417286",
+  "deployer": "0xD9aeAE1aa0C46DdFd0119BA23d4b3Df7F8E3e598",
+  "tx": "0xb8e164d209fe8f6d43ae386f91c8591a74288b620da7d3a7b2935d46b0526d2d",
+  "block": "126538987",
   "codeHash": "0x1aa950e2a8b8b2399d52a43367bf8472e439de2e99edcc68623ad5fb43918748",
   "compiler": "0.8.28+commit.7893614a",
   "evmVersion": "prague",
@@ -85,7 +85,7 @@ The desk logs one JSON line per event to stdout. The first is `listening`, with 
 of the web app it serves (trimmed here):
 
 ```json
-{"time":"2026-11-30T09:31:43.787Z","level":"info","msg":"listening","service":"shipped-agents","port":8642,"config":{"chainId":4663,"publicUrl":"http://[redacted]","runtime":"dev","engagementRegistry":"0x477ec9Dcc42420fc92c811f4f2f7AD71cCc56064",…},"web":"8c50d890a82ad762ed3bf6e1a1a97007439871282cff85511343eee0b2e3b4e1"}
+{"time":"2026-11-30T13:06:01.408Z","level":"info","msg":"listening","service":"shipped-agents","port":8642,"config":{"chainId":4663,"publicUrl":"http://[redacted]","runtime":"dev","engagementRegistry":"0x1447d9aBa03a3A5c6D14A80108d8600705A9964d",…},"web":"ca47e31ab131e3c63a4eeecb371d06a37a6ea22bb8dadc5a27e685728eba045a"}
 ```
 
 Every URL in a log line is cut to its scheme, because RPC URLs can carry keys. The data folder is `./data` in the
@@ -107,21 +107,21 @@ npm run cli -- ops funding
 {
   "needs": [
     {
-      "address": "0xd602FbC00F8B926E3550160447DeBa717a42D0EB",
+      "address": "0x19Abddfbf64A83dE3838d5E40Aed5Bd6B1D6aC91",
       "amount": "0.0001",
       "token": "ETH",
       "chain": "Robinhood Chain",
       "why": "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till"
     },
     {
-      "address": "0xE39E4e68a6EDB0656a4CFa46af32E9bBb81f5451",
+      "address": "0x5F0f09a4Df9b0373f92b616D1750dB1Cf7D3bb67",
       "amount": "0.00005",
       "token": "ETH",
       "chain": "Robinhood Chain",
       "why": "new pool agent: registers itself on ERC-8004"
     },
     {
-      "address": "0x165a34c582C3e27d09f0CeD85D4379054A43DDbE",
+      "address": "0x460892CdA8f48FcE851a4A997c3cc479AE74106d",
       "amount": "0.00005",
       "token": "ETH",
       "chain": "Robinhood Chain",
@@ -139,33 +139,41 @@ npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "ETH") | .add
 done
 ```
 
-Within one pass of the desk's 15-second loop the agents register. Ask again, and the job agent now needs USDG for the
-bond it locks on the largest job the desk quotes:
+Within one pass of the desk's 15-second loop the agents register. Ask again, and the pool agent now needs USDG for its
+worker bonds:
 
 ```json
 {
   "needs": [
     {
-      "address": "0xE39E4e68a6EDB0656a4CFa46af32E9bBb81f5451",
-      "amount": "1",
+      "address": "0x5F0f09a4Df9b0373f92b616D1750dB1Cf7D3bb67",
+      "amount": "50",
       "token": "USDG",
       "chain": "Robinhood Chain",
-      "why": "agent 26696: worker bond on a … job"
+      "why": "agent 26702: worker bonds on 50 jobs of 10 USDG, as many as its daily cap lets it open"
     }
   ]
 }
 ```
 
-The figures come from the development desk's test prices. On the fork, send that USDG from an account that holds it on
-mainnet; the fork lets you send as any account. The repository's fork scripts use `0x8366…0951`:
+The pool agent locks a bond on every job it opens. Its floor is the bond on the largest job the desk quotes
+(`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`), times the number of such bonds its daily USDG cap in `SA_CAPS` lets it
+post (at least one). The figures here come from the development desk's test prices and default caps.
+
+On the fork, send that USDG from an account that holds it on mainnet; the fork lets you send as any account. The
+repository's fork scripts use `0x8366…0951`. The last command sends each wallet the amount `ops funding` lists, in
+USDG's 6 decimals:
 
 ```sh
 WHALE=0x8366a39cc670b4001a1121b8f6a443a643e40951
 USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
 cast rpc anvil_impersonateAccount $WHALE --rpc-url http://127.0.0.1:8641
 cast rpc anvil_setBalance $WHALE 0xde0b6b3a7640000 --rpc-url http://127.0.0.1:8641
-cast send $USDG "transfer(address,uint256)" <agent wallet> 1000000 --from $WHALE --unlocked \
-  --rpc-url http://127.0.0.1:8641
+npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "USDG") | "\(.address) \(.amount)"' |
+  while read address amount; do
+    cast send $USDG "transfer(address,uint256)" "$address" "$(cast parse-units "$amount" 6)" \
+      --from $WHALE --unlocked --rpc-url http://127.0.0.1:8641
+  done
 ```
 
 `ops funding` then answers `{"needs": []}`, and `/ready` fails only the model check:
@@ -175,7 +183,7 @@ curl -s http://127.0.0.1:8642/ready | jq -c '.checks | map_values(.ok)'
 ```
 
 ```json
-{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"indexer":true,"rpc":true,"registry":true}
+{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"registry":true,"indexer":true}
 ```
 
 [Operate a desk](operations.md) covers every operator command from here.
@@ -186,8 +194,8 @@ Press Ctrl-C. The desk stops taking requests, lets the requests and the loop pas
 `SA_SHUTDOWN_GRACE` seconds (30 by default), closes its database and exits:
 
 ```json
-{"time":"2026-11-30T09:32:31.371Z","level":"info","msg":"shutting down","service":"shipped-agents","signal":"SIGINT","inflight":0}
-{"time":"2026-11-30T09:32:31.383Z","level":"info","msg":"stopped","service":"shipped-agents","loopFinished":true,"inflight":0}
+{"time":"2026-11-30T13:07:20.327Z","level":"info","msg":"shutting down","service":"shipped-agents","signal":"SIGINT","inflight":0}
+{"time":"2026-11-30T13:07:20.330Z","level":"info","msg":"stopped","service":"shipped-agents","loopFinished":true,"inflight":0}
 ```
 
 Start it again with the same settings and the same fork, and it carries on with the same wallets, agents and data.
@@ -202,7 +210,7 @@ curl -s http://127.0.0.1:8642/ready | jq -c '.checks | {agent: .agent.detail, re
 ```
 
 ```json
-{"agent":"pool agent 26694","registry":"No contract at the configured Engagement Registry."}
+{"agent":"pool agent 26702","registry":"No contract at the configured Engagement Registry."}
 ```
 
 To start clean, stop the desk, delete its data and the local deployment record, then deploy, start and fund again:
@@ -329,7 +337,7 @@ Neither route is rate limited or logged per request.
 | `ops` exits 2: "SA_OPERATOR_KEY must hold the operator wallet's private key" | No operator key in the environment | `export SA_OPERATOR_KEY=0x...` |
 | `ops`: `not_an_operator` | The key is not one the desk lists | Add its address to `SA_OPERATORS` and restart |
 | `ops`: `not_found`, "Not found." | `SA_OPERATORS` is empty | Set it and restart |
-| Calls on the fork fail with "Excess blob gas not set" | anvil 1.8 | Use anvil 1.5.x |
+| Calls on the fork fail with "Excess blob gas not set" | anvil 1.8.1 answers calls on the forked block that way until it mines a block of its own | Wait for a block (`--block-time 2` mines one every two seconds), or use anvil 1.5.1, the version CI runs |
 
 Outside development mode the desk checks its configuration and its enclave before it starts. [When the desk does not
 start](operations.md#when-the-desk-does-not-start) lists those messages.

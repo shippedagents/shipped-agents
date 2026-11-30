@@ -12,7 +12,7 @@ Each one ran against a development desk on a local fork of Robinhood Chain; [Sta
 machine. From a checkout, after `npm ci` and `npm run build:web`:
 
 ```sh
-FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com ANVIL_BIN=<anvil 1.5.x> npm run smoke:desk -- --keep
+FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com ANVIL_BIN=$HOME/foundry-1.5.1/anvil npm run smoke:desk -- --keep
 ```
 
 It ends with the addresses it keeps running. These examples ran on a desk started with `FORK_PORT=8631`, so the desk
@@ -337,14 +337,19 @@ await mcp.connect(new StreamableHTTPClientTransport(new URL(`${process.env.SHIPP
 console.log("protocol", mcp.getNegotiatedProtocolVersion(), "server", mcp.getServerVersion()?.name);
 console.log("tools", (await mcp.listTools()).tools.map((t) => t.name).join(", "));
 
-const answer = await mcp.callTool({ name: "list_agents", arguments: { agentId: "26694" } });
-const record = JSON.parse((answer.content as { text: string }[])[0]!.text);
-console.log(`agent ${record.agentId}: ${record.service.kind}, ${record.service.status}, runtime ${record.runtime.state}`);
+// An agent id your desk runs, such as the pool agent the development desk printed.
+const answer = await mcp.callTool({ name: "list_agents", arguments: { agentId: process.argv[2] ?? "26694" } });
+const text = (answer.content as { text: string }[])[0]!.text;
+if (answer.isError) console.log(text); // such as "not_found: …" for an id this desk does not run
+else {
+  const record = JSON.parse(text);
+  console.log(`agent ${record.agentId}: ${record.service.kind}, ${record.service.status}, runtime ${record.runtime.state}`);
+}
 await mcp.close();
 ```
 
 ```text
-$ node mcp-client.ts
+$ node mcp-client.ts 26694
 protocol 2026-07-28 server shipped-agents
 tools quote, task_status, wait_for_task, read_report, list_agents, list_catalog, accept_job, check_skill, verify_agent
 agent 26694: pool, idle, runtime dev

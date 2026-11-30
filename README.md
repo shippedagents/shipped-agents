@@ -148,8 +148,9 @@ produces is marked `dev`, and `verify` refuses that evidence unless given `--all
 
 The smoke script boots the real desk entry point in development mode against a local anvil fork of Robinhood Chain
 mainnet. It deploys the Engagement Registry on the fork, funds what the desk asks for, waits for the pool agent to
-register itself from its enclave wallet, checks every public surface, and runs `verify` on the agent. The fork
-tooling needs anvil 1.5.x (`foundryup --install v1.5.1`): anvil 1.8 cannot run calls on a Robinhood Chain fork.
+register itself from its enclave wallet, checks every public surface, and runs `verify` on the agent. CI runs the fork
+tooling on anvil 1.5.1 (`foundryup --install v1.5.1`); without `ANVIL_BIN`, the scripts use
+`~/.foundry/versions/stable/anvil`.
 
 ```sh
 npm run build:web
