@@ -71,7 +71,7 @@ dollars.
 | `SA_ENGAGEMENT_REGISTRY` | Desk, measured | none | The Engagement Registry's address (contracts/deployments/<chain>.json). | `src/config.ts`, `src/verify.ts`, `ops/release-compose.ts` |
 | `SA_REGISTRY_FROM_BLOCK` | Desk, measured | `0` | The block the Engagement Registry was deployed in; the indexer reads its events from there. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_REVENUE_WALLET` | Desk, measured | none | Where revenue goes. x402 payments are off without it. | `src/config.ts`, `ops/release-compose.ts` |
-| `SA_TREASURY` | Desk, measured | none | The only source of float for agents and the desk. | `src/config.ts`, `ops/release-compose.ts` |
+| `SA_TREASURY` | Desk, measured | none | The Safe that funds agents and the desk, at the same address on every chain. `ops funding --batch` writes its transfers for the Safe's owners to sign. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_PRICE_JOB_MIN` | Desk, measured | Set per desk, published in `/v1/config` as `prices.jobMin` | The lowest price a job may be quoted at, in USDG. Required outside development mode. | `src/config.ts` |
 | `SA_PRICE_JOB_MAX` | Desk, measured | Set per desk, published in `/v1/config` as `prices.jobMax` | The highest price a job may be quoted at, in USDG. Required outside development mode. | `src/config.ts` |
 | `SA_PRICE_RUN` | Desk, measured | Set per desk, published in `/v1/config` as `prices.run` | The price of a commissioned run, in USDG. Required outside development mode. | `src/config.ts` |
