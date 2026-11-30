@@ -8,7 +8,7 @@ import { createClient, describeState, ShippedError, type Hire, type ShippedAgent
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./desk.ts";
-import type { Hiring } from "./hiring.ts";
+import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
 import { checkSkill, fromBundle, MAX_FILES, MAX_TOTAL } from "./skills/check.ts";
 import { verifyAgent } from "./verify.ts";
@@ -397,16 +397,18 @@ export function inProcess(app: Hono, c: Context): typeof fetch {
 
 /**
  * Streamable HTTP at /mcp, for the 2026-07-28 protocol and for 2025-era clients. Each request gets its own server.
- * The server holds no key; its reads reach the desk's routes in process, as the request that asked for them.
+ * The server holds no key; its reads and quotes reach the desk's routes in process, as the request that asked for
+ * them, so the desk's limits count that caller.
  */
-export function mountMcp(app: Hono, options: McpOptions) {
+export function mountMcp(app: Hono, options: Omit<McpOptions, "hiring"> & { hiring: Omit<Hiring, "quote"> }) {
   app.use(MCP_PATH, bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 4 MB." }, 413) }));
   let chainId: number | null = null;
   app.all(MCP_PATH, async (c) => {
     const inside = inProcess(app, c);
     chainId ??= ((await (await inside(`${options.publicUrl}/v1/config`)).json()) as { chainId: number }).chainId;
     const client = options.client ?? createClient({ desk: options.publicUrl, chainId, fetch: inside, attempts: 1 });
-    const handler = createMcpHandler(() => createMcpServer({ ...options, client, signing: null }), { responseMode: "json", onerror: () => {} });
+    const hiring = { ...options.hiring, quote: remoteHiring(options.publicUrl, inside).quote };
+    const handler = createMcpHandler(() => createMcpServer({ ...options, hiring, client, signing: null }), { responseMode: "json", onerror: () => {} });
     try {
       return await handler.fetch(c.req.raw);
     } finally {

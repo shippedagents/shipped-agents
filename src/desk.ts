@@ -9,7 +9,7 @@ import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Books } from "./ledger.ts";
-import type { Limiter } from "./limits.ts";
+import { seconds, type Limiter } from "./limits.ts";
 import { scrub, silent, type Logger } from "./log.ts";
 import type { Policy } from "./policy.ts";
 import type { Catalog } from "./catalog.ts";
@@ -53,6 +53,8 @@ const minted = parseAbiItem("event Transfer(address indexed from, address indexe
 
 /** A step that will never succeed as it stands: the task fails now instead of after its retries. */
 class Permanent extends Error {}
+/** The agent holds too little to open the job yet: the step waits for float, and says so if none comes. */
+class Unfunded extends Error {}
 
 const revertOf = (error: unknown) => (error instanceof BaseError ? (error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null) : null);
 const usdg = (units: string | bigint) => `${formatUnits(BigInt(units), 6)} USDG`;
@@ -145,12 +147,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (silences >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${silences} jobs delivered to this wallet were left unreviewed until they refunded it, so the desk takes no new work from it.`);
   }
 
-  function admitQuote(client: Address) {
-    const take = limits.take(`quote-client:${client.toLowerCase()}`, config.limits.quoteClient);
-    if (!take.ok) throw new DeskError(429, "too_many_quotes", `This wallet asked for too many quotes. Try again in ${take.retryAfter} seconds.`, take.retryAfter);
+  /** Nothing proves the client a quote request names, so its open quotes count per address that asks. */
+  function admitQuote(client: Address, caller: string) {
     admit(client);
-    const open = store.quotes.openCount(client);
-    if (open >= config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", `This wallet holds ${open} open quotes. Accept one, or ask again once one expires: each lasts an hour.`, 600);
+    const open = store.quotes.openCount(client, caller);
+    if (open >= config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", `You hold ${open} open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour.`, 600);
+  }
+
+  /** A wallet's own limit: the quotes it takes up, which its signature proves, never quotes asked for in its name. */
+  function takeUp(client: string) {
+    const take = limits.take(`quote-client:${client.toLowerCase()}`, config.limits.quoteClient);
+    if (!take.ok) throw new DeskError(429, "too_many_quotes", `This wallet took up too many quotes in a short time. Nothing was charged. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
   }
 
   /** Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. */
@@ -172,11 +179,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return agent;
   }
 
-  function quote(input: unknown): Quote {
+  /** A quote for `caller`, the network address that asked. */
+  function quote(input: unknown, caller: string): Quote {
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     const request = parsed.data;
-    admitQuote(request.client);
+    admitQuote(request.client, caller);
     store.quotes.expire();
     if (request.product === "seat" && request.skills.length > 0 && catalog) {
       const { missing } = catalog.resolve(request.skills);
@@ -186,11 +194,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     try {
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat });
-      store.tx(() => {
-        // One renewal at a time: a newer quote replaces an older one, so two cannot both be paid.
-        if (seat) store.quotes.expireFor(agent.row.agent_id);
-        store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, expires_at: q.terms.validUntil });
-      });
+      // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
+      // paying one renewal makes the rest stale (`renewalFits`).
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, expires_at: q.terms.validUntil });
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
@@ -226,13 +232,20 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return agent;
   }
 
-  async function funded(agent: Agent, bond: bigint): Promise<string | null> {
+  /** What the agent holds to open jobs with: ETH for gas, and USDG for a bond when there is one. */
+  async function balances(agent: Agent, bond: bigint) {
     const [gas, held] = await Promise.all([
       reads.getBalance({ address: agent.account.address }),
       bond > 0n ? reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] }) : Promise.resolve(0n),
     ]);
-    if (gas < JOB_GAS) return `agent ${agent.id} holds too little ETH for gas`;
-    if (held < bond) return `agent ${agent.id} holds ${usdg(held)} for a ${usdg(bond)} bond`;
+    return { gas, held };
+  }
+
+  /** Why the agent cannot open a job for each of these bonds from what it holds, or null when it can. */
+  function short(agent: Agent, { gas, held }: { gas: bigint; held: bigint }, bonds: bigint[]): string | null {
+    const total = bonds.reduce((sum, bond) => sum + bond, 0n);
+    if (gas < JOB_GAS * BigInt(bonds.length)) return `agent ${agent.id} holds too little ETH for gas`;
+    if (held < total) return `agent ${agent.id} holds ${usdg(held)} for ${usdg(total)} in bonds`;
     return null;
   }
 
@@ -243,14 +256,20 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const agent = usable(row.agent_id);
     const terms = JSON.parse(row.terms) as Terms;
     await screened(terms);
-    const short = await funded(agent, BigInt(terms.review!.workerBond));
-    if (short) {
-      log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why: short });
-      throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
-    }
+    const bond = BigInt(terms.review!.workerBond);
+    const held = await balances(agent, bond);
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
+      // Jobs accepted and not open yet still need their bonds: accepts at the same moment must not count the same
+      // money twice.
+      const opening = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "opening" && !t.job_id);
+      const why = short(agent, held, [bond, ...opening.map((t) => BigInt(termsOf(t).review!.workerBond))]);
+      if (why) {
+        log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
+        throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
+      }
+      takeUp(row.client);
       store.tasks.add({ id, product: "job", quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });
       return true;
     });
@@ -298,6 +317,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (seat && !store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
       const stale = renewing ? renewalFits(row) : null;
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
+      takeUp(row.client);
       store.tasks.add({ id, product: row.product, quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: paymentIdOf(parsed.data.authorization), signature, parent: null, brief: null, state: "paying" });
       try {
         till.hold({ taskId: id, quoteId, payload: parsed.data, block });
@@ -435,8 +455,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
     const bond = BigInt(terms.review!.workerBond);
-    const short = await funded(agent, bond);
-    if (short) throw new Error(`The agent cannot open the job yet: ${short}.`);
+    const why = short(agent, await balances(agent, bond), [bond]);
+    if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
     let seq: number | null = null;
     if (bond > 0n) {
@@ -540,7 +560,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       log.warn("desk: opening step failed", { task: task.id, attempts, error });
       if (error instanceof Permanent) await failOpening(current, error.message);
       else if (revert) await failOpening(current, `Robinhood Chain refused to record this: ${revert.data?.errorName ?? "the contract reverted"}.`);
-      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, "Robinhood Chain did not take the engagement after several tries.");
+      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Ask for a new quote." : "Robinhood Chain did not take the engagement after several tries.");
       else store.tasks.update(task.id, { attempts, next_at: now() + backoff(attempts) });
     } finally {
       busy.delete(task.id);

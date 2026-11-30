@@ -4,9 +4,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderCompose, SETTINGS, type Release } from "../ops/release-compose.ts";
 import { USDG } from "../src/chain.ts";
-import { DEV_PRICES } from "../src/config.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { assertMeasured } from "../src/enclave.ts";
 import { isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
+import { settingChecks } from "../src/server.ts";
 
 const root = join(import.meta.dirname, "..");
 const template = readFileSync(join(root, "deploy", "docker-compose.template.yml"), "utf8");
@@ -14,13 +15,16 @@ const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtur
 const recorded = JSON.parse(fixture("release.json")) as Release;
 // The recorded release predates the required prices, so they are added here as a release file now names them.
 const release: Release = { ...recorded, settings: { ...recorded.settings, ...DEV_PRICES } };
+const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
 
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
-  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints, the required prices and the
-  // ingress without tappd.sock. The first two arrive as encrypted variables and the prices are measured settings;
-  // comments aside, the next simulator recording measures all of them and nothing else changes.
-  const added = /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]*\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n/gm;
+  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints, the required prices, the
+  // ingress without tappd.sock and the PROXY protocol path that carries each client's address to the desk. The first
+  // two arrive as encrypted variables and the rest is measured; comments aside, the next simulator recording measures
+  // all of them and nothing else changes.
+  const added =
+    /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]*\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
   const comments = /^ *#.*\n/gm;
   const recorded = (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file;
   assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");
@@ -59,7 +63,7 @@ test("a release sets JSON settings, and the desk boots with exactly the values i
   const environment = measuredEnvironment(rendered, SERVICE)!;
   for (const [name, value] of Object.entries(settings)) assert.equal(environment.get(name), value, name);
   const secrets = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "http://127.0.0.1:8545", SA_EMAIL_API_KEY: "", SA_EMAIL_WEBHOOK_SECRET: "", SA_BLOCKED_PAYEES: "", SA_RPC_URL_8453: "" };
-  const env = { ...release.settings, ...settings, ...secrets };
+  const env = { ...release.settings, ...settings, SA_PROXY_PROTOCOL: "1", SA_TRUSTED_PROXIES: edge, ...secrets };
   assert.doesNotThrow(() => assertMeasured(JSON.stringify({ docker_compose_file: rendered, allowed_envs: Object.keys(secrets) }), env));
 
   const with_ = (extra: Record<string, string>) => () => renderCompose(template, { ...release, settings: { ...release.settings, ...extra } });
@@ -78,6 +82,23 @@ test("a release refuses names the desk does not read, a data directory off the v
   assert.match(template, /^ {6}- shipped-agents-data:\/data$/m, "the volume the data directory has to be on");
   assert.match(template, /TARGET_ENDPOINT: "shipped-agents:8080"/);
   assert.match(template, /http:\/\/127\.0\.0\.1:8080\/health/);
+});
+
+test("the desk takes each client's address from the PROXY protocol header of the ingress in front of it, and a release cannot change whom it trusts", () => {
+  const rendered = renderCompose(template, release);
+  const environment = measuredEnvironment(rendered, SERVICE)!;
+  assert.equal(environment.get("SA_PROXY_PROTOCOL"), "1");
+  assert.equal(environment.get("SA_TRUSTED_PROXIES"), edge, "the network the template puts the ingress and the desk on");
+  assert.equal((rendered.match(/^ {4}networks:\n {6}- edge$/gm) ?? []).length, 2, "the desk and the ingress, and nothing else");
+  assert.match(rendered, /^ {6}ACCEPT_PROXY_PROTOCOL: "true"$/m, "the ingress reads the client's address from the gateway");
+  assert.match(rendered, /^ {6}SEND_PROXY_PROTOCOL: "true"$/m, "and passes it on to the desk");
+  const config = loadConfig(Object.fromEntries([...environment].filter(([name]) => !isSecretSetting(name))));
+  assert.equal(config.proxyProtocol, true);
+  assert.deepEqual(config.trustedProxies, [edge]);
+  assert.equal(settingChecks({ ...config, blocked: [] }).proxies!.ok, true);
+  for (const [name, value] of [["SA_TRUSTED_PROXIES", "0.0.0.0/0"], ["SA_PROXY_PROTOCOL", "0"]] as const) {
+    assert.throws(() => renderCompose(template, { ...release, settings: { ...release.settings, [name]: value } }), new RegExp(`${name} is set by the template`));
+  }
 });
 
 test("the release settings are every name the desk reads but SA_DEV and the secrets", () => {

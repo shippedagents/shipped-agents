@@ -19,6 +19,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createClient } from "../src/client.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
+import { RATE_LIMITED } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
 import { DESK } from "./api-docs.ts";
@@ -205,7 +206,7 @@ const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized"
 function detailOf(raw: string): string {
   const literal = /^"((?:[^"\\]|\\.)*)"/.exec(raw) ?? /^'((?:[^'\\]|\\.)*)'/.exec(raw) ?? /^`((?:[^`\\]|\\.)*)`/.exec(raw);
   if (!literal) return "";
-  return literal[1]!.replace(/\$\{[^}]*\}/g, "…").replace(/\\"/g, '"').replace(/\\n/g, " ");
+  return literal[1]!.replace(/\$\{seconds\([^)]*\)\}/g, "… seconds").replace(/\$\{[^}]*\}/g, "…").replace(/\\"/g, '"').replace(/\\n/g, " ");
 }
 
 // Each pattern looks ahead for the message instead of consuming it, so a throw that follows close behind another is
@@ -258,13 +259,14 @@ function errorsBlock(): string {
   const limits = [
     "| Limit | Applies to | Burst | Refill |",
     "| --- | --- | --- | --- |",
-    `| \`ip\` | Every request from one network address (one IPv4 address, or one IPv6 /64) | ${DEFAULT_LIMITS.ip.burst} | ${DEFAULT_LIMITS.ip.perMinute} a minute |`,
+    `| \`ip\` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes count apart, with the same numbers | ${DEFAULT_LIMITS.ip.burst} | ${DEFAULT_LIMITS.ip.perMinute} a minute |`,
     `| \`quoteIp\` | Quotes from one network address, on top of \`ip\` | ${DEFAULT_LIMITS.quoteIp.burst} | ${DEFAULT_LIMITS.quoteIp.perMinute} a minute |`,
-    `| \`quoteClient\` | Quotes naming one client wallet, from anywhere | ${DEFAULT_LIMITS.quoteClient.burst} | ${DEFAULT_LIMITS.quoteClient.perMinute} a minute |`,
-    `| \`openQuotes\` | Quotes one client may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
+    `| \`quoteClient\` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | ${DEFAULT_LIMITS.quoteClient.burst} | ${DEFAULT_LIMITS.quoteClient.perMinute} a minute |`,
+    `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
     `| \`silences\` | Delivered jobs left to a refund without a ruling, after which a wallet gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");
-  return `${limits}\n\n## Every error code\n\n${tables.join("\n\n")}`;
+  const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`.`;
+  return `${limits}\n\n${jsonRpc}\n\n## Every error code\n\n${tables.join("\n\n")}`;
 }
 
 // MCP: the tools each server lists, read from the servers themselves.

@@ -7,7 +7,6 @@ import { x402Client } from "@x402/core/client";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { A2A_PATH, mountA2a } from "../src/a2a.ts";
-import { DeskError } from "../src/desk.ts";
 import { remoteHiring, type Hiring } from "../src/hiring.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { fakeDesk, REGISTRY } from "./fake-desk.ts";
@@ -16,19 +15,24 @@ const buyer = privateKeyToAccount(generatePrivateKey());
 const job = () => ({ product: "job", client: buyer.address, title: "Weekly gas report", brief: "A one-page report on median gas for the past week.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: "council" });
 const run = () => ({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs." });
 
+const BOOM = "00000000-0000-4000-8000-00000000b00b";
+
 function setup() {
   const desk = fakeDesk();
   const remote = remoteHiring("https://desk.test", desk.fetch);
-  const hiring: Hiring = {
+  const hiring: Omit<Hiring, "quote"> = {
     ...remote,
-    async quote(input) {
-      const product = (input as { product?: string }).product;
-      if (product === "boom") throw new Error("request to https://rpc.example/secret-key failed");
-      if (product === "seat") throw new DeskError(503, "no_agent", "No agent is free for this right now. Try again in a few minutes.");
-      return remote.quote(input);
+    async acceptJob(quoteId, signature) {
+      if (quoteId === BOOM) throw new Error("request to https://rpc.example/secret-key failed");
+      return remote.acceptJob(quoteId, signature);
     },
   };
   const app = new Hono();
+  app.post("/v1/quotes", async (c) => {
+    const { product } = (await c.req.raw.clone().json()) as { product?: string };
+    if (product === "seat") return c.json({ error: "no_agent", detail: "No agent is free for this right now. Try again in a few minutes." }, 503);
+    return desk.fetch(c.req.raw);
+  });
   app.all("/v1/*", (c) => desk.fetch(c.req.raw));
   mountA2a(app, { hiring, publicUrl: "https://desk.test" });
   const rpc = async (body: unknown) => {
@@ -158,7 +162,7 @@ test("JSON-RPC errors, unknown tasks and cancelling", async () => {
   const original = console.error;
   console.error = () => {};
   try {
-    const boom = await send("SendMessage", [{ data: { product: "boom" } }]);
+    const boom = await send("SendMessage", [{ data: { signature: "0x12" } }], { taskId: BOOM });
     assert.equal(boom.error?.code, -32603);
     assert.doesNotMatch(JSON.stringify(boom), /secret-key/);
   } finally {

@@ -4,11 +4,11 @@
 //
 // The output, deploy/releases/<release>/docker-compose.yml, is the file `phala deploy -c` takes. Everything in it but
 // the secrets is literal, so the compose hash dstack measures fixes the image and every setting. The script refuses an
-// image that is not pinned by digest, a setting that is a secret or not one the desk reads, values the desk's own
-// config loader or spending policy rejects, a data directory off the volume the template mounts and a port the
-// template does not route to. Values are written double-quoted, or single-quoted when they hold a double quote, as
-// JSON settings do. It prints the file's sha256; the compose hash itself is the one `phala deploy --prepare-only`
-// prints for this file, recorded next to it as compose-hash.txt.
+// image that is not pinned by digest, a setting that is a secret or not one the desk reads, a setting the template
+// writes itself, values the desk's own config loader or spending policy rejects, a data directory off the volume the
+// template mounts and a port the template does not route to. Values are written double-quoted, or single-quoted when
+// they hold a double quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one
+// `phala deploy --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -41,7 +41,7 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS
    SA_BUY_SELLER_URL SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
    SA_CARD_DESK_PER_DAY SA_CARD_WAIT_SECONDS
-   SA_OPERATORS SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_CORS_ORIGINS SA_LIMITS`.split(/\s+/),
+   SA_OPERATORS SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS`.split(/\s+/),
 );
 
 export interface Release {
@@ -58,15 +58,18 @@ export function renderCompose(template: string, release: Release): string {
   for (const [key, value] of [["domain", release.domain], ["gatewayDomain", release.gatewayDomain]] as const) {
     if (!DOMAIN.test(value)) throw new Error(`${key} ${JSON.stringify(value)} is not a domain name.`);
   }
+  // The template writes the settings that go with what it builds itself, such as the proxies the desk trusts.
+  const fixed = Object.fromEntries([...template.matchAll(/^ {6}(SA_[A-Z0-9_]+): "([^"]*)"$/gm)].map((m) => [m[1]!, m[2]!]));
   const settings = Object.entries(release.settings).filter(([, value]) => value !== "").sort(([a], [b]) => a.localeCompare(b));
   for (const [name, value] of settings) {
+    if (name in fixed) throw new Error(`${name} is set by the template, for the ingress it puts in front of the desk.`);
     if (isSecretSetting(name)) throw new Error(`${name} is a secret: pass it as an encrypted variable, never in the release file.`);
     if (name === "SA_DEV") throw new Error("SA_DEV has no place in a release.");
     if (!SETTINGS.has(name)) throw new Error(`${name} is not a setting the desk reads.`);
     if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }
   const values = Object.fromEntries(settings);
-  const config = loadConfig(values);
+  const config = loadConfig({ ...values, ...fixed });
   if (config.dev) throw new Error("A release cannot run in development mode.");
   if (!config.publicUrl.startsWith("https://")) throw new Error("SA_PUBLIC_URL must be https.");
   for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_DATA_DIR"]) {

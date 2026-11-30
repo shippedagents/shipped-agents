@@ -1,22 +1,71 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before } from "node:test";
-import { clientIp, ipKey, limiter, proxyList } from "../src/limits.ts";
-import { deskWorld, type DeskWorld } from "./desk-world.ts";
+import { createAdaptorServer } from "@hono/node-server";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { mountA2a } from "../src/a2a.ts";
+import { deskHiring } from "../src/hiring.ts";
+import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
+import { mountMcp } from "../src/mcp.ts";
+import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 // One chain per file: the send queue keeps each account's nonces for the life of the process.
 let d: DeskWorld;
+let poolId: string;
 before(async () => {
-  d = await deskWorld({ env: { SA_LIMITS: JSON.stringify({ quoteIp: { burst: 3, perMinute: 0.1 }, quoteClient: { burst: 4, perMinute: 0.1 }, openQuotes: 2 }) } });
-  await d.addAgent("pool");
+  d = await deskWorld({ env: { SA_LIMITS: JSON.stringify({ ip: { burst: 40, perMinute: 0.1 }, quoteIp: { burst: 3, perMinute: 0.1 }, quoteClient: { burst: 4, perMinute: 0.1 }, openQuotes: 2 }) } });
+  const hiring = deskHiring({ config: d.config, store: d.store, desk: d.desk, payments: d.till.forTask });
+  mountMcp(d.app, { hiring, verify: async () => ({ ok: true }), publicUrl: d.config.publicUrl });
+  mountA2a(d.app, { hiring, publicUrl: d.config.publicUrl });
+  poolId = await d.addAgent("pool");
+  // One bond for a 10 USDG job, and a Shipped jobs client that opens every job it is asked to.
+  await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 1_000_000n);
+  let jobs = 0;
+  d.jobs.set(poolId, { open: async () => ({ id: String(500 + ++jobs), tx: { hash: `0x${String(jobs).padStart(64, "0")}` } }) });
 });
 after(() => d.stop());
 
 const db = () => new DatabaseSync(join(mkdtempSync(join(tmpdir(), "sa-limits-")), "l.sqlite"));
+const run = (client: string) => ({ product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7200, reviewer });
+const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+
+/** A PROXY protocol v2 header as haproxy's send-proxy-v2 writes it: `source`, a destination, then any TLVs. */
+function proxyV2(source: number[], tlvs = Buffer.alloc(0)) {
+  const v6 = source.length === 16;
+  const body = Buffer.concat([Buffer.from([...source, ...(v6 ? [...Array(15).fill(0), 1] : [10, 0, 0, 1]), 0xc3, 0x50, 0x1f, 0x90]), tlvs]);
+  return Buffer.concat([Buffer.from("\r\n\r\n\0\r\nQUIT\n", "latin1"), Buffer.from([0x21, v6 ? 0x21 : 0x11, body.length >> 8, body.length & 0xff]), body]);
+}
+
+async function listening(server: Server) {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return (server.address() as AddressInfo).port;
+}
+
+/** Writes each part a moment after the last over one connection, and returns all that comes back before it closes. */
+async function exchange(port: number, ...parts: (Buffer | string)[]) {
+  const socket = connect(port, "127.0.0.1");
+  const chunks: Buffer[] = [];
+  socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+  socket.on("error", () => {});
+  const closed = new Promise((resolve) => socket.on("close", resolve));
+  await new Promise((resolve) => socket.once("connect", resolve));
+  for (const part of parts) {
+    socket.write(part);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await closed;
+  return Buffer.concat(chunks).toString();
+}
+
+const get = (path: string, close = true) => `GET ${path} HTTP/1.1\r\nHost: desk.test\r\n${close ? "Connection: close\r\n" : ""}\r\n`;
+const post = (path: string, body: string, type = "text/plain") => `POST ${path} HTTP/1.1\r\nHost: desk.test\r\nContent-Type: ${type}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`;
 
 test("a bucket spends its burst, refills at its rate, and keeps its count across a restart", () => {
   const file = db();
@@ -44,35 +93,95 @@ test("the client address comes from the socket unless a trusted proxy forwarded 
   assert.equal(clientIp("::ffff:10.1.2.3", new Headers({ [header]: "198.51.100.4:5123" }), { proxies, header }), "198.51.100.4");
   assert.equal(clientIp("10.1.2.3", new Headers({ [header]: "not-an-ip" }), { proxies, header }), "10.1.2.3");
   assert.equal(clientIp("10.1.2.3", new Headers({ "x-real-ip": "198.51.100.9" }), { proxies, header: "x-real-ip" }), "198.51.100.9");
+  assert.equal(clientIp("10.1.2.3", new Headers({ [header]: "1.1.1.1" }), { proxies, header: null }), "10.1.2.3", "behind a PROXY protocol proxy no header is read");
   assert.equal(ipKey("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
   assert.equal(ipKey("2001:db8::1"), "2001:db8:0:0::/64");
   assert.equal(ipKey("198.51.100.4"), "198.51.100.4");
 });
 
-test("quotes are limited per address, per client and in how many a client holds; silence stops a wallet", async () => {
-  const body = (client: string) => ({ product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+test("a PROXY protocol v2 header names the client, and nothing else passes for one", () => {
+  assert.deepEqual(proxyHeader(proxyV2([203, 0, 113, 9])), { length: 28, client: "203.0.113.9" });
+  assert.deepEqual(proxyHeader(Buffer.concat([proxyV2([203, 0, 113, 9]), Buffer.from(get("/"))])), { length: 28, client: "203.0.113.9" }, "the request after it is left alone");
+  assert.deepEqual(proxyHeader(proxyV2([203, 0, 113, 9], Buffer.from([0x01, 0x00, 0x02, 0x68, 0x32]))), { length: 33, client: "203.0.113.9" }, "TLVs are part of the header");
+  const v6 = proxyHeader(proxyV2([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]));
+  assert.deepEqual(v6, { length: 52, client: "2001:db8:0:0:0:0:0:7" });
+  assert.equal(ipKey((v6 as { client: string }).client), "2001:db8:0:0::/64");
+  assert.deepEqual(proxyHeader(proxyV2([...Array(10).fill(0), 0xff, 0xff, 198, 51, 100, 4])), { length: 52, client: "198.51.100.4" }, "an IPv4 client in IPv6 form is keyed as IPv4");
+  assert.deepEqual(proxyHeader(Buffer.from("\r\n\r\n\0\r\nQUIT\n\x20\x00\x00\x00", "latin1")), { length: 16, client: null }, "the proxy's own connection");
+  assert.equal(proxyHeader(proxyV2([203, 0, 113, 9]).subarray(0, 9)), "short");
+  assert.equal(proxyHeader(proxyV2([203, 0, 113, 9]).subarray(0, 20)), "short");
+  assert.equal(proxyHeader(Buffer.from("PROXY TCP4 203.0.113.9 10.0.0.1 50000 8080\r\n")), "bad", "version 1 is not read");
+  assert.equal(proxyHeader(Buffer.from(get("/"))), "bad");
+  const v1 = proxyV2([203, 0, 113, 9]);
+  v1[12] = 0x11;
+  assert.equal(proxyHeader(v1), "bad");
+  assert.equal(seconds(1), "1 second");
+  assert.equal(seconds(600), "600 seconds");
+});
+
+test("a trusted proxy's connections are served as the client its PROXY header names, and must open with one", async () => {
+  const echo = () =>
+    createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      res.writeHead(200, { "content-type": "text/plain" }).end(`[${addressOf(req.socket)} ${req.url} ${body}]`);
+    });
+  const behind = echo();
+  acceptProxied(behind, proxyList(["127.0.0.1"]), 300);
+  const proxied = await listening(behind);
+  const header = proxyV2([203, 0, 113, 9]);
+  assert.match(await exchange(proxied, Buffer.concat([header, Buffer.from(get("/one"))])), /\[203\.0\.113\.9 \/one \]/, "header and request in one write");
+  assert.match(await exchange(proxied, header.subarray(0, 10), header.subarray(10), get("/two")), /\[203\.0\.113\.9 \/two \]/, "header in pieces, the request after it");
+  const both = await exchange(proxied, header, get("/a", false) + post("/b", "hello"));
+  assert.deepEqual(both.match(/\[[^\]]*\]/g), ["[203.0.113.9 /a ]", "[203.0.113.9 /b hello]"], "every request on the connection, bodies whole");
+  assert.equal(await exchange(proxied, get("/plain")), "", "without a header the connection is closed unanswered");
+  assert.equal(await exchange(proxied), "", "and when none comes in time");
+
+  const direct = echo();
+  acceptProxied(direct, proxyList(["10.0.0.0/8"]));
+  const port = await listening(direct);
+  assert.match(await exchange(port, get("/plain")), /\[127\.0\.0\.1 \/plain \]/, "other addresses connect as they are");
+  const claimed = await exchange(port, header, get("/claim"));
+  assert.doesNotMatch(claimed, /203\.0\.113\.9/, "and cannot name a client");
+  assert.match(claimed, /^HTTP\/1\.1 400/);
+  behind.close();
+  direct.close();
+});
+
+test("behind one proxy, each client it names spends its own quote budget", async () => {
+  const server = createAdaptorServer({ fetch: d.app.fetch });
+  acceptProxied(server, proxyList(["127.0.0.1"]));
+  const port = await listening(server as Server);
+  const quote = async (client: number[]) => {
+    const raw = await exchange(port, proxyV2(client), post("/v1/quotes", JSON.stringify(run((await d.client()).address)), "application/json"));
+    return Number(/^HTTP\/1\.1 (\d{3})/.exec(raw)?.[1]);
+  };
+  for (let i = 0; i < 3; i++) assert.equal(await quote([192, 0, 2, 1]), 201);
+  assert.equal(await quote([192, 0, 2, 1]), 429, "one client spends its own budget");
+  assert.equal(await quote([192, 0, 2, 2]), 201, "and the next client behind the same proxy still has all of its own");
+  server.close();
+});
+
+test("quotes are limited per address and in how many one address holds for a wallet; silence stops a wallet", async () => {
   const a = await d.client();
   const b = await d.client();
-  assert.equal((await d.post("/v1/quotes", body(a.address), {}, "198.51.100.1")).status, 201);
-  assert.equal((await d.post("/v1/quotes", body(a.address), {}, "198.51.100.1")).status, 201);
-  const full = await d.post("/v1/quotes", body(a.address), {}, "198.51.100.1");
+  assert.equal((await d.post("/v1/quotes", run(a.address), {}, "198.51.100.1")).status, 201);
+  assert.equal((await d.post("/v1/quotes", run(a.address), {}, "198.51.100.1")).status, 201);
+  const full = await d.post("/v1/quotes", run(a.address), {}, "198.51.100.1");
   assert.equal(full.status, 429);
   assert.equal(((await full.json()) as { error: string }).error, "too_many_open_quotes");
-  const throttled = await d.post("/v1/quotes", body(b.address), {}, "198.51.100.1");
+  const throttled = await d.post("/v1/quotes", run(b.address), {}, "198.51.100.1");
   assert.equal(throttled.status, 429);
   assert.equal(((await throttled.json()) as { error: string }).error, "rate_limited");
   assert.ok(Number(throttled.headers.get("retry-after")) > 0);
-  assert.equal((await d.post("/v1/quotes", body(b.address), {}, "198.51.100.2")).status, 201, "another address has its own bucket");
+  assert.equal((await d.post("/v1/quotes", run(b.address), {}, "198.51.100.2")).status, 201, "another address has its own bucket");
   assert.equal((await d.request("/health", {}, "198.51.100.1")).status, 200, "health is never limited");
 
-  const c = await d.client();
-  for (let i = 0; i < 2; i++) {
-    const q = await d.quote(body(c.address), `198.51.100.${10 + i}`);
-    d.store.db.prepare("update quotes set status = 'accepted' where id = ?").run(q.quoteId);
-  }
-  for (let i = 0; i < 2; i++) assert.equal((await d.post("/v1/quotes", body(c.address), {}, `198.51.100.${20 + i}`)).status, 201);
-  const perClient = await d.post("/v1/quotes", body(c.address), {}, "198.51.100.30");
-  assert.equal(((await perClient.json()) as { error: string }).error, "too_many_quotes", "the client's own bucket holds from any address");
+  const named = await d.client();
+  for (let i = 0; i < 5; i++) assert.equal((await d.post("/v1/quotes", run(named.address), {}, `198.51.100.${20 + i}`)).status, 201, "quotes asked for in a wallet's name are not the wallet's");
+  for (let i = 0; i < 2; i++) assert.equal((await d.post("/v1/quotes", run(named.address), {}, "198.51.100.25")).status, 201);
+  assert.equal(await errorOf(await d.post("/v1/quotes", run(named.address), {}, "198.51.100.25")), "too_many_open_quotes", "the address that holds them is refused");
+  assert.equal((await d.post("/v1/quotes", run(named.address), {}, "198.51.100.30")).status, 201, "and the wallet still gets quotes from its own");
 
   const silent = await d.client();
   const reviewer = await d.client();
@@ -83,9 +192,109 @@ test("quotes are limited per address, per client and in how many a client holds;
     d.store.tasks.update(id, { state: "delivered", report: "{}" });
     d.store.tasks.update(id, { state: "refunded", outcome: "silence" });
   }
-  const refused = await d.post("/v1/quotes", body(silent.address), {}, "198.51.100.50");
+  const refused = await d.post("/v1/quotes", run(silent.address), {}, "198.51.100.50");
   assert.equal(refused.status, 403);
   assert.equal(((await refused.json()) as { error: string }).error, "not_taking_work");
+});
+
+test("a wallet's own limit counts the quotes it takes up, and accepts at once cannot share one bond", async () => {
+  const reviewer = await d.client();
+  const quote = async (client: { address: string }, ip: string) => d.quote(job(client.address, reviewer.address), ip);
+  const accept = async (client: Parameters<DeskWorld["sign"]>[0], q: Awaited<ReturnType<DeskWorld["quote"]>>, ip: string) => d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, ip);
+
+  const [x, y] = [await d.client(), await d.client()];
+  const [qx, qy] = [await quote(x, "198.51.100.60"), await quote(y, "198.51.100.61")];
+  const both = await Promise.all([accept(x, qx, "198.51.100.60"), accept(y, qy, "198.51.100.61")]);
+  const statuses = both.map((r) => r.status).sort();
+  assert.ok(statuses[0]! < 300, `one accept goes through: ${statuses}`);
+  assert.equal(statuses[1], 503, "the other is told now, not after the job fails to open");
+  const refused = both.find((r) => r.status === 503)!;
+  assert.equal(await errorOf(refused), "agent_unavailable");
+  const taken = [qx, qy].map((q) => d.store.tasks.forQuote(q.quoteId)).filter((t) => t !== undefined);
+  assert.equal(taken.length, 1, "and nothing was recorded for it");
+  await until(() => d.store.tasks.get(taken[0]!.id)!.state === "awaiting_funds", "the job to open");
+
+  const wallet = await d.client();
+  for (let i = 0; i < 4; i++) {
+    const res = await accept(wallet, await quote(wallet, `198.51.100.${70 + i}`), `198.51.100.${70 + i}`);
+    assert.ok(res.status < 300, await res.clone().text());
+    const { task } = (await res.json()) as { task: { id: string } };
+    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+  }
+  const fifth = await quote(wallet, "198.51.100.74");
+  const over = await accept(wallet, fifth, "198.51.100.74");
+  assert.equal(over.status, 429);
+  assert.equal(await errorOf(over), "too_many_quotes");
+  assert.ok(Number(over.headers.get("retry-after")) > 0);
+  assert.equal(d.store.quotes.get(fifth.quoteId)!.status, "open", "the quote is left as it was");
+});
+
+test("a job whose agent stays short of what opening it takes fails saying so, not blaming the chain", async () => {
+  const client = await d.client();
+  const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.80");
+  const id = crypto.randomUUID();
+  d.store.quotes.accept(q.quoteId);
+  d.store.tasks.add({ id, product: "job", quote_id: q.quoteId, engagement_id: "999", agent_id: poolId, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "opening" });
+  d.store.tasks.update(id, { attempts: 7 });
+  const agent = d.store.agents.get(poolId)!.wallet;
+  const setBalance = (wei: bigint) => fetch(d.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "anvil_setBalance", params: [agent, `0x${wei.toString(16)}`] }) });
+  await setBalance(0n);
+  try {
+    await d.desk.advance(d.store.tasks.get(id)!);
+  } finally {
+    await setBalance(10n ** 18n);
+  }
+  const task = d.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.equal(task.error, "The agent did not hold enough to open the job in time. Ask for a new quote.");
+});
+
+test("an address over its limit is answered in the protocol it speaks, and its operator still gets in", async () => {
+  const ip = "198.51.100.200";
+  let refused: Response | undefined;
+  for (let i = 0; i < 100 && !refused; i++) {
+    const res = await d.request("/v1/config", {}, ip);
+    if (res.status === 429) refused = res;
+  }
+  assert.ok(refused, "the address runs out");
+  const retry = Number(refused.headers.get("retry-after"));
+  assert.deepEqual(await refused.json(), { error: "rate_limited", detail: `Too many requests from this address. Try again in ${seconds(retry)}.` });
+  for (const path of ["/mcp", "/a2a"]) {
+    const res = await d.post(path, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { accept: "application/json, text/event-stream" }, ip);
+    assert.equal(res.status, 429, path);
+    const wait = Number(res.headers.get("retry-after"));
+    assert.ok(wait > 0, path);
+    assert.deepEqual(await res.json(), { jsonrpc: "2.0", id: null, error: { code: -32029, message: `Too many requests from this address. Try again in ${seconds(wait)}.`, data: { retryAfter: wait } } }, path);
+  }
+  for (const path of ["/v1/ops/tasks", "/metrics"]) assert.equal((await d.request(path, { headers: await d.opsHeaders("GET", path) }, ip)).status, 200, `${path}: operator requests count apart`);
+});
+
+test("MCP and A2A spend the quote budget on quotes only, and share it with the API", async () => {
+  const ip = "198.51.100.210";
+  const mcp = new Client({ name: "test", version: "1" });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL("http://desk.test/mcp"), { fetch: (url, init) => d.fetcher(ip)(String(url), init) }));
+  const a2a = async (method: string, params: unknown) => (await (await d.post("/a2a", { jsonrpc: "2.0", id: 1, method, params }, {}, ip)).json()) as { result?: any; error?: { code: number } };
+  const text = (result: unknown) => (result as { content: { text: string }[] }).content[0]!.text;
+  const ask = async () => ({ message: { messageId: crypto.randomUUID(), role: "ROLE_USER", parts: [{ data: run((await d.client()).address) }] } });
+  try {
+    for (let i = 0; i < 5; i++) {
+      assert.ok((await mcp.listTools()).tools.some((t) => t.name === "quote"));
+      assert.match(text(await mcp.callTool({ name: "task_status", arguments: { taskId: crypto.randomUUID() } })), /^not_found/);
+      assert.equal((await a2a("GetTask", { id: crypto.randomUUID() })).error?.code, -32001, "a poll is answered, not refused");
+    }
+    assert.equal((await a2a("SendMessage", await ask())).result.task.status.state, "TASK_STATE_INPUT_REQUIRED", "an A2A quote spends one");
+    for (let i = 0; i < 2; i++) {
+      const quoted = await mcp.callTool({ name: "quote", arguments: run((await d.client()).address) });
+      assert.ok(!quoted.isError, text(quoted));
+    }
+    const limited = await mcp.callTool({ name: "quote", arguments: run((await d.client()).address) });
+    assert.equal(limited.isError, true);
+    assert.match(text(limited), /^rate_limited: Too many requests from this address\. Try again in \d+ seconds\.$/);
+    assert.match((await a2a("SendMessage", await ask())).result.message.parts[0].text, /^Too many requests from this address/);
+    assert.equal((await d.post("/v1/quotes", run((await d.client()).address), {}, ip)).status, 429, "one budget, wherever the quotes come from");
+  } finally {
+    await mcp.close();
+  }
 });
 
 test("expired quotes nobody accepted are pruned; accepted terms stay served", async () => {

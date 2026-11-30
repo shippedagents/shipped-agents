@@ -48,6 +48,7 @@ export interface Route {
 
 const problem = (description: string): Response => ({ description, schema: errorSchema });
 const limited = { 429: problem("Too many requests. Wait for Retry-After seconds.") };
+const takenUp = { 429: problem("This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.") };
 const holderRead = { 401: problem("Sign the read with the wallet that holds the seat."), 403: problem("That wallet does not hold the seat."), 404: problem("No client holds that seat.") };
 const holderAct = { 400: problem("A field needs changing; detail names it."), 401: problem("Not the holder's signature, or the signed time is off."), 404: problem("No client holds that seat."), 409: problem("That signature was already used."), 410: problem("The seat's month ended. Renew to continue.") };
 
@@ -74,7 +75,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 409: problem("The quote was used."), 410: problem("The quote expired."), 503: problem("The agent cannot take the job right now.") },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 409: problem("The quote was used."), 410: problem("The quote expired."), ...takenUp, 503: problem("The agent cannot take the job right now.") },
   },
   {
     method: "post",
@@ -92,6 +93,7 @@ export const ROUTES: Route[] = [
       402: { description: "Pay over x402: the PAYMENT-REQUIRED header holds the requirements." },
       409: problem("The quote was used, or another client took the seat first. Nothing was charged."),
       410: problem("The quote expired."),
+      ...takenUp,
     },
   },
   { method: "get", path: "/v1/tasks/:id", summary: "A task's state, links and payment.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The task.", schema: taskViewSchema }, 404: problem("No task has that id.") } },

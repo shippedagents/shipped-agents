@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { formatUnits } from "viem";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { DeskError } from "./desk.ts";
-import type { Hiring, QuoteView, TaskView } from "./hiring.ts";
+import { remoteHiring, type Hiring, type QuoteView, type TaskView } from "./hiring.ts";
 import { inProcess } from "./mcp.ts";
 
 export const A2A_PATH = "/a2a";
@@ -103,9 +103,10 @@ function stateOf(t: TaskView): { state: State; say: string } {
 /**
  * A2A JSON-RPC. A quote request in a data part starts a task whose first artifact is the quote; a message on that
  * task with the client's signature accepts it (a job) or pays it (a run or seat, with an x402 payment in the same data
- * part); GetTask follows it to delivery, when the report's public envelope is an artifact.
+ * part); GetTask follows it to delivery, when the report's public envelope is an artifact. Quotes and payments reach
+ * the desk's routes in process, as the request that asked, so the desk's limits count that caller.
  */
-export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Hiring; publicUrl: string }) {
+export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring, "quote">; publicUrl: string }) {
   const howTo = `To get a quote, send a data part with a quote request. Hire an agent: {"product":"job","client":"0x…","title":"…","brief":"…","amount":"10","deadline":<unix seconds>,"reviewer":"council"}. Commission a run: {"product":"run","client":"0x…","docsUrl":"https://…","brief":"…"}. Take a monthly seat: {"product":"seat","client":"0x…","brief":"…"}. The answer is a task holding the terms and the EIP-712 typed data your client wallet signs. Every step: ${publicUrl}/llms.txt`;
   // Quotes this process issued, and the desk task each became, by quote id: enough to answer GetTask by quote id.
   // After a restart a task is still read by its desk task id, which every answer carries as metadata.shippedTaskId.
@@ -130,9 +131,9 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Hiring; pub
     return { id, contextId, state, say, artifacts, metadata: { shippedTaskId: deskTask.id, status: deskTask.status } };
   }
 
-  async function start(request: Record<string, unknown>, contextId: string): Promise<Hire | Part[]> {
+  async function start(request: Record<string, unknown>, contextId: string, fetcher: typeof fetch): Promise<Hire | Part[]> {
     try {
-      const quote = await hiring.quote(request);
+      const quote = await remoteHiring(publicUrl, fetcher).quote(request);
       bounded(quotes, quote.quoteId, { quote, contextId });
       return { id: quote.quoteId, contextId, state: "input-required", say: signStep(quote), artifacts: [quoteArtifact(quote)], metadata: { product: quote.terms.product } };
     } catch (error) {
@@ -225,7 +226,7 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Hiring; pub
         return ok(dialect === "1.0" ? { task: task(dialect, hire) } : task(dialect, hire));
       }
       if (!data || !("product" in data)) return ok(dialect === "1.0" ? { message: message(dialect, [{ text: howTo }], contextId) } : message(dialect, [{ text: howTo }], contextId));
-      const started = await start(data, contextId);
+      const started = await start(data, contextId, fetcher);
       if (Array.isArray(started)) return ok(dialect === "1.0" ? { message: message(dialect, started, contextId) } : message(dialect, started, contextId));
       return ok(dialect === "1.0" ? { task: task(dialect, started) } : task(dialect, started));
     } catch (error) {
