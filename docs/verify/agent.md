@@ -13,8 +13,9 @@ npm run cli -- verify agent <agentId>
 ```
 
 `npm run cli -- verify <agentId>` is the same command. No agent is deployed yet ([Status](../status.md)), so every example
-on this page ran against a development desk on a local fork of Robinhood Chain, which these environment variables point
-`verify` at:
+on this page ran against a development desk on a local fork of Robinhood Chain. That desk answered on port 8672 and its
+fork on 8671. A desk from [Run a development desk](../tutorials/development-desk.md) answers on 8642, with its fork on
+8641 and a registry address of its own. These environment variables point `verify` at the example desk:
 
 ```sh
 export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
@@ -73,13 +74,15 @@ one verdict line.
 3. The latest block's timestamp. Ages and periods are measured against the chain's clock, so your clock does not matter.
 4. The `RuntimeSet` event behind the current record, found by a binary search for the blocks whose timestamp equals the
    record's `setAt`, then one log query over them. Its `evidenceURI` is where the document is.
-5. The evidence document, fetched from that URI with a 15-second limit. It does not come from `--desk`, which this
-   command uses only to read the registry address from `/v1/config` when you give none.
+5. The evidence document, fetched from that URI with a 15-second limit and a 4,000,000-byte cap. An address on another
+   origin goes through the network guard (below); an address on the origin of `--desk` is read from that desk
+   directly. `--desk` is also where the registry address is read from `/v1/config` when you give none.
 6. Intel's collateral for the quote, from Phala's PCCS unless `SA_PCCS_URL` names another.
 
 Pass `--registry` (or set `SHIPPED_AGENTS_REGISTRY`) with an address you trust from elsewhere, so the desk does not
-choose the registry you check against. `--rpc` (or `SHIPPED_AGENTS_RPC`) is any Robinhood Chain endpoint; public endpoints are
-used when you give none, and any honest node gives the same answers.
+choose the registry you check against. A variable that is not an address is ignored, so check the `Registry` line of
+the report. `--rpc` (or `SHIPPED_AGENTS_RPC`) is any Robinhood Chain endpoint; public endpoints are used when you give
+none, and any honest node gives the same answers.
 
 ## Every line
 
@@ -96,7 +99,7 @@ Lines run in this order. Where a line says the run stops, the lines after it do 
 | `fetch` | The document could be downloaded from the event's URI | The URI did not answer, answered with an error, or was refused by the network guard. The run stops |
 | `hash`, `format`, `subject`, `binding`, `compose` | As in [What the checks establish](evidence.md#what-the-checks-establish) | The document was changed after it was recorded, is about another agent or an earlier wallet, or describes other code |
 | `attested` | Appears only as a failure | The evidence comes from a development runtime. The evidence checks stop here |
-| `quote`, `report_data`, `td_attributes` | The quote parses, carries this agent's binding, and the TD has no debug access or service TDs | The quote is for something else, or the host could read or move the TD |
+| `quote`, `report_data`, `td_attributes` | The quote parses, carries this agent's binding, and the TD runs without debug, profiling, migration or service TDs and with SEPT_VE_DISABLE | The quote is for something else, or the TD's attributes let the host read or move it |
 | `attestation`, `event_log`, `boot_log`, `rtmr3`, `runtime_events` | The quote, the event log and dstack's attestation agree, and the log replays to the quote's measurements | Any of them was edited |
 | `compose_event`, `app_id`, `instance_id`, `os_image` | The measured values are the document's | The document claims values the hardware did not measure |
 | `key_provider` | Keys come from a key management service | Keys came from somewhere else |
@@ -192,8 +195,9 @@ creates the wallet key inside the enclave and keeps it sealed there.
 It does not show:
 
 - That no other code can reach the keys. Under Phala Cloud's default key service, Phala and whoever controls the
-  deployment could start other code that reads the sealed keys. That changes only after a move to the on-chain key
-  service on Base, which no deployment has made ([The enclave](../enclave.md#who-can-run-other-code-against-the-keys)).
+  deployment could start other code that reads the sealed keys; under the on-chain key service on Base, new code gets
+  keys only after a public approval. No deployment exists yet
+  ([The enclave](../enclave.md#who-can-run-other-code-against-the-keys)).
 - What the agent sends out: prompts go to the model vendor, and payments, mail and requests leave the enclave.
 - Anything about the settings passed as encrypted secrets, such as the RPC endpoint and the model key, which are not
   measured.
@@ -221,7 +225,7 @@ When the runtime record points to a document that no longer answers, the run sto
 
 ```text
 Failed (1)
-  FAIL  fetch                  Could not fetch the evidence from http://127.0.0.1:8672/agents/26694/evidence.json: the server answered 404.
+  FAIL  fetch                  Could not fetch the evidence from http://127.0.0.1:8672/agents/26694/evidence.json: The server answered 404.
 
 Passed (6)
   ok    agent                  Agent 26694 exists on the Identity Registry.

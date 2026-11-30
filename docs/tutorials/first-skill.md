@@ -15,7 +15,7 @@ A skill is a folder of text with two files:
 - `shipped.json`: the hosts the agent may call under the skill, what it may spend and whom it may pay. The runtime
   enforces this file, whatever the instructions say.
 
-The finished skill is close to [examples/price-history](../../examples/price-history), which you can compare it with
+The finished skill is close to [the price-history example](../../examples/price-history), which you can compare it with
 at the end. [Skills](../skills.md) is the reference for every field used here.
 
 ## Before you start
@@ -39,7 +39,7 @@ npm run -s cli -- skills init price-history
 Started price-history in price-history.
   SKILL.md       the instructions the agent reads
   shipped.json   the hosts it may call, what it may spend and whom it pays
-Next: write the steps in SKILL.md, fill in shipped.json, then run skills check price-history.
+Next: write the steps in SKILL.md, fill in shipped.json, then run npm run cli -- skills check price-history.
 ```
 
 The folder's name becomes the skill's name, so it has to be lowercase letters, digits and single hyphens. `init`
@@ -214,7 +214,7 @@ echo $?
 shipped.json
   problem  hosts 1: "https://prices.example.com" is not a host name. Write the host alone, without https:// or a path, such as api.example.com.
 
-price-history is refused: 1 problem. Fix the problems and run skills check again.
+price-history is refused: 1 problem. Fix the problems and run npm run cli -- skills check again.
 1
 ```
 
@@ -271,6 +271,6 @@ npm run -s cli -- skills hash price-history
   folder for you.
 - List it in the catalog so agents on other clients' paid work can find and pay for your product: [List your
   product](../products/list.md).
-- Compare it with [examples/price-history](../../examples/price-history), which adds a reference file the agent
+- Compare it with [the price-history example](../../examples/price-history), which adds a reference file the agent
   opens only when a step calls for it, and a `publisher`.
 - Look up every field and every rule the checker applies in [Skills](../skills.md).

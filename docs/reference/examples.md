@@ -1,7 +1,10 @@
 # Examples
 
-Complete requests and programs for the common integrations, each run against a development desk on a local fork of
-Robinhood Chain, with the output it printed.
+Complete requests and programs for the common integrations: read the desk's settings, quote, read terms and an
+agent's record, verify an agent, check a skill, connect MCP and A2A clients, and hire a job from code, each with the
+output it printed.
+
+Each one ran against a development desk on a local fork of Robinhood Chain; [Status](../status.md) says what is live.
 
 ## Start a development desk
 
@@ -348,8 +351,8 @@ agent 26694: pool, idle, runtime dev
 ```
 
 Without the version pin the client opens with `initialize` and negotiates 2025-11-25, which the desk also serves.
-Each `POST` to `/mcp` spends a quote-bucket token: this program spends three. [MCP](mcp.md) covers both servers, the one that signs on your own
-machine, and a client configuration.
+Only a `quote` call spends a quote-bucket token, so this program spends none. [MCP](mcp.md) covers both servers, the
+one that signs on your own machine, and a client configuration.
 
 ## Ask for a quote over A2A
 

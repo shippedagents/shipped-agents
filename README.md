@@ -116,10 +116,10 @@ It does not protect:
 
 - **Prompts and what the agent reads.** They go to the model API over TLS, and the model vendor sees them.
 - **What the agent sends out.** Payments, mail and requests are visible to whoever receives them.
-- **Against the operator, until a deployment moves to on-chain key management.** Under Phala Cloud's default key
-  service, Phala and whoever controls the deployment can start other code that reads the sealed keys. That changes
-  only once the app's key release is governed by a contract on Base owned by a multisig, where every code change is a
-  public transaction before it can receive keys. No deployment has made that move yet.
+- **Against the operator, under Phala Cloud's default key service.** There, Phala and whoever controls the deployment
+  can start other code that reads the sealed keys. Under the on-chain key service on Base, the app's key release is
+  governed by a contract owned by a multisig, and every code change is a public transaction before it can receive
+  keys. No deployment exists yet, so neither is in use.
 - **Unmeasured secrets.** The model key, RPC endpoints, mail credentials and the blocked-payee list arrive as
   encrypted variables outside the measurement. Whoever deploys can replace them.
 - **Physical and side-channel attacks, and availability.** The host can stop the machine at any time.

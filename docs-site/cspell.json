@@ -1,10 +1,25 @@
 {
   "version": "0.2",
   "language": "en-GB,en",
-  "files": ["../docs/**/*.md", "../contracts/README.md", "../CHANGELOG.md", "../SECURITY.md"],
+  "files": [
+    "../docs/**/*.md",
+    "../contracts/README.md",
+    "../CHANGELOG.md",
+    "../SECURITY.md",
+    "pages/*.{md,mdx}",
+    "src/components/*.astro",
+    "src/content/docs/reference/api.md",
+    "src/content/docs/reference/api/*.md"
+  ],
   "ignorePaths": ["../docs/api.md", "../docs/openapi.json"],
   "dictionaryDefinitions": [{ "name": "project", "path": "./words.txt", "addWords": true }],
   "dictionaries": ["project", "softwareTerms", "typescript", "node", "npm", "companies", "misc"],
   "ignoreRegExpList": ["^(```|~~~)[\\s\\S]*?^\\1", "`[^`\\n]*`", "<!--[\\s\\S]*?-->", "\\]\\([^)]*\\)", "https?://\\S+", "0x[0-9a-fA-F]+", "\\b[0-9a-f]{12,}\\b"],
+  "overrides": [
+    {
+      "filename": ["**/*.astro", "**/*.mdx", "**/src/content/docs/**/*.md"],
+      "ignoreRegExpList": ["^---\\n[\\s\\S]*?\\n---\\n", "<code>[\\s\\S]*?</code>", "<(script|style)\\b[\\s\\S]*?</\\1>", "<[^>]*>", "\\{[^{}]*\\}", "&#\\d+;"]
+    }
+  ],
   "minWordLength": 4
 }

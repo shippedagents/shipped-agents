@@ -35,27 +35,16 @@ The **Kind** column says where a setting comes from in a release:
 ## What the desk publishes
 
 `GET /v1/config` serves the settings clients rely on: the chain, the public address, the runtime (`dev` or `tdx`), the
-Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps,
-the model, whether mail and card buying are on, and the seat settings. The desk logs the same view when it starts.
-Keys, RPC URLs, webhook secrets and the blocked payees are never served or logged.
+Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps, the
+model, whether a mail provider is set and whether card buying is on, and the seat settings. Mail answers only when its
+provider, key, webhook secret and domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
+webhook secrets and the blocked payees are never served or logged.
 
 ## Units
 
 Each row gives its unit. Durations are in seconds unless the name ends in `_MS`, `_DAYS` or `_MINUTES`. Prices, top-ups
 and the seat allowances are in USDG. `SA_CAPS` takes token base units, and `SA_CAPS_TOTAL` and the card limits take
 dollars.
-
-## Keeping this page current
-
-The tables come from `ops/docs-reference.ts`, which reads `.env.example` and scans `src/`, `ops/` and `test/` for every
-variable the code reads. It stops with an error when the code reads a setting `.env.example` does not list, or the
-other way round. After changing a setting, run:
-
-```sh
-node --disable-warning=ExperimentalWarning ops/docs-reference.ts
-```
-
-Continuous integration runs it with `--check` and fails when this page no longer matches the code.
 
 <!-- generated:configuration -->
 
@@ -69,14 +58,14 @@ Continuous integration runs it with `--check` and fails when this page no longer
 | `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts` |
-| `SA_PCCS_URL` | Desk, measured | none | Phala's PCCS for Intel collateral when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |
+| `SA_PCCS_URL` | Desk, measured | none | The PCCS that Intel collateral is read from for TDX quote checks. Phala's when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |
 | `SA_WEB_DIR` | Desk, measured | `web/dist` | Where the desk finds the web app build (node ops/build-web.ts). | `src/bin/desk.ts` |
 
 ### Record and money
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_ENGAGEMENT_REGISTRY` | Desk, measured | none | The Engagement Registry and the block it was deployed in (contracts/deployments/<chain>.json). | `src/config.ts`, `src/verify.ts`, `ops/release-compose.ts` |
+| `SA_ENGAGEMENT_REGISTRY` | Desk, measured | none | The Engagement Registry's address (contracts/deployments/<chain>.json). | `src/config.ts`, `src/verify.ts`, `ops/release-compose.ts` |
 | `SA_REGISTRY_FROM_BLOCK` | Desk, measured | `0` | The block the Engagement Registry was deployed in; the indexer reads its events from there. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_REVENUE_WALLET` | Desk, measured | none | Where revenue goes. x402 payments are off without it. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_TREASURY` | Desk, measured | none | The only source of float for agents and the desk. | `src/config.ts`, `ops/release-compose.ts` |
@@ -140,7 +129,7 @@ Continuous integration runs it with `--check` and fails when this page no longer
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_NET_MAX_BYTES` | Desk, measured | `2097152` | The largest answer an agent's HTTP request may read, in bytes. | `src/net.ts` |
+| `SA_NET_MAX_BYTES` | Desk, measured | `2000000` | The largest answer an agent's HTTP request may read, in bytes. | `src/net.ts` |
 | `SA_NET_TIMEOUT_MS` | Desk, measured | `30000` | How long an agent's HTTP request may take, in milliseconds. | `src/net.ts` |
 | `SA_NET_IDLE_MS` | Desk, measured | `15000` | How long an agent's HTTP request may wait between bytes, in milliseconds. | `src/net.ts` |
 | `SA_NET_REQUESTS` | Desk, measured | `300` | The most HTTP requests one task may make. | `src/net.ts` |
@@ -171,7 +160,7 @@ Continuous integration runs it with `--check` and fails when this page no longer
 | `SA_EMAIL_PROVIDER` | Desk, measured | none | resend or mailgun. | `src/config.ts`, `src/email.ts` |
 | `SA_EMAIL_API_KEY` | Desk, secret | none | The mail provider's API key. | `src/config.ts`, `src/email.ts`, `src/evidence.ts` |
 | `SA_EMAIL_WEBHOOK_SECRET` | Desk, secret | none | The provider's webhook signing secret. | `src/config.ts`, `src/email.ts`, `src/evidence.ts` |
-| `SA_EMAIL_DOMAIN` | Desk, measured | `mail.example.com` | The domain seats receive and send mail on. | `src/config.ts`, `src/email.ts` |
+| `SA_EMAIL_DOMAIN` | Desk, measured | none | The domain seats receive and send mail on, such as mail.example.com. Mail is off without one. | `src/config.ts`, `src/email.ts` |
 | `SA_EMAIL_API_BASE` | Desk, measured | none | The mail provider's API address, when not the default (Mailgun's EU region, for example). | `src/email.ts` |
 | `SA_EMAIL_PER_DAY` | Desk, measured | `20` | Recipients one seat may write to in a day. | `src/config.ts`, `src/email.ts` |
 | `SA_EMAIL_PER_HOUR` | Desk, measured | `6` | Recipients one seat may write to in an hour. | `src/email.ts` |
@@ -188,7 +177,7 @@ Continuous integration runs it with `--check` and fails when this page no longer
 | `SA_BUY_SELLER_URL` | Desk, measured | none | When set, /v1/config reports that the desk sells prepaid cards (`buy: true`). | `src/config.ts` |
 | `SA_CARD_SELLER` | Desk, measured | none | laso is the one seller supported. | `src/buy.ts` |
 | `SA_CARD_LASO_URL` | Desk, measured | `https://laso.finance` | The card seller's address. | `src/buy.ts` |
-| `SA_CARD_LASO_PAY_TO` | Desk, measured | none | The card seller's payee, pinned; `any` takes whatever its 402 names. | `src/buy.ts` |
+| `SA_CARD_LASO_PAY_TO` | Desk, measured | `0x3291e96b3bff7ed56e3ca8364273c5b4654b2b37` | The card seller's payee, pinned to Laso's by default; `any` takes whatever its 402 names. | `src/buy.ts` |
 | `SA_CARD_MAX` | Desk, measured | Set per desk | The most one prepaid card may hold, in dollars. | `src/buy.ts` |
 | `SA_CARD_PER_JOB` | Desk, measured | Set per desk | The most one agent may put on cards for one task, in dollars. | `src/buy.ts` |
 | `SA_CARD_PER_DAY` | Desk, measured | Set per desk | The most one agent may put on cards in a day, in dollars. | `src/buy.ts` |
@@ -214,10 +203,10 @@ Continuous integration runs it with `--check` and fails when this page no longer
 | `SHIPPED_AGENTS_URL` | Client | `https://desk.shippedagents.com` | The desk the CLI, the library and the local MCP server talk to. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/operator.ts`, `src/verify.ts` |
 | `SHIPPED_AGENTS_RPC` | Client | none | A Robinhood Chain RPC for the CLI and the local MCP server. Public endpoints when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/verify.ts` |
 | `SHIPPED_AGENTS_CHAIN_ID` | Client | `4663` | The chain the client expects the desk to be on. | `src/bin/cli.ts`, `src/bin/mcp.ts` |
-| `SHIPPED_AGENTS_REGISTRY` | Client | none | Pin the registry and the till instead of taking them from the desk's /v1/config. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/verify.ts` |
+| `SHIPPED_AGENTS_REGISTRY` | Client | none | Pins the Engagement Registry instead of taking it from the desk's /v1/config; a desk that names another is refused. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/verify.ts` |
 | `SHIPPED_AGENTS_TILL` | Client | none | Pins the till x402 payments may go to, instead of the one /v1/config names. | `src/bin/cli.ts`, `src/bin/mcp.ts` |
-| `SHIPPED_AGENTS_KEY` | Client, secret | none | The client wallet: a private key, or a v3 keystore and its passphrase. | `src/client/node.ts` |
-| `SHIPPED_AGENTS_KEYSTORE` | Client | `./keystore.json` | A v3 keystore holding the client wallet, instead of SHIPPED_AGENTS_KEY. | `src/client/node.ts` |
+| `SHIPPED_AGENTS_KEY` | Client, secret | none | The client wallet's private key, 64 hex characters with or without 0x. Use SHIPPED_AGENTS_KEYSTORE for a keystore. | `src/client/node.ts` |
+| `SHIPPED_AGENTS_KEYSTORE` | Client | none | A v3 keystore holding the client wallet, such as ./keystore.json, instead of SHIPPED_AGENTS_KEY. | `src/client/node.ts` |
 | `SHIPPED_AGENTS_PASSPHRASE` | Client, secret | none | The keystore's passphrase. Asked for at a hidden prompt when unset. | `src/client/node.ts` |
 | `SHIPPED_AGENTS_MAX_SPEND` | Client | none | The most the local MCP server may pay and fund in one session, in USDG. | `src/bin/mcp.ts` |
 | `SHIPPED_AGENTS_HOME` | Client | `~/.shipped-agents` | Where the CLI keeps hires in progress. | `src/bin/cli.ts` |
@@ -231,7 +220,7 @@ Continuous integration runs it with `--check` and fails when this page no longer
 | `ANVIL_BIN` | Tooling | none | anvil 1.5.x for the fork tooling. Both scripts default to ~/.foundry/versions/stable/anvil. | `ops/rehearse-fork.ts`, `ops/smoke-desk.ts` |
 | `FORK_PORT` | Tooling | none | The local fork's port: 8611 for npm run rehearse:fork, 8621 for ops/smoke-desk.ts, whose desk takes the next port. | `ops/rehearse-fork.ts`, `ops/smoke-desk.ts` |
 | `SA_FORK_TEST` | Tooling | none | 1 runs the tests that need FORK_RPC_URL. | tests |
-| `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). | `src/enclave.ts` |
+| `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |
 | `WEB_FAIL_SHOTS` | Tooling | none | A folder where a failing browser test leaves a screenshot of every open page. | tests |
 | `DEPLOY_RPC_URL` | Tooling | none | The RPC ops/deploy-registry.ts deploys the Engagement Registry through. SHIPPED_MAINNET_GO=yes is required on every chain but an anvil node. | `ops/deploy-registry.ts` |
 | `DEPLOYER_KEY` | Tooling, secret | none | The key ops/deploy-registry.ts deploys the Engagement Registry with. | `ops/deploy-registry.ts` |

@@ -10,10 +10,10 @@ sessions. Every setting is in [Configuration](../reference/configuration.md).
 ## Before you start
 
 You need the setup from [Run a development desk](../tutorials/development-desk.md#before-you-start) (Node 24, anvil
-1.5.1 in `~/foundry-1.5.1`, a checkout with `npm ci` and `npm run build:web` done), plus Foundry's `forge` and `cast` at
-any recent version: `forge` builds the Engagement Registry and `cast` makes wallets and talks to the fork. The
-commands below run from the checkout; `npm run cli --` runs the command line there, and `-s` keeps npm's own lines out
-of output you pipe.
+1.5.1 in `~/foundry-1.5.1`, a checkout with `npm ci` and `npm run build:web` done), plus Foundry's `forge` 1.8.1 (the
+version CI builds the contract with) and `cast`: `forge` builds the Engagement Registry and `cast` makes wallets and
+talks to the fork. The commands below run from the checkout; `npm run cli --` runs the command line there, and `-s`
+keeps npm's own lines out of output you pipe.
 
 ## Start a fork
 
@@ -280,8 +280,11 @@ build and the headers.
 | `record/commit.sealed` | The sealed key behind the public ledger's commitments. |
 | `catalog/<productId>/v<n>/` | The skill files of each approved version of a catalog product. |
 | `notes/`, `seats/`, `secrets/`, `transcripts/` | Agents' notes, seat data, sealed seat secrets and work transcripts, as work happens. |
+| `cards/` | Sealed card records, only on a desk with `SA_CARD_SELLER` set. The card wallet's key is `keys/cards.sealed`. |
 
-Directories are created with mode 0700 and sealed files with 0600.
+Sealed: `keys/`, `record/`, `notes/`, `secrets/`, `seats/` and `cards/`. Not sealed: `desk.sqlite`, `ledgers/`,
+`transcripts/` and the approved catalog files under `catalog/`. Seat secrets are scrubbed from transcripts before they
+are written. Directories are created with mode 0700 and sealed files with 0600.
 
 ### Health and readiness
 
@@ -292,7 +295,7 @@ otherwise, with each check's result:
 | --- | --- |
 | `blocked_payees` | `SA_BLOCKED_PAYEES` is set (to a list, or empty to block none). In development mode it passes unset |
 | `operators` | always; its detail says whether operator wallets are set, since without one `/v1/ops` and `/metrics` are closed |
-| `proxies` | always; its detail says whether forwarded client addresses are read from trusted proxies |
+| `proxies` | `SA_TRUSTED_PROXIES` is set; its detail says whether client addresses come from the PROXY protocol header or a forwarded header. In development mode it passes unset |
 | `rpc` | the chain answers with its block number within 5 seconds |
 | `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY` |
 | `agent` | a job agent that is not retired has recorded evidence |
@@ -307,6 +310,9 @@ Neither route is rate limited or logged per request.
 
 | What you see | Why | What to do |
 | --- | --- | --- |
+| `No build at <path>. Run forge build in contracts/ first.` from the deploy script | The contract is not built | `(cd contracts && forge build)` |
+| `src/abi/engagement-registry.bytecode.ts is not the bytecode of the current build. Run npm run abi.` from the deploy script | Your `forge` built other bytecode than the committed one | Build with `forge` 1.8.1, as CI does. Run `npm run abi` only when you changed the contract |
+| `Chain <id> is not an anvil node, so the deploy spends real gas …` from the deploy script | `DEPLOY_RPC_URL` is not your fork | Point it at the fork's port |
 | `Error: SA_ENGAGEMENT_REGISTRY is not set.` when the desk starts | No registry address | Deploy the registry and set it |
 | `Error: Set SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN, SA_PRICE_SEAT (in USDG). Prices have defaults only in development mode (SA_DEV=1).` | `SA_DEV` is not `1` | Set `SA_DEV=1` |
 | `Error: Unix socket file /var/run/dstack.sock does not exist` | Outside development mode the desk asks dstack for its keys | Set `SA_DEV=1` on your machine |
@@ -317,3 +323,6 @@ Neither route is rate limited or logged per request.
 | `ops`: `not_an_operator` | The key is not one the desk lists | Add its address to `SA_OPERATORS` and restart |
 | `ops`: `not_found`, "Not found." | `SA_OPERATORS` is empty | Set it and restart |
 | Calls on the fork fail with "Excess blob gas not set" | anvil 1.8 | Use anvil 1.5.x |
+
+Outside development mode the desk checks its configuration and its enclave before it starts. [When the desk does not
+start](operations.md#when-the-desk-does-not-start) lists those messages.

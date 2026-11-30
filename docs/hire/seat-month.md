@@ -1,11 +1,12 @@
 # Usage, top-ups, renewal and ending a seat
 
-Manage a seat's month: see what it has used, pay for more in advance, renew it, stop it renewing, and wipe its data
-when you choose.
+Manage a seat's month: see what it has used, pay for more in advance, renew it or take back a renewal, and wipe its
+data when you choose.
 
-The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)), and `26697` is the seat's
-agent id on the development desk these commands ran on. Every action here is signed by the wallet that holds the
-seat. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+Every action here is signed by the wallet that holds the seat. Commands run from a checkout of the repository
+([Before you hire](../hiring.md)). The output on this page comes from a development desk with a scripted model
+([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)), where `26697` is the seat's agent id;
+[Status](../status.md) says what is live.
 
 ## The month
 
@@ -160,9 +161,9 @@ wallet that holds the seat.
   `seats.renewWindow` in `/v1/config`. Earlier, it is refused with 409 `renewal_not_open` and a `Retry-After` for when
   it opens. In the last 25 minutes of the month it is refused with `renewal_closing`: ask again once the month has
   ended, during grace.
-- **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. A newer
-  renewal quote replaces any older one, so two cannot both be paid; paying a quote the seat has outgrown is refused with
-  `renewal_stale`, and nothing is charged.
+- **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. Several
+  renewal quotes can be open at once, and paying one makes the others stale: paying a quote the seat has outgrown is
+  refused with `renewal_stale`, and nothing is charged.
 - **What it bills.** The quote's terms, titled "Monthly seat, renewed", itemise the bill: the month's fee, then the
   usage since the last bill (model turns, tokens and cost; spending by label and asset), the handling fee, the top-up
   credit applied, and what is due. The total is the fee plus what is due, and you sign it with the terms. `renews`
@@ -210,10 +211,12 @@ const { task } = await shipped.takeSeat(
 
 ## Cancel the renewal
 
-Cancelling stops the seat renewing at the end of the month it is in. A renewal you already paid for a month that has
-not started is cut at its start: its fee comes back in full (usage it paid for stays paid), its engagement ends, and
-its task ends with "Renewal cancelled by the client before the month started." You can still ask for a renewal quote
-afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is active.
+Nothing renews by itself: a seat renews only when you pay a renewal quote. Cancelling takes back a renewal you already
+paid for: the month that has not started is cut at its start, its fee comes back in full (usage it paid for stays paid),
+its engagement ends, and its task ends with "Renewal cancelled by the client before the month started." The seat then
+ends with the month it is in. If you have paid no renewal, cancelling changes nothing but `renews`. You can still ask
+for a renewal quote afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is
+active.
 
 <!-- tabs -->
 
@@ -311,8 +314,8 @@ npm run cli -- seat delete-data 26697 --yes
 ```
 
 ```text
-Delete everything seat 26697 holds
-  - Sign to wipe seat 26697's notes, inbox, skills and secrets now. This cannot be undone.
+Delete seat 26697's data
+  - Sign to wipe what seat 26697 holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages. The seat keeps running, empty, until its month ends. This cannot be undone.
 {
   "deleted": true,
   "parts": [

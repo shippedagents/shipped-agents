@@ -5,7 +5,9 @@ for, and an attestation that ties them together.
 
 The CLI, the library and the web app each fetch a report exactly as the desk serves it and check it from public data.
 Each check passes or fails by name, and anything that could not be checked is listed as not checked, never as passed.
-The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)). Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+Commands run from a checkout of the repository ([Before you hire](../hiring.md)). The output on this page comes from a
+development desk with a scripted model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md));
+[Status](../status.md) says what is live.
 
 ## What a report contains
 
@@ -219,17 +221,17 @@ library, `force: true`; in the web app, the "I read the failed checks and accept
 `--out` writes the report byte for byte, so anyone can hash it again later:
 
 ```sh
-npm run cli -- report 4167c07a-53c3-46bf-8d2f-bac8398816f6 --out /tmp/writer-a/report.json
+npm run cli -- report 4167c07a-53c3-46bf-8d2f-bac8398816f6 --out report.json
 ```
 
 ```text
-Saved the report, byte for byte as served, to /tmp/writer-a/report.json.
+Saved the report, byte for byte as served, to report.json.
 ```
 
 Its keccak256 is the envelope's `reportHash`:
 
 ```sh
-node --input-type=module -e 'import { keccak256 } from "viem"; import { readFileSync } from "node:fs"; console.log(keccak256(readFileSync("/tmp/writer-a/report.json")))'
+node --input-type=module -e 'import { keccak256 } from "viem"; import { readFileSync } from "node:fs"; console.log(keccak256(readFileSync("report.json")))'
 ```
 
 ```text

@@ -1,7 +1,7 @@
 # verify numbers
 
 `verify numbers` recomputes every public figure from Robinhood Chain and the agents' public ledgers, with the same
-function the desk uses, and compares each one with what the desk publishes at `/numbers.json`. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+function the desk uses, and compares each one with what the desk publishes at `/numbers.json`.
 
 ## Run it
 
@@ -12,8 +12,8 @@ npm run cli -- verify numbers
 ```
 
 The example ran against a development desk on a local fork whose one client had hired a job and commissioned a run, with
-a scripted model in place of Claude ([verify ledger](ledger.md#run-it) has the same desk). The line for the fees figure
-is cut (`…`), since it adds up prices.
+a scripted model in place of Claude ([verify ledger](ledger.md#run-it) has the same desk, on port 8672 with its fork on
+8671). The line for the fees figure is cut (`…`), since it adds up prices.
 
 ```sh
 export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
@@ -175,8 +175,10 @@ curl -s $DESK/numbers/hires.json | jq '.hires[1] | {engagementId, agentId, agent
 counts only when it comes from outside: its client is not a wallet Shipped runs, and neither is the wallet that paid
 for it. What a hire kept is:
 
-- for a job, the job's amount times the share its ruling gave the agent (`remainderBps / 10000`, rounded down), once
-  the job is settled on Shipped's job registry; nothing before;
+- for a job, the amount in the job's terms times the share its ruling gave the agent (`remainderBps / 10000`, rounded
+  down), once the job is settled on Shipped's job registry; nothing before. The amount is the `amount=` of the
+  `[shipped-job:1 amount=… bond=…]` line that ends `terms.milestone`, written when the job was opened, and a job whose
+  milestone has no such line counts as zero;
 - for a run or a seat, its x402 payment less every refund the till made from it, never below zero.
 
 | Figure | `id` | Method |

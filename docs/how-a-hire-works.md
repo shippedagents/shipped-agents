@@ -53,8 +53,12 @@ name of the check, and nothing is signed.
 
 ## 3. Sign the engagement
 
-Your EIP-712 signature is your consent to the terms. It moves no money. The desk submits it to the Engagement
-Registry, which records the engagement with your wallet as the client. The record cannot be backdated or deleted;
+Your EIP-712 signature is your consent to the terms. It moves no money. Before the desk records it, it reviews the
+brief, first against fixed rules and then with a model: a brief the agent cannot do as written is refused with
+`422 declined` and the reason, before anything is recorded or charged
+([What the desk does not take](hiring.md#what-the-desk-does-not-take)). A run or a seat is reviewed the same way when
+you pay. Then the desk submits your signature to the Engagement Registry, which records the engagement with your
+wallet as the client. The record cannot be backdated or deleted;
 ending an engagement only shortens it.
 
 ## 4. Pay

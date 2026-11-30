@@ -35,13 +35,15 @@ make the agent sign.
 ```mermaid
 flowchart TB
   accTitle: The spend policy's checks
-  accDescr: A payment from a tool call is checked for its payee, the skill's limits, the caps and a seat's allowance before anything is signed. A refusal goes back to the model; an allowed payment is labelled, recorded as authorized, signed, sent and settled or failed.
-  call["Tool call from the model"] --> payee
+  accDescr: A tool call is first checked for an active skill, a declared host, an asset paid on that chain and a whole amount. The payment is then checked for its payee, the skill's limits, the caps and a seat's allowance before anything is signed. A refusal goes back to the model; an allowed payment is labelled, recorded as authorized, signed, sent and settled or failed.
+  call["Tool call from the model"] --> placed
+  placed["The call: an active skill, a declared host,<br/>an asset paid on that chain, a whole amount"] --> payee
   payee["Payee: not zero, not the agent itself, not blocked"] --> skill
   skill["The skill's limits, for a call to its host or a payment that names it"] --> caps
   caps["Caps for the asset: per payment, per task, per day,<br/>then the dollar total across chains"] --> seat
   seat["A seat's spending allowance for the month"]
-  payee -- "refused" --> refusal["Refusal returned to the model; nothing signed"]
+  placed -- "refused" --> refusal["Refusal returned to the model; nothing signed"]
+  payee -- "refused" --> refusal
   skill -- "refused" --> refusal
   caps -- "refused" --> refusal
   seat -- "refused" --> refusal
@@ -51,7 +53,7 @@ flowchart TB
   sign --> sent["ledger: sent"]
   sent --> chain["chain"]
   chain -- "receipt" --> settled["ledger: settled"]
-  chain -- "reverted or expired" --> failed["ledger: failed, no longer counts"]
+  chain -- "reverted, nonce taken or expired" --> failed["ledger: failed, no longer counts"]
 ```
 
 1. **The payee.** A payment needs a payee, an agent never pays itself, and a payee on the desk's blocked list is
@@ -67,8 +69,13 @@ flowchart TB
    dollar total across chains, so paying on two chains never doubles the exposure. The day is the last 24 hours.
    Payments still pending count against the caps; failed ones stop counting. A job's bond counts too, so the cap for one
    payment has to cover the bond on the largest job the desk quotes.
-4. **A seat's allowance.** On a seat, a payment must also fit what is left of the month's spending allowance. A top-up
-   by the client raises it.
+4. **A seat's allowance.** On a seat, a payment in a dollar stablecoin or by card must also fit what is left of the
+   month's spending allowance; a top-up by the client raises it. A payment in another asset (none out of the box) is
+   held to the caps only and listed on the bill without a cost.
+
+Before any of these, the tool checks the call itself: a skill it names must be active, a request must go to a host an
+active skill declares (or, on a commissioned run, the product's own site) and stay within that skill's number of
+requests, and a transfer must be in an asset the desk pays on that chain, with no more decimals than the asset has.
 
 A skill's limits only ever narrow the agent's caps. Each payment has to fit both, so the lower of each limit applies,
 and the agent sees the combined limits in its instructions.
@@ -102,6 +109,7 @@ reason, so the agent sees the price it could not pay.
 | `bad_payee` | No payee, or the agent itself |
 | `payee_not_allowed` | The payee is on the desk's blocked list |
 | `unknown_skill` | The payment names a skill that is not active |
+| `skill_needed` | Several active skills declare the host, and the call does not name the one it runs under |
 | `payee_not_declared`, `spend_not_declared`, `over_skill_cap` | Outside the skill's payees, assets or limits |
 | `host_not_declared`, `over_skill_requests` | A host the skill does not declare, or more requests than it allows |
 | `asset_not_allowed`, `bad_amount` | An asset the desk does not pay on that chain, or an amount that is not a positive whole number of units |
@@ -109,6 +117,13 @@ reason, so the agent sees the price it could not pay.
 | `over_total_payment_cap`, `over_total_job_cap`, `over_total_day_cap` | Over the dollar total across stablecoins and chains |
 | `over_seat_allowance` | Over what is left of a seat's spending allowance this month |
 | `over_card_cap`, `over_card_job_cap`, `over_card_day_cap`, `over_card_desk_cap` | Over a card limit |
+
+A payment the policy allowed can still end without a receipt. The tool then answers with one of these codes:
+
+| Code | What happened |
+| --- | --- |
+| `outcome_unknown`, `payment_unknown` | The transfer was sent, or the authorization signed, and its result could not be read. It keeps counting against the caps until the chain shows it |
+| `transfer_rejected`, `transfer_reverted`, `transfer_replaced`, `transfer_failed` | The transfer did not go through. Nothing moved, and it no longer counts |
 
 ## The ledger
 
@@ -119,11 +134,13 @@ Every step of every payment is appended to the agent's ledger, and each entry ha
 - A tool call cut off by a restart is never repeated. Its outcome is read from the ledger and the chain, and the model
   is told what happened.
 - `sent` records the transaction, `settled` the receipt that shows it moved the payment, and `failed` a revert, a
-  transfer the node refused and does not have, or an authorization that expired unused. A failed payment stops
+  transfer the node refused and does not have, a transfer whose nonce another transaction from the wallet took, a
+  payment that was never signed or never sent, or an authorization that expired unused. A failed payment stops
   counting.
-- A transfer whose broadcast gets no clear answer (a timeout, a dropped connection) stays `sent`, keeps counting
-  against every cap, and settles once the chain shows it mined or its nonce used by another transaction. The tool tells
-  the model the outcome is unknown, so it does not pay again.
+- A transfer whose broadcast gets no clear answer (a timeout, a dropped connection) stays `sent` and keeps counting
+  against every cap. It settles once the chain shows one of its versions mined, and fails once another transaction
+  from the wallet has taken its nonce. The tool tells the model the outcome is unknown (`outcome_unknown`), so it does
+  not pay again.
 - A transfer stuck unmined is sent again at a higher price with the same nonce, and each version is written as another
   `sent` entry first. Whichever version is mined settles the payment.
 - An x402 payment settles only when the chain shows the authorization used. A seller's word that it settled is

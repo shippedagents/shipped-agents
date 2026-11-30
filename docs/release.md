@@ -57,6 +57,10 @@ build, and keeps a local `web/dist` out, so the web app in the image is always t
 - **`dstack-ingress`**, pinned by digest: it answers on port 443 for the release's domain, obtains the TLS certificate
   inside the CVM through a Cloudflare DNS challenge, sets a CAA record for it, and forwards to the desk on port 8080.
 
+Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
+reads it only from the network the two services share, so rate limits count each client rather than the ingress. The
+template writes the settings that go with this, `SA_PROXY_PROTOCOL` and `SA_TRUSTED_PROXIES`, itself.
+
 ## Secrets
 
 These values reach the CVM as encrypted variables rather than in the measured compose, because they are secret:
@@ -85,6 +89,10 @@ other setting arrives as an environment variable instead of in the measured comp
 
 ## One-time setup
 
+These steps set up the on-chain key service on Base, where new code gets keys only after the app's Safe approves its
+compose hash; [The enclave](enclave.md#who-can-run-other-code-against-the-keys) compares it with Phala Cloud's default
+key service.
+
 1. **Safe on Base.** The app contract lives on Base, whatever chain the agents work on, so the Safe that owns it is
    on Base too. Do not transfer the app contract to an address nobody controls: the CVM would be frozen on its current
    code.
@@ -106,6 +114,10 @@ other setting arrives as an environment variable instead of in the measured comp
      images and volumes on every boot. The desk pulls public images by digest and needs none of it.
    - `--no-public-logs`, `--no-public-sysinfo`: the CVM's container logs and system information are not published.
      `public_tcbinfo` stays on so Phala's Trust Center and outside verifiers can read the attestation.
+   - Turn on PROXY protocol for port 443: `"port_policy": {"ports": [{"port": 443, "pp": true}]}` in the app compose,
+     which is Phala Cloud's "Proxy protocol (pp)" switch on that port (dstack-gateway and guest 0.5.9 or later, which
+     dstack-0.6.5 is). It is part of the app compose, so the compose hash covers it. The ingress takes each client's
+     address from it and refuses a connection without it.
    - Keep `--fs` at its default (zfs) and never use `--ephemeral-data-disk`, which wipes the data disk on every boot.
    - Exactly one instance: the desk keeps state in sqlite on the data disk and the gateway has no session affinity.
 
@@ -133,14 +145,16 @@ other setting arrives as an environment variable instead of in the measured comp
 ```sh
 git status --short                        # clean tree; build from a fresh worktree of the release commit
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH \
+docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH --provenance=false --sbom=false \
   --output type=image,name=<registry>/shipped-agents:<release>,rewrite-timestamp=true,push=true .
 docker buildx imagetools inspect <registry>/shipped-agents:<release>     # the digest to pin
 ```
 
-Build twice from the same commit and compare the digests; if they differ, compare the two images with `diffoci` before
-trusting either. CI makes the same check on every change: it builds the image twice from scratch with
-`SOURCE_DATE_EPOCH` and `rewrite-timestamp` and fails when the two image manifests differ. Check the runtime before pinning it:
+`--provenance=false` and `--sbom=false` keep Docker from attaching attestations to the pushed image, so the digest
+names the image alone. Build twice from the same commit and compare the digests; if they differ, compare the two
+images with `diffoci` before trusting either. CI makes the same check on every change: it builds the image twice from
+scratch with these flags, `SOURCE_DATE_EPOCH` and `rewrite-timestamp`, and fails when the two image manifests differ.
+Check the runtime before pinning it:
 
 ```sh
 docker run --rm --read-only --entrypoint /nodejs/bin/node <image>@sha256:<digest> --version     # v24
@@ -148,8 +162,10 @@ docker run --rm --read-only --tmpfs /tmp -e SA_DEV=1 -e SA_DATA_DIR=/tmp/data -e
 curl -s localhost:8080/health                                          # {"ok":true}
 ```
 
-Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request, and checks
-that it runs Node and holds the web build. It does not push the image.
+Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request. It checks that
+the image runs Node and holds the web build, boots the desk from it read-only in development mode against a local
+chain (the health, readiness, record and web routes have to answer, and the desk has to stop cleanly), and builds it a
+second time to compare. It does not push the image.
 
 ### Write the release compose
 
@@ -176,6 +192,7 @@ each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), 
   message;
 - an `SA_DATA_DIR` outside the volume mounted at `/data`, where the sealed keys and the store would not survive a
   restart, and an `SA_PORT` other than 8080, the port the template routes to and checks;
+- a setting the template writes itself, such as `SA_TRUSTED_PROXIES`;
 - a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII, and any setting the
   compose would read from the environment.
 
@@ -293,6 +310,9 @@ whole folder as one archive under the app's key (`backup` in `src/seal.ts`) and 
 files go in as they are and the store is encrypted by the archive itself. The archive opens in any CVM of the same app
 whose compose hash the KMS allows at those epochs, so it can be kept anywhere, including off Phala. The CLI writes it
 with mode 0600.
+
+The staging folder is in the CVM's `/tmp`, which the release compose sizes at 64 MB, so a backup needs the staging
+copy of the data folder, database included, to fit in 64 MB.
 
 Restoring is a library function today: `restore(archive, emptyDir, sealer, keyFor?)` in `src/seal.ts`. It refuses a
 data folder that is not empty, writes every file back, and re-seals them under the current epochs when the archive

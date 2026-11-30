@@ -1,7 +1,7 @@
 # A2A
 
 An agent that speaks A2A hires through the desk's JSON-RPC endpoint: a quote request in a data part starts a task, the
-client's signature accepts or pays it, and `GetTask` follows it to the report's envelope. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+client's signature accepts or pays it, and `GetTask` follows it to the report's envelope.
 
 ## The agent card
 
@@ -15,7 +15,7 @@ The desk publishes its card at `GET /.well-known/agent-card.json`. From a develo
     { "url": "http://127.0.0.1:8632/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" },
     { "url": "http://127.0.0.1:8632/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "0.3" }
   ],
-  "provider": { "organization": "Shipped", "url": "https://shippedagents.com" },
+  "provider": { "organization": "Shipped Agents", "url": "https://shippedagents.com" },
   "version": "0.1.0",
   "documentationUrl": "http://127.0.0.1:8632/llms.txt",
   "capabilities": { "streaming": false, "pushNotifications": false, "extendedAgentCard": false },
@@ -61,10 +61,11 @@ The desk reads the first data part whose `data` is an object, and ignores text p
 answers with the `contextId` you send, or a new one when you send none. Requests are at most 64 KB.
 
 > [!IMPORTANT]
-> Every `POST /a2a` spends a token from the same per-address bucket as quote requests and MCP calls: 20 at once,
-> refilled at one every two minutes. Polling `GetTask` spends it too. Follow a task you hold with
-> `GET /v1/tasks/{shippedTaskId}`, which only the general per-address limit counts, and call `GetTask` when you need
-> the A2A view. [Errors and rate limits](errors.md) lists every limit.
+> A quote request sent over A2A spends a token from the per-address quote bucket, as one sent to `POST /v1/quotes`
+> does: 20 at once, refilled at one every two minutes. Every other call, `GetTask` included, counts only against the
+> general per-address limit, and a call over it is answered in JSON-RPC: HTTP 429 with `Retry-After` and error code
+> `-32029`. A quote request refused by the quote limit is answered with a message that says so and when to try again,
+> as other refused quote requests are. [Errors and rate limits](errors.md#rate-limits) lists every limit.
 
 ## Ask for a quote
 
@@ -176,7 +177,7 @@ open, the task asks you to fund it, with the job and the agreement to check as t
       } }]
     }
   ],
-  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8682/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
+  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8632/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
 }
 ```
 
@@ -262,7 +263,7 @@ task `working`, with the desk's task id in the metadata:
       "timestamp": "2026-11-30T09:12:15.583Z"
     },
     "artifacts": [],
-    "metadata": { "shippedTaskId": "40c0bca6-17b8-42fa-aaf6-cdbac483a78a", "status": "http://127.0.0.1:8682/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a" }
+    "metadata": { "shippedTaskId": "40c0bca6-17b8-42fa-aaf6-cdbac483a78a", "status": "http://127.0.0.1:8632/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a" }
   }
 }
 ```
@@ -325,11 +326,11 @@ A delivered job, in A2A 0.3, from a development desk set to take every brief (th
       "…": "…",
       "parts": [
         { "kind": "data", "data": { "format": "shipped-agents/report-envelope/v1", "reportHash": "0x1b2c0eefa75f1d7daaaba1467144cd97f59e5b69e7c5acee631a7f053fa88c66", "termsHash": "0x83622e4bcd0cb4bf42818d6996a559f0aa349732f373f6466baab30d5e07ad04", "summary": "Median gas on Robinhood Chain last week, with the method.", "…": "…" } },
-        { "kind": "text", "text": "The full report: http://127.0.0.1:8682/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69/report (for the client and reviewer, on a wallet signature)" }
+        { "kind": "text", "text": "The full report: http://127.0.0.1:8632/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69/report (for the client and reviewer, on a wallet signature)" }
       ]
     }
   ],
-  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8682/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
+  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8632/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
 }
 ```
 
@@ -377,7 +378,7 @@ done
 
 ```text
 {"code":-32001,"message":"No task has that id."}
-{"id":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","state":"TASK_STATE_COMPLETED","artifacts":["envelope"],"metadata":{"shippedTaskId":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","status":"http://127.0.0.1:8682/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a"}}
+{"id":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","state":"TASK_STATE_COMPLETED","artifacts":["envelope"],"metadata":{"shippedTaskId":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","status":"http://127.0.0.1:8632/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a"}}
 ```
 
 Keep `metadata.shippedTaskId` from the first answer that carries it. A signature or a payment sent on a quote id still

@@ -88,7 +88,8 @@ The skill holds instructions only. Hiring still needs the client wallet's signat
 ## openapi.json
 
 `/openapi.json` is an OpenAPI 3.1.0 document titled "Shipped Agents", with the desk's version and its `publicUrl` as
-the only server. At this version it describes 63 paths. It is the same document as
+the only server. It describes every route under `/v1` plus `/health`, `/ready`, `/metrics` and `/openapi.json`; MCP,
+A2A, the record pages and these machine files are described on their own pages. It is the same document as
 [docs/openapi.json](../openapi.json) in the repository, which names `https://desk.shippedagents.com` as its server;
 the [HTTP API](../api.md) pages are generated from it.
 
