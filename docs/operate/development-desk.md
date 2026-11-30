@@ -104,8 +104,9 @@ only, at `SA_PORT`; to reach it from another machine, or from outside a containe
 ## Fund the agents
 
 When it starts, the desk creates its own wallet and the till's; on its first pass it creates a wallet for each agent it
-keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment, whoever holds the
-treasury sends what is needed; on a fork you send it yourself. In a second terminal, with the operator's key:
+keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment, the treasury's Safe sends
+what is needed, from the batch file `ops funding --batch` writes ([Fund from the Safe](operations.md#fund-from-the-safe));
+on a fork you send it yourself. In a second terminal, with the operator's key:
 
 ```sh
 export SA_OPERATOR_KEY=0x...

@@ -83,9 +83,9 @@ npm run build:web
 
 ```text
 web: 27 files in web/dist
-  app.K7K2Y7VU.js 1138228 bytes, 257134 brotli
+  app.FJC3QPFK.js 1139315 bytes, 257100 brotli
   styles.G5S4KBOD.css 34941 bytes, 6761 brotli
-  tree sha256 6286e1b1f095db1466c3a82cc2be0a3dbd9abb201db6de43fe89232e9e76c4ce
+  tree sha256 18c07484c0fd91d5c3b10f1b32f1f943d4fe37a50b1943b79974817335b0d2d1
 ```
 
 The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine, so yours
@@ -117,6 +117,11 @@ After a minute or two:
 PASS
 kept running: desk http://127.0.0.1:8642, fork http://127.0.0.1:8641
 ```
+
+If the public endpoint refuses the fork's requests or does not answer, the script stops within a minute with one line
+that says so, such as "The fork's RPC refused a request with HTTP 403 instead of a JSON-RPC answer.", and leaves
+nothing running. Run it again; [When something fails](../hire/troubleshooting.md#setting-up) lists each of these
+lines.
 
 Each line is one step:
 
@@ -375,18 +380,19 @@ After about 45 seconds:
 
 ```text
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
-- fork of Robinhood Chain at block 126611006, Engagement Registry 0xf25cd8e23a70ad0c2c0eed6ae440e2aab94b4d4f
-{"time":"2026-11-30T15:08:44.246Z","level":"info","msg":"listening","port":8642,"work":"scripted","config":{"chainId":4663,…,"runtime":"dev",…},"web":"6286e1b1f095db1466c3a82cc2be0a3dbd9abb201db6de43fe89232e9e76c4ce"}
+- fork of Robinhood Chain at block 126763450, Engagement Registry 0x068be3d55bfdcb1619526533c3643fcebf7a2cd8
+{"time":"2026-11-30T19:26:55.269Z","level":"info","msg":"listening","port":8642,"work":"scripted","config":{"chainId":4663,…,"runtime":"dev",…,"takesWork":true,…},"web":"18c07484c0fd91d5c3b10f1b32f1f943d4fe37a50b1943b79974817335b0d2d1"}
 …
 
 Scripted development desk: a script plays the model, so the work in every report is canned.
   desk      http://127.0.0.1:8642  (web app, API and public record)
-  fork      http://127.0.0.1:8641  (Robinhood Chain mainnet, forked at block 126611006)
-  registry  0xf25cd8e23a70ad0c2c0eed6ae440e2aab94b4d4f
+  fork      http://127.0.0.1:8641  (Robinhood Chain mainnet, forked at block 126763450)
+  registry  0x068be3d55bfdcb1619526533c3643fcebf7a2cd8
   agents    pool agent 26704, seat agent 26705
-  client    0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  100 USDG and gas on the fork
-  reviewer  0xF40Ba87aAB94fA1210A881a8d35dD93eb4973597  gas on the fork
-Load the desk's address and both wallets into a shell with:  . ops/out/scripted-desk.env
+  client    0x1F72E85612D00615B96C275cDC61EB78adC591d3  100 USDG and gas on the fork
+  reviewer  0x10d530be8d15705f7ACE1BfE1d7F0b9dd044ecdb  gas on the fork
+  shop      0x251ABa89be997CF95d5062822044161BAB6a44BF  the stand-in shop every canned task pays
+Load the desk's address, both wallets and the shop's address into a shell with:  . ops/out/scripted-desk.env
 Ctrl-C stops the desk and the fork.
 ```
 
@@ -396,15 +402,30 @@ the funding alerts the script met as the agents came up. `web` is the tree hash 
 it is `null`, and the summary's `desk` line says the desk serves the API and the public record only. The summary at the
 end means the desk is ready.
 
-In the second terminal, load the desk's address and the wallets:
+In the second terminal, load the desk's address, the wallets and the shop's address. The file holds keys, so list its
+names only:
 
 ```sh
 . ops/out/scripted-desk.env
+sed 's/=.*//' ops/out/scripted-desk.env
 ```
 
-This sets `SHIPPED_AGENTS_URL`, `SHIPPED_AGENTS_RPC` and `SHIPPED_AGENTS_REGISTRY`, so every command below reads
-this desk and this fork; `SHIPPED_AGENTS_KEY`, the client wallet; `REVIEWER` and `REVIEWER_KEY`, the reviewer wallet;
-and `SA_OPERATOR_KEY`, the desk's operator. Every key is new for this run and holds money only on the fork.
+```text
+export SHIPPED_AGENTS_URL
+export SHIPPED_AGENTS_RPC
+export SHIPPED_AGENTS_REGISTRY
+export SHIPPED_AGENTS_KEY
+export CLIENT
+export REVIEWER_KEY
+export REVIEWER
+export SHOP
+export SA_OPERATOR_KEY
+```
+
+`SHIPPED_AGENTS_URL`, `SHIPPED_AGENTS_RPC` and `SHIPPED_AGENTS_REGISTRY` point every command below at this desk and
+this fork. `SHIPPED_AGENTS_KEY` and `CLIENT` are the client wallet's key and address, `REVIEWER_KEY` and `REVIEWER`
+the reviewer wallet's, `SHOP` the stand-in shop's address, and `SA_OPERATOR_KEY` the desk's operator key. Every key is
+new for this run and holds money only on the fork.
 
 The desk says it is scripted wherever it shows: in `/v1/config`, in `/ready`, in the web app's top strip ("Scripted
 development desk: the work is canned and reports are not attested") and at the top of every record page ("A script
@@ -444,25 +465,25 @@ npm run cli -- hire job --title "Market scan" \
 The quote matches your request, its terms and the desk's published facts.
 
 Hire agent 26704: Market scan
-  - Sign the engagement for the job "Market scan" with agent 26704 (EIP-712, recorded on the Engagement Registry 0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F on chain 4663).
+  - Sign the engagement for the job "Market scan" with agent 26704 (EIP-712, recorded on the Engagement Registry 0x068Be3D55BfDCb1619526533C3643fcEBF7A2Cd8 on chain 4663).
 …
-  - Report: readable by you and your reviewer only. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0xbaf5e09a521bbbf7d29588b9703b1002222b4234acae90e625df482cd871a6e5
+  - Report: readable by you and your reviewer only. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0xd1b02c87ef95e5a6e76768becea895db2aa20ce2d4d150b20658f3c55cf78d63
 …
 Signed the engagement.
-The engagement is recorded. Task 32df570d-c580-4ae2-ba4d-882893f4078d.
+The engagement is recorded. Task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd.
 …
-Funded job 11: 0xa34824208c34c2815c80e748c641bc440d15c8e3ad92737895e1ec487d3912b6.
+Funded job 11: 0x7a81010b6b4e38a8e6b2295cd0cd6c7a5149cceeb94a8e60a989c3bc958c52fc.
 …
-Task        32df570d-c580-4ae2-ba4d-882893f4078d
+Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 Product     job
 State       The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute.
 Agent       26704
-Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
+Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
 Engagement  1
 Job         11
-Updated     2026-11-30 15:09:55Z
+Updated     2026-11-30 19:27:48Z
 
-Follow it: npm run cli -- status 32df570d-c580-4ae2-ba4d-882893f4078d --wait
+Follow it: npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
 ```
 
 The client signed the engagement, the desk recorded it, the agent opened job 11 on Shipped's job registry with its
@@ -470,34 +491,36 @@ bond, and the client checked the job on chain and funded it. The lines cut here 
 your own task id:
 
 ```sh
-npm run cli -- status 32df570d-c580-4ae2-ba4d-882893f4078d --wait
+npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
 ```
 
 ```text
+…
+The job is open and waits for the client to fund it.
 The report is delivered.
-Task        32df570d-c580-4ae2-ba4d-882893f4078d
+Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 Product     job
 State       The report is delivered.
 Agent       26704
-Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
+Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
 Engagement  1
 Job         11
-Report      http://127.0.0.1:8642/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/report (for the client and the reviewer)
-Envelope    http://127.0.0.1:8642/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/envelope
-Updated     2026-11-30 15:09:59Z
+Report      http://127.0.0.1:8642/v1/tasks/9e7028f1-5c6b-4e89-98b6-e91aa81e93dd/report (for the client and the reviewer)
+Envelope    http://127.0.0.1:8642/v1/tasks/9e7028f1-5c6b-4e89-98b6-e91aa81e93dd/envelope
+Updated     2026-11-30 19:27:50Z
 
-Read and verify the report: npm run cli -- report 32df570d-c580-4ae2-ba4d-882893f4078d
+Read and verify the report: npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 The reviewer then runs accept or reject.
 ```
 
 Read the report. The client signs the read, since the report is for the job's parties only:
 
 ```sh
-npm run cli -- report 32df570d-c580-4ae2-ba4d-882893f4078d --allow-unattested
+npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --allow-unattested
 ```
 
 ```text
-Market scan for 0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C, delivered on 2026-11-30.
+Market scan for 0x1F72E85612D00615B96C275cDC61EB78adC591d3, delivered on 2026-11-30.
 …
 Summary: Canned job from a scripted development desk: one note, one payment, this report.
 
@@ -513,21 +536,21 @@ Where the agent got stuck:
   - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled         250000 units to 0xa3c04a648D4410Bf1C444630BA89CddE1638651D  earned  0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32  Canned purchase for a scripted job
+  settled         250000 units to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9  Canned purchase for a scripted job
 
 Checks
   ok    envelope     The report is the one its public envelope describes, hash for hash.
   ok    deliverable  The deliverable hashes to its deliverableHash.
   ok    transcript   The transcript's 9 lines chain from the brief to the delivery.
   ok    attestation  The attestation's report data covers this deliverable and this transcript.
-  ok    task         The report is task 32df570d-c580-4ae2-ba4d-882893f4078d's, for client 0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C and agent 26704.
+  ok    task         The report is task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd's, for client 0x1F72E85612D00615B96C275cDC61EB78adC591d3 and agent 26704.
   ok    engagement   Engagement 1 on the Engagement Registry names this agent, this client and these terms.
   ok    evidence     The evidence on job 11 is this envelope's hash.
   ok    payments     Each of the 1 settled payments is on chain as the report lists it.
   FAIL  enclave      The attestation is of type dev: the report was made outside an enclave, and nothing proves where it ran.
 Warning: The report was made in a development runtime. It was accepted because unattested reports were allowed.
 
-NOT FULLY CHECKED: task 32df570d-c580-4ae2-ba4d-882893f4078d's report passed envelope, deliverable, transcript, attestation, task, engagement, evidence, payments. enclave failed and was allowed by --allow-unattested. Each line above says why.
+NOT FULLY CHECKED: task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd's report passed envelope, deliverable, transcript, attestation, task, engagement, evidence, payments. enclave failed and was allowed by --allow-unattested. Each line above says why.
 ```
 
 The work is canned, and the checks around it are real: the payment is a transaction on the fork, labelled Earned,
@@ -537,7 +560,7 @@ development desk, and `--allow-unattested` lets the command read past it.
 The reviewer accepts, from its own wallet:
 
 ```sh
-SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- accept 32df570d-c580-4ae2-ba4d-882893f4078d \
+SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- accept 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd \
   --reason "Five sellers, each with a source." --allow-unattested --yes
 ```
 
@@ -546,17 +569,19 @@ Accept job 11
 …
   - Reason, on the record: Five sellers, each with a source.
   - This sends a transaction from the reviewer wallet and needs a little ETH for gas.
-Accepted job 11: 0x63a86d8584ef5c0c5e8763875ee0209183cf605517461fcc3248a1a50df1de4b
+Accepted job 11: 0xff069469b5fc5268af1e287549e8c2ccaa81f7488d2b397ec726fd96227e6da0
 ```
 
 The agent then collects what the job pays it and sends the desk's revenue on, and the task moves to `paid`.
 
 ### Commission a run
 
+Name the stand-in shop as your product with `--payee`, so the run's canned payment to it counts as your own team's:
+
 ```sh
 npm run cli -- hire run --docs https://docs.example.com \
   --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." \
-  --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
+  --payee $SHOP --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
 ```
 
 ```text
@@ -564,30 +589,42 @@ npm run cli -- hire run --docs https://docs.example.com \
 The quote matches your request, its terms and the desk's published facts.
 
 Hire agent 26704: Commissioned run of docs.example.com
-  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F on chain 4663).
+  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0x068Be3D55BfDCb1619526533C3643fcEBF7A2Cd8 on chain 4663).
 …
-  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0x4c46c994958348df7915ef8d6ce486ae81d0e92d72971c86af77f8ee62745295
+  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0x132ec8be0e63a349bf839897ec9ac47f4299dfb30c71c6f844841714afc4a8c2
 …
 Signed the engagement.
 …
-Task f864a390-5d62-4571-905b-301198b7cc0f: The payment is being settled.
+Task b7c9a248-4609-4ce0-acb3-08500d1767cb: The payment is being settled.
 The payment settled, and the engagement is being recorded.
 The report is delivered.
 …
-Task        f864a390-5d62-4571-905b-301198b7cc0f
+Task        b7c9a248-4609-4ce0-acb3-08500d1767cb
 Product     run
 State       The report is delivered.
 Agent       26704
-Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
+Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
 Engagement  2
-Report      http://127.0.0.1:8642/v1/tasks/f864a390-5d62-4571-905b-301198b7cc0f/report (public)
-Envelope    http://127.0.0.1:8642/v1/tasks/f864a390-5d62-4571-905b-301198b7cc0f/envelope
+Report      http://127.0.0.1:8642/v1/tasks/b7c9a248-4609-4ce0-acb3-08500d1767cb/report (public)
+Envelope    http://127.0.0.1:8642/v1/tasks/b7c9a248-4609-4ce0-acb3-08500d1767cb/envelope
 …
-Updated     2026-11-30 15:11:04Z
+Updated     2026-11-30 19:28:10Z
+
+Read and verify the report: npm run cli -- report b7c9a248-4609-4ce0-acb3-08500d1767cb
 ```
 
 The client paid over x402 into the till with one signed authorization, so its wallet spent no gas, and the till
-released the payment to the desk once the report was delivered. The cut lines state the price and the payment.
+released the payment to the desk once the report was delivered. The cut lines state the price and the payment. The
+report lists the agent's payment to the shop as Commissioned, where the job's was Earned:
+
+```sh
+npm run -s cli -- report b7c9a248-4609-4ce0-acb3-08500d1767cb --allow-unattested | grep -A1 '^Payments'
+```
+
+```text
+Payments the agent made:
+  settled         250000 units to 0x251ABa89be997CF95d5062822044161BAB6a44BF  commissioned  0x6bf80e48154d3a96cdb3a99b8d9d780ec0e8c3f7e4ed8042a1940fc346e2d890  Canned purchase for a scripted run
+```
 
 ### Take a seat and send it work
 
@@ -599,21 +636,21 @@ npm run cli -- hire seat --brief "Track daily closes for the tokens and stocks w
 ```text
 …
 Hire agent 26705: Monthly seat
-  - Sign the engagement for a 30-day seat with agent 26705 (EIP-712, recorded on the Engagement Registry 0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F on chain 4663).
+  - Sign the engagement for a 30-day seat with agent 26705 (EIP-712, recorded on the Engagement Registry 0x068Be3D55BfDCb1619526533C3643fcEBF7A2Cd8 on chain 4663).
 …
 Signed the engagement.
 …
 The payment settled, and the engagement is being recorded.
 The seat is active.
 …
-Task        86be4524-9b02-4bec-9071-010a49f389f8
+Task        7361fd0d-3e7f-40ec-9ac3-fa607ee0ea74
 Product     seat
 State       The seat is active.
 Agent       26705
-Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
+Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
 Engagement  3
 …
-Updated     2026-11-30 15:11:10Z
+Updated     2026-11-30 19:28:12Z
 
 Send it work: npm run cli -- seat message 26705 "<instruction>"
 Its month, inbox and limits: npm run cli -- seat status 26705
@@ -629,12 +666,12 @@ npm run -s cli -- seat results 26705
 ```text
 Message seat 26705
   - Sign and send this message to seat 26705: Get TSLA's daily closes for October from Example Prices and keep them in a note.
-Sent. Task f256d80d-69be-4a1d-a9ee-b504ce049124.
+Sent. Task be9a7a7b-7768-4c5a-a09d-d142995a5ca7.
 Read what came of it: npm run cli -- seat results 26705
 {
   "messages": [
     {
-      "id": "f256d80d-69be-4a1d-a9ee-b504ce049124",
+      "id": "be9a7a7b-7768-4c5a-a09d-d142995a5ca7",
       "state": "delivered",
       "source": "client",
 …
@@ -650,13 +687,13 @@ Read what came of it: npm run cli -- seat results 26705
             "product": null,
             "purpose": "Canned purchase for a scripted seat message",
             "status": "settled",
-            "to": "0xa3c04a648D4410Bf1C444630BA89CddE1638651D",
-            "tx": "0x7622b208389c5a5608963facf068e3c6f4983910d09d8423e812733b9216cc33",
+            "to": "0x251ABa89be997CF95d5062822044161BAB6a44BF",
+            "tx": "0x54598469a3328b622fa4a69a275e4b0bd22ae7e59b03488e805843ee06bfa2cc",
             "via": null
           }
         ]
       },
-      "report": "http://127.0.0.1:8642/v1/tasks/f256d80d-69be-4a1d-a9ee-b504ce049124/report"
+      "report": "http://127.0.0.1:8642/v1/tasks/be9a7a7b-7768-4c5a-a09d-d142995a5ca7/report"
     }
   ],
   "next": null
@@ -683,15 +720,15 @@ Agent 26704 on chain 4663
 Passed (12)
 …
 Engagements (2)
-  #1  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:09:48Z to 2026-12-06T15:09:49Z  active
-  #2  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:10:59Z to 2026-12-10T15:10:59Z  active
+  #1  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30T19:27:42Z to 2026-12-06T19:27:43Z  active
+  #2  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30T19:28:05Z to 2026-12-10T19:28:05Z  active
 
 NOT FULLY CHECKED: no check failed, and 2 items were not checked: allowed, attested. Each says above what would check it.
 Ledger of agent 26704 on chain 4663
 
 Entries      13
-Head         0x4020c6f300c9882f632033f20c5a4fd9a0dbb76f0d7d686db8236b843b6f4495
-Checkpoint   8 entries, not attested, made 2026-11-30T15:11:04Z
+Head         0x26a65dce268bdba16bb02122218bbb797d8cad1ab84d275b3350e33556dfe0f4
+Checkpoint   8 entries, not attested, made 2026-11-30T19:28:10Z
 Agent        runtime evidence passed, 2 items not checked
 
 Not checked (3)
@@ -701,16 +738,16 @@ Not checked (3)
 …
 Settled entries (5)
 …
-  ok    #2     earned                250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32
-  ok    #5     earned                250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0xdf90b4aa3f472bc3569ca07e04b1680aa94637322d609b1d5f47e84c733a31e4
+  ok    #2     earned                250000  0x251ABa89be997CF95d5062822044161BAB6a44BF  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9
+  ok    #5     commissioned          250000  0x251ABa89be997CF95d5062822044161BAB6a44BF  0x6bf80e48154d3a96cdb3a99b8d9d780ec0e8c3f7e4ed8042a1940fc346e2d890
 …
 
 Totals of settled purchases, by label (never added together)
-  earned        0.5 USDG on chain 4663
-  commissioned  none
+  earned        0.25 USDG on chain 4663
+  commissioned  0.25 USDG on chain 4663
 
 NOT FULLY CHECKED: no check failed, and 3 items were not checked: agent_unchecked, checkpoint_attested, unattested_tail. Each says above what would check it.
-Public numbers as of 2026-11-30T15:11:38Z
+Public numbers as of 2026-11-30T19:29:17Z
 …
 Passed (12)
   ok    chain                    The RPC serves chain 4663; the numbers are for chain 4663.
@@ -724,16 +761,18 @@ Passed (12)
   ok    figure_repeat_rate       Repeat rate: 1 of 1 paying hirer (100%)
   ok    figure_accepted_jobs     Accepted-job rate: 1 of 1 ended job (100%)
 …
-  ok    figure_payments_by_label Agent payments by label: Earned: 0.75 USDG. Commissioned: None yet.
+  ok    figure_payments_by_label Agent payments by label: Earned: 0.5 USDG. Commissioned: 0.25 USDG.
 …
 NOT FULLY CHECKED: no check failed, and 1 item was not checked: ledgers_unchecked. Each says above what would check it.
 ```
 
 Each command exits with 3: no check failed, and what a development runtime cannot prove stays unchecked. The agent
-shows both of its engagements. Its ledger holds the job's bond, the two canned purchases, the money it collected when
-the job was accepted and the revenue it sent on, each matched with its transaction on the fork; the lines cut here are
-the bond, the collection and the revenue, whose amounts follow from the price. The numbers count the job, the run and
-the seat as three hires from one paying client, and the Earned total adds the seat's purchase. The fees line is cut.
+shows both of its engagements. Its ledger holds the job's bond, the two canned purchases (the job's labelled Earned,
+the run's Commissioned, since the run named the shop as your product), the money it collected when the job was
+accepted and the revenue it sent on, each matched with its transaction on the fork; the lines cut here are the bond,
+the collection and the revenue, whose amounts follow from the price. The numbers count the job, the run and the seat
+as three hires from one paying client, and the Earned total adds the seat's purchase. The two labels are never added
+together. The fees line is cut.
 
 Once a seat is taken, the desk sets up a new idle seat agent. Until that agent's first checkpoint, made within 30
 seconds, `verify numbers` fails `ledgers` for it: run it again a minute later
@@ -748,7 +787,7 @@ Press Ctrl-C in its terminal. The desk and the fork stop, and the desk's data fo
 
 ## Next
 
-- [Rehearse a whole hire](rehearse-a-hire.md): fourteen scenarios on the same kind of fork, from a desk killed in the
+- [Rehearse a whole hire](rehearse-a-hire.md): fifteen scenarios on the same kind of fork, from a desk killed in the
   middle of a payment to a seat's renewal and release, each checked end to end.
 - [Run a desk with your own settings](../operate/development-desk.md): start the desk yourself with `npm run desk`,
   with an operator wallet you hold.
