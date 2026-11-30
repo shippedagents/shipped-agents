@@ -149,10 +149,10 @@ test("the strict signer signs only the recorded transfer: chain, token, domain, 
   const entry = pay(4663, USDG);
   const signer = strictSigner(account, book, () => entry, (chainId, asset) => domainOf(registry, chainId, asset), () => now);
   const refuses = (over: Parameters<typeof typed>[0], why: RegExp) => assert.rejects(signer.signTypedData(typed(over)), why);
-  await refuses({ domain: { chainId: BASE } }, /another chain/);
-  await refuses({ domain: { verifyingContract: USDC_BASE } }, /another token/);
+  await refuses({ domain: { chainId: BASE } }, /a chain other than/);
+  await refuses({ domain: { verifyingContract: USDC_BASE } }, /a token other than/);
   await refuses({ domain: { name: "Fake Dollar" } }, /signing domain/);
-  await refuses({ message: { to: "0x00000000000000000000000000000000000000e7" } }, /another address/);
+  await refuses({ message: { to: "0x00000000000000000000000000000000000000e7" } }, /an address other than/);
   await refuses({ message: { value: 1_000_001n } }, /amount/);
   await refuses({ message: { validAfter: BigInt(now + 86_400) } }, /valid later/);
   await refuses({ message: { validBefore: BigInt(now + 3_600) } }, /past 900 s/);

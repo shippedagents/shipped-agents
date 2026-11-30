@@ -229,7 +229,7 @@ test("card limits hold per job and per day for an agent, and per day for the who
   const nextBook = cardWorld(laso, { env, desk: first.cards, agentId: "8" });
   assert.equal((output(await nextTask.call("buy_card", { ...buy, amount: "10" })) as unknown as Bought).bought, true);
   assert.match(JSON.stringify((await nextTask.call("buy_card", { ...buy, amount: "10" })).output), /Cards today have \$5 left of the \$40 daily limit/);
-  assert.match(JSON.stringify((await nextBook.call("buy_card", { ...buy, amount: "20" })).output), /over_card_desk_cap.*\$15 left of the desk's \$50 daily limit/);
+  assert.match(JSON.stringify((await nextBook.call("buy_card", { ...buy, amount: "20" })).output), /over_card_desk_cap.*The desk's \$50 daily card limit for all agents has \$15 left/);
   assert.equal(first.cards.deskDay(), 35n * 10n ** 18n);
 });
 

@@ -202,13 +202,13 @@ export function strictSigner(account: LocalAccount, book: Ledger, paying: () => 
       if (typed.primaryType !== "TransferWithAuthorization") refuse(`it is a ${String(typed.primaryType)}, and only EIP-3009 transfers are signed`);
       const d = typed.domain ?? {};
       const m = typed.message ?? {};
-      if (Number(d.chainId) !== entry.chainId) refuse("it is for another chain than the payment recorded");
-      if (!isAddress(String(d.verifyingContract)) || getAddress(String(d.verifyingContract)) !== getAddress(entry.asset)) refuse("it is for another token than the payment recorded");
+      if (Number(d.chainId) !== entry.chainId) refuse("it is for a chain other than the one the payment recorded");
+      if (!isAddress(String(d.verifyingContract)) || getAddress(String(d.verifyingContract)) !== getAddress(entry.asset)) refuse("it is for a token other than the one the payment recorded");
       const pinned = domainOf(entry.chainId, entry.asset);
       if (!pinned || d.name !== pinned.name || d.version !== pinned.version) refuse("its signing domain is not the token's own");
       const address = (value: unknown) => (isAddress(String(value)) ? getAddress(String(value)) : null);
       if (address(m.from) !== account.address) refuse("it moves money from another wallet");
-      if (address(m.to) !== getAddress(entry.to)) refuse("it pays another address than the payment recorded");
+      if (address(m.to) !== getAddress(entry.to)) refuse("it pays an address other than the one the payment recorded");
       const whole = (value: unknown) => (typeof value === "bigint" ? value : /^\d+$/.test(String(value)) ? BigInt(String(value)) : -1n);
       if (whole(m.value) !== BigInt(entry.amount)) refuse("its amount is not the amount recorded");
       const at = BigInt(now());

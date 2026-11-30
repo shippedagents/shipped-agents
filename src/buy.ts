@@ -349,7 +349,7 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
   const deskDay = () => [...records.values()].filter((r) => r.status !== "unpaid" && r.createdAt > now() - DAY).reduce((sum, r) => sum + BigInt(r.face), 0n);
   const deskCheck = (face: bigint, except?: string) => {
     const used = [...records.values()].filter((r) => r.id !== except && r.status !== "unpaid" && r.createdAt > now() - DAY).reduce((sum, r) => sum + BigInt(r.face), 0n);
-    if (used + face > settings.deskPerDay) throw new PolicyError("over_card_desk_cap", `Cards bought by every agent today have ${usd(settings.deskPerDay > used ? settings.deskPerDay - used : 0n)} left of the desk's ${usd(settings.deskPerDay)} daily limit. Report the purchase as stuck.`);
+    if (used + face > settings.deskPerDay) throw new PolicyError("over_card_desk_cap", `The desk's ${usd(settings.deskPerDay)} daily card limit for all agents has ${usd(settings.deskPerDay > used ? settings.deskPerDay - used : 0n)} left. Report the purchase as stuck.`);
   };
 
   const pinned = (chainId: number, asset: Address) => {

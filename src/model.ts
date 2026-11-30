@@ -108,7 +108,7 @@ export function modelSettings(env: NodeJS.ProcessEnv = process.env) {
   };
 }
 
-const COMPACTION = `Summarize the work so far so it can continue without the earlier turns. Keep, exactly: the brief and the client's requirements; every payment made, its amount, payee, purpose and outcome (paid, failed or still open, with transaction hashes); every tool call whose outcome was unclear; every email sent, with its recipient and subject; the names of notes written; interim evidence posted; findings and results gathered so far, from web pages, MCP tools and mail, with their sources; what is left to do; and every place the work got stuck. Write the summary itself; do not call any tool.`;
+const COMPACTION = `Summarise the work so far so it can continue without the earlier turns. Keep, exactly: the brief and the client's requirements; every payment made, its amount, payee, purpose and outcome (paid, failed or still open, with transaction hashes); every tool call whose outcome was unclear; every email sent, with its recipient and subject; the names of notes written; interim evidence posted; findings and results gathered so far, from web pages, MCP tools and mail, with their sources; what is left to do; and every place the work got stuck. Write the summary itself; do not call any tool.`;
 
 /**
  * `thinking-binding-controls` lets the request say what happens to a thinking block whose conversation changed. The
@@ -240,7 +240,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
           fallbacks: "default",
         })
         .finalMessage();
-      if (message.stop_reason === "refusal") throw new Error("The model declined to summarize.");
+      if (message.stop_reason === "refusal") throw new Error("The model declined to summarise.");
       return message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
     },
   };
