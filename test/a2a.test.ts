@@ -87,9 +87,9 @@ test("a signed acceptance continues the job: the task waits for funding and carr
   const byDeskId = await rpc({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: result.task.metadata.shippedTaskId } });
   assert.equal(byDeskId.result.task.metadata.shippedTaskId, result.task.metadata.shippedTaskId, "readable by its desk id after a restart");
 
-  const forged = await send("SendMessage", [{ data: { signature: await privateKeyToAccount(generatePrivateKey()).signMessage({ message: "no" }) } }], { taskId: started.id });
-  assert.equal(forged.result.task.status.state, "TASK_STATE_INPUT_REQUIRED");
-  assert.match(forged.result.task.status.message.parts[0].text, /not the client's/);
+  const stranger = await send("SendMessage", [{ data: { signature: await privateKeyToAccount(generatePrivateKey()).signMessage({ message: "no" }) } }], { taskId: started.id });
+  assert.equal(stranger.result.task.status.state, "TASK_STATE_INPUT_REQUIRED");
+  assert.match(stranger.result.task.status.message.parts[0].text, /not the client's/);
 });
 
 test("a run is paid through the task: the requirement comes back as an artifact, the payment in a data part (A2A 0.3)", async () => {
@@ -135,7 +135,7 @@ test("anything else gets told how to ask for a quote", async () => {
     assert.equal(result.message.parts.length, 1);
     assert.match(result.message.parts[0].text, /^To get a quote, send a data part/);
     assert.match(result.message.parts[0].text, /https:\/\/desk\.test\/llms\.txt/);
-    assert.match(result.message.parts[0].text, /"amount":"<USDG>"/, "an example price is a placeholder, not a figure");
+    assert.match(result.message.parts[0].text, /"amount":"<USDG>"/, "the example amount is a placeholder");
   }
 });
 
@@ -148,7 +148,7 @@ test("a refused quote request says why", async () => {
   assert.equal(busy.result.message.parts[0].text, "No agent is free for this right now. Try again in a few minutes.");
 });
 
-test("JSON-RPC errors, unknown tasks and cancelling", async () => {
+test("malformed calls, unknown methods and unknown tasks get JSON-RPC errors, and a task cannot be cancelled", async () => {
   const { rpc, send } = setup();
   assert.equal((await rpc("{not json")).error?.code, -32700);
   assert.equal((await rpc({ id: 1, method: "SendMessage" })).error?.code, -32600);

@@ -280,7 +280,7 @@ test("the runtime's tool list is the tools it builds", () => {
   for (const tool of RUNTIME_TOOLS) assert.ok(RUNTIME_SOURCE.includes(`name: "${tool}"`), `${tool} is not built anywhere`);
 });
 
-test("built-in skills name only tools and refusal codes the runtime has, and tools only some runs have where the text says so", () => {
+test("built-in skills name only tools and refusal codes the runtime has, and say so wherever a tool is in only some runs", () => {
   for (const name of BUILTINS) {
     const text = readFileSync(join(BUILTIN_DIR, name, "SKILL.md"), "utf8");
     const at = text.search(/^## When these tools are available$/m);

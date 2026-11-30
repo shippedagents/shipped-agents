@@ -19,9 +19,9 @@ test("a sealed blob opens only under its label, key and epochs", () => {
   assert.throws(() => sealer(root(2), { root: 2, app: 3 }).open(sealed, "note:x"), /does not open/);
   assert.throws(() => sealer(root(1), { root: 3, app: 3 }).open(sealed, "note:x"), EpochMismatch);
 
-  const forged = Buffer.from(sealed);
-  forged.writeUInt32BE(9, 1);
-  assert.throws(() => sealer(root(1), { root: 9, app: 3 }).open(forged, "note:x"), /does not open/, "the epochs are authenticated");
+  const relabelled = Buffer.from(sealed);
+  relabelled.writeUInt32BE(9, 1);
+  assert.throws(() => sealer(root(1), { root: 9, app: 3 }).open(relabelled, "note:x"), /does not open/, "the epochs are authenticated");
   assert.throws(() => a.open(sealed.subarray(0, 20), "note:x"), /truncated|format/);
 
   a.close();

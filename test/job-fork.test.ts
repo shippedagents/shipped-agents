@@ -111,7 +111,7 @@ after(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-test("Shipped's registry credits the bond of an unfunded job to the client, and gives the worker no way out that keeps it", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
+test("Shipped's registry credits the bond of an unfunded job to the client, and the worker has no way to take it back", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
   const snapshot = await anvilTest.snapshot();
   try {
     const [worker, client, reviewer] = [fresh(), fresh(), fresh()];

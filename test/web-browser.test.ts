@@ -28,7 +28,7 @@ after(async () => {
 
 /** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
 const it = (name: string, run: () => Promise<void>) =>
-  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache", timeout: 120_000 }, async () => {
+  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache (npx playwright-core install chromium)", timeout: 120_000 }, async () => {
     try {
       await run();
     } catch (error) {
@@ -436,7 +436,7 @@ it("seat schedules: none at first, one added with its next run and deleted, and 
   await context.close();
 });
 
-it("seat usage and billing: the statement from the first bill on, a top-up paid, and top-ups, an early renewal and a cancel with nothing paid ahead refused with nothing changed", async () => {
+it("seat usage and billing: the statement from the first bill on and a paid top-up; top-ups out of range, an early renewal and a cancel with nothing paid ahead are refused and change nothing", async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
   const { id, seatId } = await openSeat(world, page);
@@ -505,7 +505,7 @@ it("seat usage and billing: the statement from the first bill on, a top-up paid,
   await context.close();
 });
 
-it("the top strip of a scripted desk says its work is canned, and a development desk's that reports are not attested", async () => {
+it("the top strip says a development desk's reports are not attested, and a scripted desk's work is canned", async () => {
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/`);
   await heading(page, "Hire an agent");
@@ -627,7 +627,7 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await context.close();
 });
 
-it("a submission closed before review is stamped by why it closed", async () => {
+it("a submission closed before review says why it closed", async () => {
   const { submission } = await listProduct(world, "closed-prices");
   const { page, context } = await world.open();
   const closed = (reason: string) => world.store.db.prepare("update catalog_submissions set state = 'cancelled', reason = ? where id = ?").run(reason, submission);

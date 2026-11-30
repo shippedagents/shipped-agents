@@ -91,7 +91,7 @@ function cutShort() {
   return { desk, store, reads, chain, id, uri, ours, price, bond, opened };
 }
 
-test("a lost job id is recovered only from a deed whose milestone is exactly what the desk wrote", async () => {
+test("a lost job id is recovered only from a job whose milestone is exactly what the desk wrote", async () => {
   const t = cutShort();
   // Another client's job, opened by the same agent, whose brief quotes this task's terms address.
   t.chain.state.deeds.set(41n, { milestone: jobMilestone(`See Terms: ${t.uri} for context.${jobSuffix("8", "https://desk.test/v1/terms/0xother")}`, t.price, t.bond), block: 0x12n });

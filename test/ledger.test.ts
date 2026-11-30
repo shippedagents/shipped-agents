@@ -89,7 +89,7 @@ test("a complete final entry missing only its newline is kept", () => {
   assert.equal(ledger(path).entries().length, 2);
 });
 
-test("tampering anywhere refuses to open: an edited, removed, garbled or forged entry", () => {
+test("a ledger with an entry edited, removed or garbled, or a line inserted, refuses to open", () => {
   const path = fresh();
   const book = ledger(path);
   for (let i = 0; i < 3; i++) book.authorize(policy, self, pay(1_000_000n));

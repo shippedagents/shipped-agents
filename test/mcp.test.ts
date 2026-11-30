@@ -195,7 +195,7 @@ function signingServer(limit: string) {
   return { desk, signer, mcp: connected({ client: shipped, signing: { address: signer.address, limit: BigInt(limit) * 1_000_000n }, hiring: remoteHiring("https://desk.test", desk.fetch) }) };
 }
 
-test("with a key and a limit it hires, pays and states both in every signing tool", async () => {
+test("with a key and a limit it hires and pays, and every signing tool names the wallet and what is left of the limit", async () => {
   const { signer, mcp: pending } = signingServer("14");
   const mcp = await pending;
   const { tools } = await mcp.listTools();
@@ -255,7 +255,7 @@ test("your own server verifies a report on this machine without a key, and needs
   assert.equal(signedBy.at(-1), reader.address, "the read signature given is passed on");
 });
 
-test("your own server names itself as it runs from a checkout when it cannot start", () => {
+test("when your own server cannot start, its error names the command that runs it from a checkout", () => {
   const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "src", "bin", "mcp.ts")], { env: { PATH: process.env.PATH ?? "", SHIPPED_AGENTS_REGISTRY: "nope" }, encoding: "utf8" });
   assert.equal(out.status, 1);
   assert.equal(out.stderr, "npm run cli -- mcp could not start: SHIPPED_AGENTS_REGISTRY must be an address.\n");

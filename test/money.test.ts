@@ -70,7 +70,7 @@ test("a seat's allowance holds across payments and cards in one ledger step, fro
   assert.throws(() => book.authorize(seat, self, { ...card, card: { ...card.card, id: "card_2" } }, limits), { code: "over_seat_allowance" });
   book.fail(paid.seq, "the seller issued no card");
   assert.equal(book.allowanceLeft(seat, "7"), 10n ** 18n, "a failed payment gives its share back");
-  assert.equal(book.allowanceLeft(policy, "7"), null, "a policy without an allowance holds a run to none");
+  assert.equal(book.allowanceLeft(policy, "7"), null, "a policy without an allowance sets no allowance limit on a run");
   book.authorize(policy, self, pay(1_500_000n, "job:2"));
 });
 

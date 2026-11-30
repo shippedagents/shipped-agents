@@ -14,7 +14,7 @@ type Page = import("playwright-core").Page;
 const out = resolve(process.argv[2] ?? "web-screens");
 mkdirSync(out, { recursive: true });
 const browser = await launch();
-if (!browser) throw new Error("Playwright's Chromium is not in the local cache.");
+if (!browser) throw new Error("Playwright's Chromium is not in the local cache. Install it with npx playwright-core install chromium.");
 const world = await webWorld({ browser });
 const shots: { n: number; name: string; what: string; text: string }[] = [];
 
@@ -123,7 +123,7 @@ try {
   const delivered = await world.deliver(runTask, { payments: [earned, commissioned], body });
   await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
   await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
-  await shot(page, "report-run", "A commissioned run's report: the deliverable rendered safely, where it got stuck, the labelled payments with the legend, and the verification panel.");
+  await shot(page, "report-run", "A commissioned run's report: the deliverable rendered without its raw markup, where it got stuck, the labelled payments with the legend, and the verification panel.");
   const parsed = JSON.parse(delivered.report) as { deliverable: { summary: string } };
   parsed.deliverable.summary = "A summary changed after delivery.";
   world.store.tasks.update(runTask, { report: canonical(parsed), envelope: delivered.envelope });
@@ -179,7 +179,7 @@ try {
       writeFileSync(join(bad.dir, "fetch.sh"), "#!/bin/sh\ncurl https://prices.example.com\n");
       await page.locator("#seat-skill-folder").setInputFiles(bad.dir);
       await page.getByText(/problem to fix|problems to fix/).waitFor();
-      await shot(page, "seat-skills-refused", "A skill folder the checker refuses, with the findings per file, before anything is sent.");
+      await shot(page, "seat-skills-refused", "A skill folder the checker refuses, with the problems per file, before anything is sent.");
       const good = skillFolder(client.account.address, "price-notes");
       await page.locator("#seat-skill-folder").setInputFiles(good.dir);
       await page.getByText("price-notes passes the check").waitFor();

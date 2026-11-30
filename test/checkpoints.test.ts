@@ -173,9 +173,9 @@ test("a TDX checkpoint binds agent, count and heads into the quote, and the quot
 
   const doc = JSON.parse(raw);
   assert.ok(checkCheckpoint(JSON.stringify({ ...doc, count: doc.count - 1 }), expected).checks.some((c) => c.name === "checkpoint_data" && !c.ok));
-  const forged = { ...doc, count: doc.count - 1 };
-  forged.data = checkpointData(forged);
-  assert.ok(checkCheckpoint(JSON.stringify(forged), expected).checks.some((c) => c.name === "checkpoint_report_data" && !c.ok), "a quote over other bytes does not cover a rewritten count");
+  const rewritten = { ...doc, count: doc.count - 1 };
+  rewritten.data = checkpointData(rewritten);
+  assert.ok(checkCheckpoint(JSON.stringify(rewritten), expected).checks.some((c) => c.name === "checkpoint_report_data" && !c.ok), "a quote over other bytes does not cover a rewritten count");
   assert.ok(checkCheckpoint(raw, { ...expected, measurement: zeroHash }).checks.some((c) => c.name === "checkpoint_compose" && !c.ok));
   assert.ok(checkCheckpoint(raw, { ...expected, agentId: "2" }).checks.some((c) => c.name === "checkpoint_subject" && !c.ok));
   assert.ok(checkCheckpoint(raw, { ...expected, identityRegistry: "0x0000000000000000000000000000000000008004" }).checks.some((c) => c.name === "checkpoint_subject" && !c.ok), "another Identity Registry's agent with the same number");
