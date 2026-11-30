@@ -241,7 +241,11 @@ const TAKES = new Map<string, (name: string) => boolean>([[SERVICE, isSecretSett
 const OUTSIDE = new Set(["env_file", "extends", "include", "build"]);
 
 /** A measured reference to an encrypted variable: `${NAME}`, or `${NAME?message}`, which stops compose when it is unset. */
-export const secretReference = (name: string, value: string) => new RegExp(`^\\$\\{${name}(\\?[^$\\{\\}]*)?\\}$`).test(value);
+export function secretReference(name: string, value: string) {
+  if (!value.startsWith(`\${${name}`) || !value.endsWith("}")) return false;
+  const rest = value.slice(name.length + 2, -1);
+  return rest === "" || (rest.startsWith("?") && !/[${}]/.test(rest));
+}
 
 /**
  * A line without its comment, or null when it uses YAML whose structure does not follow from indentation alone:
@@ -282,8 +286,7 @@ export function unmeasuredInputs(compose: { docker_compose_file?: unknown; allow
   if (typeof compose.docker_compose_file !== "string") return ["the app compose has no docker compose file"];
   const allowed = Array.isArray(compose.allowed_envs) ? compose.allowed_envs.map(String) : [];
   const faults = allowed.filter((name) => ![...TAKES.values()].some((takes) => takes(name))).map((name) => `allowed_envs admits ${name}, which is not a secret any service takes`);
-  const named = allowed.filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
-  const mentions = named.length ? new RegExp(`\\b(?:${named.join("|")})\\b`) : null;
+  const names = new Set(allowed);
   const path: { indent: number; key: string }[] = [];
   compose.docker_compose_file.split(/\r?\n/).forEach((raw, i) => {
     const line = yamlLine(raw);
@@ -299,7 +302,7 @@ export function unmeasuredInputs(compose: { docker_compose_file?: unknown; allow
     path.push({ indent, key: item ? "[]" : key! });
     const where = [...parent, item ? "[]" : key].join(".");
     if (key && OUTSIDE.has(key)) faults.push(`${where} takes settings or code from outside the measured compose`);
-    if (!text.includes("$") && !mentions?.test(text)) return;
+    if (!text.includes("$") && !text.match(/[A-Za-z0-9_]+/g)?.some((word) => names.has(word))) return;
     const service = parent.length === 3 && parent[0] === "services" && parent[2] === "environment" ? parent[1]! : null;
     const value = text.slice(`${key}:`.length).trim();
     if (item || !service || !TAKES.get(service)?.(key!) || !secretReference(key!, value)) faults.push(`${where} is taken from the environment`);
