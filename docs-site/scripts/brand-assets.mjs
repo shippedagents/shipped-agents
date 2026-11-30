@@ -16,7 +16,7 @@ const FONTS = join(SITE, "..", "web", "fonts");
 const mark = (lines = "#edebe6") =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="${MARK.frame}" fill="${lines}" fill-rule="evenodd"/>${MARK.lines.map((d) => `<path d="${d}" fill="${lines}"/>`).join("")}<path d="${MARK.s}" fill="#daba91"/></svg>`;
 
-// The app's icon (web/app/icon.svg): the mark on a black rounded square, so it reads on light and dark tab bars.
+// The app's icon (drawn the same way in ops/build-web.ts): the mark on a black rounded square, so it reads on light and dark tab bars.
 const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#050506"/><g transform="translate(10.5 10.5) scale(1.344)"><path d="${MARK.frame}" fill="#edebe6" fill-rule="evenodd"/>${MARK.lines.map((d) => `<path d="${d}" fill="#edebe6"/>`).join("")}<path d="${MARK.s}" fill="#daba91"/></g></svg>`;
 
 writeFileSync(join(PUBLIC, "favicon.svg"), `${icon}\n`);
