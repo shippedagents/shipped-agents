@@ -1,6 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { logger } from "../src/log.ts";
+import { boot, settingChecks } from "../src/server.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 
 const BLOCKED = ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"];
@@ -30,4 +32,33 @@ test("the blocked payees never appear in any public or operator output", async (
   }
   outputs.push(d.lines.join("\n"));
   assert.deepEqual(outputs.flatMap(leaks), []);
+});
+
+test("outside development mode the desk does not boot unless the blocked payees are set, if only to empty", async () => {
+  assert.equal(loadConfig({ ...DEV_PRICES }).blocked, null);
+  assert.deepEqual(loadConfig({ ...DEV_PRICES, SA_BLOCKED_PAYEES: "" }).blocked, []);
+  const config = { ...loadConfig({ ...DEV_PRICES }), dev: false };
+  await assert.rejects(boot(config, { views: () => ({}) as never }), /SA_BLOCKED_PAYEES is not set/);
+
+  const lines: string[] = [];
+  // The boot goes on to the dstack socket, which is not here; what it says before that is the point.
+  await assert.rejects(boot({ ...config, blocked: [], operators: [], trustedProxies: [] }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
+  const warnings = lines.map((l) => JSON.parse(l) as { level: string; msg: string }).filter((l) => l.level === "warn").map((l) => l.msg);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0]!, /no operator wallet is set/);
+  assert.match(warnings[1]!, /no trusted proxy is set .*behind the ingress/);
+});
+
+test("readiness says how the blocked payees, operators and trusted proxies are set, and never who is blocked", () => {
+  const checks = settingChecks(d.config);
+  assert.deepEqual(checks.blocked_payees, { ok: true, detail: "A blocked-payee list is set." });
+  assert.deepEqual(leaks(JSON.stringify(checks)), []);
+  const tdx = { dev: false, blocked: [], operators: [], trustedProxies: [] };
+  assert.deepEqual(settingChecks(tdx), {
+    blocked_payees: { ok: true, detail: "SA_BLOCKED_PAYEES is set empty: no payee is blocked." },
+    operators: { ok: true, detail: "No operator wallet is set: /v1/ops and /metrics are closed." },
+    proxies: { ok: true, detail: "No trusted proxy is set: behind the ingress every client has the ingress's address." },
+  });
+  assert.equal(settingChecks({ ...tdx, blocked: null }).blocked_payees!.ok, false);
+  assert.deepEqual(settingChecks({ ...tdx, dev: true, blocked: null }).blocked_payees, { ok: true, detail: "SA_BLOCKED_PAYEES is not set." });
 });

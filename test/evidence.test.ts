@@ -144,6 +144,33 @@ test("a second compose-hash event, an unpinned image or a setting from env fails
   assert.ok(failed(fromEnv).includes("settings_measured"));
 });
 
+test("settings_measured fails when an encrypted variable can reach anything but the setting of its name", () => {
+  const measured = (change: (compose: { docker_compose_file: string; allowed_envs: string[] }) => void) => {
+    const text = edit(served.v1, (doc) => {
+      const compose = JSON.parse(doc.appCompose) as { docker_compose_file: string; allowed_envs: string[] };
+      change(compose);
+      doc.appCompose = JSON.stringify(compose);
+      doc.composeHash = sha256Hex(doc.appCompose);
+    });
+    return checkEvidence(text, expectedFor(text)).checks.find((c) => c.name === "settings_measured")!;
+  };
+  const desk = (lines: string) => (compose: { docker_compose_file: string }) => void (compose.docker_compose_file = compose.docker_compose_file.replace("    restart: unless-stopped\n", `    restart: unless-stopped\n${lines}`));
+  const cases: [string, (compose: { docker_compose_file: string; allowed_envs: string[] }) => void, RegExp][] = [
+    ["NODE_OPTIONS", (compose) => {
+      compose.docker_compose_file = compose.docker_compose_file.replace("      SA_RPC_URL: ${SA_RPC_URL}\n", "      SA_RPC_URL: ${SA_RPC_URL}\n      NODE_OPTIONS: ${NODE_OPTIONS}\n");
+      compose.allowed_envs.push("NODE_OPTIONS");
+    }, /allowed_envs admits NODE_OPTIONS.*environment\.NODE_OPTIONS is taken from the environment/],
+    ["env_file", desk("    env_file: .env\n"), /services\.shipped-agents\.env_file takes settings or code from outside the measured compose/],
+    ["entrypoint", desk('    entrypoint: ["/nodejs/bin/node", "${ENTRY}"]\n'), /services\.shipped-agents\.entrypoint is taken from the environment/],
+  ];
+  for (const [label, change, detail] of cases) {
+    const check = measured(change);
+    assert.equal(check.ok, false, label);
+    assert.match(check.detail, detail, label);
+  }
+  assert.deepEqual(measured(() => {}), { name: "settings_measured", ok: true, detail: "Every setting but the secrets is written into the measured compose, and each secret reaches only the setting of its own name." });
+});
+
 test("dstack's own attestation decodes, replays to its quote and parses like dcap-qvl", () => {
   const attestation = decodeAttestation(hexToBytes(`0x${fixture("stock-attestation.hex").trim()}`));
   const quote = parseQuote(bytesToHex(attestation.quote));

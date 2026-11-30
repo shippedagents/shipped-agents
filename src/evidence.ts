@@ -232,6 +232,84 @@ export function measuredEnvironment(composeFile: string, service: string): Map<s
   return out;
 }
 
+/**
+ * The services that may take encrypted variables, and which. Every one is a secret, and none is a name Node, the
+ * dynamic loader, docker compose or dstack's runner reads.
+ */
+const TAKES = new Map<string, (name: string) => boolean>([[SERVICE, isSecretSetting], ["dstack-ingress", (name) => name === "CLOUDFLARE_API_TOKEN"]]);
+/** Compose keys that take settings or code from files or builds the measurement does not fix. */
+const OUTSIDE = new Set(["env_file", "extends", "include", "build"]);
+
+/** A measured reference to an encrypted variable: `${NAME}`, or `${NAME?message}`, which stops compose when it is unset. */
+export function secretReference(name: string, value: string) {
+  if (!value.startsWith(`\${${name}`) || !value.endsWith("}")) return false;
+  const rest = value.slice(name.length + 2, -1);
+  return rest === "" || (rest.startsWith("?") && !/[${}]/.test(rest));
+}
+
+/**
+ * A line without its comment, or null when it uses YAML whose structure does not follow from indentation alone:
+ * escapes, tags, anchors, aliases, block scalars, a quote or bracket left open, or anything but printable ASCII.
+ */
+function yamlLine(line: string): string | null {
+  if (/[^\t\x20-\x7e]/.test(line)) return null;
+  let quote = "";
+  let depth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === "\\") return null;
+    if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t")) {
+      return depth ? null : line.slice(0, i);
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === "[" || c === "{") {
+      depth++;
+    } else if (c === "]" || c === "}") {
+      depth--;
+    } else if ("&*!|>".includes(c)) {
+      return null;
+    }
+  }
+  return quote || depth ? null : line;
+}
+
+/**
+ * Why encrypted variables, which dstack does not measure, could change what a measured app compose runs; empty when
+ * they cannot. dstack keeps only the variables `allowed_envs` names and puts them in the environment of its runner, of
+ * docker compose and of the pre-launch script, so each has to be a secret some service takes. In the compose file a
+ * secret may only be the whole value of the variable of its own name in that service's `environment`, and the file has
+ * to be YAML whose structure a line reader follows exactly.
+ */
+export function unmeasuredInputs(compose: { docker_compose_file?: unknown; allowed_envs?: unknown }): string[] {
+  if (typeof compose.docker_compose_file !== "string") return ["the app compose has no docker compose file"];
+  const allowed = Array.isArray(compose.allowed_envs) ? compose.allowed_envs.map(String) : [];
+  const faults = allowed.filter((name) => ![...TAKES.values()].some((takes) => takes(name))).map((name) => `allowed_envs admits ${name}, which is not a secret any service takes`);
+  const names = new Set(allowed);
+  const path: { indent: number; key: string }[] = [];
+  compose.docker_compose_file.split(/\r?\n/).forEach((raw, i) => {
+    const line = yamlLine(raw);
+    if (line === null) return void faults.push(`line ${i + 1} is not plain YAML`);
+    const text = line.trim();
+    if (!text) return;
+    const indent = line.length - line.trimStart().length;
+    while (path.length && path.at(-1)!.indent >= indent) path.pop();
+    const key = /^(?:-\s+)?([A-Za-z0-9_.-]+):(?:\s|$)/.exec(text)?.[1];
+    const item = text === "-" || text.startsWith("- ");
+    if (!key && !item) return void faults.push(`line ${i + 1} is not a key or a list item`);
+    const parent = path.map((p) => p.key);
+    path.push({ indent, key: item ? "[]" : key! });
+    const where = [...parent, item ? "[]" : key].join(".");
+    if (key && OUTSIDE.has(key)) faults.push(`${where} takes settings or code from outside the measured compose`);
+    if (!text.includes("$") && !text.match(/[A-Za-z0-9_]+/g)?.some((word) => names.has(word))) return;
+    const service = parent.length === 3 && parent[0] === "services" && parent[2] === "environment" ? parent[1]! : null;
+    const value = text.slice(`${key}:`.length).trim();
+    if (item || !service || !TAKES.get(service)?.(key!) || !secretReference(key!, value)) faults.push(`${where} is taken from the environment`);
+  });
+  return faults;
+}
+
 /** Why a TD's attributes make its memory or state reachable from outside, or null when they do not. */
 function attributeFault(attributes: Uint8Array): string | null {
   const bits = new DataView(attributes.buffer, attributes.byteOffset, 8).getBigUint64(0, true);
@@ -530,12 +608,12 @@ export function checkEvidence(served: string, expected: Expected): EvidenceResul
   const loose = images.filter((image) => !pinned(image));
   add("images_pinned", images.length > 0 && loose.length === 0, loose.length ? `Not pinned by digest: ${loose.join(", ")}.` : images.length ? `Every image is pinned by digest (${images.length}).` : "The compose names no image.");
   const environment = typeof compose.docker_compose_file === "string" ? measuredEnvironment(compose.docker_compose_file, SERVICE) : null;
-  const unmeasured = environment ? [...environment].filter(([name, value]) => name.startsWith("SA_") && !isSecretSetting(name) && value.includes("$")).map(([name]) => name) : [];
+  const unmeasured = unmeasuredInputs(compose);
   const dev = environment?.get("SA_DEV");
   add(
     "settings_measured",
     environment !== null && unmeasured.length === 0 && (dev === undefined || dev === "0"),
-    !environment ? `The compose has no environment block for ${SERVICE}.` : unmeasured.length ? `Taken from unmeasured environment variables: ${unmeasured.join(", ")}.` : dev && dev !== "0" ? "The compose runs the desk in development mode." : "Every setting but the secrets is written into the measured compose.",
+    !environment ? `The compose has no environment block for ${SERVICE}.` : unmeasured.length ? `Not fixed by the measurement: ${unmeasured.join("; ")}.` : dev && dev !== "0" ? "The compose runs the desk in development mode." : "Every setting but the secrets is written into the measured compose, and each secret reaches only the setting of its own name.",
   );
   const scripts = [compose.pre_launch_script, ...(Array.isArray(compose.init_script) ? compose.init_script : [compose.init_script])].filter((s) => typeof s === "string" && s.trim());
   if (scripts.length) unsettled("scripts", `The compose runs ${scripts.length} pre-launch or init script(s) before the app. They are measured, but what they fetch is not: read them in appCompose.`);

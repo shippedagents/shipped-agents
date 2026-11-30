@@ -92,9 +92,24 @@ const submitter = (chains: Chains, desk: LocalAccount): Submit => {
   };
 };
 
+/** What /ready says about the blocked payees, the operators and the trusted proxies. Never who is blocked. */
+export function settingChecks(config: Pick<Config, "dev" | "blocked" | "operators" | "trustedProxies">): Readiness["checks"] {
+  return {
+    blocked_payees: config.blocked === null ? { ok: config.dev, detail: "SA_BLOCKED_PAYEES is not set." } : { ok: true, detail: config.blocked.length ? "A blocked-payee list is set." : "SA_BLOCKED_PAYEES is set empty: no payee is blocked." },
+    operators: { ok: true, detail: config.operators.length ? "Operator wallets are set." : "No operator wallet is set: /v1/ops and /metrics are closed." },
+    proxies: {
+      ok: true,
+      detail: config.trustedProxies.length ? "Forwarded client addresses are read from the trusted proxies." : config.dev ? "No trusted proxy is set: the socket address is the client." : "No trusted proxy is set: behind the ingress every client has the ingress's address.",
+    },
+  };
+}
+
 /** Everything the one enclave runs: the desk, the till, the agent pool, the worker and the HTTP API. */
 export async function boot(config: Config, options: BootOptions) {
+  if (!config.dev && config.blocked === null) throw new Error("SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.");
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
+  if (!config.dev && !config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
+  if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
   const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev });
   const keys = keystore(config.dataDir, enclave.sealer);
   const deskAccount = keys.loadOrCreate("desk");
@@ -103,7 +118,7 @@ export async function boot(config: Config, options: BootOptions) {
   const mismatched = await verifyDomains(chains);
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
-  const policy = policyOf(config.caps, config.blocked);
+  const policy = policyOf(config.caps, config.blocked ?? []);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport });
   const limits = limiter(store.db);
@@ -184,7 +199,7 @@ export async function boot(config: Config, options: BootOptions) {
   const probes = new Map<string, Probe>();
 
   async function ready(): Promise<Readiness> {
-    const checks: Readiness["checks"] = {};
+    const checks: Readiness["checks"] = settingChecks(config);
     const run = async (name: string, probe: Probe) => {
       checks[name] = await probe().catch(() => ({ ok: false, detail: "The check could not run." }));
     };
