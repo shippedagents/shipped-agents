@@ -164,6 +164,31 @@ contract EngagementRegistryTest is Test {
         assertEq(address(registry).balance, 0);
     }
 
+    function test_noFunctionTakesEther() public view {
+        string memory artifact = vm.readFile("out/EngagementRegistry.sol/EngagementRegistry.json");
+        for (uint256 i = 0; vm.keyExistsJson(artifact, string.concat(".abi[", vm.toString(i), "]")); i++) {
+            string memory entry = string.concat(".abi[", vm.toString(i), "]");
+            string memory kind = vm.parseJsonString(artifact, string.concat(entry, ".type"));
+            assertNotEq(kind, "receive");
+            assertNotEq(kind, "fallback");
+            if (vm.keyExistsJson(artifact, string.concat(entry, ".stateMutability"))) {
+                assertNotEq(vm.parseJsonString(artifact, string.concat(entry, ".stateMutability")), "payable", kind);
+            }
+        }
+    }
+
+    /// @dev Replacing or redirecting the code takes DELEGATECALL, CALLCODE or SELFDESTRUCT, so none of them may appear.
+    function test_codeHasNoUpgradePath() public view {
+        bytes memory code = address(registry).code;
+        // The CBOR metadata at the end is data; its length is in the last two bytes.
+        uint256 end = code.length - 2 - (uint256(uint8(code[code.length - 2])) << 8 | uint8(code[code.length - 1]));
+        for (uint256 i = 0; i < end; i++) {
+            uint8 op = uint8(code[i]);
+            assertTrue(op != 0xf4 && op != 0xf2 && op != 0xff, "the code can delegate or destroy itself");
+            if (op >= 0x60 && op <= 0x7f) i += op - 0x5f;
+        }
+    }
+
     function test_identityRegistryIsReported() public view {
         assertEq(registry.getIdentityRegistry(), address(identity));
     }
@@ -567,6 +592,8 @@ contract EngagementRegistryTest is Test {
         _setProvider();
         uint64 start = uint64(block.timestamp + 1 days);
         uint256 id = _open(start, 0, 7);
+        vm.expectEmit(true, true, true, true);
+        emit IEngagementRegistry.EngagementEnded(id, agentId, provider, start);
         vm.prank(provider);
         registry.endEngagement(id);
         assertEq(registry.getEngagement(id).end, start);
@@ -650,6 +677,22 @@ contract EngagementRegistryTest is Test {
         registry.endEngagement(second);
         assertEq(registry.getEngagement(first).end, block.timestamp);
         assertEq(registry.getEngagement(second).end, block.timestamp);
+    }
+
+    function test_providerSuspendedByATransferCannotEndAnEngagementItDidNotOpen() public {
+        _setProvider();
+        uint256 id = _open(0, 0, 7);
+        address next = makeAddr("next");
+        identity.approve(agentId, next);
+        vm.prank(next);
+        registry.setProvider(agentId, next, 0, 0, "");
+        identity.transfer(agentId, stranger);
+        assertEq(registry.providerOf(agentId), address(0));
+
+        vm.warp(block.timestamp + 1);
+        vm.prank(next);
+        vm.expectRevert(IEngagementRegistry.NotAuthorized.selector);
+        registry.endEngagement(id);
     }
 
     function test_formerOwnerCannotEndAnEngagement() public {
