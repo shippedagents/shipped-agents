@@ -177,7 +177,7 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && Buffer.f
  * agent's (`measurement` from the agent's runtime record on chain, `appId` from its evidence). Intel's collateral is
  * checked separately, since that needs the network.
  */
-export function checkCheckpoint(raw: string, expected: { chainId: number; agentId: string; measurement?: Hash | null; appId?: Hex | null }): { checkpoint: Checkpoint | null; checks: Check[]; open: Check[] } {
+export function checkCheckpoint(raw: string, expected: { chainId: number; identityRegistry: Address; agentId: string; measurement?: Hash | null; appId?: Hex | null }): { checkpoint: Checkpoint | null; checks: Check[]; open: Check[] } {
   const checks: Check[] = [];
   const open: Check[] = [];
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
@@ -190,7 +190,7 @@ export function checkCheckpoint(raw: string, expected: { chainId: number; agentI
     return { checkpoint: null, checks, open };
   }
   add("checkpoint_format", true, `Checkpoint over ${doc.count} entries.`);
-  add("checkpoint_subject", doc.chainId === expected.chainId && doc.agentId === expected.agentId, `It is for agent ${doc.agentId} on chain ${doc.chainId}.`);
+  add("checkpoint_subject", doc.chainId === expected.chainId && doc.agentId === expected.agentId && lower(doc.identityRegistry) === lower(expected.identityRegistry), `It is for agent ${doc.agentId} of the Identity Registry ${doc.identityRegistry} on chain ${doc.chainId}.`);
   const data = checkpointData(doc);
   add("checkpoint_data", data === doc.data, "Its 32 bytes follow from the agent, the entry count and the heads it states.");
 

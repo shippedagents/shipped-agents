@@ -445,7 +445,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     add("checkpoint", false, "No checkpoint has been published for this ledger.");
   } else {
     const raw = canonical(list.latest);
-    const result = checkCheckpoint(raw, { chainId: agent.chainId, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null });
+    const result = checkCheckpoint(raw, { chainId: agent.chainId, identityRegistry: agent.identity, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null });
     const doc = result.checkpoint;
     for (const c of result.checks) {
       if (c.name === "checkpoint_attested" && !c.ok && allowUnattested) unchecked.push({ ...c, detail: `${c.detail} Accepted because --allow-unattested was given.` });
