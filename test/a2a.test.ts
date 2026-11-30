@@ -134,6 +134,7 @@ test("anything else gets told how to ask for a quote", async () => {
     assert.equal(result.message.parts.length, 1);
     assert.match(result.message.parts[0].text, /^To get a quote, send a data part/);
     assert.match(result.message.parts[0].text, /https:\/\/desk\.test\/llms\.txt/);
+    assert.match(result.message.parts[0].text, /"amount":"<USDG>"/, "an example price is a placeholder, not a figure");
   }
 });
 

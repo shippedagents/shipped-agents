@@ -165,7 +165,7 @@ with npm run cli -- withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
-  --amount <USDG>       The price, such as 10.
+  --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
@@ -175,7 +175,7 @@ with npm run cli -- withdraw. Missing flags are asked for in a terminal.
 
 Example:
   export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundry/keystores/client
-  npm run cli -- hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council
+  npm run cli -- hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount <USDG> --deadline 3d --reviewer council
 ```
 
 ### `hire run`
@@ -198,7 +198,7 @@ fails. Missing flags are asked for in a terminal.
   --wait                Follow the task until the report is delivered.
 
 Example:
-  npm run cli -- hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max <ceiling>
+  npm run cli -- hire run --docs https://docs.example.com --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." --max <ceiling>
 ```
 
 ### `hire seat`
