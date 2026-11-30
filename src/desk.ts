@@ -194,8 +194,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     try {
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat });
-      // Other renewal quotes for the seat stay open: anyone may ask for one in the holder's name, and paying one
-      // makes the rest stale (`renewalFits`).
+      // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
+      // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, expires_at: q.terms.validUntil });
       return q;
     } catch (error) {

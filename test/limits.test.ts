@@ -93,7 +93,7 @@ test("the client address comes from the socket unless a trusted proxy forwarded 
   assert.equal(clientIp("::ffff:10.1.2.3", new Headers({ [header]: "198.51.100.4:5123" }), { proxies, header }), "198.51.100.4");
   assert.equal(clientIp("10.1.2.3", new Headers({ [header]: "not-an-ip" }), { proxies, header }), "10.1.2.3");
   assert.equal(clientIp("10.1.2.3", new Headers({ "x-real-ip": "198.51.100.9" }), { proxies, header: "x-real-ip" }), "198.51.100.9");
-  assert.equal(clientIp("10.1.2.3", spoofed, { proxies, header: null }), "10.1.2.3", "behind a PROXY protocol proxy no header is believed");
+  assert.equal(clientIp("10.1.2.3", new Headers({ [header]: "1.1.1.1" }), { proxies, header: null }), "10.1.2.3", "behind a PROXY protocol proxy no header is read");
   assert.equal(ipKey("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
   assert.equal(ipKey("2001:db8::1"), "2001:db8:0:0::/64");
   assert.equal(ipKey("198.51.100.4"), "198.51.100.4");
@@ -124,7 +124,7 @@ test("a trusted proxy's connections are served as the client its PROXY header na
     createServer(async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
-      res.end(`[${addressOf(req.socket)} ${req.url} ${body}]`);
+      res.writeHead(200, { "content-type": "text/plain" }).end(`[${addressOf(req.socket)} ${req.url} ${body}]`);
     });
   const behind = echo();
   acceptProxied(behind, proxyList(["127.0.0.1"]), 300);
@@ -134,13 +134,13 @@ test("a trusted proxy's connections are served as the client its PROXY header na
   assert.match(await exchange(proxied, header.subarray(0, 10), header.subarray(10), get("/two")), /\[203\.0\.113\.9 \/two \]/, "header in pieces, the request after it");
   const both = await exchange(proxied, header, get("/a", false) + post("/b", "hello"));
   assert.deepEqual(both.match(/\[[^\]]*\]/g), ["[203.0.113.9 /a ]", "[203.0.113.9 /b hello]"], "every request on the connection, bodies whole");
-  assert.equal(await exchange(proxied, get("/spoof")), "", "without a header the connection is closed unanswered");
+  assert.equal(await exchange(proxied, get("/plain")), "", "without a header the connection is closed unanswered");
   assert.equal(await exchange(proxied), "", "and when none comes in time");
 
   const direct = echo();
   acceptProxied(direct, proxyList(["10.0.0.0/8"]));
   const port = await listening(direct);
-  assert.match(await exchange(port, get("/plain")), /\[127\.0\.0\.1 \/plain \]/, "anyone else connects as they are");
+  assert.match(await exchange(port, get("/plain")), /\[127\.0\.0\.1 \/plain \]/, "other addresses connect as they are");
   const claimed = await exchange(port, header, get("/claim"));
   assert.doesNotMatch(claimed, /203\.0\.113\.9/, "and cannot name a client");
   assert.match(claimed, /^HTTP\/1\.1 400/);
@@ -177,11 +177,11 @@ test("quotes are limited per address and in how many one address holds for a wal
   assert.equal((await d.post("/v1/quotes", run(b.address), {}, "198.51.100.2")).status, 201, "another address has its own bucket");
   assert.equal((await d.request("/health", {}, "198.51.100.1")).status, 200, "health is never limited");
 
-  const victim = await d.client();
-  for (let i = 0; i < 5; i++) assert.equal((await d.post("/v1/quotes", run(victim.address), {}, `198.51.100.${20 + i}`)).status, 201, "quotes asked for in a wallet's name are not the wallet's");
-  for (let i = 0; i < 2; i++) assert.equal((await d.post("/v1/quotes", run(victim.address), {}, "198.51.100.25")).status, 201);
-  assert.equal(await errorOf(await d.post("/v1/quotes", run(victim.address), {}, "198.51.100.25")), "too_many_open_quotes", "the address that holds them is refused");
-  assert.equal((await d.post("/v1/quotes", run(victim.address), {}, "198.51.100.30")).status, 201, "and the wallet still gets quotes from its own");
+  const named = await d.client();
+  for (let i = 0; i < 5; i++) assert.equal((await d.post("/v1/quotes", run(named.address), {}, `198.51.100.${20 + i}`)).status, 201, "quotes asked for in a wallet's name are not the wallet's");
+  for (let i = 0; i < 2; i++) assert.equal((await d.post("/v1/quotes", run(named.address), {}, "198.51.100.25")).status, 201);
+  assert.equal(await errorOf(await d.post("/v1/quotes", run(named.address), {}, "198.51.100.25")), "too_many_open_quotes", "the address that holds them is refused");
+  assert.equal((await d.post("/v1/quotes", run(named.address), {}, "198.51.100.30")).status, 201, "and the wallet still gets quotes from its own");
 
   const silent = await d.client();
   const reviewer = await d.client();

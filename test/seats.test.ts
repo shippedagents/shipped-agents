@@ -442,7 +442,7 @@ test("a renewal quote asked for in the holder's name leaves the holder's own pay
   const own = await d.quote({ product: "seat", client: client.address, brief, agentId });
   const named = await d.quote({ product: "seat", client: client.address, brief, agentId }, "198.51.100.66");
   const res = await pay(client, `/v1/quotes/${own.quoteId}/pay`, { signature: await d.sign(client, own) });
-  assert.equal(res.status, 202, "nobody but the holder can make the holder's renewal quote unusable");
+  assert.equal(res.status, 202, "the holder's own renewal quote stays payable");
   const seen: Request[] = [];
   const stale = await d.payer(client, undefined, seen)(`http://desk.test/v1/quotes/${named.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, named) }) });
   assert.equal(stale.status, 409, "a second renewal of the same month is refused");
