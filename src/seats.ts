@@ -450,10 +450,11 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const agentId = c.req.param("agentId");
       await reader(c, agentId);
       const name = c.req.param("name").replace(/\.md$/, "");
-      const note = readNotes(notebook(agentId)).find((n) => n.name === name);
-      if (!note) throw new DeskError(404, "not_found", "The notebook has no note with that name.");
-      if (note.text === null) throw new DeskError(409, "note_unreadable", NOTE_UNREADABLE);
-      return c.body(noteMarkdown(name, note.text), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="${name}.md"`, "cache-control": "private, no-store" });
+      const book = notebook(agentId);
+      if (!book.list().includes(name)) throw new DeskError(404, "not_found", "The notebook has no note with that name.");
+      const [note] = readNotes({ list: () => [name], read: book.read });
+      if (note!.text === null) throw new DeskError(409, "note_unreadable", NOTE_UNREADABLE);
+      return c.body(noteMarkdown(name, note!.text), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="${name}.md"`, "cache-control": "private, no-store" });
     });
 
     app.post("/:agentId/notes/:name/delete", async (c) => {
