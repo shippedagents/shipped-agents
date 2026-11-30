@@ -22,8 +22,8 @@ export interface Config {
   workerBondBps: number;
   reviewWindow: number;
   caps: AssetRule[];
-  /** Payees agents may never pay. Private: kept in encrypted env, never written to the compose file or any output. */
-  blocked: Address[];
+  /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
+  blocked: Address[] | null;
   idleSeats: number;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null; perDay: number };
@@ -161,7 +161,8 @@ const list = (value: string | undefined): Address[] =>
  * - Record and money: SA_ENGAGEMENT_REGISTRY, SA_REGISTRY_FROM_BLOCK, SA_REVENUE_WALLET (x402 is off without it),
  *   SA_TREASURY; SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN and SA_PRICE_SEAT in USDG, required outside development
  *   mode (DEV_PRICES otherwise); SA_WORKER_BOND_BPS (1000), SA_REVIEW_WINDOW (3 days, seconds), SA_CAPS (JSON asset rules), SA_IDLE_SEATS (1).
- * - SA_BLOCKED_PAYEES (or BLOCKED_PAYEES): addresses agents may never pay, comma-separated. A secret.
+ * - SA_BLOCKED_PAYEES (or BLOCKED_PAYEES): addresses agents may never pay, comma-separated. A secret. Outside
+ *   development mode the desk does not boot without it; set it empty to block none.
  * - Seats: SA_SEAT_GRACE (7 days), SA_SEAT_RENEW_WINDOW (7 days) and SA_SEAT_RELEASE_EVERY (7 days), in seconds;
  *   SA_USAGE_MARKUP_BPS (0); SA_SEAT_MODEL_CAP (50) and SA_SEAT_SPEND_CAP (50), in USDG a month; SA_SEAT_WARN_PERCENT
  *   (80); SA_TOPUP_MIN (1) and SA_TOPUP_MAX (500), in USDG; SA_SEAT_SCHEDULES (5), SA_SEAT_RUNS_PER_DAY (12),
@@ -212,6 +213,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (emailProvider !== null && emailProvider !== "resend" && emailProvider !== "mailgun") throw new Error("SA_EMAIL_PROVIDER is resend or mailgun.");
 
   const dev = env.SA_DEV === "1";
+  const blocked = env.SA_BLOCKED_PAYEES ?? env.BLOCKED_PAYEES;
   return {
     dataDir: env.SA_DATA_DIR ?? "./data",
     dev,
@@ -227,7 +229,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     workerBondBps: int(env, "SA_WORKER_BOND_BPS", 1000),
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600),
     caps,
-    blocked: list(env.SA_BLOCKED_PAYEES ?? env.BLOCKED_PAYEES),
+    blocked: blocked === undefined ? null : list(blocked),
     idleSeats: int(env, "SA_IDLE_SEATS", 1),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null, perDay: int(env, "SA_EMAIL_PER_DAY", 20) },

@@ -142,7 +142,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
   const books = openBooks(join(dataDir, "ledgers"));
-  const policy = policyOf(config.caps, config.blocked);
+  const policy = policyOf(config.caps, config.blocked ?? []);
   const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
   const seatSkills = openSeatSkills({ db: store.db, dataDir, catalog, vault, sealer: enclave.sealer, policy });
