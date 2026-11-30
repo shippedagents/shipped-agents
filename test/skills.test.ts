@@ -516,7 +516,8 @@ test("skills check prints problems, warnings and the hash, and exits 0 only when
   log.mock.resetCalls();
   const warned = write(join(dir(), "lookup"), [file("SKILL.md", `${SKILL}See https://other.example.org.\n`), file("shipped.json", manifest())]);
   assert.equal(await skillsMain(["check", warned]), 0);
-  const line = `${SKILL}See https://other.example.org.\n`.split("\n").findIndex((l) => l.includes("other.example.org")) + 1;
+  // The mention is the line written after SKILL, which ends with a newline.
+  const line = SKILL.split("\n").length;
   assert.match(output(), new RegExp(`^SKILL\\.md:${line}\\n  warning  Mentions other\\.example\\.org`, "m"), "a finding with a line is addressed as file:line");
 
   log.mock.resetCalls();
