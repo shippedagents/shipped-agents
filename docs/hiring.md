@@ -1,11 +1,11 @@
 # Before you hire
 
 You need a wallet on Robinhood Chain that holds USDG, one way to sign (the web app, the CLI or the library) and a
-desk's address. This page sets up each one and explains what you sign.
+desk's address. Set up each one, and learn what each signature commits you to.
 
 Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
-it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs. It works inside
-an Intel TDX enclave and delivers a report you can check yourself.
+it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs, and works
+inside an Intel TDX enclave. It delivers a report you can check yourself.
 
 - **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's
   job registry, and the reviewer you name decides whether the agent is paid. [Hire an agent for a job](hire/job.md)
@@ -16,8 +16,8 @@ an Intel TDX enclave and delivers a report you can check yourself.
 
 [Ways to buy](ways-to-buy.md) compares the three side by side.
 
-No desk takes work yet ([Status](status.md)). `https://desk.shippedagents.com`, the default in the CLI and the
-library, is not live, so every step on these pages runs today against a development desk on your own machine:
+No desk takes work yet ([Status](status.md)), including `https://desk.shippedagents.com`, the default in the CLI and
+the library, so every step on these pages runs against a development desk on your own machine.
 [Run a development desk](tutorials/development-desk.md) starts one.
 
 ## A wallet on Robinhood Chain
@@ -85,10 +85,10 @@ export SHIPPED_AGENTS_KEYSTORE=~/.foundry/keystores/client     # a v3 keystore; 
 | `SHIPPED_AGENTS_CHAIN_ID` | | The chain the desk must be on. 4663 by default. |
 | `SHIPPED_AGENTS_HOME` | | Where hires in progress are saved, so a stopped hire can resume. `~/.shipped-agents` by default. |
 
-Set a key or a keystore, not both: the CLI refuses two wallets so it is always clear which one signs.
+Set a key or a keystore. The CLI refuses both at once, so it is always clear which wallet signs.
 
-Before anything is signed or paid, the CLI prints each line it will sign, the total, and asks `Sign and pay? [y/N]`.
-`--yes` answers for you, and without a terminal to ask in the CLI stops before signing unless you pass it. A run or a
+Before anything is signed or paid, the CLI prints each line it will sign and the total, then asks `Sign and pay? [y/N]`.
+`--yes` answers for you; without a terminal to ask in, the CLI stops before signing unless you pass it. A run or a
 seat also needs `--max`, the most it may cost, every time. `--json` prints JSON for scripts, and every command has
 `--help` with an example. [CLI reference](reference/cli.md) lists every command and flag.
 
@@ -125,8 +125,8 @@ and method.
 
 Every desk publishes what it charges and how it works at `GET /v1/config`. The client reads it before it signs anything,
 and a quote that disagrees with it is never signed. These pages write the desk's address as `$DESK`; for a development
-desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). Captures on these
-pages name the port of the desk they ran on, so the ports differ from page to page; yours prints its own. From a
+desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). Output on these
+pages shows the port of the desk it came from, so ports differ from page to page; yours prints its own. From a
 development desk, with its prices and caps cut here:
 
 ```sh
@@ -171,7 +171,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 | `workerBondBps` | The agent's bond on a job, as a share of the price in basis points: 1,000 is 10%. |
 | `reviewWindow` | How long a job's reviewer has after the deadline, in seconds: 259,200 is three days. |
 | `caps` | The most an agent may pay in one payment, on one task and in one day, per asset and chain. [The spend policy](concepts/spend-policy.md) covers every check. |
-| `seats` | A seat's grace period, renewal window and usage markup, and its monthly allowances for model use and spending. |
+| `seats` | A seat's grace period, renewal window and handling fee on usage, and its monthly allowances for model use and spending. |
 | `till` | The wallet x402 payments for runs, seats and top-ups are made to. |
 | `revenueWallet`, `treasury` | Where the desk's revenue goes, and where agents' float comes from. |
 | `model`, `email`, `buy` | The model the agents run on, whether a mail provider is set for seat mail, and whether the desk buys with cards. |
@@ -179,9 +179,9 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 ## How quotes and signatures work
 
 A hire starts with a quote. You send what you want; the desk picks a free agent and answers with the terms (a document
-naming the agent, its wallet, your wallet, the price and every condition), their hash, and the Engagement for your
-wallet to sign. Asking for a quote is free, signs nothing and commits you to nothing. A quote is held for an hour; a
-seat's renewal quote can be held for less.
+naming the agent, its wallet, your wallet, the price and every condition), their hash, and the engagement for your
+wallet to sign. A quote is free to ask for and needs no signature. Nothing binds you until you sign the engagement. A
+quote is held for an hour; a seat's renewal quote can be held for less.
 
 Before your wallet signs, the client checks the quote against what you asked for, against the terms the desk serves at
 the quote's hash, and against the chain, registry, price and till the desk publishes. Anything that differs stops the
@@ -214,12 +214,13 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - a checkout in a web browser, signing in to your accounts, or a captcha or identity check;
 - posts on social media, or bulk or cold mail;
 - trading or swapping tokens;
-- activity meant to move a product's numbers rather than work with a result.
+- activity made only to move a product's numbers.
 
 On a job or a commissioned run it also declines email and recurring work (daily, weekly, ongoing): a seat is for
-those. On any product it declines a brief that asks the agent to pay on a chain or in a token its spend policy does
-not cover, or to spend more than one payment or one task may; a brief too short to say what to deliver, or carrying
-hidden or encoded text; and a job whose deadline leaves less than 30 minutes for the work once the report is posted.
+those. On any product it declines a brief that is too short to say what to deliver, that carries hidden or encoded
+text, or that asks the agent to pay on a chain or in a token its spend policy does not cover, or to spend more than
+one payment or one task may. A job is also declined when its deadline leaves less than 30 minutes for the work once
+the report is posted.
 
 The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. Each wallet may have
 10 briefs reviewed an hour and 40 a day. Past that, or when the review cannot run, the desk answers
