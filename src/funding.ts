@@ -206,8 +206,8 @@ export async function fundingBatches({ config, chains, safe, needs, wallets, reg
       refused.push({ chainId, chain: name, reason: problem });
       continue;
     }
-    const code = await reads!.getCode({ address: safe }).catch(() => undefined);
-    if (code === undefined) {
+    const code = await reads!.getCode({ address: safe }).catch(() => null);
+    if (code === null) {
       refused.push({ chainId, chain: name, reason: `Whether ${safe} is a contract on ${name} could not be read. Ask again once ${name} answers.` });
       continue;
     }
