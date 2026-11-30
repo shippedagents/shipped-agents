@@ -212,6 +212,11 @@ test("the mail webhook and the unsubscribe links answer through the mail service
   const res = await d.request("/v1/inbound/email", { method: "POST", body: "{}" });
   assert.equal(res.status, 404, "no provider is configured here");
   assert.equal(((await res.json()) as { error: string }).error, "no_inbox");
+  const large = await d.request("/v1/inbound/email", { method: "POST", body: "x".repeat(4 * 1024 * 1024) });
+  assert.equal(((await large.json()) as { error: string }).error, "no_inbox", "mail over the 3 MB request limit still reaches the mail service");
+  const huge = await d.request("/v1/inbound/email", { method: "POST", body: "x".repeat(40 * 1024 * 1024 + 1) });
+  assert.equal(huge.status, 413);
+  assert.deepEqual(await huge.json(), { error: "too_large", detail: "Mail is at most 40 MB." });
   const link = await d.request(`/v1/mail/unsubscribe/${"A".repeat(40)}`, { method: "POST" });
   assert.equal(link.status, 404);
   assert.match(((await link.json()) as { detail: string }).detail, /ask to stop/);
