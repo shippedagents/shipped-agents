@@ -262,7 +262,8 @@ import { createClient } from "./src/client.ts";
 import { nodeChecks } from "./src/client/node.ts";
 
 const rpc = process.env.SHIPPED_AGENTS_RPC;
-const shipped = createClient({ desk: process.env.SHIPPED_AGENTS_URL, rpc, ...nodeChecks({ rpc }) });
+const desk = process.env.SHIPPED_AGENTS_URL;
+const shipped = createClient({ desk, rpc, ...nodeChecks({ rpc, desk }) }); // desk: read that desk's own evidence from it
 
 const check = await shipped.verifyAgent(process.argv[2]!, { allowUnattested: true }); // dev evidence: a development desk only
 const unchecked = (check.unchecked as { name: string }[]).map((c) => c.name);
@@ -271,12 +272,13 @@ console.log({ ok: check.ok, verified: check.verified, failures: check.failures, 
 
 ```text
 $ node --disable-warning=ExperimentalWarning verify-agent.ts 26704
-{ ok: false, verified: false, failures: [ 'fetch' ], unchecked: [] }
+{ ok: true, verified: false, failures: [], unchecked: [ 'allowed', 'attested' ] }
 ```
 
-In Node, the library reads the evidence through the network guard, which allows only public `https` addresses, so
-against a development desk at `http://127.0.0.1` the check stops at `fetch` ("Only https URLs are allowed."); the CLI's
-`verify` above reads the evidence from the desk you name. Against a deployed desk, `ok` means no check failed and
+In Node, the library reads the evidence through the network guard, which allows only public `https` addresses. `desk`
+in `nodeChecks` makes the one exception the CLI's `verify` above makes: evidence on that desk's own origin is read from
+the desk directly, which is how an agent of a development desk at `http://127.0.0.1` is checked. Without it, that agent
+stops at `fetch` ("Only https URLs are allowed."). Against a deployed desk, `ok` means no check failed and
 `verified` that nothing was left unchecked either. The flag keeps Node's notice that SQLite is experimental off the
 output.
 

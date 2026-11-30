@@ -12,6 +12,7 @@ import { canonical, hashJson } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { openRecord, type PublicEntry, type PublicRecord } from "../src/checkpoints.ts";
 import { chainOf, USDG } from "../src/chain.ts";
+import { nodeChecks } from "../src/client/node.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { CollateralError, type Pins, type QuoteVerdict } from "../src/evidence.ts";
 import { indexer, reasonOf, shippedRecords, type Indexer } from "../src/indexer.ts";
@@ -346,6 +347,16 @@ test("the CLI separates exit codes, reads pins files, prints JSON and never prin
   out.length = 0;
   assert.equal(await run(["agent", ids.dev.toString(), "--registry", w.registry, "--rpc", "http://reader:pass@127.0.0.1:1/v1/secret-key"]), EXIT.unavailable);
   assert.deepEqual(out, ["Verification could not run: The RPC at http://127.0.0.1:1 (from --rpc) could not be reached. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC."], "the RPC by its origin only: a key can sit in the path or before the host");
+});
+
+test("the library's Node checks read a development desk's evidence from it only when given that desk", async () => {
+  const check = (desk?: string) => nodeChecks({ rpc: w.url, ...(desk ? { desk } : {}) }).verifyAgent!(ids.dev.toString(), { allowUnattested: true, registry: w.registry, chainId: 31337 }) as unknown as Promise<Verification>;
+  const guarded = await check();
+  assert.deepEqual(guarded.failures, ["fetch"]);
+  assert.match(guarded.checks.find((c) => c.name === "fetch")!.detail, /Only https URLs are allowed/);
+  const named = await check(base);
+  assert.equal(named.ok, true, named.report);
+  assert.deepEqual(named.unchecked.map((c) => c.name), ["allowed", "attested"], "what the CLI leaves unchecked for the same agent");
 });
 
 test("an RPC that cannot be reached is named by its origin and the setting it came from", async (t) => {

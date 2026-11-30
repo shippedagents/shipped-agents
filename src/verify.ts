@@ -992,7 +992,12 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
  * machine can be checked; any other address goes through the network guard. Both stop at the same size and time, and
  * neither follows a redirect.
  */
-function evidenceFrom(desk: string, get: Fetch): FetchEvidence {
+/**
+ * Reads evidence on `desk`'s own origin from the desk directly, with the guard's size and time limits and no
+ * redirects, so an agent of a development desk on loopback can be checked. Evidence anywhere else goes through the
+ * network guard.
+ */
+export function evidenceFrom(desk: string, get: Fetch = globalThis.fetch): FetchEvidence {
   const origin = new URL(desk).origin;
   return async (url) => {
     if (!URL.canParse(url) || new URL(url).origin !== origin) return fetchDocument(url);

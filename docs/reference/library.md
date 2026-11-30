@@ -75,8 +75,8 @@ or 0.25."
 
 ### `nodeChecks(options)`
 
-`nodeChecks({ rpc?, pccsUrl? })` from `src/client/node.ts` returns `{ verifyQuote, verifyAgent }` for Node. Spread it
-into the options:
+`nodeChecks({ rpc?, pccsUrl?, desk? })` from `src/client/node.ts` returns `{ verifyQuote, verifyAgent }` for Node.
+Spread it into the options:
 
 ```ts
 import { createClient } from "./src/client.ts";
@@ -88,9 +88,10 @@ const shipped = createClient({ rpc, ...nodeChecks({ rpc }) });
 
 `pccsUrl` names the collateral service Intel's quote checks read (`SA_PCCS_URL` in the CLI). Without `nodeChecks`, a
 report's `intel` check is listed as not checked and `verifyAgent` throws `needs_node`. `verifyAgent` reads the agent's
-evidence through the network guard, which allows only public `https` addresses, so an agent on a development desk at
-`http://127.0.0.1` fails `fetch` ("Only https URLs are allowed."); `npm run cli -- verify agent` reads it from the desk
-you name.
+evidence through the network guard, which allows only public `https` addresses. `desk` names a desk whose own
+evidence addresses are read from it directly, with the same size and time limits and no redirects, as
+`npm run cli -- verify agent --desk` does: that is how an agent of a development desk at `http://127.0.0.1` is checked.
+Without `desk`, such an agent fails `fetch` ("Only https URLs are allowed.").
 
 ## The client
 
