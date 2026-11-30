@@ -436,17 +436,18 @@ test("a release cut off before its engagement ended on chain finishes after a re
   assert.equal(d.store.seats.get(h.id)!.state, "released", "a second pass changes nothing");
 });
 
-test("a renewal quote replaced by a newer one, or made stale by another renewal, is refused before any payment", async () => {
+test("a renewal quote asked for in the holder's name leaves the holder's own payable, and is stale once that is paid", async () => {
   const { client, agentId, holding } = await buy();
   await d.travel(holding().ends_at - now() - 3 * DAY);
-  const first = await d.quote({ product: "seat", client: client.address, brief, agentId });
-  const second = await d.quote({ product: "seat", client: client.address, brief, agentId });
+  const own = await d.quote({ product: "seat", client: client.address, brief, agentId });
+  const named = await d.quote({ product: "seat", client: client.address, brief, agentId }, "198.51.100.66");
+  const res = await pay(client, `/v1/quotes/${own.quoteId}/pay`, { signature: await d.sign(client, own) });
+  assert.equal(res.status, 202, "the holder's own renewal quote stays payable");
   const seen: Request[] = [];
-  const stale = await d.payer(client, undefined, seen)(`http://desk.test/v1/quotes/${first.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, first) }) });
-  assert.equal(stale.status, 410, "only the newest renewal quote can be paid");
+  const stale = await d.payer(client, undefined, seen)(`http://desk.test/v1/quotes/${named.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, named) }) });
+  assert.equal(stale.status, 409, "a second renewal of the same month is refused");
+  assert.equal(((await stale.json()) as { error: string }).error, "renewal_stale");
   assert.equal(seen.length, 1, "no payment was asked for");
-  const res = await pay(client, `/v1/quotes/${second.quoteId}/pay`, { signature: await d.sign(client, second) });
-  assert.equal(res.status, 202);
   const other = await d.client();
   const notHers = await d.post("/v1/quotes", { product: "seat", client: other.address, brief, agentId });
   assert.equal(notHers.status, 404, "only the holder renews");

@@ -8,7 +8,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createClient } from "../src/client.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { DeskError, type Desk } from "../src/desk.ts";
-import { deskHiring, remoteHiring } from "../src/hiring.ts";
+import { deskHiring, quoteView, remoteHiring, type Hiring } from "../src/hiring.ts";
 import { createMcpServer, mountMcp, MCP_VERSION, type McpOptions, type Verify } from "../src/mcp.ts";
 import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
 import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
@@ -20,10 +20,10 @@ const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.shippeda
 const client = "0x00000000000000000000000000000000000000C1";
 const agentWallet = "0x00000000000000000000000000000000000000a1";
 
-function stubDesk() {
+function stubDesk(): Hiring {
   const quotes = new Map<string, Quote>();
   const tasks = new Map<string, TaskRow>();
-  const desk: Pick<Desk, "quote" | "acceptJob"> = {
+  const desk: Pick<Desk, "acceptJob"> & { quote: (input: unknown) => Quote } = {
     quote(input) {
       const parsed = quoteRequest.safeParse(input);
       if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
@@ -44,7 +44,7 @@ function stubDesk() {
     quotes: { get: (id: string) => (quotes.has(id) ? ({ terms: quotes.get(id)!.document } as QuoteRow) : undefined) },
     tasks: { get: (id: string) => tasks.get(id) },
   } as unknown as Pick<Store, "quotes" | "tasks">;
-  return deskHiring({ config, store, desk });
+  return { ...deskHiring({ config, store, desk }), quote: async (input) => quoteView(desk.quote(input), config) };
 }
 
 async function connected(options: Partial<McpOptions> = {}) {

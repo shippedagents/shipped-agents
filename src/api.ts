@@ -18,7 +18,7 @@ import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, type Terms } from "./quote.ts";
 import { engagementTypedData } from "./registry.ts";
-import { clientIp, ipKey, proxyList, type Limiter } from "./limits.ts";
+import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
 import type { Holdings } from "./lifecycle.ts";
@@ -62,15 +62,18 @@ export type { Seats };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
-// Requests that can ask for a quote, through the API, MCP or A2A, also spend the quote bucket.
-const QUOTING = new Set(["POST /v1/quotes", "POST /mcp", "POST /a2a"]);
+// MCP and A2A quote through this route in process, so each quote spends the bucket whichever way it came.
+const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
+const JSON_RPC = new Set(["/mcp", "/a2a"]);
 const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
-  return (env?.server ?? env)?.incoming?.socket?.remoteAddress;
+  return addressOf((env?.server ?? env)?.incoming?.socket);
 };
+// Operator requests are signed by an operator wallet, so they count apart from the anonymous traffic of their address.
+const operatorPath = (path: string) => path === "/metrics" || path.startsWith("/v1/ops/");
 
 export interface ApiDeps {
   config: Config;
@@ -106,7 +109,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const reads = chains.reads as PublicClient;
   const sources: Sources = { config, store, payments: till.forTask };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
-  const requests = new WeakMap<Request, { id: string; ip: string }>();
+  const header = config.proxyProtocol ? null : config.clientIpHeader;
+  // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
+  const requests = new WeakMap<Context, { id: string; ip: string }>();
+  const callerOf = (c: Context) => ipKey(requests.get(c)?.ip ?? "unknown");
   const now = () => Math.floor(Date.now() / 1000);
 
   const json = <T>(c: Context, schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } } }): Promise<T> =>
@@ -140,7 +146,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     }
     if (error instanceof IllegalMove) return c.json({ error: "conflict", detail: "The task moved on while this request ran. Read it again." }, 409);
     if ((error instanceof HttpError && error.status < 500) || error instanceof MailError) return c.json({ error: error.code, detail: error.message }, error.status as 400);
-    log.error("request failed", { request: requests.get(c.req.raw)?.id, path: c.req.path, error });
+    log.error("request failed", { request: requests.get(c)?.id, path: c.req.path, error });
     return c.json({ error: "internal", detail: "Something went wrong on our side. Try again in a minute." }, 500);
   });
   app.notFound((c) => c.json({ error: "not_found", detail: `Nothing is at ${c.req.method} ${c.req.path}. The API is described at ${config.publicUrl}/openapi.json.` }, 404));
@@ -148,8 +154,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.use("*", async (c, next) => {
     const given = c.req.header("x-request-id");
     const id = given && REQUEST_ID.test(given) ? given : randomUUID();
-    const ip = clientIp(peerOf(c), c.req.raw.headers, { proxies, header: config.clientIpHeader });
-    requests.set(c.req.raw, { id, ip });
+    const ip = clientIp(peerOf(c), c.req.raw.headers, { proxies, header });
+    requests.set(c, { id, ip });
     c.header("x-request-id", id);
     if (lifecycle.draining && !UNLIMITED.has(c.req.path)) {
       c.header("connection", "close");
@@ -181,13 +187,16 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.use("*", async (c, next) => {
     if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
-    const ip = ipKey(requests.get(c.req.raw)?.ip ?? "unknown");
-    const buckets = [["ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
+    const ip = callerOf(c);
+    const buckets = [[operatorPath(c.req.path) ? "ops" : "ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
     for (const [rule, bucket] of buckets) {
       const take = limits.take(`${rule}:${ip}`, bucket);
       if (take.ok) continue;
       metrics.count("rate_limited_total", "Requests refused by a rate limit.", { rule });
-      throw new DeskError(429, "rate_limited", `Too many requests from this address. Try again in ${take.retryAfter} seconds.`, take.retryAfter);
+      const refused = new DeskError(429, "rate_limited", `Too many requests from this address. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+      if (!JSON_RPC.has(c.req.path)) throw refused;
+      c.header("retry-after", String(take.retryAfter));
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: RATE_LIMITED, message: refused.message, data: { retryAfter: take.retryAfter } } }, 429);
     }
     await next();
   });
@@ -278,7 +287,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
-    return c.json(quoteView(desk.quote(body), config), 201);
+    return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
   });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.

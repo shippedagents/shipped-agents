@@ -75,10 +75,13 @@ export interface Hiring {
   task: (taskId: string) => Promise<TaskView>;
 }
 
-export function deskHiring({ config, store, desk, payments }: Sources & { desk: { quote: (input: unknown) => Quote; acceptJob: (quoteId: string, signature: Hex) => Promise<TaskRow> } }): Hiring {
+/**
+ * The desk's own hiring, for MCP and A2A in the same process. Quotes are left out: those go through POST /v1/quotes
+ * as the caller, so the quote limits count them like any other.
+ */
+export function deskHiring({ config, store, desk, payments }: Sources & { desk: { acceptJob: (quoteId: string, signature: Hex) => Promise<TaskRow> } }): Omit<Hiring, "quote"> {
   const sources = { config, store, payments };
   return {
-    quote: async (request) => quoteView(desk.quote(request), config),
     acceptJob: async (quoteId, signature) => acceptedView(await desk.acceptJob(quoteId, signature), sources),
     async task(taskId) {
       const task = store.tasks.get(taskId);

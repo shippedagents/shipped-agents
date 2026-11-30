@@ -5,6 +5,9 @@
 # arrive as encrypted environment variables, which are not measured, and each may only be the value of the variable of
 # its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
 # from the environment. SA_BLOCKED_PAYEES has to be set, empty or not: compose stops when it is missing.
+#
+# Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
+# reads it only from the edge network the two share.
 services:
   shipped-agents:
     image: {{IMAGE}}
@@ -20,7 +23,11 @@ services:
     volumes:
       - /var/run/dstack.sock:/var/run/dstack.sock
       - shipped-agents-data:/data
+    networks:
+      - edge
     environment:
+      SA_PROXY_PROTOCOL: "1"
+      SA_TRUSTED_PROXIES: "172.31.250.0/24"
 {{SETTINGS}}
       SA_ANTHROPIC_API_KEY: ${SA_ANTHROPIC_API_KEY}
       SA_RPC_URL: ${SA_RPC_URL}
@@ -53,12 +60,21 @@ services:
       TARGET_ENDPOINT: "shipped-agents:8080"
       DNS_PROVIDER: "cloudflare"
       SET_CAA: "true"
+      ACCEPT_PROXY_PROTOCOL: "true"
+      SEND_PROXY_PROTOCOL: "true"
       CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
     volumes:
       - /var/run/dstack.sock:/var/run/dstack.sock
       - cert-data:/etc/letsencrypt
       - evidences:/evidences
+    networks:
+      - edge
 volumes:
   shipped-agents-data:
   cert-data:
   evidences:
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24

@@ -62,6 +62,8 @@ export interface QuoteRow {
   product: Product;
   agent_id: string;
   client: string;
+  /** The network address that asked for the quote, as rate limits key it. */
+  caller: string | null;
   terms: string;
   terms_hash: string;
   message: string;
@@ -212,6 +214,9 @@ create table if not exists seat_notices (holding_id text not null, key text not 
 
 // Columns added after the first schema shipped. A data directory from an older build gains them on open.
 const ADDED: Record<string, Record<string, string>> = {
+  quotes: {
+    caller: "text",
+  },
   tasks: {
     envelope: "text",
     failed_from: "text",
@@ -307,7 +312,7 @@ export function openStore(dataDir: string) {
     },
     quotes: {
       add: (row: Omit<QuoteRow, "created_at" | "status">) =>
-        run("insert into quotes (id, product, agent_id, client, terms, terms_hash, message, price, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.terms, row.terms_hash, row.message, row.price, row.expires_at, now()),
+        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.expires_at, now()),
       get: (id: string) => one<QuoteRow>("select * from quotes where id = ?", id),
       byTermsHash: (hash: string) => one<QuoteRow>("select * from quotes where terms_hash = ?", hash.toLowerCase()),
       /** Marks the quote accepted once; a second caller gets false. A quote is used once, whatever happens next. */
@@ -316,7 +321,7 @@ export function openStore(dataDir: string) {
       expireFor: (agentId: string) => Number(run("update quotes set status = 'expired' where agent_id = ? and status = 'open'", agentId).changes),
       openFor: (agentId: string) => all<QuoteRow>("select * from quotes where agent_id = ? and status = 'open' and expires_at >= ?", agentId, now()),
       openTotal: () => Number(one<{ n: number }>("select count(*) as n from quotes where status = 'open' and expires_at >= ?", now())!.n),
-      openCount: (client: string) => Number(one<{ n: number }>("select count(*) as n from quotes where lower(client) = lower(?) and status = 'open' and expires_at >= ?", client, now())!.n),
+      openCount: (client: string, caller: string) => Number(one<{ n: number }>("select count(*) as n from quotes where lower(client) = lower(?) and caller = ? and status = 'open' and expires_at >= ?", client, caller, now())!.n),
       /** Quotes nobody accepted, gone for `age` seconds. Accepted terms stay: their hash and address are on chain. */
       prune: (age: number) => Number(run("delete from quotes where status != 'accepted' and expires_at < ? and id not in (select quote_id from tasks)", now() - age).changes),
     },

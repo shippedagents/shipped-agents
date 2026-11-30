@@ -73,11 +73,13 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 
 | Limit | Applies to | Burst | Refill |
 | --- | --- | --- | --- |
-| `ip` | Every request from one network address (one IPv4 address, or one IPv6 /64) | 120 | 120 a minute |
+| `ip` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes count apart, with the same numbers | 120 | 120 a minute |
 | `quoteIp` | Quotes from one network address, on top of `ip` | 20 | 0.5 a minute |
-| `quoteClient` | Quotes naming one client wallet, from anywhere | 10 | 0.5 a minute |
-| `openQuotes` | Quotes one client may hold open at once | 5 | |
+| `quoteClient` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | 10 | 0.5 a minute |
+| `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
 | `silences` | Delivered jobs left to a refund without a ruling, after which a wallet gets no new quotes | 2 | |
+
+On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`.
 
 ## Every error code
 
@@ -231,8 +233,8 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `error` | Example `detail` | Thrown in |
 | --- | --- | --- |
 | `rate_limited` | Too many requests from this address. Try again in … seconds. | `src/api.ts` |
-| `too_many_open_quotes` | This wallet holds … open quotes. Accept one, or ask again once one expires: each lasts an hour. | `src/desk.ts` |
-| `too_many_quotes` | This wallet asked for too many quotes. Try again in … seconds. | `src/desk.ts` |
+| `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `src/desk.ts` |
+| `too_many_quotes` | This wallet took up too many quotes in a short time. Nothing was charged. Try again in … seconds. | `src/desk.ts` |
 | `too_many_topups` | This seat has three top-ups waiting for payment. Pay one, or ask again once one expires: each lasts an hour. | `src/usage.ts` |
 
 ### 500 Server error
