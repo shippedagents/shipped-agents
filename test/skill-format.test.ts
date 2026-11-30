@@ -87,6 +87,10 @@ test("YAML that could expand, hide or mislead is refused with its line in SKILL.
   yamlError("name: x\n...\nmore: y", /one document/);
   yamlError("- a\n- b", /not a list/);
   yamlError("tools: - a", /next line/);
+  yamlError("tools: [a, b", /: The list has no closing \]\.$/);
+  yamlError("metadata: {author: me", /: The mapping has no closing }\.$/);
+  yamlError("metadata: {tags: [a]}", /: Lists and mappings inside a mapping are not read\.$/);
+  yamlError("metadata: {a: 1,, b: 2}", /: The mapping has an empty entry between two commas\.$/);
   yamlError("tools:\n  - a: b", /plain values/);
   yamlError("name: @x", /cannot start with @/);
   yamlError("  name: x", /left edge/);
@@ -106,6 +110,7 @@ test("the front matter follows the Agent Skills rules for name and description",
   assert.match(problems(skill(`name: lookup\ndescription: ${"a".repeat(1025)}`)), /at most 1024 characters. This one is 1025/);
   assert.match(problems(skill("name: lookup\ndescription: \"\"")), /description is missing or empty/);
   assert.match(problems(skill("name: lookup")), /description is missing/);
+  assert.match(problems(skill("license: MIT")), /name and description are missing or empty/);
   assert.match(problems(skill("name: lookup\ndescription: Looks up.", "")), /no instructions after the front matter/);
   assert.equal(skill("name: lookup\ndescription: Looks up.").name, "lookup");
   assert.equal(skill("name: lookup\ndescription: [a list]").name, "lookup");
@@ -164,7 +169,7 @@ const refusedManifest = (over: Record<string, unknown>, message: RegExp) => {
   assert.ok(result.problems.some((p) => message.test(p)), `${JSON.stringify(result.problems)} should match ${message}`);
 };
 
-test("a manifest without a schema is read as the first format and migrated, without changing its hash", () => {
+test("a manifest without a schema is read as the first format and migrated, and a field or schema it cannot read is named", () => {
   const raw = { name: "lookup", version: "1.0.0", hosts: ["API.Example.com"], spend: [{ chainId: 4663, asset: USDG.toLowerCase(), perCall: "1", perJob: "5" }], payees: [PAYEE], publisher: PAYEE.toLowerCase() };
   const result = parseManifest(raw);
   assert.equal(result.migratedFrom, 1);

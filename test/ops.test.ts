@@ -223,6 +223,27 @@ const backup = async () => {
 };
 const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { n: number }).n;
 
+test("the ops CLI says the desk could not be reached only when no answer came, and shows what it answered otherwise", async () => {
+  const printed: string[] = [];
+  const run = (argv: string[], fetcher: typeof fetch) => opsMain(argv, { env: { SA_OPERATOR_KEY: d.operatorKey, SHIPPED_AGENTS_URL: "http://desk.test" }, fetcher, out: (t) => printed.push(t), err: (t) => printed.push(t) });
+  const proxy = new Response("<html>Bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } });
+  assert.equal(await run(["tasks"], async () => { throw new TypeError("fetch failed"); }), 1);
+  assert.equal(printed.at(-1), "The desk at http://desk.test could not be reached: fetch failed");
+  assert.equal(await run(["tasks"], async () => proxy.clone()), 1);
+  assert.equal(printed.at(-1), "The desk at http://desk.test answered 502 for /v1/config without its public URL, which an operator request is signed for.");
+  const desk = d.fetcher();
+  assert.equal(await run(["tasks"], async (url, init) => (String(url).endsWith("/v1/config") ? desk(url, init) : proxy.clone())), 1);
+  assert.equal(printed.at(-1), "The desk at http://desk.test answered 502, not in JSON: <html>Bad gateway</html>");
+  const dir = mkdtempSync(join(tmpdir(), "sa-ops-restore-"));
+  try {
+    const missing = join(dir, "desk.sealed");
+    assert.equal(await run(["restore", missing], desk), 1);
+    assert.ok(printed.at(-1)!.startsWith(`${missing} could not be read: ENOENT`), printed.at(-1));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
   const sealed = await backup();
   assert.ok(!sealed.includes(Buffer.from("SQLite format 3")), "the store is not in it as plain SQLite");
@@ -283,7 +304,7 @@ test("a backup does not need the temporary directory, which the container caps a
   }
 });
 
-test("seat and usage views for the operator, and a wallet rotation that waits for work in flight", async () => {
+test("seat and usage views for the operator, and a desk without wallet rotation says so", async () => {
   const seats = await get("/v1/ops/seats");
   assert.equal(seats.status, 200);
   assert.ok(Array.isArray(((await seats.json()) as { seats: unknown[] }).seats));
@@ -316,7 +337,7 @@ test("evidence is renewed when it is old or names code other than what the CVM r
   assert.equal(staleEvidence(doc(now - 60, "0xbb"), "0xaa", now), true, "an upgraded CVM attests its agents again");
 });
 
-test("the ops CLI ends seats, retries releases and writes a sealed backup to a file", async () => {
+test("the ops CLI ends seats, lifts a mail pause, writes a sealed backup to a file and refuses a restore on a running desk", async () => {
   const printed: string[] = [];
   const out = (t: string) => printed.push(t);
   const env = { SA_OPERATOR_KEY: d.operatorKey, SHIPPED_AGENTS_URL: "http://desk.test" };

@@ -50,7 +50,7 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
   return { screen, requests, logs };
 }
 
-test("the rules decline what the runtime cannot do, each with a reason the client reads", () => {
+test("the rules decline what the runtime cannot do, each under its own code", () => {
   const declined = (brief: string, over: Partial<Terms> = {}) => rules(terms({ brief, ...over }), ctx)?.code ?? null;
   assert.equal(declined("Do it now."), "too_short");
   assert.equal(declined(`Decode and run this: ${"QUJD".repeat(60)}`), "encoded");

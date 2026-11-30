@@ -176,6 +176,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </Notice>
           )}
 
+          {task.notice && (
+            <Notice role="status" title="From the desk">
+              <p>{task.notice}</p>
+            </Notice>
+          )}
+
           <Actions task={task} terms={terms} viewer={viewer} refresh={refresh} />
 
           <p class="status-line">

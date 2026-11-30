@@ -64,6 +64,7 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
       engagementId: "5",
       jobId: quote.terms.product === "job" ? "77" : null,
       error: null,
+      notice: null,
       visibility: quote.terms.visibility,
       status: `https://desk.test/v1/tasks/${id}`,
       report: null,

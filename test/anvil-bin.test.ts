@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,6 +42,12 @@ async function upstream(answer: boolean) {
 }
 
 const serving = (port: number) => fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then(() => true, () => false);
+
+test("the ANVIL_BIN setting names every script that starts its anvil", () => {
+  const example = readFileSync(join(import.meta.dirname, "..", ".env.example"), "utf8");
+  const described = /((?:^# (?![A-Z0-9_]+=).*\n)+)# ANVIL_BIN=/m.exec(example)![1]!.replace(/^# /gm, "").replace(/\s+/g, " ");
+  for (const script of ["npm run rehearse:fork", "npm run desk:scripted", "ops/smoke-desk.ts"]) assert.ok(described.includes(script), script);
+});
 
 test("a fork whose RPC refuses, cannot be reached or does not answer stops with one line, and no anvil is left", async (t) => {
   const refusing = await upstream(true);

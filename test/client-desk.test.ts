@@ -81,6 +81,8 @@ test("a job from quote to accepted report: the reviewer reads the parties report
   const review = clientFor(reviewer, { jobs: sdk.jobs });
   const read = await review.report(task.id, { allowUnattested: true });
   assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  assert.equal(read.verdict.ok, true, "the enclave failure on a development runtime is allowed");
+  assert.equal(read.verdict.checks.find((c) => c.name === "enclave")?.ok, false, "and stays failed in checks");
   assert.deepEqual(read.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "deliverable", "engagement", "envelope", "evidence", "payments", "task", "transcript"]);
   assert.match(read.verdict.warnings.join(" "), /development runtime/);
   assert.match(read.report!.deliverable.body, /The work, in full/);

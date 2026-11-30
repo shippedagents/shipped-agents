@@ -1,13 +1,12 @@
+// The three hire forms as plain values, their checks, and the quote request each one becomes. The desk checks
+// everything again; these checks only catch what can be fixed before asking it.
+
 import { getAddress, isAddress, type Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Hire } from "../src/client.ts";
 import { usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 
-/**
- * The three hire forms as plain values, their checks, and the quote request each one becomes. The desk checks
- * everything again; these checks only catch what can be fixed before asking it.
- */
 export type Visibility = "public" | "parties";
 
 export interface JobForm {

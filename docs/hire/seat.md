@@ -527,7 +527,8 @@ Each entry in `notes` is `{ name, bytes, url }`, where `url` is the note's downl
 A note whose stored copy can no longer be opened is listed with `bytes: null` and `unreadable: true`, and `seat notes`
 prints `<name>  cannot be opened: remove it in the seat console, and the agent can write it again`. Reading it answers
 409 `note_unreadable`, "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it
-again.", and the export leaves it out and names it: "Left out because their stored copies can no longer be opened: …".
+again.", and the export leaves it out and names it: "2 notes, and 1 left out because its stored copy can no longer be
+opened: prices.".
 The console's **Notes** tab shows **Remove it** beside such a note. The library's `seat.notes.remove` and
 `POST /v1/seats/<agentId>/notes/<name>/delete`, signed as every seat action is, remove any note; the CLI has no command
 for it.

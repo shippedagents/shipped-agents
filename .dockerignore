@@ -3,7 +3,6 @@
 !package-lock.json
 !src
 !skills
-!catalog
 !web
 !ops/build-web.ts
 web/dist

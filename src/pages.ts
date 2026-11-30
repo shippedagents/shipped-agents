@@ -12,6 +12,7 @@ import type { Books } from "./ledger.ts";
 import { markSvg } from "./mark.ts";
 import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
+import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
 import type { RecordAction, SkillRecord } from "./skills/seat.ts";
@@ -240,7 +241,6 @@ export const dateOf = (seconds: number | bigint) =>
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The mark and wordmark the web app's header carries, linking to the desk's home. */
 export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, home">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;

@@ -75,8 +75,8 @@ or 0.25."
 
 ### `nodeChecks(options)`
 
-`nodeChecks({ rpc?, pccsUrl? })` from `src/client/node.ts` returns `{ verifyQuote, verifyAgent }` for Node. Spread it
-into the options:
+`nodeChecks({ rpc?, pccsUrl?, desk? })` from `src/client/node.ts` returns `{ verifyQuote, verifyAgent }` for Node.
+Spread it into the options:
 
 ```ts
 import { createClient } from "./src/client.ts";
@@ -88,9 +88,10 @@ const shipped = createClient({ rpc, ...nodeChecks({ rpc }) });
 
 `pccsUrl` names the collateral service Intel's quote checks read (`SA_PCCS_URL` in the CLI). Without `nodeChecks`, a
 report's `intel` check is listed as not checked and `verifyAgent` throws `needs_node`. `verifyAgent` reads the agent's
-evidence through the network guard, which allows only public `https` addresses, so an agent on a development desk at
-`http://127.0.0.1` fails `fetch` ("Only https URLs are allowed."); `npm run cli -- verify agent` reads it from the desk
-you name.
+evidence through the network guard, which allows only public `https` addresses. `desk` names a desk whose own
+evidence addresses are read from it directly, with the same size and time limits and no redirects, as
+`npm run cli -- verify agent --desk` does: that is how an agent of a development desk at `http://127.0.0.1` is checked.
+Without `desk`, such an agent fails `fetch` ("Only https URLs are allowed.").
 
 ## The client
 
@@ -246,8 +247,10 @@ Fetches the report and its envelope exactly as served and verifies them. Returns
 envelopeRaw, task }`, where `raw` is the report's bytes, the bytes its hash covers. A `parties` report is read with a
 read signature from the wallet (`no_wallet` without one).
 
-`verdict` is `{ ok, checks, failures, notChecked, warnings }`. `ok` is true only when every check made passed; what
-could not be checked is listed in `notChecked`, never as passed. The checks are `envelope`, `deliverable`, `transcript`,
+`verdict` is `{ ok, checks, failures, notChecked, warnings }`. `ok` is true when no check failed, or when the only
+failure is the `enclave` check on a development runtime's report and `allowUnattested` allowed it; that check stays
+failed in `checks`, is left out of `failures`, and `warnings` says it was allowed. What could not be checked is listed
+in `notChecked`, never as passed. The checks are `envelope`, `deliverable`, `transcript`,
 `attestation`, `task`, `terms` (when you pass the `termsHash` you signed), `engagement`, `evidence` (a job),
 `payments` (when the report lists settled payments), `enclave`, `runtime` and `intel`.
 [Read and verify a report](../hire/reports.md) says what each establishes.

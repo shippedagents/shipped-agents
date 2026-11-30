@@ -8,6 +8,7 @@ import type { Enclave } from "./enclave.ts";
 import { evidenceHashOf } from "./evidence.ts";
 import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
+import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type Rotation } from "./wallets.ts";
@@ -164,7 +165,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const row = store.agents.get(agentId);
     if (!row) throw new Error(`No agent ${agentId}.`);
     const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
-    if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${busy.length} tasks in flight or waiting for a reviewer. Rotate it once they finish.`), { code: "busy" });
+    if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${plural(busy.length, "task")} in flight or waiting for a reviewer. Rotate it once ${busy.length === 1 ? "the task finishes" : "they finish"}.`), { code: "busy" });
     const at = Math.floor(Date.now() / 1000);
     store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
     const pending = store.db.prepare("select from_key, successor from wallet_rotations where agent_id = ?").get(agentId) as { from_key: string; successor: string };

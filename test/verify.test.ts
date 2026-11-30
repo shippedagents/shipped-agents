@@ -12,6 +12,7 @@ import { canonical, hashJson } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { openRecord, type PublicEntry, type PublicRecord } from "../src/checkpoints.ts";
 import { chainOf, USDG } from "../src/chain.ts";
+import { nodeChecks } from "../src/client/node.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { CollateralError, type Pins, type QuoteVerdict } from "../src/evidence.ts";
 import { indexer, reasonOf, shippedRecords, type Indexer } from "../src/indexer.ts";
@@ -21,7 +22,7 @@ import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts, type N
 import { mountRecord, pages } from "../src/pages.ts";
 import { format, policyOf } from "../src/policy.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { EXIT, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
+import { EXIT, ledgerReport, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
 import { world, type World } from "./anvil.ts";
 import { tdxEvidence } from "./fixtures/tdx.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
@@ -348,6 +349,16 @@ test("the CLI separates exit codes, reads pins files, prints JSON and never prin
   assert.deepEqual(out, ["Verification could not run: The RPC at http://127.0.0.1:1 (from --rpc) could not be reached. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC."], "the RPC by its origin only: a key can sit in the path or before the host");
 });
 
+test("the library's Node checks read a development desk's evidence from it only when given that desk", async () => {
+  const check = (desk?: string) => nodeChecks({ rpc: w.url, ...(desk ? { desk } : {}) }).verifyAgent!(ids.dev.toString(), { allowUnattested: true, registry: w.registry, chainId: 31337 }) as unknown as Promise<Verification>;
+  const guarded = await check();
+  assert.deepEqual(guarded.failures, ["fetch"]);
+  assert.match(guarded.checks.find((c) => c.name === "fetch")!.detail, /Only https URLs are allowed/);
+  const named = await check(base);
+  assert.equal(named.ok, true, named.report);
+  assert.deepEqual(named.unchecked.map((c) => c.name), ["allowed", "attested"], "what the CLI leaves unchecked for the same agent");
+});
+
 test("an RPC that cannot be reached is named by its origin and the setting it came from", async (t) => {
   const out: string[] = [];
   t.mock.method(console, "error", (line: string) => out.push(line));
@@ -371,6 +382,12 @@ test("verify ledger recomputes the chain, checks it against an attested checkpoi
   assert.deepEqual(v.payments.map((p) => p.ok), [true]);
   assert.deepEqual(v.totals.earned.map((t) => t.amount), ["1000000"]);
   assert.match(v.report, /VERIFIED/);
+
+  const { osImages: _osImages, ...fewer } = pins;
+  const partly = await verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins: fewer, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
+  assert.equal(partly.checks.find((c) => c.name === "agent_runtime")?.detail, "The agent's runtime evidence passed, with 1 item not checked.");
+  assert.match(partly.report, /^Agent +runtime evidence passed, 1 item not checked$/m);
+  assert.match(ledgerReport({ ...partly, checkpoint: { ...partly.checkpoint!, count: 1 } }), /^Checkpoint +1 entry, attested/m);
 
   const devLedger = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(devLedger.failures.includes("checkpoint_attested") && devLedger.failures.includes("agent_runtime"));

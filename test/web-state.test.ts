@@ -5,6 +5,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { readDir, toBundle } from "../src/skills/check.ts";
 import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreachable } from "../src/client/errors.ts";
 import { headerHtml, footerHtml } from "../web/chrome.ts";
+import { loadDesk } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
@@ -40,7 +41,7 @@ test("routes: every app page matches, and no API, record or statement path does"
   for (const path of [href.start(), href.hire("run"), href.quote(id), href.task(id), href.report(id), href.work(), href.seats(), href.seat("3", "notes"), href.list(), href.submission(id)]) assert.notEqual(match(path.split("?")[0]!).page, "missing", path);
 });
 
-test("chrome: the header and footer for the record pages carry the product names and escape nothing they should not", () => {
+test("chrome: the header and footer for the record pages carry the product names, mark the current page and claim no relation", () => {
   const header = headerHtml("catalog");
   for (const name of ["Hire an agent", "Commission a run", "List your product", "Agents", "Catalog", "Numbers", "Your work"]) assert.match(header, new RegExp(name));
   assert.match(header, /href="\/catalog" aria-current="page"/);
@@ -106,7 +107,7 @@ test("saved hires: a quote is kept for resume, found again by its task, and drop
   assert.deepEqual(store.work().map((w) => w.title), ["B"], "noting again moves an item up instead of repeating it");
 });
 
-const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
+const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, notice: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
 const terms = { product: "job", deadline: NOW + 3_600, review: { reviewer: other, reviewerFee: "0", window: 86_400, workerBond: "1000000" }, price: { amount: "10000000", asset: "", symbol: "USDG", decimals: 6 }, visibility: "parties", client, seatDays: null } as never;
 
 test("task phases: who acts next, the strip, and what a stop says about the money", () => {
@@ -121,6 +122,9 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
   assert.equal(delivered.who, "You, as the reviewer");
   assert.equal(delivered.due?.at, NOW + 3_600 + 86_400);
   assert.deepEqual(phaseOf(task({ state: "paid" }), { terms, viewer: "client" }).steps.map((s) => s.state), ["done", "done", "done", "done", "done"]);
+  assert.equal(phaseOf(task({ state: "paid" }), { terms, viewer: "client" }).line, "The reviewer accepted the work and the agent was paid.");
+  const council = { ...(terms as object), review: { reviewer: "council", reviewerFee: "0", window: 86_400, workerBond: "1000000" } } as never;
+  assert.equal(phaseOf(task({ state: "paid", visibility: "public" }), { terms: council, viewer: "client" }).line, "Shipped's council accepted the work and the agent was paid.");
   const stopped = phaseOf(task({ product: "run", state: "failed", error: "The docs could not be reached.", payment: { id: "p", amount: "1", payer: client, state: "refunded", released: "0", refunded: "1", settledTx: "0x1", movedTx: "0x2" } }), { terms: null, viewer: "client" });
   assert.equal(stopped.stamp.tone, "stopped");
   assert.match(stopped.line, /The docs could not be reached\./);
@@ -149,10 +153,21 @@ test("errors: wallet refusals by code through any wrapping, and the client's ref
   assert.equal(problemOf(new CheckFailed("price", "The quote says 2 USDG. Nothing was paid.")).detail, "The quote says 2 USDG. Nothing was paid.");
   assert.equal(problemOf(new RateLimited(429, "rate_limited", "slow down", 30)).wait, 30);
   assert.equal(problemOf(new DeskRefusal(503, "no_agent", "No agent is free.", 300)).kind, "busy");
+  const taken = problemOf(new DeskRefusal(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote."));
+  assert.deepEqual([taken.title, taken.detail], ["Someone took this seat first", "Another client took this seat first. Nothing was charged. Ask for a new quote."], "the desk's own message under the app's title");
   assert.equal(problemOf(new QuoteExpired("quote_expired", "gone")).kind, "expired");
   assert.equal(problemOf(new Unreachable("unreachable", "x")).kind, "network");
   assert.equal(problemOf({ shortMessage: "HTTP request failed", name: "HttpRequestError" }).kind, "network");
   assert.equal(problemOf(null).kind, "bug");
+});
+
+test("errors: a desk that answers its settings with an error is shown with its own message, not as a page fault", async (t) => {
+  const detail = "This desk is waiting for a backup and serves nothing else yet.";
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "restoring", detail }, { status: 503 }));
+  const error = await loadDesk("https://desk.test").catch((e: unknown) => e);
+  assert.ok(error instanceof DeskRefusal);
+  const problem = problemOf(error);
+  assert.deepEqual([problem.kind, problem.detail, problem.code], ["busy", detail, "restoring"]);
 });
 
 test("markdown: no raw HTML, only safe links, images kept as references", () => {

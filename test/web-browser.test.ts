@@ -62,6 +62,10 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
 
   const { envelope } = await world.deliver(id);
   await world.postEvidence(id, envelope, "envelope");
+  await page.getByRole("link", { name: "Read the report" }).click({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
+  await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
   const reviewing = await world.open({ wallet: reviewer });
   await reviewing.page.goto(`${DESK}/tasks/${id}`);
   await heading(reviewing.page, "Market scan of x402 sellers");
@@ -95,6 +99,9 @@ it("a run paid over x402 to a report verified in the page", async () => {
   await reaches(world, id, "working");
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(await page.getByText(/Report due|report is due/).count(), 0, "a run shows no deadline while it works");
+  const notice = "The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  world.store.tasks.update(id, { notice });
+  await page.locator("[role=status]").getByText(notice).waitFor({ timeout: 20_000 });
   const shop = privateKeyToAccount(generatePrivateKey()).address;
   const own = privateKeyToAccount(generatePrivateKey()).address;
   const earned = await world.pay(shop, 1_000_000n);
@@ -137,6 +144,13 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
   assert.match(await page.locator(".thread").textContent() ?? "", /Draft replies to the three newest partner threads\./);
+  const messages = `${DESK}/v1/seats/${world.store.tasks.get(id)!.agent_id}/messages`;
+  await page.route(messages, (route) => (route.request().method() === "POST" ? route.fulfill({ status: 409, json: { error: "usage_cap", detail: "This seat reached its model cost cap for the month." } }) : route.fallback()));
+  await page.getByLabel("Send the seat a message").fill("Summarise today's partner threads in five lines.");
+  await page.getByRole("button", { name: "Sign and send" }).click();
+  await page.getByText("This month's allowance is used").waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByRole("link", { name: "Top up", exact: true }).count(), 1, "the notice follows the desk's code, whatever its wording");
+  await page.unroute(messages);
   const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
   world.store.tasks.update(world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id, { notice });
   await page.reload();
@@ -521,6 +535,20 @@ it("the top strip says a development desk's reports are not attested, and a scri
   await context.close();
 });
 
+it("a desk that answers its settings with an error shows its own message, and one that cannot be reached says so", async () => {
+  const { page, context } = await world.open();
+  const detail = "This desk is waiting for a backup and serves nothing else yet.";
+  await page.route(`${DESK}/v1/config`, (route) => route.fulfill({ status: 503, json: { error: "restoring", detail } }));
+  await page.goto(`${DESK}/`);
+  await heading(page, "The desk could not open this page");
+  await page.getByText(detail).waitFor({ timeout: 20_000 });
+  await page.unroute(`${DESK}/v1/config`);
+  await page.route(`${DESK}/v1/config`, (route) => route.abort("connectionrefused"));
+  await page.reload();
+  await heading(page, "The desk did not answer");
+  await context.close();
+});
+
 it("a payee wallet signs for a listed product, which then counts payments to it, and releases itself", async () => {
   const payee = await world.wallet();
   await listProduct(world, "payee-prices", payee.account.address);
@@ -681,7 +709,7 @@ it("a seat note that no longer opens is listed as unreadable and left out of the
   const [download] = await Promise.all([page.waitForEvent("download"), exportAll.click()]);
   const exported = readFileSync((await download.path())!, "utf8");
   assert.match(exported, /\n## weekly-sellers\n\nThree new sellers this week, each with a \*\*source\*\*\.\n/);
-  assert.match(exported, /1 note\. Left out because their stored copies can no longer be opened: prices\./);
+  assert.match(exported, /1 note, and 1 left out because its stored copy can no longer be opened: prices\./);
   const signed = client.calls.filter((c) => c === "personal_sign").length;
   await page.getByRole("button", { name: "Remove it" }).click();
   await page.getByText("The note prices is removed. The agent can write it again.").waitFor({ timeout: 20_000 });

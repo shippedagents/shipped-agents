@@ -52,6 +52,7 @@ export function taskView(task: TaskRow, { config, store, payments }: Sources): T
     engagementId: task.engagement_id,
     jobId: task.job_id,
     error: task.error,
+    notice: task.notice ?? null,
     visibility: terms.visibility ?? "public",
     status: at,
     report: task.report ? `${at}/report` : null,

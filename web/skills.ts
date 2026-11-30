@@ -1,9 +1,8 @@
+// A skill folder chosen in the browser, read into the entries the desk's own checker takes, checked here with that same
+// checker before anything is signed or sent, and packed into the upload bundle the desk expects.
+
 import { checkSkill, MAX_FILE, MAX_FILES, type Checked, type Entry } from "../src/skills/check.ts";
 
-/**
- * A skill folder chosen in the browser, read into the entries the desk's own checker takes, checked here with that
- * same checker before anything is signed or sent, and packed into the upload bundle the desk expects.
- */
 export interface Picked {
   path: string;
   size: number;

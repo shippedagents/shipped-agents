@@ -166,6 +166,17 @@ test("the payee checks refuse burns, reserved wallets, shared payees and a misma
   await assert.rejects(submit("beta", [P1]), refusal(/already a payee of acme. Two products cannot share a payee/));
 });
 
+test("an owner at a burn address is told it cannot sign", async () => {
+  const signer = privateKeyToAccount(generatePrivateKey());
+  const burn = getAddress("0xdead000000000000000042069420694206942069");
+  const { catalog } = open();
+  await assert.rejects(catalog.submit(await body(signer, product("acme", signer, { owner: burn }), skill("acme"))), (error: unknown) => {
+    assert.ok(error instanceof CatalogError);
+    assert.equal(error.problems.find((p) => p.path === "product.owner")?.message, `${burn} is a known burn address. It cannot sign.`);
+    return true;
+  });
+});
+
 test("a payee counts toward a product only once its wallet signs for it, and the owner's own wallet needs no second signature", async () => {
   const owner = privateKeyToAccount(generatePrivateKey());
   const stranger = privateKeyToAccount(generatePrivateKey());

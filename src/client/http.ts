@@ -18,8 +18,6 @@ export interface Call {
   headers?: Record<string, string>;
   /** Statuses answered as they are instead of thrown. */
   accept?: readonly number[];
-  /** False for a request that must not be sent twice. Every request the client sends is safe to repeat unless it says. */
-  retry?: boolean;
   signal?: AbortSignal;
 }
 
@@ -52,7 +50,8 @@ const retryAfterOf = (headers: Headers): number | null => {
   return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000));
 };
 
-function refusal(status: number, text: string, headers: Headers, base: string): DeskRefusal | ShippedError {
+/** The error for a desk's non-2xx answer: its own code and detail when the body has them. */
+export function refusal(status: number, text: string, headers: Headers, base: string): DeskRefusal | ShippedError {
   let body: { error?: unknown; detail?: unknown } | null;
   try {
     body = JSON.parse(text) as { error?: unknown; detail?: unknown } | null;
@@ -77,9 +76,9 @@ export function http(options: HttpOptions) {
   const base = options.base.replace(/\/+$/, "");
   const wait = options.sleep ?? sleep;
 
+  // Every request is safe to repeat: the desk answers a repeated payment, acceptance or seat message with the same task.
   async function send(method: "GET" | "POST" | "PUT", path: string, call: Call = {}): Promise<Answer> {
-    const retry = call.retry ?? true;
-    const attempts = retry ? options.attempts : 1;
+    const attempts = options.attempts;
     let last: ShippedError | null = null;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const headers: Record<string, string> = { accept: "application/json", ...call.headers };

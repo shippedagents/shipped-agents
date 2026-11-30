@@ -386,7 +386,7 @@ function MessagesTab() {
 
   const length = text.trim().length;
   const closed = seat.state !== "active";
-  const used = (sendError as { status?: number } | null)?.status === 409 && /allowance|top up/i.test((sendError as Error).message);
+  const used = (sendError as { code?: string } | null)?.code === "usage_cap";
   return (
     <>
       <form class="composer" onSubmit={send}>

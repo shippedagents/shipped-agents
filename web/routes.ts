@@ -1,7 +1,6 @@
-/**
- * Every page of the app, one table for the browser's router and the desk's mount: the desk answers exactly these
- * paths with the app, so an API path or a record page is never shadowed by it.
- */
+// Every page of the app, one table for the browser's router and the desk's mount: the desk answers exactly these paths
+// with the app, so an API path or a record page is never shadowed by it.
+
 export type Product = "job" | "run" | "seat";
 
 export const SEAT_TABS = ["messages", "skills", "secrets", "contacts", "schedules", "billing", "notes", "settings"] as const;

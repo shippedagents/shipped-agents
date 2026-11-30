@@ -1,6 +1,7 @@
 import type { Address } from "viem";
 import { RPC_URLS } from "@shippedcalls/sdk";
 import { createClient, type DeskConfig, type Eip1193, type ShippedAgents, type Step } from "../src/client.ts";
+import { refusal } from "../src/client/http.ts";
 import { jobs } from "./jobs.ts";
 
 /** What the desk serves the app beside its API: the public RPC endpoints the page may read the chain through. */
@@ -11,7 +12,7 @@ export interface Settings {
 export async function loadDesk(origin: string): Promise<{ config: DeskConfig; settings: Settings }> {
   const get = async <T>(path: string): Promise<T> => {
     const response = await fetch(`${origin}${path}`, { headers: { accept: "application/json" } });
-    if (!response.ok) throw new Error(`The desk answered ${response.status} for ${path}.`);
+    if (!response.ok) throw refusal(response.status, await response.text(), response.headers, origin);
     return (await response.json()) as T;
   };
   const [config, settings] = await Promise.all([get<DeskConfig>("/v1/config"), get<Partial<Settings>>("/web/settings.json").catch((): Partial<Settings> => ({}))]);
