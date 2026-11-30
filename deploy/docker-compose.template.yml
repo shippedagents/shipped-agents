@@ -6,11 +6,8 @@
 # its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
 # from the environment. SA_BLOCKED_PAYEES has to be set, empty or not: compose stops when it is missing.
 #
-# Rate limits count each client's own address. The dstack gateway passes it to the ingress in a PROXY protocol header,
-# which the app compose asks for with "port_policy": {"ports": [{"port": 443, "pp": true}]} (Phala Cloud's "Proxy
-# protocol" switch on port 443); without it the ingress refuses every connection. The ingress passes the address on
-# to the desk the same way, and the desk believes such a header only from the edge network below, which nothing else
-# joins.
+# Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
+# reads it only from the edge network the two share.
 services:
   shipped-agents:
     image: {{IMAGE}}

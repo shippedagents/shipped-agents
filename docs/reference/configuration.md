@@ -200,8 +200,9 @@ Continuous integration runs it with `--check` and fails when this page no longer
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. | `src/config.ts` |
-| `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies whose forwarded-for header is believed, as addresses or CIDR ranges. Empty: the socket address is the client. | `src/config.ts` |
+| `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. A release sets it, and SA_PROXY_PROTOCOL, for the ingress its compose template puts in front of the desk. | `src/config.ts` |
 | `SA_CLIENT_IP_HEADER` | Desk, measured | `x-forwarded-for` | The forwarded header a trusted proxy names the client in. | `src/config.ts` |
+| `SA_PROXY_PROTOCOL` | Desk, measured | `0` | 1 when the trusted proxies open each connection with a PROXY protocol v2 header naming the client, as haproxy's send-proxy-v2 does: the header is then required from them, and SA_CLIENT_IP_HEADER is not read. | `src/config.ts` |
 | `SA_CORS_ORIGINS` | Desk, measured | `*` | Origins allowed to call the public API from a browser, comma-separated; * allows any. | `src/config.ts` |
 | `SA_LIMITS` | Desk, measured | none | Rate limits as JSON over DEFAULT_LIMITS in src/config.ts. | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |

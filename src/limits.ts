@@ -6,6 +6,9 @@ export type Take = { ok: true } | { ok: false; retryAfter: number };
 
 export const seconds = (n: number) => `${n} second${n === 1 ? "" : "s"}`;
 
+/** The JSON-RPC error code of a request over a rate limit: outside the codes A2A (-32001 to -32009) and the MCP SDK use. */
+export const RATE_LIMITED = -32029;
+
 /**
  * Token buckets kept in sqlite, so a restart does not hand every caller a fresh allowance. Each take is one statement,
  * which sqlite runs atomically: two requests cannot both spend the last token.

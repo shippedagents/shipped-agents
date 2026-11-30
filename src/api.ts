@@ -18,7 +18,7 @@ import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, type Terms } from "./quote.ts";
 import { engagementTypedData } from "./registry.ts";
-import { addressOf, clientIp, ipKey, proxyList, seconds, type Limiter } from "./limits.ts";
+import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
 import type { Holdings } from "./lifecycle.ts";
@@ -66,8 +66,6 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
-// Outside the codes A2A (-32001 to -32009) and the MCP SDK (-32000, -32001, -32042) give a meaning.
-const RATE_LIMITED = -32029;
 const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
@@ -195,10 +193,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       const take = limits.take(`${rule}:${ip}`, bucket);
       if (take.ok) continue;
       metrics.count("rate_limited_total", "Requests refused by a rate limit.", { rule });
-      const detail = `Too many requests from this address. Try again in ${seconds(take.retryAfter)}.`;
-      if (!JSON_RPC.has(c.req.path)) throw new DeskError(429, "rate_limited", detail, take.retryAfter);
+      const refused = new DeskError(429, "rate_limited", `Too many requests from this address. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+      if (!JSON_RPC.has(c.req.path)) throw refused;
       c.header("retry-after", String(take.retryAfter));
-      return c.json({ jsonrpc: "2.0", id: null, error: { code: RATE_LIMITED, message: detail, data: { retryAfter: take.retryAfter } } }, 429);
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: RATE_LIMITED, message: refused.message, data: { retryAfter: take.retryAfter } } }, 429);
     }
     await next();
   });

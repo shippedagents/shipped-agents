@@ -3272,6 +3272,31 @@
               }
             }
           },
+          "429": {
+            "description": "This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "A stable code to branch on."
+                    },
+                    "detail": {
+                      "type": "string",
+                      "description": "What happened and what to do next."
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "detail"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "503": {
             "description": "The agent cannot take the job right now.",
             "content": {
@@ -3948,6 +3973,31 @@
           },
           "410": {
             "description": "The quote expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "A stable code to branch on."
+                    },
+                    "detail": {
+                      "type": "string",
+                      "description": "What happened and what to do next."
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "detail"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.",
             "content": {
               "application/json": {
                 "schema": {
