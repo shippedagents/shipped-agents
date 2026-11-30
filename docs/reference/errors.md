@@ -99,6 +99,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- |
 | Under `/v1`, a skill bundle or catalog submission included (after base64) | 3 MB |
 | Under `/v1/ops` | 64 KB |
+| `/v1/inbound/email`, mail from the provider | 40 MB |
 | `/mcp` | 4 MB |
 | `/a2a` | 64 KB, answered as JSON-RPC error `-32600` |
 
@@ -226,7 +227,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `too_large` | Operator requests are at most 64 KB. (and 3 more) | Routes that take a body; `POST /v1/inbound/email`; `/mcp` |
+| `too_large` | Mail is at most 40 MB. (and 4 more) | Routes that take a body; `POST /v1/inbound/email`; `/mcp` |
 
 ### 422 Unprocessable
 
@@ -281,6 +282,7 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 | Code | Example detail |
 | --- | --- |
 | `no_registry` | No Engagement Registry address: set SHIPPED_AGENTS_REGISTRY. (and 1 more) |
+| `signature_required` | Only the client and the reviewer can read this report, so it was not fetched and none of its checks ran. Pass their read signature: …. |
 | `unknown_hire` | This session started no hire with quote …. Start a new one. |
 | `verify_failed` | Verification could not run: … |
 

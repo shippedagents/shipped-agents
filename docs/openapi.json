@@ -443,13 +443,18 @@
                         ],
                         "additionalProperties": false
                       },
-                      "description": "Per asset and chain: the most one payment, one task and one day may spend, in the asset's smallest unit."
+                      "description": "Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."
                     },
                     "model": {
                       "type": "string"
                     },
+                    "takesWork": {
+                      "type": "boolean",
+                      "description": "False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."
+                    },
                     "email": {
-                      "type": "boolean"
+                      "type": "boolean",
+                      "description": "Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."
                     },
                     "buy": {
                       "type": "boolean"
@@ -509,6 +514,7 @@
                     "reviewWindow",
                     "caps",
                     "model",
+                    "takesWork",
                     "email",
                     "buy",
                     "seats",

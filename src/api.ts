@@ -12,7 +12,7 @@ import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { publicView, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
-import { MailError, type Mail } from "./email.ts";
+import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -201,6 +201,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     await next();
   });
 
+  // Received mail carries its attachments, so the webhook is answered here, under its own limit, before the one for
+  // every other request.
+  app.post("/v1/inbound/email", bodyLimit({ maxSize: WEBHOOK_MAX, onError: (c) => c.json({ error: "too_large", detail: "Mail is at most 40 MB." }, 413) }), async (c) => {
+    if (!mail) throw new DeskError(404, "no_inbox", "No inbox is configured.");
+    return c.json({ ok: true as const, ...(await mail.receive(await c.req.text(), c.req.raw.headers)) });
+  });
   // Answered before any of the upload is read: a running desk never restores over its own data.
   app.post("/v1/ops/restore", () => {
     throw new DeskError(409, "not_empty", "This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory.");
@@ -290,7 +296,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return c.body(metrics.render(gauges()), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
   });
   app.get("/openapi.json", (c) => c.json(openapi(config)));
-  app.get("/v1/config", (c) => c.json(configSchema.parse({ ...publicView(config), till: getAddress(till.address) })));
+  // Caps for a chain the agents do not pay on (not in SA_PAY_CHAINS, or with no RPC) would promise spending that never happens.
+  const paysOn = (chainId: number) => chains.networks?.has(chainId) ?? chainId === config.chainId;
+  app.get("/v1/config", (c) => {
+    const view = publicView(config);
+    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), till: getAddress(till.address) }));
+  });
 
   app.post("/v1/quotes", async (c) => {
     const body = await c.req.json().catch(() => {
@@ -380,10 +391,6 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const verify = verifier(reads);
   mountSeatSkills(app, { skills: seatSkills, db: store.db, seatClient: seats.seatClient, verify });
   mountSecrets(app, { vault, db: store.db, seatClient: seats.seatClient, verify });
-  app.post("/v1/inbound/email", async (c) => {
-    if (!mail) throw new DeskError(404, "no_inbox", "No inbox is configured.");
-    return c.json({ ok: true as const, ...(await mail.receive(await c.req.text(), c.req.raw.headers)) });
-  });
   // The one-click link in every message's List-Unsubscribe header (RFC 8058): the recipient is never mailed again.
   app.post("/v1/mail/unsubscribe/:token", (c) => {
     if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");

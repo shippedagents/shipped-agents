@@ -27,6 +27,7 @@ before(async () => {
       screened++;
       if (terms.brief.includes("Screen me out")) return { decision: "decline", code: "out_of_scope", reason: "The desk does not take this brief.", retryAfter: null };
       if (terms.brief.includes("Screen me later")) return { decision: "retry", code: "unavailable", reason: "The review is not available. Try again in 2 minutes.", retryAfter: 120 };
+      if (terms.brief.includes("Screen me never")) return { decision: "retry", code: "screen_off", reason: "This desk has no model key, so it cannot review briefs and takes no work.", retryAfter: null };
       return { decision: "take", code: "taken", reason: "Taken.", retryAfter: null };
     },
   });
@@ -240,7 +241,7 @@ test("a payment whose settlement is unconfirmed waits for the chain; one that ne
 
 test("a brief the screen declines, or cannot judge yet, is refused before any payment is asked for", async () => {
   const buyer = await d.client(10_000_000n);
-  for (const [phrase, status, code] of [["Screen me out", 422, "declined"], ["Screen me later", 503, "screening_unavailable"]] as const) {
+  for (const [phrase, status, code] of [["Screen me out", 422, "declined"], ["Screen me later", 503, "screening_unavailable"], ["Screen me never", 503, "screening_unavailable"]] as const) {
     const q = await d.quote({ ...run(buyer.address), brief: `Sign up from the public docs and make one paid call. ${phrase}.` });
     const seen: Request[] = [];
     const res = await d.payer(buyer, undefined, seen)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(buyer, q) }) });
@@ -249,10 +250,14 @@ test("a brief the screen declines, or cannot judge yet, is refused before any pa
     assert.equal(body.error, code);
     assert.match(body.detail, /Nothing was charged\.$/);
     assert.equal(seen.length, 1, "no payment was asked for");
-    if (status === 503) assert.equal(res.headers.get("retry-after"), "120");
+    if (phrase === "Screen me later") assert.equal(res.headers.get("retry-after"), "120");
+    if (phrase === "Screen me never") {
+      assert.equal(res.headers.get("retry-after"), null, "asking again never helps a desk with no model key");
+      assert.equal(body.detail, "This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged.");
+    }
   }
   assert.equal(await d.balance(buyer.address), 10_000_000n);
-  assert.ok(screened >= 2);
+  assert.ok(screened >= 3);
 });
 
 test("a quote too close to its end to record the engagement after payment is refused before any payment is asked for", async () => {

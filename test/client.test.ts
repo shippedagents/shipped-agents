@@ -127,6 +127,13 @@ for (const [what, check, tamper] of quoteTampers) {
   });
 }
 
+test("an amount that is not one is a ShippedError, as every error the client throws is", async () => {
+  assert.throws(() => setup({ limit: "ten" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount" && e.message === "The limit has to be a USDG amount with up to six decimals, such as 25 or 0.25.");
+  const { client, signer } = setup();
+  await assert.rejects(client.commissionRun(runOf(signer.address), { maxPrice: "2.0000001" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount");
+  await assert.rejects(client.seat.topup("12", { model: "lots" }, { maxPrice: "5" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount");
+});
+
 test("refuses to sign with a wallet that is not the quote's client", async () => {
   const { client } = setup();
   const other = privateKeyToAccount(generatePrivateKey()).address;

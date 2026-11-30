@@ -22,6 +22,16 @@ test("the blocked payees are read from either name and kept out of the public vi
   assert.deepEqual(leaks(JSON.stringify(publicView(d.config))), []);
 });
 
+test("the public view says mail is on only when the provider, its key, its webhook secret and a domain are set", () => {
+  const mail = { SA_EMAIL_PROVIDER: "resend", SA_EMAIL_API_KEY: "re_0123456789", SA_EMAIL_WEBHOOK_SECRET: "whsec_0123456789", SA_EMAIL_DOMAIN: "mail.agents.test" };
+  assert.equal(publicView(loadConfig({ ...DEV_PRICES, ...mail })).email, true);
+  for (const missing of Object.keys(mail)) {
+    const env: Record<string, string> = { ...DEV_PRICES, ...mail };
+    delete env[missing];
+    assert.equal(publicView(loadConfig(env)).email, false, `without ${missing}`);
+  }
+});
+
 test("the blocked payees never appear in any public or operator output", async () => {
   const outputs: string[] = [];
   for (const path of ["/v1/config", "/openapi.json", "/health", "/ready", "/v1/catalog"]) outputs.push(await (await d.request(path)).text());

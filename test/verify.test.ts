@@ -47,7 +47,7 @@ let hires: Hire[] = [];
 let pins: Pins;
 const served = new Map<string, string>();
 const requested: string[] = [];
-const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx" | "inside" | "large", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n, inside: 0n, large: 0n };
+const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx" | "inside" | "large" | "foreign", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n, inside: 0n, large: 0n, foreign: 0n };
 /** Whether the record's enclave answers with TDX quotes or as a development runtime. */
 let tdx = false;
 let quoteAnswer: () => Promise<QuoteVerdict> = async () => ({ ok: true, status: "UpToDate", advisories: [] });
@@ -131,6 +131,7 @@ before(async () => {
   served.set(`/agents/${ids.inside}/evidence.json`, await w.attest(ids.inside, clientA.address, `https://127.0.0.1:${(server.address() as AddressInfo).port}/agents/${ids.inside}/evidence.json`));
   ids.large = await w.addAgent(clientB);
   await publish(ids.large, clientB.address);
+  ids.foreign = await w.mint(clientA);
   served.set(`/agents/${ids.large}/evidence.json`, " ".repeat(4_000_001));
 
   dir = mkdtempSync(join(tmpdir(), "sa-record-verify-"));
@@ -216,6 +217,17 @@ test("flags an ERC-8004 owner that is not the agent wallet", async () => {
   assert.ok(v.warnings.some((line) => line.includes("is not the agent wallet")));
 });
 
+test("an agent no desk on this registry runs is said to be that, plainly, by verify and by the record", async () => {
+  const foreign = await verify(ids.foreign, { allowUnattested: true });
+  assert.deepEqual(foreign.failures, ["provider"], "one failure, not a provider, a wallet and a runtime");
+  assert.equal(foreign.checks.find((c) => c.name === "provider")!.detail, `Agent ${ids.foreign} is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against.`);
+  const ledger = await verifyLedger({ agentId: ids.bare.toString(), registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
+  assert.equal(ledger.checks.find((c) => c.name === "export")!.detail, `The desk at ${DESK} does not run agent ${ids.bare}, so it publishes no ledger for it.`);
+  const missing = await app.request(`/agents/${ids.bare}/ledger.jsonl`);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: "not_found", detail: `This desk does not run agent ${ids.bare}, so it publishes no ledger for it. Every agent is listed at /agents.json.` });
+});
+
 test("missing evidence, unknown agents and tampered documents fail", async () => {
   assert.ok((await verify(ids.bare, { allowUnattested: true })).failures.includes("runtime"));
   assert.deepEqual((await verify(999n, { allowUnattested: true })).failures, ["agent"]);
@@ -274,13 +286,33 @@ test("an RPC that fails is a check that could not run, never a missing agent", a
   assert.equal(await main(["agent", "999", "--registry", w.registry, "--rpc", w.url], { verifyQuote, fetchEvidence: plainFetch, env: {} }), EXIT.failed, "an agent the registry refuses is missing");
 });
 
+test("a desk that cannot be reached is named, with where its address came from and how to set it", async (t) => {
+  const out: string[] = [];
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const down = (async () => Promise.reject(new TypeError("fetch failed"))) as typeof fetch;
+  const tail = "could not be reached. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.";
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url], { fetch: down, verifyQuote, env: {} }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The desk at https://desk.shippedagents.com (the default) ${tail}`);
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url], { fetch: down, verifyQuote, env: { SHIPPED_AGENTS_URL: "http://127.0.0.1:9/" } }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The desk at http://127.0.0.1:9 (from SHIPPED_AGENTS_URL) ${tail}`);
+  assert.equal(await main(["ledger", ids.dev.toString(), "--registry", w.registry, "--rpc", w.url, "--desk", "http://127.0.0.1:9", "--allow-unattested"], { fetch: down, fetchEvidence: plainFetch, verifyQuote, env: {} }), EXIT.unavailable, "an unreachable desk is a check that could not run, never a failed one");
+  assert.equal(out.at(-1), `Verification could not run: The desk at http://127.0.0.1:9 (from --desk) ${tail}`);
+  assert.equal(await main(["numbers", "--rpc", w.url, "--desk", "desk.example"], { fetch: down, verifyQuote, env: {} }), EXIT.usage);
+  assert.equal(out.at(-1), "--desk is the desk's address, such as https://desk.shippedagents.com.");
+});
+
 test("a reason that carries viem's details reads as one sentence, without the RPC URL", () => {
   assert.equal(reasonOf(new HttpRequestError({ url: `${w.url}/secret`, details: "fetch failed" })), "HTTP request failed: fetch failed");
 });
 
 test("verify reads the command line's environment names, and the desk's older names still work", async (t) => {
   t.mock.method(console, "log", () => {});
-  t.mock.method(console, "error", () => {});
+  const errors: string[] = [];
+  t.mock.method(console, "error", (line: string) => errors.push(line));
+  const down = (async () => Promise.reject(new TypeError("fetch failed"))) as typeof fetch;
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url], { fetch: down, verifyQuote, env: { SHIPPED_AGENTS_REGISTRY: "0xnope" } }), EXIT.usage, "a registry setting that is not an address stops the command");
+  assert.equal(errors.at(-1), "SHIPPED_AGENTS_REGISTRY is not an address. Set it to the Engagement Registry's address, or unset it to read the registry from the desk.");
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url, "--registry", w.registry, "--allow-unattested"], { fetchEvidence: plainFetch, verifyQuote, env: { SA_ENGAGEMENT_REGISTRY: "0xnope" } }), EXIT.unchecked, "--registry comes first");
   const run = (env: NodeJS.ProcessEnv) => main(["agent", ids.dev.toString(), "--allow-unattested"], { verifyQuote, fetchEvidence: plainFetch, env });
   assert.equal(await run({ SHIPPED_AGENTS_RPC: w.url, SHIPPED_AGENTS_REGISTRY: w.registry, SA_RPC_URL: "http://127.0.0.1:1" }), EXIT.unchecked);
   assert.equal(await run({ SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry }), EXIT.unchecked);
@@ -399,6 +431,10 @@ test("verify numbers recomputes every figure from the chain and the exports, and
   hires[1] = hidden;
   jobs.set("41", { ...jobs.get("41")!, client: clientB.address === third!.client ? clientA.address : clientB.address });
   assert.ok((await run()).failures.includes("jobs"));
+  jobs.set("41", { ...jobs.get("41")!, client: third!.client, worker: clientB.address });
+  const stranger = await run();
+  assert.match(stranger.checks.find((c) => c.name === "jobs")!.detail, new RegExp(`its creator is ${clientB.address}, which was never agent \\d+'s wallet`), "a job someone else opened is not the agent's");
+  jobs.set("41", { ...jobs.get("41")!, worker: w.accounts.owner.address });
 });
 
 /** The numbers export with `change` made to it, as a desk could publish it. */

@@ -655,7 +655,7 @@ with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
-  --amount <USDG>       The price, such as 10.
+  --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
@@ -665,7 +665,7 @@ with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
 Example:
   ${EXAMPLE_KEY}
-  ${CLI} hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount 10 --deadline 3d --reviewer council`,
+  ${CLI} hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount <USDG> --deadline 3d --reviewer council`,
     run: (argv, ctx) => hire("job", argv, ctx),
   },
   "hire run": {
@@ -687,7 +687,7 @@ fails. Missing flags are asked for in a terminal.
   --wait                Follow the task until the report is delivered.
 
 Example:
-  ${CLI} hire run --docs https://docs.example.com --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." --max <ceiling>`,
+  ${CLI} hire run --docs https://docs.example.com --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." --max <ceiling>`,
     run: (argv, ctx) => hire("run", argv, ctx),
   },
   "hire seat": {
@@ -912,7 +912,7 @@ function help(io: Io, name: string, code: number = EXIT.ok): number {
 function exitFor(error: unknown): number {
   if (error instanceof Declined) return EXIT.declined;
   if (error instanceof CheckFailed || error instanceof OverLimit) return EXIT.check;
-  if (error instanceof ShippedError && ["limit_required", "bad_id", "no_wallet", "bad_key", "two_keys", "bad_keystore", "no_keystore", "bad_passphrase", "no_terminal"].includes(error.code)) return EXIT.usage;
+  if (error instanceof ShippedError && ["limit_required", "bad_id", "bad_amount", "no_wallet", "bad_key", "two_keys", "bad_keystore", "no_keystore", "bad_passphrase", "no_terminal"].includes(error.code)) return EXIT.usage;
   return EXIT.refused;
 }
 
@@ -948,4 +948,8 @@ export async function main(argv: string[], io: Io = processIo(), overrides: Part
   }
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
+if (import.meta.main) {
+  // `npm run cli` runs from the checkout's root, while the paths a user types are relative to where they ran npm.
+  if (process.env.npm_lifecycle_event === "cli" && process.env.INIT_CWD) process.chdir(process.env.INIT_CWD);
+  process.exitCode = await main(process.argv.slice(2));
+}

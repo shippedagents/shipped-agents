@@ -192,7 +192,8 @@ jobs:
     timeout-minutes: 40
     env:
       FORK_RPC_URL: https://rpc.mainnet.chain.robinhood.com
-      # anvil 1.8 answers every eth_call on a Robinhood Chain fork with "Excess blob gas not set"; 1.5.1 works.
+      # The anvil these scripts are tested with on a Robinhood Chain fork. 1.8.1 runs both too; only a cast call made
+      # before the fork mines its first block fails there.
       ANVIL_RELEASE: v1.5.1
       ANVIL_SHA256: 73640b01bd9ed29fdb4965085099371f8cf0dbbec3e2086cf54564efc4dcfe88
     steps:

@@ -39,11 +39,17 @@ export interface McpOptions {
   signing?: Signing | null;
   /** Why the server is not signing although a key is set, said in its instructions. */
   readOnlyReason?: string;
+  /** The server runs on the hirer's own machine (the stdio server), so it verifies reports itself, key or no key. */
+  local?: boolean;
 }
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
 const taskId = z.uuid().describe("The task id: hiring returns it, and every task has one.");
 const agentId = z.string().regex(/^\d+$/, "a decimal agent id").describe("The agent's number, such as 12. A seat's id is its agent's id.");
+
+const READ_PROOF = `personal_sign over the three lines "Shipped Agents", "Read task <taskId>", "At <unix seconds>", passed as wallet, at and signature`;
+const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
+const VERDICT = "verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. Items in verdict.notChecked were not checked and did not pass.";
 
 const VISIBILITY = `Who reads the report: "public" for anyone with the link, "parties" for the client and the reviewer wallet only. Jobs with a reviewer wallet and seats default to parties, runs to public. A council-reviewed job is always public. Either way the terms, brief included, are public: the agent's record links to them.`;
 
@@ -71,14 +77,15 @@ const PRODUCTS = `Shipped Agents hires out AI agents that work inside an Intel T
 - seat: an agent that works only for one client for 30 days, taking instructions as messages.
 Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
 
-export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason }: McpOptions): McpServer {
+export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
+  const verifies = Boolean(client && (signs || local));
   const left = () => (signing && client ? signing.limit - client.spent() : 0n);
   const wallet = signs ? `This server signs and pays with the wallet ${signing!.address}, and pays at most ${formatUsdg(signing!.limit)} USDG in this session, across every call. It refuses any payment over what is left.` : `This server holds no key: it quotes and reads, and payments come from your own wallet.${readOnlyReason ? ` ${readOnlyReason}` : ""}`;
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
@@ -153,22 +160,33 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       signs
         ? {
             title: "Read and verify a report",
-            description: `Fetch a delivered task's report and verify it on this machine: it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain. A report only its parties may read is fetched with a signature from ${signing!.address}, which grants read access only. verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. Items in verdict.notChecked were not checked and did not pass.`,
+            description: `Fetch a delivered task's report and verify it on this machine: ${CHECKS}. A report only its parties may read is fetched with a signature from ${signing!.address}, which grants read access only. ${VERDICT}`,
             inputSchema: z.object({ taskId, allowUnattested: z.boolean().optional().describe("Accept a report from a development runtime, with a warning. Off by default.") }),
             annotations: { readOnlyHint: true, openWorldHint: true },
           }
-        : {
-            title: "Read a report",
-            description: "Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: personal_sign over the three lines \"Shipped Agents\", \"Read task <taskId>\", \"At <unix seconds>\", passed as wallet, at and signature. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with `npm run cli -- report <taskId>` in a checkout of https://github.com/shippedagents/shipped-agents.",
-            inputSchema: z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
-            annotations: { readOnlyHint: true, openWorldHint: false },
-          },
+        : verifies
+          ? {
+              title: "Read and verify a report",
+              description: `Fetch a delivered task's report and verify it on this machine: ${CHECKS}. A report only the client and the reviewer may read needs their read signature: ${READ_PROOF}. Without it such a report is not fetched and none of its checks run. ${VERDICT}`,
+              inputSchema: z.object({ taskId, allowUnattested: z.boolean().optional().describe("Accept a report from a development runtime, with a warning. Off by default."), wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
+              annotations: { readOnlyHint: true, openWorldHint: true },
+            }
+          : {
+              title: "Read a report",
+              description: `Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: ${READ_PROOF}. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with \`npm run cli -- report <taskId>\` in a checkout of https://github.com/shippedagents/shipped-agents.`,
+              inputSchema: z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
+              annotations: { readOnlyHint: true, openWorldHint: false },
+            },
       async ({ taskId, allowUnattested, wallet, at, signature }: { taskId: string; allowUnattested?: boolean; wallet?: string; at?: number; signature?: string }) => {
-        if (signs) {
-          const result = await client.report(taskId, { allowUnattested: allowUnattested ?? false });
+        const proof = wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined;
+        if (!verifies) return client.readRaw(taskId, proof);
+        try {
+          const result = await client.report(taskId, { allowUnattested: allowUnattested ?? false, headers: proof });
           return { verdict: result.verdict, report: result.report, envelope: result.envelope };
+        } catch (error) {
+          if (error instanceof ShippedError && error.code === "no_wallet") throw new DeskError(401, "signature_required", `Only the client and the reviewer can read this report, so it was not fetched and none of its checks ran. Pass their read signature: ${READ_PROOF}.`);
+          throw error;
         }
-        return client.readRaw(taskId, wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined);
       },
     );
 

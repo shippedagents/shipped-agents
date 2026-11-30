@@ -984,11 +984,11 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
   });
   app.get("/agents/:id/data.json", async (c) => {
     const data = await site.agentData(c.req.param("id"), query(c));
-    return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, `No agent ${c.req.param("id")} is on the record.`);
+    return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, `No agent ${c.req.param("id")} is on the record: no desk on this Engagement Registry runs it.`);
   });
   app.get("/agents/:id/ledger.jsonl", (c) => {
     const id = c.req.param("id");
-    if (!record || !site.keeps(id)) return missing(c, true, `No ledger is published for agent ${id}.`);
+    if (!record || !site.keeps(id)) return missing(c, true, `This desk does not run agent ${id}, so it publishes no ledger for it.`);
     const text = record.exportOf(id);
     const { head } = record.head(id);
     const etag = `"${head}"`;
@@ -997,7 +997,7 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
   });
   app.get("/agents/:id/checkpoints.json", (c) => {
     const id = c.req.param("id");
-    if (!record || !site.keeps(id)) return missing(c, true, `No checkpoints are published for agent ${id}.`);
+    if (!record || !site.keeps(id)) return missing(c, true, `This desk does not run agent ${id}, so it publishes no checkpoints for it.`);
     const latest = record.checkpointDoc(id);
     return send(c, json({ agentId: id, ...site.source, ...record.head(id), checkpoints: record.checkpoints(id), latest: latest ? JSON.parse(latest) : null }), JSON_TYPE, 60);
   });
@@ -1009,7 +1009,7 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
   });
   app.get("/agents/:id", async (c) => {
     const html = await site.agentPage(c.req.param("id"), query(c));
-    return html ? send(c, html, HTML, 60) : missing(c, false, `No agent ${c.req.param("id")} is on the record.`);
+    return html ? send(c, html, HTML, 60) : missing(c, false, `No agent ${c.req.param("id")} is on the record: no desk on this Engagement Registry runs it.`);
   });
   app.get("/products/:id/data.json", (c) => {
     const data = site.productData(c.req.param("id"), query(c));

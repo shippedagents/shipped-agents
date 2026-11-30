@@ -90,7 +90,7 @@ interface Setting {
   secret: boolean;
 }
 
-const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME"]);
+const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME", "INIT_CWD"]);
 
 /** Sections are comment lines with a blank line on each side; a variable's description is the comments right above it. */
 function settingsOf(): Setting[] {
@@ -364,10 +364,13 @@ function sizesBlock(): string {
     const bytes = m[1]!.split("*").reduce((n, x) => n * Number(x.trim()), 1);
     return bytes % (1024 * 1024) === 0 ? `${bytes / 1024 / 1024} MB` : `${bytes / 1024} KB`;
   };
+  const mail = /export const WEBHOOK_MAX = ([\d\s*]+);/.exec(readFileSync(at("src/email.ts"), "utf8"));
+  if (!mail) throw new Error("ops/docs-reference.ts: no WEBHOOK_MAX in src/email.ts.");
+  const mailBytes = mail[1]!.split("*").reduce((n, x) => n * Number(x.trim()), 1);
   return [
     "## Request size",
     "A request whose body is over its limit is refused with `413 too_large` before the desk reads it.",
-    ["| Requests | Largest body |", "| --- | --- |", `| Under \`/v1\`, a skill bundle or catalog submission included (after base64) | ${limit("src/api.ts", '"/v1/*"')} |`, `| Under \`/v1/ops\` | ${limit("src/api.ts", '"/v1/ops/*"')} |`, `| \`/mcp\` | ${limit("src/mcp.ts", "MCP_PATH")} |`, `| \`/a2a\` | ${limit("src/a2a.ts", "A2A_PATH")}, answered as JSON-RPC error \`-32600\` |`].join("\n"),
+    ["| Requests | Largest body |", "| --- | --- |", `| Under \`/v1\`, a skill bundle or catalog submission included (after base64) | ${limit("src/api.ts", '"/v1/*"')} |`, `| Under \`/v1/ops\` | ${limit("src/api.ts", '"/v1/ops/*"')} |`, `| \`/v1/inbound/email\`, mail from the provider | ${mailBytes / 1024 / 1024} MB |`, `| \`/mcp\` | ${limit("src/mcp.ts", "MCP_PATH")} |`, `| \`/a2a\` | ${limit("src/a2a.ts", "A2A_PATH")}, answered as JSON-RPC error \`-32600\` |`].join("\n"),
   ].join("\n\n");
 }
 
