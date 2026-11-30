@@ -165,7 +165,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
           const at = catalog.skillAt(s.product, s.version);
           if (at) picked.push(at);
         }
-        const secrets = vault ? vault.list(agentId).map(({ skill, name }) => ({ skill, name })) : [];
+        const secrets = vault ? vault.list(agentId).filter((s) => !s.unreadable).map(({ skill, name }) => ({ skill, name })) : [];
         loaded = loadSkills({ dataDir, agentId, sealer, builtinDir, catalog: picked, secrets, policy });
         const missing = selections(agentId).filter((s) => !picked.some((p) => p.product.id === s.product));
         for (const s of missing) loaded.skipped.push({ name: s.product, reason: "Its publisher withdrew it from the catalog, so it no longer loads." });

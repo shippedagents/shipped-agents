@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -51,6 +52,27 @@ test("forget removes a task's sealed checkpoint, delivery and evidence, and noth
   assert.equal(runs.evidenceDocument("a", 1), null);
   assert.equal(runs.delivery("b")?.delivery.summary, "Done.");
   assert.equal(runs.remembered([]), 0);
+});
+
+test("a note the disk cuts short leaves the old note in place", (t) => {
+  const book = notebook(dir(), "seat-7", SEALER);
+  book.write("plan", "Keep this.");
+  const write = fs.writeSync;
+  // The next write stops after ten bytes, then the disk is full.
+  let calls = 0;
+  t.mock.method(fs, "writeSync", (fd: number, data: Uint8Array, offset = 0) => {
+    if (++calls === 1) return write(fd, data, offset, 10);
+    throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => book.write("plan", "A longer plan that does not fit."), /ENOSPC/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(book.read("plan"), "Keep this.");
+  assert.deepEqual(book.list(), ["plan"]);
 });
 
 test("a notebook wipe removes every note and the notebook's folder", () => {

@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, type StatSyncOptions } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keystore } from "../src/keystore.ts";
-import { backup, EpochMismatch, header, reseal, restore, sealedFiles, sealer, writeAtomic, type Epochs } from "../src/seal.ts";
+import { backup, EpochMismatch, header, reseal, restore, sealedFiles, sealer, shred, writeAtomic, type Epochs } from "../src/seal.ts";
 
 const root = (byte: number) => new Uint8Array(32).fill(byte);
 const temp = () => mkdtempSync(join(tmpdir(), "sa-seal-"));
@@ -69,6 +70,25 @@ test("atomic writes leave the new file in place, private, and nothing else", () 
   assert.equal(readFileSync(path, "utf8"), "two");
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(dir), ["f.sealed"]);
+});
+
+test("shredding never writes through a link that took a file's place after the check", (t) => {
+  const dir = temp();
+  const target = join(dir, "elsewhere");
+  writeFileSync(target, "keep me");
+  const path = join(dir, "note.sealed");
+  symlinkSync(target, path);
+  const lstat = fs.lstatSync;
+  // The check still sees the file that was there; the link is what the open finds.
+  t.mock.method(fs, "lstatSync", (p: string, options?: StatSyncOptions) => lstat(p === path ? target : p, options));
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => shred(path), { code: "ELOOP" });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(readFileSync(target, "utf8"), "keep me");
 });
 
 test("sealed keys open only under their own name and key, and retired keys stay readable", () => {

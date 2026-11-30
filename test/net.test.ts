@@ -82,6 +82,15 @@ test("private, loopback, link-local, CGNAT, multicast, unspecified, mapped and m
   }
 });
 
+test("every IPv6 form that carries an IPv4 address is refused: mapped, compatible, translated, NAT64, 6to4 and Teredo", async () => {
+  const forms = ["::ffff:127.0.0.1", "::ffff:7f00:1", "::127.0.0.1", "::ffff:0:127.0.0.1", "::ffff:0:7f00:1", "0:0:0:0:ffff:0:a9fe:a9fe", "::ffff:0:8.8.8.8", "64:ff9b::a9fe:a9fe", "64:ff9b:1::a00:1", "2002:a9fe:a9fe::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"];
+  for (const address of forms) assert.ok(refusal(address), `${address} should be refused`);
+  assert.equal(refusal("::ffff:1:7f00:1"), null, "only the translated prefix itself is special");
+  const net = guard({ resolve: async () => [{ address: "::ffff:0:a9fe:a9fe", family: 6 }] });
+  await assert.rejects(net.fetch("https://rebind.example.com/"), code("blocked_address"));
+  await assert.rejects(net.fetch("https://[::ffff:0:7f00:1]/"), code("blocked_address"));
+});
+
 test("internal host names and literal private addresses are refused before any lookup", async () => {
   const lookups: string[] = [];
   const net = guard({ resolve: async (host) => (lookups.push(host), [{ address: "93.184.216.34", family: 4 }]) });

@@ -98,7 +98,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
   const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
-  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity });
+  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity, onRecover: (message) => log(`task ${task.id}: ${message}`) });
 
   /**
    * A seat's stored secret values, for scrubbing, and its MCP tokens. A token read during the run joins the scrubbed
@@ -106,7 +106,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    */
   function secretsOf(agentId: string) {
     const known = new Map<string, string>();
-    for (const { skill, name } of vault?.list(agentId) ?? []) {
+    // An unreadable secret cannot be sent either, so there is nothing of it to scrub.
+    for (const { skill, name, unreadable } of vault?.list(agentId) ?? []) {
+      if (unreadable) continue;
       const value = vault!.reveal(agentId, skill, name);
       if (value !== null) known.set(value, name);
     }
@@ -352,7 +354,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const secrets = scrubberOf(task);
     const why = String(secrets?.redact(reason) ?? reason).slice(0, 500);
     if (!store.tasks.move(task.id, "working", "failed", { error: why })) return;
-    transcriptOf(task, secrets).add({ type: "end", stop: "failed", detail: why });
+    // Nothing retries a failed task, so a transcript that cannot take the line must not hold back the concession or the refund.
+    try {
+      transcriptOf(task, secrets).add({ type: "end", stop: "failed", detail: why });
+    } catch (error) {
+      log(`task ${task.id}: transcript: ${(error as Error).message.slice(0, 200)}`);
+    }
     if (task.job_id) {
       try {
         await agent.shipped.jobs.concede(task.job_id, why.slice(0, 200));
