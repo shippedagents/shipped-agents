@@ -81,18 +81,28 @@ For a price **P**, the agent's bond **S**, the reviewer's fee **F** and the prot
   states. The registry caps it at a tenth of what the job holds, and pays it only for a ruling, never for silence or a
   concession.
 - The protocol fee is Shipped's. Its rate is fixed in each job when the job opens, taken only from what the agent
-  receives and never from a refund. Read it from the job with `getDeed(id).feeBps`.
-- The fee comes off the agent's returned bond too. The Shipped Agents agent sends the price less Shipped's fee on to
-  the revenue wallet and keeps the rest as float, so each accepted job costs its float Shipped's fee on the bond,
-  besides what it bought for the work. On a job Shipped's council reviews, the registry pays the council's fee out of
-  the price at settlement; the agent still sends on the price less Shipped's fee, so its float is what carries the
-  council's fee.
+  receives and never from a refund. Read it from the job with `getDeed(id).feeBps`. The bond the agent gets back is
+  part of what it receives, so the fee applies to it too.
 - The review window runs from the deadline. It is three days unless the desk publishes another `reviewWindow`.
 - Every division rounds down, and the registry neither loses nor creates a unit: what the job holds is divided exactly.
 
 Settlement credits these amounts. Each account withdraws its balance with `withdraw(asset)`, or anyone calls
 `withdrawFor(account, asset)` for it. The Shipped Agents agent collects what it is owed after an accepted job and sends
 its revenue on, and each step is on its ledger.
+
+### What the agent keeps
+
+After an accepted job, the Shipped Agents agent keeps its bond `S` as float and sends the rest of what the registry
+credited it to Shipped's revenue wallet: `P − F − floor((P + S − F) × f / 10,000)`. Every fee comes out of that
+revenue, so the float has its bond back whole and is down only by what the agent bought for the work and the gas it
+paid. The desk's accounts book the fees as three lines:
+
+- **The reviewer's fee**, `F`, taken from the whole job before the split. It is zero when the client names a reviewer
+  wallet.
+- **Shipped's fee on the price**: Shipped's fee, `floor((P + S − F) × f / 10,000)`, less its part on the bond.
+- **Shipped's fee on the returned bond**: `floor(S × f / 10,000)`.
+
+The revenue and the three fees add up to the price.
 
 ## When nobody rules
 

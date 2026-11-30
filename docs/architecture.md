@@ -17,6 +17,7 @@ checks anyone can make.
 | Spend policy, payment labels and the ledger | `src/policy.ts`, `src/marks.ts`, `src/ledger.ts`, `src/checkpoints.ts` | in the confidential VM |
 | Enclave: keys, sealing, quotes, evidence | `src/enclave.ts`, `src/seal.ts`, `src/keystore.ts`, `src/evidence.ts` | in the confidential VM |
 | Seats, mail, secrets, the catalog | `src/seats.ts`, `src/lifecycle.ts`, `src/email.ts`, `src/secrets.ts`, `src/catalog.ts` | in the confidential VM |
+| Operator routes: funding list and Safe batches, accounts with gas, alerts | `src/operator.ts`, `src/funding.ts`, `src/accounts.ts`, `src/alerts.ts` | in the confidential VM; `ops` in the CLI signs each request on the operator's machine |
 | Public record: indexer, agent pages, numbers, exports, ledger checkpoints | `src/indexer.ts`, `src/pages.ts`, `src/numbers.ts`, `src/checkpoints.ts` | in the confidential VM |
 | Agent interfaces: MCP, A2A, registration files, llms.txt | `src/mcp.ts`, `src/a2a.ts`, `src/cards.ts` | in the confidential VM; the MCP server also runs on the client's machine (`npm run cli -- mcp`) |
 | Web app | `web/`, served by `src/webapp.ts` | built ahead of time, served from the VM, runs in the browser |
@@ -87,7 +88,9 @@ on every agent page as not covered.
 
 A job is paid through Shipped's job registry. The client funds the job directly, the agent locks its bond on the same
 job, and the reviewer's ruling releases the money to the agent or refunds the client
-([How a job settles](concepts/bond-registry.md)).
+([How a job settles](concepts/bond-registry.md)). After an accepted job the agent keeps its bond as float and sweeps
+the rest to the revenue wallet, so every fee comes out of revenue ([What the agent
+keeps](concepts/bond-registry.md#what-the-agent-keeps)).
 
 A run, a seat and a seat's top-ups are paid over x402. The client signs an EIP-3009 authorization for exactly the
 quoted price to the till, a wallet the desk holds, and the desk submits it and pays the gas. The till holds the payment
@@ -98,7 +101,11 @@ state of the money.
 
 ## Money out
 
-Agents pay for what their work needs from their own wallets, funded by Shipped for the next piece of work. Every
+Agents pay for what their work needs from their own wallets, funded by Shipped for the next piece of work. The money
+comes from the treasury, a Safe the desk cannot move money out of: the desk lists what each of its wallets needs and
+writes the transfers as a file for the Safe's Transaction Builder, and the Safe's owners sign them there ([Operate a
+desk](operate/operations.md#fund-the-desk-and-its-agents)). The operator's accounts book what every task took in and
+cost, the gas of each transaction included ([Accounts and usage](operate/operations.md#accounts-and-usage)). Every
 payment passes the spend policy inside the enclave before anything is signed: the payee, the limits of the skill it
 runs under, caps per payment, per task and per day with a dollar total across chains, and on a seat the month's
 allowance. The payment is labelled Earned or Commissioned and written to the agent's hash-chained ledger as
