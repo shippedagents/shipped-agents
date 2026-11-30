@@ -75,7 +75,6 @@ export interface CardSeller {
 }
 
 const dollarsToUnits = (amount: bigint, decimals: number) => amount / 10n ** BigInt(DOLLAR_DECIMALS - decimals);
-const unitsToDollars = (amount: bigint, decimals: number) => amount * 10n ** BigInt(DOLLAR_DECIMALS - decimals);
 const twoDecimals = (face: bigint) => {
   const cents = face / 10n ** 16n;
   return `${cents / 100n}.${(cents % 100n).toString().padStart(2, "0")}`;

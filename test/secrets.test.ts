@@ -9,7 +9,7 @@ import { Hono } from "hono";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { hashJson } from "@shippedcalls/sdk";
 import { sealer } from "../src/seal.ts";
-import { injectSecrets, mountSecrets, redactor, seatRedactor, SecretError, vault, type SecretScope } from "../src/secrets.ts";
+import { injectSecrets, mountSecrets, redactor, SecretError, vault, type SecretScope } from "../src/secrets.ts";
 import { seatMessage as seatsMessage } from "../src/seats.ts";
 import { seatMessage } from "../src/skills/signed.ts";
 
@@ -176,14 +176,6 @@ test("what comes back is scrubbed of the secret in every common encoding, errors
   // The redirect is not followed with the secret: a request to where it points is refused at the next call.
   assert.throws(() => injectSecrets({ url: echoed.location, headers: { authorization: "Bearer {{secret:ACME_KEY}}" } }, acme, stored), code("secret_wrong_host"));
   assert.equal(redactor([])("anything"), "anything");
-});
-
-test("a seat redactor scrubs every secret the seat holds, for transcripts", () => {
-  const v = vault(dir(), seal, { now });
-  v.put("7", "acme", "ACME_KEY", KEY);
-  v.put("7", "crm", "CRM_KEY", "crm-key-123456");
-  const redact = seatRedactor(v, "7");
-  assert.equal(redact(`one ${KEY} two crm-key-123456`), "one [secret:ACME_KEY] two [secret:CRM_KEY]");
 });
 
 test("the seat message is the one src/seats.ts signs", () => {

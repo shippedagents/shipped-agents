@@ -22,7 +22,7 @@ import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import type { Outcome, Store, TaskRow } from "./store.ts";
 import { buildTools, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
-import { transcript as openTranscript, type Line, type Transcript } from "./transcript.ts";
+import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
 
 export interface SkillSet {
@@ -76,23 +76,6 @@ const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
 /** How Shipped's registry records a ruling, as the desk reads it. */
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
 const identity = (value: unknown) => value;
-/** Refusals `http_request` returns before it counts a request against a skill's limit. */
-const UNCOUNTED = /^(bad_input|host_not_declared|over_skill_requests|secret_|card_|bad_header|bad_reference|headers_too_large)/;
-
-/**
- * Requests made under each skill so far in a task, from its transcript, so a restart does not hand a skill its whole
- * per-task limit again. A call refused before it was counted is left out.
- */
-export function requestsMade(lines: readonly Line[]): Map<string, number> {
-  const refused = new Set(lines.filter((l) => l.type === "tool_result" && l.name === "http_request" && !l.ok && UNCOUNTED.test(String((l.output as { error?: unknown } | null)?.error ?? ""))).map((l) => (l as { id: string }).id));
-  const made = new Map<string, number>();
-  for (const line of lines) {
-    if (line.type !== "tool_call" || line.name !== "http_request" || refused.has(line.id)) continue;
-    const skill = (line.input as { skill?: unknown } | null)?.skill;
-    if (typeof skill === "string") made.set(skill, (made.get(skill) ?? 0) + 1);
-  }
-  return made;
-}
 /** What a seat message came from: a message the client signed, or the runtime waking the seat for mail. */
 const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith("mail:") ? "mail" : "client");
 const RECONCILE_EVERY = 60_000;
@@ -219,6 +202,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         store,
         seat,
         net: net(),
+        history: tx.lines(),
         jobId: task.job_id,
         interim: runs.interim(task.id),
         budget,
