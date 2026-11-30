@@ -159,7 +159,10 @@ function folder(dir: string | undefined): string | null {
 
 const checkDir = (dir: string) => checkSkill(readDir(dir), { folder: basename(resolve(dir)) });
 
-/** `skills init|check|pack|hash <dir>`. Exits 0 when the command did what it says or on help, 1 when the skill is refused, 2 on bad usage. */
+/**
+ * `skills init|check|pack|hash <dir>`. Exits 0 when the command did what it says or on help, 1 when the skill is
+ * refused or a folder or file it needs is missing, 2 on bad usage.
+ */
 export async function skillsMain(argv: string[]): Promise<number> {
   if (argv[0] === "help" || argv.some((a) => a === "--help" || a === "-h")) {
     console.log(USAGE);

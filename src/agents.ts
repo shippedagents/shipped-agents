@@ -198,7 +198,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     },
     /** Agents whose attestation keeps failing: since when, and the last error. */
     failing: () => [...failing].map(([agentId, { since, error }]) => ({ agentId, since, error })),
-    /** Wallets waiting for gas from the treasury, as [address, kind]. */
+    /** Wallets waiting for gas from the treasury, as { wallet, kind }. */
     waiting: () => store.pending.list().map((p) => ({ wallet: p.wallet as Address, kind: p.kind })),
     /**
      * Keeps one pool agent and `idleSeats` free seat agents. A wallet without gas waits; it is reported by `waiting`

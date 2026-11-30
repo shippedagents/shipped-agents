@@ -514,7 +514,7 @@ test("an interim evidence document is kept with the hash posted for it", async (
   assert.match(document, /Half of it is done/);
 });
 
-/** A seat held by `client`, and a signed message to it. */
+/** A seat held by `holder`, and a function that adds a message to it. */
 function seatIn(w: World, agentId: string, holder: Address = client) {
   const quoteId = randomUUID();
   const seatId = randomUUID();

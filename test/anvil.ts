@@ -81,13 +81,13 @@ export async function world() {
   const clock = async () => (await reads.getBlock()).timestamp;
   const identityCall = (functionName: string, args: unknown[]) => send(desk)({ address: identity, abi: mock.abi, functionName, args });
 
-  /** Registers an agent owned by `by`, and names the desk as its provider with the desk's signature. */
   /** An agent on the Identity Registry that no provider has put on the Engagement Registry. */
   async function mint(by: PrivateKeyAccount): Promise<bigint> {
     await identityCall("register", [by.address]);
     return (await reads.readContract({ address: identity, abi: mock.abi, functionName: "count" })) as bigint;
   }
 
+  /** Registers an agent owned by `by`, and names the desk as its provider with the desk's signature. */
   async function addAgent(by: PrivateKeyAccount): Promise<bigint> {
     const agentId = await mint(by);
     const nonce = freshNonce();

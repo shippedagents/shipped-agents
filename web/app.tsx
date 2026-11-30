@@ -43,7 +43,7 @@ export interface App {
 const Ctx = createContext<App | null>(null);
 export const useApp = () => useContext(Ctx)!;
 
-/** Sets the document title and moves focus to the page's heading, so a route change is announced. */
+/** Sets the document title. Focus moves to the page's heading in `navigate`, so a route change is announced. */
 export function usePage(title: string) {
   useEffect(() => {
     document.title = `${title} · ${SITE.name}`;

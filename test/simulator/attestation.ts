@@ -4,9 +4,9 @@
 //   node test/simulator/attestation.ts <stock v1 attestation> <app-compose.json> <out> [1|2]
 //
 // The input is what the stock simulator answers to v1 Attest (MessagePack). The compose-hash runtime event is set to
-// sha256 of the app compose, every runtime event is written in event log version 1 or 2, digests are recomputed and
-// the quote's RTMR3 is set to the replay. Run with a `mock_attestation_seed`, the simulator then signs a fresh quote
-// over these measurements with dstack's mock PKI; without one, the quote's signature does not hold.
+// sha256 of the app compose, every runtime event is written in event log version 1 or 2, digests are recomputed and the
+// quote's RTMR3 is set to the replay. With a `mock_attestation_seed`, the simulator then signs a fresh quote over these
+// measurements with dstack's mock PKI; without one, the quote's signature does not hold.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

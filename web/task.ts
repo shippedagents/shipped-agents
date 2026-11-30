@@ -144,7 +144,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
   }
 }
 
-/** "Due in 2 days 4 hours (3 Dec 2026, 14:00 UTC)", or how long ago it passed. */
+/** "Work due in 2 days 4 hours, 3 Dec 2026, 14:00 UTC", or how long ago it passed. */
 export const dueLine = (due: { at: number; what: string }, now: number) => `${due.what} ${relative(due.at, now)}, ${dateTime(due.at)}`;
 
 /** Seconds until a quote can no longer be signed, and whether it is still worth starting. */

@@ -27,7 +27,9 @@ const TRANSFER = toEventSelector("Transfer(address,address,uint256)");
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-/** Shipped's deeds as the recovery reads them: deeds minted to the agent at a block, and the head the node is at. */
+/**
+ * Shipped's job registry as the recovery reads it: jobs minted to the agent at a block, and the head the node is at.
+ */
 function deedsChain(agent: Address) {
   const state = { head: 0x10n, deeds: new Map<bigint, { milestone: string; block: bigint }>() };
   const transport = custom({
@@ -59,7 +61,7 @@ function deedsChain(agent: Address) {
 
 /**
  * A desk with one job task whose opening was cut short after it recorded its intent: the job may or may not be on
- * chain, and the next pass has to find it from the deeds minted to the agent.
+ * chain, and the next pass has to find it from the jobs minted to the agent.
  */
 function cutShort() {
   const dir = mkdtempSync(join(tmpdir(), "sa-recover-"));

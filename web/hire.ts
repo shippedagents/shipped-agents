@@ -26,7 +26,7 @@ export interface RunForm {
   docsUrl: string;
   brief: string;
   visibility: Visibility;
-  /** Addresses the product is paid at, one per line: the agent's payments to them are labelled commissioned. */
+  /** Addresses the product is paid at, one per line: the agent's payments to them are labelled Commissioned. */
   payees: string;
 }
 

@@ -12,8 +12,9 @@ import { deskWorld, type DeskWorld, type Jobs } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
 /**
- * Runtime code for Shipped's deeds address that only emits `EvidencePosted(deedId, msg.sender, uri, contentHash)`:
- * the calldata is the deed id, then the ABI-encoded uri and hash. Enough for the client to find a job's evidence on chain.
+ * Runtime code for the address of Shipped's job registry that only emits
+ * `EvidencePosted(deedId, msg.sender, uri, contentHash)`: the calldata is the job id, then the ABI-encoded uri and
+ * hash. Enough for the client to find a job's evidence on chain.
  */
 const evidenceEmitter = (): Hex =>
   concat(["0x336000357f", toEventSelector("EvidencePosted(uint256,address,string,bytes32)"), "0x602036038060206000376000a300"]);
@@ -21,7 +22,7 @@ const evidenceEmitter = (): Hex =>
 export type Payment = Deliverable["payments"][number];
 
 /**
- * The desk world with what a hire needs around it: an agent with its own key, Shipped's deeds address answering with
+ * The desk world with what a hire needs around it: an agent with its own key, Shipped's job registry answering with
  * evidence events, and the steps the worker takes (start, pay, deliver, post evidence) played by the test.
  */
 export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {

@@ -17,9 +17,9 @@ import { engagementTypedData } from "../src/registry.ts";
 import { boot } from "../src/server.ts";
 
 /**
- * A job its client never funds, on an anvil fork of Robinhood Chain with Shipped's live deeds contract and USDG: what
- * the registry does with the agent's bond, and what the desk does about it. Off unless SA_FORK_TEST=1, which also
- * needs FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed). Every key is fresh.
+ * A job its client never funds, on an anvil fork of Robinhood Chain with Shipped's live job registry and USDG: what the
+ * registry does with the agent's bond, and what the desk does about it. Off unless SA_FORK_TEST=1, which also needs
+ * FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed). Every key is fresh.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8712;

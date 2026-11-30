@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-/// An ERC-20 with EIP-3009 transferWithAuthorization whose EIP-712 name, version, symbol and decimals are set once
-/// by `init`, so one runtime code stands in for USDG on Robinhood Chain ("Global Dollar", "1"), USDC on Base
-/// ("USD Coin", "2") or an impostor. Tests put the code at a token's address with anvil_setCode, then call `init`.
+/// An ERC-20 with EIP-3009 transferWithAuthorization whose EIP-712 name, version, symbol and decimals are set once by
+/// `init`, so one runtime code stands in for USDG on Robinhood Chain ("Global Dollar", "1"), USDC on Base ("USD Coin",
+/// "2") or a look-alike of either. Tests put the code at a token's address with anvil_setCode, then call `init`.
 contract Token3009 {
     string public name;
     string public symbol;
