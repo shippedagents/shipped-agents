@@ -223,6 +223,22 @@ const backup = async () => {
 };
 const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { n: number }).n;
 
+test("the ops CLI says the desk could not be reached only when no answer came, and shows what it answered otherwise", async () => {
+  const printed: string[] = [];
+  const run = (argv: string[], fetcher: typeof fetch) => opsMain(argv, { env: { SA_OPERATOR_KEY: d.operatorKey, SHIPPED_AGENTS_URL: "http://desk.test" }, fetcher, out: (t) => printed.push(t), err: (t) => printed.push(t) });
+  const proxy = new Response("<html>Bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } });
+  assert.equal(await run(["tasks"], async () => { throw new TypeError("fetch failed"); }), 1);
+  assert.equal(printed.at(-1), "The desk at http://desk.test could not be reached: fetch failed");
+  assert.equal(await run(["tasks"], async () => proxy.clone()), 1);
+  assert.equal(printed.at(-1), "The desk at http://desk.test answered 502 for /v1/config without its public URL, which an operator request is signed for.");
+  const desk = d.fetcher();
+  assert.equal(await run(["tasks"], async (url, init) => (String(url).endsWith("/v1/config") ? desk(url, init) : proxy.clone())), 1);
+  assert.equal(printed.at(-1), "The desk at http://desk.test answered 502, not in JSON: <html>Bad gateway</html>");
+  const missing = join(tmpdir(), "sa-no-such-backup.sealed");
+  assert.equal(await run(["restore", missing], desk), 1);
+  assert.ok(printed.at(-1)!.startsWith(`${missing} could not be read: ENOENT`), printed.at(-1));
+});
+
 test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
   const sealed = await backup();
   assert.ok(!sealed.includes(Buffer.from("SQLite format 3")), "the store is not in it as plain SQLite");

@@ -439,14 +439,23 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
   const [method, path, payload] = route;
   const archive = command === "restore" ? args[0]! : null;
+  const reach = (url: string, init?: RequestInit) =>
+    fetcher(url, init).catch((error: unknown) => {
+      throw new Error(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
+    });
   try {
-    const config = (await (await fetcher(`${base}/v1/config`)).json()) as { publicUrl?: string; treasury?: string | null };
-    const desk = config.publicUrl;
-    if (!desk) throw new Error("no publicUrl");
+    const settings = await reach(`${base}/v1/config`);
+    const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;
+    const desk = config?.publicUrl;
+    if (!desk) throw new Error(`The desk at ${base} answered ${settings.status} for /v1/config without its public URL, which an operator request is signed for.`);
     const body = payload === undefined ? "" : JSON.stringify(payload);
-    const digest = archive ? await fileDigest(archive) : bodyDigest(body);
+    const digest = archive
+      ? await fileDigest(archive).catch((error: unknown) => {
+          throw new Error(`${archive} could not be read: ${(error as Error).message.slice(0, 200)}`);
+        })
+      : bodyDigest(body);
     const headers = await signOperator(account, { desk, method, path, digest });
-    const response = await fetcher(
+    const response = await reach(
       `${base}${path}`,
       archive
         ? ({ method, headers: { ...headers, "content-type": "application/octet-stream", "x-body-sha256": digest }, body: Readable.toWeb(createReadStream(archive)), duplex: "half" } as RequestInit)
@@ -463,7 +472,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       }
     }
     const text = await response.text();
-    if (command === "funding" && flags.has("batch") && response.ok) return writeBatches(JSON.parse(text) as { batches: Batch[]; refused: { chain: string; chainId: number; reason: string }[] }, flags.get("batch")!, config.treasury ?? null, { out, err });
+    if (command === "funding" && flags.has("batch") && response.ok) return writeBatches(JSON.parse(text) as { batches: Batch[]; refused: { chain: string; chainId: number; reason: string }[] }, flags.get("batch")!, config?.treasury ?? null, { out, err });
     const exported = command === "accounts" ? (flags.get("csv") ?? flags.get("json")) : undefined;
     if (exported && response.ok) {
       writeFileSync(`${exported}.part`, text, { mode: 0o600 });
@@ -472,11 +481,21 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       out(flags.has("csv") ? `Wrote ${n} ${n === 1 ? "row" : "rows"} of accounts to ${exported}.` : `Wrote the accounts of ${n} ${n === 1 ? "task" : "tasks"} to ${exported}.`);
       return 0;
     }
-    if (path === "/metrics" && response.ok) out(text);
-    else out(JSON.stringify(JSON.parse(text || "null"), null, 2));
+    if (path === "/metrics" && response.ok) {
+      out(text);
+      return 0;
+    }
+    let answer: unknown;
+    try {
+      answer = JSON.parse(text || "null");
+    } catch {
+      err(`The desk at ${base} answered ${response.status}, not in JSON: ${text.slice(0, 200)}`);
+      return 1;
+    }
+    out(JSON.stringify(answer, null, 2));
     return response.ok ? 0 : 1;
   } catch (error) {
-    err(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
+    err((error as Error).message);
     return 1;
   }
 }
