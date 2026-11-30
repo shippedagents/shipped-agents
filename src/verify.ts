@@ -899,6 +899,10 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   // The command line's own names come first. The desk's names for the registry and the RPC were documented for verify,
   // so they still work.
   const named = env.SHIPPED_AGENTS_REGISTRY || env.SA_ENGAGEMENT_REGISTRY;
+  if (!values.registry && named && !isAddress(named, { strict: false })) {
+    console.error(`${env.SHIPPED_AGENTS_REGISTRY ? "SHIPPED_AGENTS_REGISTRY" : "SA_ENGAGEMENT_REGISTRY"} is not an address. Set it to the Engagement Registry's address, or unset it to read the registry from the desk.`);
+    return EXIT.usage;
+  }
   const envRegistry = named && isAddress(named, { strict: false }) ? getAddress(named) : undefined;
   const pccsUrl = env.SA_PCCS_URL || undefined;
   const desk = (values.desk ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK).replace(/\/$/, "");

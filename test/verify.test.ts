@@ -307,7 +307,12 @@ test("a reason that carries viem's details reads as one sentence, without the RP
 
 test("verify reads the command line's environment names, and the desk's older names still work", async (t) => {
   t.mock.method(console, "log", () => {});
-  t.mock.method(console, "error", () => {});
+  const errors: string[] = [];
+  t.mock.method(console, "error", (line: string) => errors.push(line));
+  const down = (async () => Promise.reject(new TypeError("fetch failed"))) as typeof fetch;
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url], { fetch: down, verifyQuote, env: { SHIPPED_AGENTS_REGISTRY: "0xnope" } }), EXIT.usage, "a registry setting that is not an address stops the command");
+  assert.equal(errors.at(-1), "SHIPPED_AGENTS_REGISTRY is not an address. Set it to the Engagement Registry's address, or unset it to read the registry from the desk.");
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url, "--registry", w.registry, "--allow-unattested"], { fetchEvidence: plainFetch, verifyQuote, env: { SA_ENGAGEMENT_REGISTRY: "0xnope" } }), EXIT.unchecked, "--registry comes first");
   const run = (env: NodeJS.ProcessEnv) => main(["agent", ids.dev.toString(), "--allow-unattested"], { verifyQuote, fetchEvidence: plainFetch, env });
   assert.equal(await run({ SHIPPED_AGENTS_RPC: w.url, SHIPPED_AGENTS_REGISTRY: w.registry, SA_RPC_URL: "http://127.0.0.1:1" }), EXIT.unchecked);
   assert.equal(await run({ SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry }), EXIT.unchecked);
