@@ -251,31 +251,29 @@ of work, and whoever holds the treasury sends it:
 npm run cli -- ops funding
 ```
 
+Here the pool agent had just locked its bond on a job:
+
 ```json
 {
   "needs": [
     {
-      "address": "0x729f24D2e7b2aB27eabA18848E54AD6b234C2060",
-      "amount": "0.0001",
-      "token": "ETH",
+      "token": "USDG",
       "chain": "Robinhood Chain",
-      "why": "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till"
-    },
-    {
-      "address": "0xe94f930C6ac63331c40c545c16bD9e59663b769C",
-      "amount": "0.00005",
-      "token": "ETH",
-      "chain": "Robinhood Chain",
-      "why": "new pool agent: registers itself on ERC-8004"
-    },
-…
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "decimals": 6,
+      "address": "0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C",
+      "why": "agent 26704: worker bonds on 50 jobs of … USDG, as many as its daily cap lets it open",
+      "amount": "…",
+      "floor": "…",
+      "units": "…"
+    }
   ]
 }
 ```
 
-Each need also carries its `chainId`, the token's contract as `asset` (`null` for ETH), the token's `decimals`, and
-the wallet's `floor` and the shortfall as `units`, both in the token's smallest unit. A need never asks for more than
-the floor.
+`amount` is the shortfall in the token, and `units` is the same in its smallest unit. `floor` is what the wallet should
+hold, also in the smallest unit; a need never asks for more. `asset` is `null` for ETH.
 
 What each wallet needs:
 
@@ -315,7 +313,14 @@ key is used.
 npm run cli -- ops funding --batch safe-batch.json
 ```
 
-<!-- phase 2: real output from the scripted desk -->
+On the development desk, with a Safe on the fork as `SA_TREASURY` and the same need open:
+
+```text
+Safe 0xa257ecD2d54A437eD33867261343112727C3F2aD on Robinhood Chain (chain 4663): 1 transfer, checksum 0xd3430ba38ca145420dae9bce946c2a09c87148f0f058650dfafb30d41a294a23.
+  … USDG to 0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C, up to its floor of … USDG: agent 26704: worker bonds on 50 jobs of … USDG, as many as its daily cap lets it open.
+  In all … USDG. The Safe holds 100 USDG.
+Wrote safe-batch-4663.json. Load it into the Transaction Builder of that Safe, and sign only if it shows the same Safe, chain and transfers, with no warning that the file was changed.
+```
 
 Each file takes the name you give with the chain id before `.json`, so on Robinhood Chain `safe-batch.json` becomes
 `safe-batch-4663.json`. It holds one transfer per need: ETH as a plain transfer to the wallet, a token as a call of the
@@ -339,9 +344,7 @@ prints `No batch for <chain> (chain <id>): <reason>`; the other chains still get
 The CLI then checks each file again before writing it: its checksum
 matches its contents, it is for the chain it was built for, and its Safe is the treasury the desk publishes at
 `/v1/config`. A file that fails is not written, and the CLI says why, for example `No batch written for <chain> (chain
-<id>): its Safe is not the treasury the desk publishes (<address>).` For each file it writes, it prints the Safe, the
-chain, the checksum, every transfer with the wallet's floor and the reason for it, what the batch moves of each token
-against what the Safe holds now, and where the file is.
+<id>): its Safe is not the treasury the desk publishes (<address>).`
 
 To fund the wallets, open the Safe on that chain, start its Transaction Builder and drop the file on it. Check that it
 shows the Safe, the chain and the transfers the CLI printed, with no warning that the file was changed, then create the
@@ -868,10 +871,95 @@ the current UTC month unless you name another period. Each amount stays in its o
 model's cost in US dollars) and is converted only when you give prices.
 
 ```sh
-npm run cli -- ops accounts --month 2026-11
+npm run cli -- ops accounts --month 2026-11 --prices ETH=3000,USDG=1
 ```
 
-<!-- phase 2: real output from the scripted desk -->
+On the development desk after one job, accepted by a reviewer wallet, and one run that paid the client's own shop:
+
+```json
+{
+  "revenue": {
+    "address": "0xd8a7649e38d3D04C88AD930Dd474eD72E180067E",
+    "usdg": "…"
+  },
+  "till": {
+    "address": "0x76F21441A8E6285aFD53E5EbB8230cdCA59D4Aaa",
+    "usdg": "0",
+…
+  },
+  "period": {
+    "from": 1793491200,
+    "to": 1796083200,
+    "label": "2026-11"
+  },
+…
+  "totals": [
+    {
+      "item": "taken",
+      "label": null,
+      "product": "run",
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "symbol": "USDG",
+      "amount": "…"
+    },
+…
+    {
+      "item": "spend",
+      "label": "earned",
+      "product": "job",
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "symbol": "USDG",
+      "amount": "0.25"
+    },
+…
+    {
+      "item": "gas",
+      "label": "job",
+      "product": "job",
+      "chainId": 4663,
+      "asset": null,
+      "symbol": "ETH",
+      "amount": "0.000754051318645287"
+    },
+…
+  ],
+  "margin": [
+    {
+      "item": "margin",
+      "label": null,
+      "chainId": 4663,
+      "asset": null,
+      "symbol": "ETH",
+      "amount": "-0.002690241927997652"
+    },
+…
+  ],
+  "converted": {
+    "usd": "…",
+    "missing": []
+  },
+…
+  "pendingGas": 0,
+  "taskCount": 2,
+  "tasks": [
+    {
+      "taskId": "c944049b-3c76-4925-9fd6-1899a25311b2",
+      "product": "run",
+      "agentId": "26704",
+      "client": "0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A",
+      "state": "delivered",
+      "outcome": null,
+      "createdAt": 1796067407,
+      "price": "…",
+…
+```
+
+The job's totals were `revenue`, `registry_fee` and `bond_fee` (no `reviewer_fee`, since a reviewer wallet takes no
+fee), the canned `spend` labelled `earned`, gas for `engagement`, `evidence`, `job`, `payment` and `sweep`, and
+`bond_locked`, `bond_returned` and `collected`. The run's were `taken`, `revenue`, a `spend` labelled `commissioned`
+and gas for `engagement`, `payment` and `till`. Registering the agents and recording their evidence was overhead.
 
 ### Choose the period and the tasks
 
@@ -964,7 +1052,26 @@ saves the file readable by you alone.
 npm run -s cli -- ops accounts --month 2026-11 --csv accounts.csv
 ```
 
-<!-- phase 2: real output and CSV rows from the scripted desk -->
+```text
+Wrote 25 rows of accounts to accounts.csv.
+```
+
+The file begins and ends this way:
+
+```text
+period_from,period_to,task_id,product,agent_id,client,task_state,item,label,chain_id,asset,symbol,amount
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,taken,,4663,0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168,USDG,…
+…
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,spend,commissioned,4663,0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168,USDG,0.25
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,gas,engagement,4663,,ETH,0.00024713844080871
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,gas,payment,4663,,ETH,0.00004826621550769
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,gas,till,4663,,ETH,0.000200203064562939
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,margin,,4663,,ETH,-0.000495607720879339
+…
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,,,,,,gas,evidence,4663,,ETH,0.000325694433373325
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,,,,,,gas,registration,4663,,ETH,0.000672807243691015
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,,,,,,margin,,4663,,ETH,-0.00099850167706434
+```
 
 The columns are fixed: `period_from,period_to,task_id,product,agent_id,client,task_state,item,label,chain_id,asset,symbol,amount`.
 There is one row per task, item, label and asset, and each task's rows end with its `margin` rows, one per asset.
