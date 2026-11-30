@@ -4,6 +4,7 @@ import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
+import { silenceSplit } from "./jobs.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
 import type { Product, QuoteRow } from "./store.ts";
@@ -76,7 +77,12 @@ export interface Terms {
   skills: string[];
   deadline: number | null;
   seatDays: number | null;
-  review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string } | null;
+  /**
+   * A job's review. The agent posts `workerBond` once the client has funded the price (`bondAfterFunding`), and a
+   * reviewer who stays silent leaves the agent `silenceSplitBps` of the job, which returns the price to the client and
+   * the bond to the agent. Terms issued before either held carry neither.
+   */
+  review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string; bondAfterFunding?: boolean; silenceSplitBps?: number } | null;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
@@ -189,6 +195,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   const quoteId = randomUUID();
+  const bond = (price * BigInt(config.workerBondBps)) / 10_000n;
   const terms: Terms = {
     format: "shipped-agents/terms/v1",
     quoteId,
@@ -205,7 +212,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     skills: request.product === "seat" ? request.skills : [],
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
-    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: ((price * BigInt(config.workerBondBps)) / 10_000n).toString() } : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond) } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),

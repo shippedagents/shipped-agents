@@ -56,8 +56,12 @@ export interface JobFacts {
   ruling: number;
   ruledBy: Address;
   settled: boolean;
-  /** It held its amount and the worker's bond at some point, so its client funded it. */
+  /** It held its amount at some point, so its client funded it. */
   funded: boolean;
+  /** What it held: its escrow while open, the amount it settled once settled. */
+  balance: bigint;
+  /** The worker's bond its terms name. */
+  bond: bigint;
 }
 
 export type JobOf = (jobId: string) => Promise<JobFacts | null>;
@@ -78,7 +82,7 @@ export function deedJobs(reads: Pick<PublicClient, "readContract">, deeds: Addre
     const deed = await reads.readContract({ address: deeds, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)] });
     if (deed.creator === zeroAddress) return null;
     const tag = readJobTag(deed.terms.milestone);
-    const facts: JobFacts = { worker: getAddress(deed.creator), client: getAddress(deed.terms.refundTo), amount: tag?.amount ?? 0n, remainderBps: deed.remainderBps, ruling: deed.ruling, ruledBy: getAddress(deed.ruledBy), settled: deed.status === SETTLED, funded: tag !== null && deed.balance >= tag.amount + tag.bond };
+    const facts: JobFacts = { worker: getAddress(deed.creator), client: getAddress(deed.terms.refundTo), amount: tag?.amount ?? 0n, remainderBps: deed.remainderBps, ruling: deed.ruling, ruledBy: getAddress(deed.ruledBy), settled: deed.status === SETTLED, funded: tag !== null && deed.balance >= tag.amount, balance: deed.balance, bond: tag?.bond ?? 0n };
     if (facts.settled) settled.set(jobId, facts);
     return facts;
   };
@@ -89,24 +93,27 @@ const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "con
 
 /**
  * How a job ended, from the job registry alone. A job settled with no ruling the table knows was refunded without a
- * ruling: either its client never funded it or its reviewer stayed silent, and the chain does not say which.
+ * ruling: either its client never funded it or its reviewer stayed silent, and the chain does not say which. A ruling
+ * that the milestone cannot be judged settles at the default split, which pays the worker its bond at most.
  */
 export function jobOutcome(facts: JobFacts): Outcome | "open" | "refunded_unruled" {
   const ruled = RULINGS[facts.ruling];
   if (ruled) return ruled;
   if (!facts.settled) return "open";
-  if (facts.remainderBps > 0) return "accepted";
+  if (facts.remainderBps === 10_000) return "accepted";
   return "refunded_unruled";
 }
 
 /**
- * What a hire paid Shipped Agents and did not get back: a payment less refunds, or a job's amount times the worker's
- * share.
+ * What a hire paid Shipped Agents and did not get back: a payment less refunds, or the worker's share of what a job
+ * held less the worker's own bond, when the bond was in. A default split that returns only the bond keeps nothing.
  */
 export function keptOf(hire: Hire, job: JobFacts | null): bigint {
   if (hire.product === "job") {
     if (!job || !job.settled || job.remainderBps === 0) return 0n;
-    return (job.amount * BigInt(job.remainderBps)) / 10_000n;
+    const share = (job.balance * BigInt(job.remainderBps)) / 10_000n;
+    const own = job.balance >= job.amount + job.bond ? job.bond : 0n;
+    return share > own ? share - own : 0n;
   }
   if (!hire.payment) return 0n;
   const refunded = hire.moves.filter((m) => m.kind === "refund").reduce((sum, m) => sum + BigInt(m.amount), 0n);

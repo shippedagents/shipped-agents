@@ -37,12 +37,18 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
   await d.mint(agent.address, 50_000_000n);
   const opened: unknown[] = [];
   let funded = false;
+  let bonded = false;
   const jobs: Jobs = {
     open: async (input: never) => {
       opened.push(input);
       return { id: String(100 + opened.length), tx: { hash: `0x${String(opened.length).padStart(64, "0")}` } };
     },
-    get: async (id: never) => ({ id, state: funded ? "in_progress" : "awaiting_funds", funded }),
+    // The client's price lands with `fundJob`; the agent's bond with `postBond`, as the worker posts it.
+    get: async (id: never) => ({ id, state: funded ? (bonded ? "in_progress" : "awaiting_bond") : "awaiting_funds", funded: funded && bonded, escrow: funded ? (bonded ? "11000000" : "10000000") : "0" }),
+    postBond: async (id: never) => {
+      bonded = true;
+      return { id, amount: "1000000", tx: { hash: `0x${"b0".repeat(32)}` } };
+    },
   };
   d.jobs.set(agentId, jobs);
 

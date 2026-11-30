@@ -161,7 +161,7 @@ export async function boot(config: Config, options: BootOptions) {
   const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })) });
+  const desk = createDesk({ config, chains, store, pool, books, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);

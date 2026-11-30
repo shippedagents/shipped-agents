@@ -161,13 +161,15 @@ export type GasBook = ReturnType<typeof gasBook>;
  * - revenue: what reached the revenue wallet. That is the till's releases for runs and seats, and each job's sweep,
  *   which is what the registry paid for the job less the bond it returned, net of every fee the registry took.
  * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
- *   the worker's part of a reviewer's fee, such as the council's. Revenue and these three fees add up to the job's
- *   share of the price.
+ *   the worker's part of a reviewer's fee, such as the council's. On a paid job, revenue and these three fees add up to
+ *   the job's share of the price. A job its reviewer left silent pays none of the price and returns the bond less
+ *   bond_fee, so there bond_lost includes bond_fee.
  * - spend (by label: earned, commissioned, unmarked) and spend_open: an agent's settled payments, and the payments the
  *   chain has not settled or failed yet.
  * - model: the model's cost, in US dollars. gas: by purpose, in the chain's ETH.
- * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked when the job opened, returned to the
- *   float as the ruling shares them, and lost when the job was rejected, left unreviewed, conceded or never funded.
+ * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked once the client funded the job, returned
+ *   to the float as the ruling shares them, and lost when the job was rejected or conceded. On a job its reviewer left
+ *   silent, the bond comes back less Shipped's fee on it and the split's rounding, which are lost.
  *   collected: what Shipped paid the agent out, bonds included.
  * - margin: revenue less spend, model, gas and lost bonds, per asset.
  */

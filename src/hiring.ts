@@ -1,4 +1,5 @@
 import type { Hex } from "viem";
+import { DEEDS } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Quote, Terms } from "./quote.ts";
@@ -29,12 +30,16 @@ export interface Sources {
   payments?: (taskId: string) => PaymentRow[];
 }
 
+/** What a client funds a job against. On terms whose bond follows the funding, the client funds the price alone. */
 function fundOf(task: TaskRow, terms: Terms): z.infer<typeof fundSchema> | null {
   if (task.product !== "job" || !terms.review || !task.job_id) return null;
+  const review = terms.review;
+  const agreement = { amount: terms.price.amount, reviewers: [review.reviewer], worker: terms.agentWallet, notAfter: terms.deadline!, maxReviewerFee: review.reviewerFee, minWorkerBond: review.workerBond };
+  if (!review.bondAfterFunding) return { jobId: task.job_id, agreement, how: "Check and fund the job with the Shipped SDK: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement)." };
   return {
     jobId: task.job_id,
-    agreement: { amount: terms.price.amount, reviewers: [terms.review.reviewer], worker: terms.agentWallet, notAfter: terms.deadline!, maxReviewerFee: terms.review.reviewerFee, minWorkerBond: terms.review.workerBond },
-    how: "Check and fund the job with the Shipped SDK: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement).",
+    agreement: { ...agreement, bondAfterFunding: true, silenceReturnsBond: Boolean(review.silenceSplitBps) },
+    how: `Check the job on Shipped's job registry ${DEEDS} against the agreement, then fund its price alone: approve ${terms.price.amount} USDG units to the registry and call fund(jobId, ${terms.price.amount}). The agent posts its bond once your payment lands. The client library's hireJob and the CLI's hire job do both.`,
   };
 }
 

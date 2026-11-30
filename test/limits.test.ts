@@ -195,6 +195,18 @@ test("quotes are limited per address and in how many one address holds for a wal
   const refused = await d.post("/v1/quotes", run(silent.address), {}, "198.51.100.50");
   assert.equal(refused.status, 403);
   assert.equal(((await refused.json()) as { error: string }).error, "not_taking_work");
+
+  const rejecting = await d.client();
+  for (const [i, outcome] of (["rejected", "silence"] as const).entries()) {
+    const q = await d.quote({ product: "job", client: rejecting.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7200, reviewer: reviewer.address }, `198.51.100.${62 + i}`);
+    const id = crypto.randomUUID();
+    d.store.tasks.add({ id, product: "job", quote_id: q.quoteId, engagement_id: "1", agent_id: "1", client: rejecting.address, job_id: String(200 + i), payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+    d.store.tasks.update(id, { state: "delivered", report: "{}" });
+    d.store.tasks.update(id, { state: "refunded", outcome });
+  }
+  const rejected = await d.post("/v1/quotes", run(rejecting.address), {}, "198.51.100.65");
+  assert.equal(rejected.status, 403, "a rejection counts as a silence does");
+  assert.equal(((await rejected.json()) as { detail: string }).detail, "This wallet has 2 jobs that it left unfunded or unreviewed after delivery, or that its reviewer rejected, so the desk takes no new work from it.");
 });
 
 test("a wallet's own limit counts the quotes it takes up, and two accepts at the same moment cannot share one bond", async () => {
@@ -214,6 +226,12 @@ test("a wallet's own limit counts the quotes it takes up, and two accepts at the
   assert.equal(taken.length, 1, "and nothing was recorded for it");
   await until(() => d.store.tasks.get(taken[0]!.id)!.state === "awaiting_funds", "the job to open");
 
+  const third = await d.client(10_000_000n);
+  const later = await accept(third, await quote(third, "198.51.100.66"), "198.51.100.66");
+  assert.equal(await errorOf(later), "agent_unavailable", "a job still waiting for its funds keeps its bond's claim on the float");
+
+  // The bond of every job still waiting for its funds stays the agent's to post: enough float for the jobs below.
+  await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 10_000_000n);
   const wallet = await d.client(50_000_000n);
   for (let i = 0; i < 4; i++) {
     const res = await accept(wallet, await quote(wallet, `198.51.100.${70 + i}`), `198.51.100.${70 + i}`);
@@ -258,7 +276,7 @@ test("a wallet has to hold what its jobs still need to be funded, and jobs it le
   d.store.tasks.move(id, "awaiting_funds", "refunded", { outcome: "unfunded" });
   const refused = await d.post("/v1/quotes", run(client.address), {}, "198.51.100.94");
   assert.equal(refused.status, 403);
-  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet left 2 jobs unfunded, or unreviewed after delivery/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs that it left unfunded or unreviewed after delivery/);
 });
 
 test("a job whose agent stays short of what opening it takes fails and says the agent was short", async () => {

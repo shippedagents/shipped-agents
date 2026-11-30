@@ -14,7 +14,7 @@ export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfund
  *
  * - paying: a run or seat whose x402 payment is verified and not settled yet.
  * - opening: paid (run, seat) or signed (job). The engagement, and for a job the Shipped job, are being opened.
- * - awaiting_funds: the job is open on Shipped and waits for the client to fund it.
+ * - awaiting_funds: the job is open on Shipped and waits for the client's payment, then for the agent's bond.
  * - working: the agent is on it. For a seat, the seat is active.
  * - delivered: the report is stored. Final for a run and a seat message; a job still waits for its reviewer.
  * - paid, refunded: how a job ended on Shipped.

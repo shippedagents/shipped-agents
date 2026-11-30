@@ -13,7 +13,6 @@ import type { Books } from "./ledger.ts";
 import { seconds, type Limiter } from "./limits.ts";
 import { scrub, silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
-import type { Policy } from "./policy.ts";
 import type { Catalog } from "./catalog.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type Quote, type SeatTerms, type Terms } from "./quote.ts";
@@ -79,7 +78,6 @@ export interface DeskDeps {
   store: Store;
   pool: Pool;
   books: Books;
-  policy: Policy;
   provider: Address;
   till: Till;
   limits: Limiter;
@@ -92,7 +90,7 @@ export interface DeskDeps {
   needsFunds?: () => void;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -147,10 +145,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
   }
 
-  /** A job left unfunded costs the agent its bond, as one left unreviewed after delivery does: both count. */
+  /** Jobs a wallet left unfunded or unreviewed after delivery, and jobs its reviewer rejected, all count. */
   function admit(client: Address) {
-    const lapsed = store.tasks.outcomes(client, "silence", "unfunded");
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet left ${plural(lapsed, "job")} unfunded, or unreviewed after delivery, so the desk takes no new work from it.`);
+    const lapsed = store.tasks.outcomes(client, "silence", "unfunded", "rejected");
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded or unreviewed after delivery, or that its reviewer rejected, so the desk takes no new work from it.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
@@ -255,8 +253,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
-   * The agent locks its bond when it opens a job, before the client funds it, so the client's wallet has to hold the
-   * price of this job and of every other job of its that is not funded yet.
+   * A job its client never funds still costs the agent gas and a place in its work, so the client's wallet has to hold
+   * the price of this job and of every other job of its that is not funded yet.
    */
   function canFund(client: string, price: bigint, held: bigint) {
     const waiting = store.tasks.unfunded(client).reduce((sum, t) => sum + BigInt(termsOf(t).price.amount), 0n);
@@ -265,7 +263,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     throw new DeskError(409, "insufficient_usdg", `This wallet holds ${usdg(held)}. Funding this job takes ${usdg(price)}${others}. Nothing was recorded: add USDG to the wallet and accept again before the quote expires.`);
   }
 
-  /** A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund. */
+  /** Whether the agent's bond is in the task's job, as its ledger records it. */
+  const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
+
+  /**
+   * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts
+   * its bond once the client has.
+   */
   async function acceptJob(quoteId: string, signature: Hex): Promise<TaskRow> {
     const { row, prior } = await signedQuote(quoteId, signature, "accept");
     if (prior) return prior;
@@ -278,10 +282,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
       canFund(row.client, BigInt(terms.price.amount), wallet);
-      // Jobs accepted and not open yet still need their bonds: accepts at the same moment must not count the same
-      // money twice.
-      const opening = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "opening" && !t.job_id);
-      const why = short(agent, held, [bond, ...opening.map((t) => BigInt(termsOf(t).review!.workerBond))]);
+      // The agent's jobs that are not bonded yet each still need their bond: accepts at the same moment must not count
+      // the same money twice.
+      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && !bonded(t));
+      const why = short(agent, held, [bond, ...waiting.map((t) => BigInt(termsOf(t).review!.workerBond))]);
       if (why) {
         log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
         throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
@@ -477,6 +481,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (task.intent_block !== null) {
       const found = await findJob(agent, jobMilestone(brief, BigInt(terms.price.amount), bond), BigInt(task.intent_block));
       if (found) {
+        // Only a job opened by an earlier version of the desk locked its bond as it opened.
         if (task.bond_seq !== null) book.settle(task.bond_seq, found.tx);
         store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: found.id, bond_seq: null, intent_block: null });
         return;
@@ -486,19 +491,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (task.bond_seq !== null) book.fail(task.bond_seq, "The job did not open; it is opened again.");
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
+    // The job opens with nothing locked and the agent posts its bond once the client has funded (src/worker.ts), so the
+    // agent has to be able to then.
     const why = short(agent, await balances(agent, bond), [bond]);
     if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
-    let seq: number | null = null;
-    if (bond > 0n) {
-      try {
-        seq = book.authorize(policy, agent.account.address, { kind: "bond", agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS }).seq;
-      } catch (error) {
-        log.error("desk: the bond is refused by the agent's policy", { task: task.id, error });
-        throw new Permanent("The agent cannot post the bond for this job.");
-      }
-    }
-    store.tasks.update(task.id, { intent_block: Number(block), bond_seq: seq });
+    store.tasks.update(task.id, { intent_block: Number(block), bond_seq: null });
     let opened;
     try {
       opened = await sends("job", task, () => agent.shipped.jobs.open({
@@ -511,17 +509,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         reviewWindow: terms.review!.window,
         reviewerFee: BigInt(terms.review!.reviewerFee),
         workerBond: bond,
+        bondAfterFunding: true,
+        silenceReturnsBond: true,
       }));
     } catch (error) {
-      // Refused before anything was sent: the bond never left, and the next try starts clean.
+      // Refused before anything was sent: the next try starts clean.
       if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) {
-        if (seq !== null) book.fail(seq, error.message.slice(0, 200));
-        store.tasks.update(task.id, { bond_seq: null, intent_block: null });
+        store.tasks.update(task.id, { intent_block: null });
         if (!["insufficient_funds", "insufficient_usdg"].includes(error.code)) throw new Permanent(`Shipped would not open the job: ${error.message}`);
       }
       throw error;
     }
-    if (seq !== null) book.settle(seq, opened.tx.hash as Hash);
     store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: opened.id, bond_seq: null, intent_block: null });
   }
 

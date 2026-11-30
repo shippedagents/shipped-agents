@@ -18,6 +18,7 @@ test("a job quote binds the terms by hash and opens no earlier than the block", 
   assert.equal(q.message.end, BigInt(now + 7200 + config.reviewWindow + 86_400));
   assert.equal(q.message.deadline, BigInt(now + 3600));
   assert.equal(q.terms.review!.workerBond, "1000000");
+  assert.deepEqual([q.terms.review!.bondAfterFunding, q.terms.review!.silenceSplitBps], [true, 909], "the agent posts its bond once the client has funded, and silence returns it");
   assert.deepEqual(messageFromJson(messageToJson(q.message)), q.message);
 });
 

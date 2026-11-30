@@ -7,6 +7,7 @@ import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { evidenceHashOf } from "./evidence.ts";
+import { withBondAfterFunding, type BondJobs } from "./jobs.ts";
 import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
@@ -20,8 +21,8 @@ export interface Agent {
   id: bigint;
   row: AgentRow;
   account: PrivateKeyAccount;
-  /** The Shipped SDK as this agent's wallet: it opens jobs as worker and collects what they pay. */
-  shipped: CallsClient;
+  /** The Shipped SDK as this agent's wallet: it opens jobs as worker, posts their bonds and collects what they pay. */
+  shipped: Omit<CallsClient, "jobs"> & { jobs: BondJobs };
 }
 
 /** Enough for registering, naming the provider and opening a few jobs at Robinhood Chain's gas prices. */
@@ -62,7 +63,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     // A rotation gives the agent a new key: the cached account and SDK client belong to the old one.
     if (hit && hit.row.key_name === row.key_name) return { ...hit, row };
     const account = keys.load(row.key_name);
-    const shipped = createClient({ account, chainId: config.chainId, rpc: chains.urls, transport, maxJobFund: config.prices.jobMax });
+    const sdk = createClient({ account, chainId: config.chainId, rpc: chains.urls, transport, maxJobFund: config.prices.jobMax });
+    const shipped = { ...sdk, jobs: withBondAfterFunding(sdk.jobs, { reads: chains.reads, writes: chains.writer(account), chainId: config.chainId, maxFund: config.prices.jobMax }) };
     const agent = { id: BigInt(row.agent_id), row, account, shipped };
     cache.set(row.agent_id, agent);
     return agent;
