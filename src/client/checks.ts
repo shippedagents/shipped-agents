@@ -62,7 +62,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (!same(terms.client, client)) fail("client", `The quote names ${terms.client} as the client, not ${client}. Nothing was signed.`);
   if (terms.brief !== request.brief) fail("request", "The brief in the quote is not the brief you sent. Nothing was signed.");
   const payees = (request.ownPayees ?? []).map((p) => getAddress(p)).sort();
-  if (canonical([...terms.ownPayees].map((p) => getAddress(p)).sort()) !== canonical(payees)) fail("request", "The quote lists other payees than the ones you sent. Nothing was signed.");
+  if (canonical([...terms.ownPayees].map((p) => getAddress(p)).sort()) !== canonical(payees)) fail("request", "The quote lists payees other than the ones you sent. Nothing was signed.");
   const visibility = request.visibility ?? defaultVisibility(request);
   if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);
 
@@ -107,7 +107,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     fail("typed_data", `The signature request is not for the Engagement Registry at ${facts.registry} on chain ${facts.chainId}. Nothing was signed.`);
   }
   const types = quote.typedData.types as Record<string, unknown>;
-  if (Object.keys(types).some((k) => k !== "Engagement" && k !== "EIP712Domain") || canonical(types.Engagement) !== canonical(engagementTypes.Engagement)) fail("typed_data", "The signature request has other fields than an Engagement. Nothing was signed.");
+  if (Object.keys(types).some((k) => k !== "Engagement" && k !== "EIP712Domain") || canonical(types.Engagement) !== canonical(engagementTypes.Engagement)) fail("typed_data", "The signature request is not exactly an Engagement. Nothing was signed.");
 
   const engagement: EngagementMessage = {
     agentId: units(message.agentId, "typed_data", "The agent id"),
@@ -120,9 +120,9 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     deadline: units(message.deadline, "typed_data", "The signature deadline"),
   };
   if (engagement.agentId.toString() !== terms.agentId) fail("agent", `The signature request names agent ${engagement.agentId} and the terms name agent ${terms.agentId}. Nothing was signed.`);
-  if (!same(engagement.client, client)) fail("client", "The signature request names another client than the terms. Nothing was signed.");
-  if (!same(engagement.provider, terms.provider)) fail("typed_data", "The signature request names another provider than the terms. Nothing was signed.");
-  if (engagement.termsHash.toLowerCase() !== quote.termsHash.toLowerCase()) fail("terms", "The signature request covers other terms than the quote. Nothing was signed.");
+  if (!same(engagement.client, client)) fail("client", "The signature request names a different client from the terms. Nothing was signed.");
+  if (!same(engagement.provider, terms.provider)) fail("typed_data", "The signature request names a different provider from the terms. Nothing was signed.");
+  if (engagement.termsHash.toLowerCase() !== quote.termsHash.toLowerCase()) fail("terms", "The signature request covers terms other than the quote's. Nothing was signed.");
   // A renewal starts when the month it continues ends; everything else starts when it is recorded.
   const renewal = request.product === "seat" && request.agentId !== undefined;
   if (engagement.start !== 0n && !(renewal && engagement.start > BigInt(now - DAY) && engagement.start < engagement.end)) fail("typed_data", "The engagement does not start when it is recorded. Nothing was signed.");
@@ -155,7 +155,7 @@ const MAX_AUTHORIZATION = 3_600;
 export function checkRequirement(required: { x402Version?: unknown; accepts?: unknown; resource?: { url?: string } }, { amount, path, facts, till }: { amount: bigint; path: string; facts: Facts; till: Address }): Requirement {
   if (required.x402Version !== 2 || !Array.isArray(required.accepts)) fail("payment", "The desk's payment request is not x402 version 2. Nothing was paid.");
   const url = required.resource?.url;
-  if (url && new URL(url, facts.publicUrl).pathname !== path) fail("payment", "The payment request is for another resource than this one. Nothing was paid.");
+  if (url && new URL(url, facts.publicUrl).pathname !== path) fail("payment", "The payment request is for a different resource. Nothing was paid.");
   const network = `eip155:${facts.chainId}`;
   const options = (required.accepts as Requirement[]).filter((r) => r && r.scheme === "exact" && r.network === network && same(r.asset, facts.usdg));
   if (options.length === 0) fail("asset", `The desk asks for payment in something other than USDG on chain ${facts.chainId}. Nothing was paid.`);
@@ -163,7 +163,7 @@ export function checkRequirement(required: { x402Version?: unknown; accepts?: un
   if (right.length === 0) fail("price", `The quote says ${usdg(amount)} USDG and the desk now asks for ${options.map((r) => (/^\d+$/.test(r.amount) ? `${usdg(BigInt(r.amount))} USDG` : r.amount)).join(" or ")}. Nothing was paid; ask for a new quote.`);
   const option = right.find((r) => same(r.payTo, till)) ?? fail("pay_to", `The desk asks to be paid at ${right[0]!.payTo}, which is not its till ${till}. Nothing was paid.`);
   if (!(option.maxTimeoutSeconds > 0 && option.maxTimeoutSeconds <= MAX_AUTHORIZATION)) fail("payment", "The payment authorization would stay usable longer than an hour. Nothing was paid.");
-  if (option.extra?.name !== USDG_DOMAIN.name || option.extra?.version !== USDG_DOMAIN.version) fail("asset", "The payment names another token domain than USDG's. Nothing was paid.");
+  if (option.extra?.name !== USDG_DOMAIN.name || option.extra?.version !== USDG_DOMAIN.version) fail("asset", "The payment names a token domain other than USDG's. Nothing was paid.");
   return option;
 }
 

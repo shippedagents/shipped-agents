@@ -153,7 +153,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
     const operator = await auth.check({ method: "POST", path: "/v1/ops/restore", digest, headers: c.req.raw.headers });
     const body = c.req.raw.body;
     if (!body) throw new DeskError(400, "bad_request", "Send the archive as the request body.");
-    if (busy) throw new DeskError(409, "busy", "A backup is being restored now.");
+    if (busy) throw new DeskError(409, "busy", "A backup is being restored now. Wait for it to finish before sending another.");
     busy = true;
     try {
       const { at, files } = await restore(signedBody(body, digest), config.dataDir, enclave.sealer, enclave.sealerAt);

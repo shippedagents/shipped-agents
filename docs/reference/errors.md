@@ -180,7 +180,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | A backup is being restored now. (and 3 more) | `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
+| `busy` | A backup is being restored now. Wait for it to finish before sending another. (and 3 more) | `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
 | `changed` | The stored bundle does not match its hash. | `/v1/catalog` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

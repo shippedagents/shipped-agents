@@ -511,7 +511,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     }
   }
   const bad = payments.filter((p) => !p.ok);
-  add("transactions", bad.length === 0, bad.length ? `${bad.length} of ${payments.length} settled entries do not match a transaction: entry ${bad[0]!.seq}: ${bad[0]!.detail}` : `Each of the ${payments.length} settled entries matches its transaction on chain.`);
+  add("transactions", bad.length === 0, bad.length ? `${bad.length} of ${payments.length} settled entries do not match a transaction. The first is entry ${bad[0]!.seq}: ${bad[0]!.detail}` : `Each of the ${payments.length} settled entries matches its transaction on chain.`);
   if (pending) unchecked.push({ name: "pending", ok: false, detail: `${pending} payments are not settled yet, so they have no transaction to check.` });
   if (unreachable) unchecked.push({ name: "other_chains", ok: false, detail: `${unreachable} settled entries are on chains with no RPC given. Pass --chain-rpc <chainId>=<url>.` });
   if (entries.some((e) => e.type === "authorized" && e.via)) warnings.push("Some payments were made from the desk's card wallet named in each entry, which the desk publishes as one of its own wallets.");
@@ -733,7 +733,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   add(
     "hires_complete",
     missing.length + wrong.length + extra.length === 0,
-    missing.length ? `Engagement ${missing[0]!.id} is on chain and not in the hires export.` : wrong.length ? `Engagement ${wrong[0]!.id} differs from the chain in the hires export.` : extra.length ? `Hire ${extra[0]!.engagementId} is not an engagement these providers opened on chain.` : `The ${hires.length} hires are exactly the ${opened.length} engagements these providers opened on chain.`,
+    missing.length ? `Engagement ${missing[0]!.id} is on chain and not in the hires export.` : wrong.length ? `Engagement ${wrong[0]!.id} in the hires export differs from the chain.` : extra.length ? `Hire ${extra[0]!.engagementId} is not an engagement these providers opened on chain.` : `The ${hires.length} hires are exactly the ${opened.length} engagements these providers opened on chain.`,
   );
 
   const till = doc.till ? getAddress(doc.till) : null;
@@ -765,11 +765,11 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       for (const key of taken) used.add(key);
       confirmed.push(hire);
     } catch (error) {
-      problems.push(`hire ${hire.engagementId}: ${reasonOf(error)}`);
+      problems.push(`hire ${hire.engagementId} (${reasonOf(error)})`);
       confirmed.push({ ...hire, payment: null, moves: [] });
     }
   }
-  add("payments", problems.length === 0, problems.length ? `${problems.length} hires' payments do not match the chain; the first: ${problems[0]}.` : `Every x402 payment and till movement in the export is on chain as listed.`);
+  add("payments", problems.length === 0, problems.length ? `${problems.length} hires' payments do not match the chain. The first is ${problems[0]}.` : `Every x402 payment and till movement in the export is on chain as listed.`);
 
   if (till) {
     const assets = [...new Set(hires.filter((h) => h.payment).map((h) => getAddress(h.price.asset)))];
@@ -804,11 +804,11 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       if (!(await wallets(hire)).has(facts.worker.toLowerCase())) throw new Error(`its creator is ${facts.worker}, which was never agent ${hire.agentId}'s wallet`);
       jobs.set(hire.job.id, facts);
     } catch (error) {
-      jobProblems.push(`job ${hire.job.id} of hire ${hire.engagementId}: ${reasonOf(error)}`);
+      jobProblems.push(`job ${hire.job.id} of hire ${hire.engagementId} (${reasonOf(error)})`);
       jobs.set(hire.job.id, null);
     }
   }
-  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's job registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.");
+  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's job registry. The first is ${jobProblems[0]}.` : "Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.");
 
   // Purchases are made on hires, so every hired agent's ledger has to be there.
   const agents = new Set(opened.map((e) => e.agentId));
@@ -869,6 +869,10 @@ Every command reads public data only: Robinhood Chain, the Engagement Registry, 
 public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or
 SHIPPED_AGENTS_RPC), --desk <url> (default ${DEFAULT_DESK}, or SHIPPED_AGENTS_URL), --json. --max-age is the
 oldest runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it.
+--pins <file> is a JSON file of the values published with each release that the evidence is checked against
+(composeHashes, appIds, kmsIds, osImages, boot). --allow-unattested accepts evidence and checkpoints from a
+development runtime and lists them as not checked. --chain-rpc gives an endpoint for another chain agents pay on;
+repeat it for more.
 
 Exit codes: 0 every check passed and nothing was left unchecked; 1 a check failed; 2 usage; 3 no check failed and
 some items were not checked; 4 the check could not run.`;

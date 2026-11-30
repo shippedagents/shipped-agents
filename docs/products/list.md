@@ -276,7 +276,7 @@ npm run cli -- catalog withdraw price-history --yes
 
 ```text
 Withdraw price-history from the catalog
-  - Sign to take price-history out of the catalog. Seats that load it stop at their next task.
+  - Sign to take price-history out of the catalog. Seats that picked it stop loading it from their next task.
 {
   "withdrawn": "price-history"
 }

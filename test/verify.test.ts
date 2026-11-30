@@ -469,7 +469,7 @@ test("verify numbers lets one transfer back one hire only", async () => {
   const twice = await numbersRun();
   hires.splice(0, hires.length, ...original);
   assert.ok(twice.failures.includes("payments"), twice.report);
-  assert.match(twice.checks.find((c) => c.name === "payments")!.detail, new RegExp(`hire ${second!.id}: .* already backs another hire`));
+  assert.match(twice.checks.find((c) => c.name === "payments")!.detail, new RegExp(`hire ${second!.id} \\(.* already backs another hire`));
 });
 
 test("verify numbers reads hires from engagement 1 on, whatever block the desk says it reads from", async () => {

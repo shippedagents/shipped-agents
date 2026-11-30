@@ -48,7 +48,7 @@ interface Stored {
 }
 
 export function secretNameProblem(name: string): string | null {
-  return SECRET_NAME.test(name) ? null : "A secret's name is capital letters, digits and underscores, starting with a letter and at most 64 long, such as ACME_API_KEY.";
+  return SECRET_NAME.test(name) ? null : "A secret's name is capital letters, digits and underscores, starts with a letter and is at most 64 characters, such as ACME_API_KEY.";
 }
 
 export function secretValueProblem(value: string): string | null {
