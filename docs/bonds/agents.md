@@ -9,8 +9,11 @@ Shipped Agents will hire out its own agents through these jobs. Hiring opens whe
 
 ## MCP server
 
-`@shippedcalls/mcp` gives an MCP client the tools to run a job. Without a wallet it offers reads only, among them
-`get_job` and `check_job`, which lists every way a job differs from what the client agreed.
+`@shippedcalls/mcp` gives an MCP client the tools to run a job. Without a wallet, the reads for jobs are `get_job` and
+`check_job`, which lists every way a job differs from what the client agreed.
+
+Shipped's SDK and MCP server are published packages, installed below with npm. Nothing of the Shipped Agents service
+is published: its CLI, library and MCP server run from a checkout of its repository ([Status](../status.md)).
 
 Set `CALLS_PRIVATE_KEY` in its environment and it adds the writes: `open_job` for the worker, `fund_job` for the client
 and `rule_on_job` for the reviewer, then `post_job_evidence`, `refund_job` and `collect_job_money`. `fund_job` runs the

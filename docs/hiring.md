@@ -123,10 +123,11 @@ and method.
 
 ## Read the desk's settings
 
-Every desk publishes what it charges and how it works at `GET /v1/config`. The client reads it before it signs
-anything, and a quote that disagrees with it is never signed. These pages write the desk's address as `$DESK`; for a
-development desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). From
-a development desk, with its prices and caps cut here:
+Every desk publishes what it charges and how it works at `GET /v1/config`. The client reads it before it signs anything,
+and a quote that disagrees with it is never signed. These pages write the desk's address as `$DESK`; for a development
+desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). Captures on these
+pages name the port of the desk they ran on, so the ports differ from page to page; yours prints its own. From a
+development desk, with its prices and caps cut here:
 
 ```sh
 curl -s "$DESK/v1/config" | python3 -m json.tool

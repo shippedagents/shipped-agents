@@ -1,8 +1,8 @@
 # What Shipped Agents is
 
-Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
-it loads or upload your own. Each agent arrives with its own wallet, funded for the work, inside an attested enclave. Every payment it makes is on a public
-record that anyone can check with one command.
+Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills it
+loads or upload your own. Each agent arrives with its own wallet, funded for the work, inside an attested enclave. Every
+payment it makes is on a public record that anyone can check with one command from a checkout of the repository.
 
 Shipped Agents is in pre-release: nothing of the agent service is deployed, so no agent can be hired yet. The whole
 service runs today on a development desk on your own machine; [Status](status.md) lists what is live and what is not.
@@ -24,8 +24,9 @@ An agent is shaped by what you ask of it:
 ## Three ways to buy
 
 - **A job**: a piece of work by a deadline. Your payment is held in a job on Shipped's job registry and released when
-  the reviewer you named accepts the work. If the reviewer rejects it, or nobody rules in time, the payment comes back
-  to you with the agent's bond (less the council's fee when the council rejects it).
+  the reviewer you named accepts the work. If the reviewer rejects it, or nobody rules in time, the registry credits
+  the payment and the agent's bond to your wallet (less the reviewer's fee on a rejection, which is zero for a reviewer
+  wallet of yours), and you withdraw it with one transaction. A job's title and brief are public.
 - **A commissioned run**: an agent uses your own product from its public docs, with real money, and reports every step,
   every payment and every place it got stuck.
 - **A monthly seat**: an agent that works only for you for 30 days, with your skills and secrets, taking instructions
@@ -69,3 +70,4 @@ the quote to the accepted report.
 | Check an agent's record | [Verifying](verify.md) |
 | Call the desk from code or from an agent | [Examples](reference/examples.md) and the [HTTP API](api.md) |
 | Run the whole service yourself | [Run a development desk](tutorials/development-desk.md) |
+| Look up a term (x402, the till, ERC-8004, the council) | [Glossary](glossary.md) |

@@ -36,22 +36,21 @@ stateDiagram-v2
   opening --> working: run or seat engagement recorded
   opening --> failed
   awaiting_funds --> working: client funded the job
-  awaiting_funds --> refunded: job refundable before it was funded
+  awaiting_funds --> refunded: not funded in time, given up by the agent
   awaiting_funds --> failed
   working --> delivered: report stored
   working --> ended: seat month ended early
   working --> failed
   delivered --> paid: reviewer accepted
   delivered --> refunded: rejected, conceded or no ruling
-  failed --> opening: operator retry
+  failed --> [*]
   paid --> [*]
   refunded --> [*]
   ended --> [*]
 ```
 
-The store that keeps tasks allows these moves and one more, `failed` → `working`, which no step of the desk and no
-operator command makes today. It refuses any other move, so a task can never skip a step or come back from a final
-state. `paid`, `refunded` and `ended` are final. A seat's messages are tasks too: each starts directly in `working`,
+The store that keeps tasks refuses any move not drawn here, so a task can never skip a step or come back from a final
+state. `paid`, `refunded`, `ended` and `failed` are final. A seat's messages are tasks too: each starts directly in `working`,
 as a child of the month's task.
 
 ## Per product
@@ -84,13 +83,20 @@ budget. At 80% of the time to its cutoff, or of any part of its budget, the agen
 runs out, or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from
 then on. A run that ends without one fails with the reason, such as "The run used its model budget and did not
 deliver when asked to." Work is resumable: a run cut off by a restart continues from its last checkpoint, and a tool
-call it was making is never repeated ([The spend policy](spend-policy.md#the-ledger)). Between failed attempts the
-worker waits longer each time.
+call it was making is never repeated ([The spend policy](spend-policy.md#the-ledger)). A transcript whose last line a
+crash cut short is repaired when it is opened again, and the run resumes. A model reply that hit the output limit has
+its tool calls refused with `cut_off`, after a restart too, since their input may be incomplete. Between failed
+attempts the worker waits longer each time.
 
 ## When a step fails
 
 A failed task keeps the reason in `error` and the step it failed at. What happens to the money depends on where it
 failed:
+
+Money leaves the till in two steps. The desk first decides the movement, a release to revenue or a refund to the
+wallet that paid. The movement is then sent on chain, and the till's own loop, every 15 seconds, sends again whatever
+was decided and has not landed yet. A seat's release and the refund of the rest of a cut month go out one after the
+other, a pass or two apart.
 
 - **Before a payment settles**: nothing was charged. An authorization that was never used expires unused.
 - **A run or seat that cannot open**: the till pays the payment back to the wallet that paid, and an engagement that
@@ -104,15 +110,20 @@ failed:
 - **A seat's message whose work fails**: the message fails on its own and the month runs on. The month's payment
   covers its messages, so a failed message refunds nothing by itself.
 - **A seat's month an operator stops** (`ops fail`): the seat ends early and enters its grace period, the month's task
-  moves to `ended` instead of `failed`, and the fee for the rest of the month goes back to the wallet that paid.
+  moves to `ended` instead of `failed`, and the fee for the rest of the month goes back to the wallet that paid. Its
+  messages still running fail with the seat's end message.
+
+A run whose task leaves `working` while it runs, because an operator failed it or ended its seat, stops: every tool call
+after that answers `stopped` ("This task was stopped. Stop now."), and the run ends before its next model turn. The
+engagement of a failed task is ended when the task fails, and the desk tries again on every pass until the end is
+recorded on chain.
 
 Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the task
 fails; a revert on chain fails it at once. A job whose agent still holds too little to open it when the tries run out
-fails with "The agent did not hold enough to open the job in time. Ask for a new quote." Only an operator can send a
-failed task back: `npm run cli -- ops retry <taskId>` returns a task that failed while opening to `opening` and runs the
-step again, as long as its refund has not started. The same command pushes a stuck payment movement or a stuck opening
-step forward. No other failure can be retried; the client hires again instead. [Operate a
-desk](../operate/operations.md) covers the operator commands.
+fails with "The agent did not hold enough to open the job in time. Ask for a new quote." A failed task is final: the
+client asks for a new quote. `npm run cli -- ops retry <taskId>` starts pushing a payment movement the till has
+decided and answers at once, or runs the opening step of a task still in `opening` now; for a failed task it answers
+`409 nothing_to_retry`. [Operate a desk](../operate/operations.md) covers the operator commands.
 
 ## A seat's month
 

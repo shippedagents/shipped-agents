@@ -114,11 +114,11 @@ npm run -s cli -- skills check price-history
 SKILL.md
   warning  Mentions prices.example.com, which the manifest does not declare. Calls to it will be refused.
 
-price-history 0.1.0 passes: 2 files, 3.6 KB, 1 warning.
+price-history 0.1.0 passes: 2 files, 3.7 KB, 1 warning.
   hosts     none
   spend     none
   payees    none
-hash  0xf06516eaac87d2f81ee869939e504b319bbdd69c93605fe6210be51073591401
+hash  0x11783e6671540f5cf9ab53a7adf70f02792c5495495aaaa926ad119445b087b6
 ```
 
 The skill passes, with one warning: the instructions call a host that `shipped.json` does not declare yet, so the

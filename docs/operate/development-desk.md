@@ -12,8 +12,10 @@ sessions. Every setting is in [Configuration](../reference/configuration.md).
 You need the setup from [Run a development desk](../tutorials/development-desk.md#before-you-start) (Node 24, anvil
 1.5.1 in `~/foundry-1.5.1`, a checkout with `npm ci` and `npm run build:web` done), plus Foundry's `forge` 1.8.1 (the
 version CI builds the contract with) and `cast`: `forge` builds the Engagement Registry and `cast` makes wallets and
-talks to the fork. The commands below run from the checkout; `npm run cli --` runs the command line there, and `-s`
-keeps npm's own lines out of output you pipe.
+talks to the fork. `foundryup --install v1.8.1` installs both (and makes 1.8.1 your active Foundry); the anvil the fork
+needs stays in its own folder. `forge build` prints lint notes about the contract's style, which change nothing in the
+build. The commands below run from the checkout; `npm run cli --` runs the command line there, and `-s` keeps npm's own
+lines out of output you pipe.
 
 ## Start a fork
 
@@ -41,11 +43,11 @@ DEPLOY_RPC_URL=http://127.0.0.1:8641 DEPLOYER_KEY=0x... node ops/deploy-registry
 ```json
 {
   "chainId": 4663,
-  "address": "0x477ec9dcc42420fc92c811f4f2f7ad71ccc56064",
+  "address": "0x1447d9aba03a3a5c6d14a80108d8600705a9964d",
   "identityRegistry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
-  "deployer": "0x9Bf125B85F8635b584b2f1443605319fB0196b83",
-  "tx": "0x9d5e540309cddc46d14f47834e602ae1966dc6ea66deebf7304b57e8e35508fe",
-  "block": "126417286",
+  "deployer": "0xD9aeAE1aa0C46DdFd0119BA23d4b3Df7F8E3e598",
+  "tx": "0xb8e164d209fe8f6d43ae386f91c8591a74288b620da7d3a7b2935d46b0526d2d",
+  "block": "126538987",
   "codeHash": "0x1aa950e2a8b8b2399d52a43367bf8472e439de2e99edcc68623ad5fb43918748",
   "compiler": "0.8.28+commit.7893614a",
   "evmVersion": "prague",
@@ -85,11 +87,12 @@ The desk logs one JSON line per event to stdout. The first is `listening`, with 
 of the web app it serves (trimmed here):
 
 ```json
-{"time":"2026-11-30T09:31:43.787Z","level":"info","msg":"listening","service":"shipped-agents","port":8642,"config":{"chainId":4663,"publicUrl":"http://[redacted]","runtime":"dev","engagementRegistry":"0x477ec9Dcc42420fc92c811f4f2f7AD71cCc56064",…},"web":"8c50d890a82ad762ed3bf6e1a1a97007439871282cff85511343eee0b2e3b4e1"}
+{"time":"2026-11-30T13:06:01.408Z","level":"info","msg":"listening","service":"shipped-agents","port":8642,"config":{"chainId":4663,"publicUrl":"http://[redacted]","runtime":"dev","engagementRegistry":"0x1447d9aBa03a3A5c6D14A80108d8600705A9964d",…},"web":"ca47e31ab131e3c63a4eeecb371d06a37a6ea22bb8dadc5a27e685728eba045a"}
 ```
 
 Every URL in a log line is cut to its scheme, because RPC URLs can carry keys. The data folder is `./data` in the
-checkout, which git ignores. The desk listens on every network interface at `SA_PORT`, not only on 127.0.0.1.
+checkout, which git ignores. In development mode the desk listens on 127.0.0.1 only, at `SA_PORT`. To reach it from
+another machine, or from outside a container through a published port, set `SA_HOST=0.0.0.0`.
 
 ## Fund the agents
 
@@ -107,21 +110,21 @@ npm run cli -- ops funding
 {
   "needs": [
     {
-      "address": "0xd602FbC00F8B926E3550160447DeBa717a42D0EB",
+      "address": "0x19Abddfbf64A83dE3838d5E40Aed5Bd6B1D6aC91",
       "amount": "0.0001",
       "token": "ETH",
       "chain": "Robinhood Chain",
       "why": "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till"
     },
     {
-      "address": "0xE39E4e68a6EDB0656a4CFa46af32E9bBb81f5451",
+      "address": "0x5F0f09a4Df9b0373f92b616D1750dB1Cf7D3bb67",
       "amount": "0.00005",
       "token": "ETH",
       "chain": "Robinhood Chain",
       "why": "new pool agent: registers itself on ERC-8004"
     },
     {
-      "address": "0x165a34c582C3e27d09f0CeD85D4379054A43DDbE",
+      "address": "0x460892CdA8f48FcE851a4A997c3cc479AE74106d",
       "amount": "0.00005",
       "token": "ETH",
       "chain": "Robinhood Chain",
@@ -131,7 +134,9 @@ npm run cli -- ops funding
 }
 ```
 
-Give each of those wallets 0.01 ETH on the fork:
+Until these needs are met, `/ready` also fails its `attention` check, "Needs a person: funding.", and
+`npm run cli -- ops alerts` lists one `funding` alert per need ([Alerts](operations.md#alerts)). Give each of those
+wallets 0.01 ETH on the fork:
 
 ```sh
 npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "ETH") | .address' | while read address; do
@@ -139,43 +144,52 @@ npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "ETH") | .add
 done
 ```
 
-Within one pass of the desk's 15-second loop the agents register. Ask again, and the job agent now needs USDG for the
-bond it locks on the largest job the desk quotes:
+Within one pass of the desk's 15-second loop the agents register. Ask again, and the pool agent now needs USDG for its
+worker bonds:
 
 ```json
 {
   "needs": [
     {
-      "address": "0xE39E4e68a6EDB0656a4CFa46af32E9bBb81f5451",
-      "amount": "1",
+      "address": "0x5F0f09a4Df9b0373f92b616D1750dB1Cf7D3bb67",
+      "amount": "50",
       "token": "USDG",
       "chain": "Robinhood Chain",
-      "why": "agent 26696: worker bond on a … job"
+      "why": "agent 26702: worker bonds on 50 jobs of 10 USDG, as many as its daily cap lets it open"
     }
   ]
 }
 ```
 
-The figures come from the development desk's test prices. On the fork, send that USDG from an account that holds it on
-mainnet; the fork lets you send as any account. The repository's fork scripts use `0x8366…0951`:
+The pool agent locks a bond on every job it opens. Its floor is the bond on the largest job the desk quotes
+(`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`), times the number of such bonds its daily USDG cap in `SA_CAPS` lets it
+post (at least one). The figures here come from the development desk's test prices and default caps.
+
+On the fork, send that USDG from an account that holds it on mainnet; the fork lets you send as any account. The
+repository's fork scripts use `0x8366…0951`. The last command sends each wallet the amount `ops funding` lists, in
+USDG's 6 decimals:
 
 ```sh
 WHALE=0x8366a39cc670b4001a1121b8f6a443a643e40951
 USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
 cast rpc anvil_impersonateAccount $WHALE --rpc-url http://127.0.0.1:8641
 cast rpc anvil_setBalance $WHALE 0xde0b6b3a7640000 --rpc-url http://127.0.0.1:8641
-cast send $USDG "transfer(address,uint256)" <agent wallet> 1000000 --from $WHALE --unlocked \
-  --rpc-url http://127.0.0.1:8641
+npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "USDG") | "\(.address) \(.amount)"' |
+  while read address amount; do
+    cast send $USDG "transfer(address,uint256)" "$address" "$(cast parse-units "$amount" 6)" \
+      --from $WHALE --unlocked --rpc-url http://127.0.0.1:8641
+  done
 ```
 
-`ops funding` then answers `{"needs": []}`, and `/ready` fails only the model check:
+`ops funding` then answers `{"needs": []}`, the funding alerts clear within a pass, and `/ready` fails only the model
+check:
 
 ```sh
 curl -s http://127.0.0.1:8642/ready | jq -c '.checks | map_values(.ok)'
 ```
 
 ```json
-{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"indexer":true,"rpc":true,"registry":true}
+{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"registry":true,"indexer":true,"attention":true}
 ```
 
 [Operate a desk](operations.md) covers every operator command from here.
@@ -186,8 +200,8 @@ Press Ctrl-C. The desk stops taking requests, lets the requests and the loop pas
 `SA_SHUTDOWN_GRACE` seconds (30 by default), closes its database and exits:
 
 ```json
-{"time":"2026-11-30T09:32:31.371Z","level":"info","msg":"shutting down","service":"shipped-agents","signal":"SIGINT","inflight":0}
-{"time":"2026-11-30T09:32:31.383Z","level":"info","msg":"stopped","service":"shipped-agents","loopFinished":true,"inflight":0}
+{"time":"2026-11-30T13:07:20.327Z","level":"info","msg":"shutting down","service":"shipped-agents","signal":"SIGINT","inflight":0}
+{"time":"2026-11-30T13:07:20.330Z","level":"info","msg":"stopped","service":"shipped-agents","loopFinished":true,"inflight":0}
 ```
 
 Start it again with the same settings and the same fork, and it carries on with the same wallets, agents and data.
@@ -202,7 +216,7 @@ curl -s http://127.0.0.1:8642/ready | jq -c '.checks | {agent: .agent.detail, re
 ```
 
 ```json
-{"agent":"pool agent 26694","registry":"No contract at the configured Engagement Registry."}
+{"agent":"pool agent 26702","registry":"No contract at the configured Engagement Registry."}
 ```
 
 To start clean, stop the desk, delete its data and the local deployment record, then deploy, start and fund again:
@@ -228,7 +242,7 @@ rm -rf data contracts/deployments/local-4663.json
 | `SA_REGISTRY_FROM_BLOCK` | the deploy block | Where the indexer starts reading the registry's events. Default 0. |
 | `SA_REVENUE_WALLET` | any address you hold | Where released payments and swept revenue go. x402 payments are off without it. |
 | `SA_OPERATORS` | your operator's address | Wallets whose signatures open `/v1/ops` and `/metrics`, comma-separated. Without it both answer 404. |
-| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps them on the fork; unset adds Base. |
+| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps their payments on the fork, though `/v1/config` still lists the other chains' caps; unset adds Base. |
 
 Settings left unset here keep their defaults: the chain id (4663), the data folder (`./data`), one idle seat agent,
 the treasury (none), the caps and the seat settings. [Configuration](../reference/configuration.md) lists every one.
@@ -262,12 +276,29 @@ Seats get an inbox only when `SA_EMAIL_PROVIDER` is `resend` or `mailgun`, with 
 `SA_EMAIL_WEBHOOK_SECRET` and `SA_EMAIL_DOMAIN`. Without a provider, `/v1/config` says `"email": false` and seats have
 no mail. The sending and waking limits are in [Configuration](../reference/configuration.md#mail-for-seats).
 
+Every request to the provider goes through the network guard: https only, public addresses only, one request, 20
+seconds and at most 8 MB for an API answer, 256 KB for an attachment. A provider address set in `SA_EMAIL_API_BASE`
+(Mailgun's EU region, for example) has to meet the same rule. With Resend, a sender passes the checks on its API's
+SPF, DKIM and DMARC verdicts. With Mailgun, only on Mailgun's own `X-Mailgun-Spf` and `X-Mailgun-Dkim-Check-Result`
+headers, each counted when it appears exactly once; Mailgun adds them only when the domain's spam filter is set to
+"Mark spam with MIME headers", so set it, or no Mailgun mail passes the sender checks and none wakes a seat.
+
 ### The web app
 
 The desk serves the build in `SA_WEB_DIR` (default `web/dist`) whenever one is there, and logs its tree hash in the
-`listening` line (`null` without a build). On chain 4663 the page reads the chain through Robinhood Chain's public
-endpoints, also in development mode, so it sees mainnet rather than your fork. [The web app](../web.md) covers the
-build and the headers.
+`listening` line (`null` without a build). In development mode the page reads the chain through the entries of
+`SA_RPC_URL` that point at the local machine, so with the settings above it reads your fork:
+
+```sh
+curl -s http://127.0.0.1:8642/web/settings.json
+```
+
+```json
+{"rpc":["http://127.0.0.1:8641"]}
+```
+
+A remote `SA_RPC_URL` is never handed to the page, since it can carry a key; on chain 4663 the page then reads
+Robinhood Chain's public endpoints. [The web app](../web.md) covers the build and the headers.
 
 ### The data folder
 
@@ -302,7 +333,9 @@ otherwise, with each check's result:
 | `model` | `SA_ANTHROPIC_API_KEY` is set |
 | `payments` | always; its detail says whether x402 is on and names the till |
 | `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |
+| `attention` | nothing needs a person: "Nothing needs a person.", or "Not checked yet." before the alerts loop's first pass. Otherwise it fails with the kinds only, such as "Needs a person: funding."; `ops alerts` has the details ([Alerts](operations.md#alerts)) |
 | `shutdown` | listed only while the desk shuts down, and failing |
+| `restore` | listed only while a desk started with `SA_RESTORE=1` waits for a backup, and failing ([Restore a backup](operations.md#restore-a-backup)) |
 
 Neither route is rate limited or logged per request.
 
@@ -315,14 +348,15 @@ Neither route is rate limited or logged per request.
 | `Chain <id> is not an anvil node, so the deploy spends real gas …` from the deploy script | `DEPLOY_RPC_URL` is not your fork | Point it at the fork's port |
 | `Error: SA_ENGAGEMENT_REGISTRY is not set.` when the desk starts | No registry address | Deploy the registry and set it |
 | `Error: Set SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN, SA_PRICE_SEAT (in USDG). Prices have defaults only in development mode (SA_DEV=1).` | `SA_DEV` is not `1` | Set `SA_DEV=1` |
-| `Error: Unix socket file /var/run/dstack.sock does not exist` | Outside development mode the desk asks dstack for its keys | Set `SA_DEV=1` on your machine |
+| `Error: No dstack guest agent with the v1 API answers at /var/run/dstack.sock. In a CVM the desk needs a dstack 0.6 OS image; outside one, development runs with SA_DEV=1. …` | Outside development mode the desk asks dstack for its keys | Set `SA_DEV=1` on your machine |
+| The desk answers on its own machine, but not from another one or from outside its container | In development mode the desk listens on 127.0.0.1 only | Set `SA_HOST=0.0.0.0` |
 | `/ready`: `registry` "No contract at the configured Engagement Registry." | The fork was restarted | [Reset](#reset) |
 | `/ready`: `agent` "No pool agent is registered and attested yet." | The agents' wallets wait for gas | Send what `ops funding` lists |
 | `/ready`: `indexer` far behind the head | The fork mines only on demand, or `SA_REGISTRY_FROM_BLOCK` is 0 | Start anvil with `--block-time`, and set the deploy block |
 | `ops` exits 2: "SA_OPERATOR_KEY must hold the operator wallet's private key" | No operator key in the environment | `export SA_OPERATOR_KEY=0x...` |
 | `ops`: `not_an_operator` | The key is not one the desk lists | Add its address to `SA_OPERATORS` and restart |
 | `ops`: `not_found`, "Not found." | `SA_OPERATORS` is empty | Set it and restart |
-| Calls on the fork fail with "Excess blob gas not set" | anvil 1.8 | Use anvil 1.5.x |
+| Calls on the fork fail with "Excess blob gas not set" | anvil 1.8.1 answers calls on the forked block that way until it mines a block of its own | Wait for a block (`--block-time 2` mines one every two seconds), or use anvil 1.5.1, the version CI runs |
 
 Outside development mode the desk checks its configuration and its enclave before it starts. [When the desk does not
 start](operations.md#when-the-desk-does-not-start) lists those messages.

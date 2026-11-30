@@ -532,7 +532,9 @@ Against a freshly started development desk, before its agents were funded:
 | `401` | `replayed` | The nonce was already used by this wallet. Nonces are kept across restarts. |
 
 `npm run cli -- ops <command>`, run from a checkout, signs the same way from `SA_OPERATOR_KEY`
-([CLI reference](cli.md#ops)).
+([CLI reference](cli.md#ops)). `/metrics` also answers a scraper's bearer token whose sha256 the desk holds in
+`SA_METRICS_TOKEN_SHA256`; that token opens nothing else ([Health, readiness and
+metrics](../operate/operations.md#health-readiness-and-metrics)).
 
 ## The mail webhook
 
@@ -574,8 +576,12 @@ pay, before anything is charged.
 
 Every wallet signature above may also come from a contract wallet. When a signature is not a plain wallet's, the desk
 asks Robinhood Chain through viem, which accepts ERC-1271 signatures from deployed contracts and ERC-6492 signatures
-from accounts not deployed yet. When the chain cannot be read, every route answers `503 chain_unavailable` with
-`Retry-After: 60` rather than a refusal: "The signature could not be checked right now. Try again in a minute."
+from accounts not deployed yet. A 65-byte signature that does not recover to the address goes to the chain only when
+the address holds contract code: the desk reads the code once, and for an address with none it answers `401
+bad_signature` and takes that address for a plain wallet for the next 10 minutes, so a repeat is refused with no chain
+call, also while the chain cannot be read. When the chain cannot be read for any other signature, every route answers
+`503 chain_unavailable` with `Retry-After: 60` rather than a refusal: "The signature could not be checked right now.
+Try again in a minute."
 
 The engagement is also checked on chain when the desk records it, and the Engagement Registry accepts only a 65-byte
 ECDSA signature or ERC-1271 from a deployed contract. A smart account that is not deployed yet cannot sign an

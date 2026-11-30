@@ -111,6 +111,10 @@ for it, so a long reference costs nothing until it is needed.
 | `email_send`, `email_reply`, `email_threads`, `email_read` | A seat's mail, on a desk that has mail. |
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |
 
+The model reads at most 120,000 characters of one tool result. A longer one keeps its first 118,000 and last 2,000
+characters, with a line between saying how much was cut and to ask for less at a time; the transcript keeps the whole
+result.
+
 An `http_request` to a host an active skill declares runs under that skill, whether or not the step names it: the
 skill's payees, spending limits, request limit and secrets apply. When several active skills declare the host, the call
 is refused with `skill_needed` until it names one, so write the skill's name into every step that calls, as
