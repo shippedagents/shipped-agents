@@ -120,7 +120,7 @@ export const BRAND_CSS = `
 :root{color-scheme:dark;--paper:#050506;--paper-2:#111113;--stock:#0a0a0b;--ink:#edebe6;--ink-2:#a9a7a1;--ink-3:#807e79;--line:rgba(237,235,230,.11);--line-strong:rgba(237,235,230,.32);--gold:#daba91;--gold-line:rgba(218,186,145,.55);--gold-wash:rgba(218,186,145,.12);--display:Newsreader,Georgia,"Times New Roman",serif;--sans:Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--gutter:20px;--col:880px}
 @media (min-width:768px){:root{--gutter:32px}}
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:#050506}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;background:#050506;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 body{margin:0;background:var(--paper);color:var(--ink);font:400 15.5px/1.6 var(--sans);overflow-wrap:break-word;font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
 ::selection{background:var(--ink);color:var(--paper)}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px}

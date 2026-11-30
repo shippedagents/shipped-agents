@@ -38,7 +38,8 @@
 @media (min-width: 768px) { :root { --gutter: 32px; } }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 96px; background: var(--paper); }
+/* A printed page keeps its black ground: without it, the white type would print on white paper. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 96px; background: var(--paper); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body {
   margin: 0;
   min-height: 100vh;
@@ -228,7 +229,6 @@ dialog::backdrop { background: var(--veil); }
 .label-grid dd .muted { font-family: var(--sans); font-weight: 400; font-size: 13px; }
 .label-grid dd a { text-underline-offset: 3px; }
 .label-foot { display: flex; align-items: flex-end; justify-content: flex-end; gap: 12px; padding: 16px 18px; }
-.label-foot .stamp { margin-right: 6px; }
 .label-note { padding: 12px 18px; border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2); }
 @container (min-width: 520px) {
   .label-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -246,6 +246,10 @@ dialog::backdrop { background: var(--veil); }
 .stamp[data-tone="plain"] { border-style: dashed; border-color: var(--ink-2); color: var(--ink-2); }
 .stamp[data-size="lg"] { font-size: 15px; padding: 10px 20px; }
 .stamp[data-size="sm"] { font-size: 10px; padding: 4px 9px; }
+/* The shear pushes a stamp's corners out by half its height times tan 28.8°; the margin keeps them inside the column. */
+.stamp { margin-inline: 7px; }
+.stamp[data-size="lg"] { margin-inline: 11px; }
+.stamp[data-size="sm"] { margin-inline: 6px; }
 .stamp[data-land="true"] { animation: land 0.42s cubic-bezier(0.2, 0.9, 0.25, 1.2) both; }
 @keyframes land { from { opacity: 0; transform: skewX(var(--shear)) scale(1.18) rotate(-3deg); } to { opacity: 1; transform: skewX(var(--shear)) scale(1) rotate(0); } }
 
@@ -378,7 +382,7 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 @media (max-width: 640px) {
   .payments, .payments tbody, .payments tr, .payments td { display: block; }
   .payments thead { display: none; }
-  .payments caption { display: block; }
+  .payments caption { display: block; padding: 12px 14px 0; }
   .payments tr { padding: 12px 14px; border-bottom: 1px solid var(--line); }
   .payments tbody tr:last-child { border-bottom: 0; }
   .payments td { border: 0; padding: 2px 0; }
@@ -386,6 +390,7 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 }
 .mark-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border: 1px solid var(--ink-2); color: var(--ink); font: 500 10px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; transform: skewX(var(--shear)); }
 .mark-chip > span { transform: skewX(28.8deg); }
+.mark-chip { margin-inline: 6px; }
 .mark-chip[data-mark="earned"] { background: var(--gold-wash); border-color: var(--gold); color: var(--gold); }
 .mark-chip[data-mark="commissioned"] { background: transparent; border-style: dashed; }
 .legend { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 4px; font-size: 13.5px; color: var(--ink-2); }
@@ -417,7 +422,7 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .prose pre { padding: 14px 16px; background: var(--stock); border: 1px solid var(--line-strong); border-radius: var(--r); overflow-x: auto; font-size: 13px; line-height: 1.55; scrollbar-width: thin; }
 .prose pre code { padding: 0; background: none; font-size: inherit; }
 .prose hr { border: 0; border-top: 1px solid var(--line-strong); }
-.prose table { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); font-size: 14px; line-height: 1.5; display: block; overflow-x: auto; }
+.prose table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); font-size: 14px; line-height: 1.5; scrollbar-width: thin; }
 .prose th, .prose td { padding: 10px 14px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .prose th { font: 500 10.5px/1.4 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-2); border-bottom-color: var(--line-strong); white-space: nowrap; }
 .prose tbody tr:last-child > td { border-bottom: 0; }
@@ -432,7 +437,7 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .work-list a.title { font-weight: 500; font-size: 16px; text-decoration: none; }
 .work-list a.title:hover { text-decoration: underline; }
 .work-list .meta { grid-column: 1; font-size: 13px; color: var(--ink-2); }
-.work-list .stamp { grid-row: span 2; grid-column: 2; margin-right: 6px; }
+.work-list .stamp { grid-row: span 2; grid-column: 2; }
 .skeleton { display: block; height: 1em; border-radius: 3px; background: linear-gradient(90deg, var(--paper-2), var(--paper-3), var(--paper-2)); background-size: 200% 100%; animation: shimmer 1.4s ease infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
@@ -447,7 +452,6 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 @media (min-width: 960px) { .tab[aria-current="page"] { box-shadow: inset 1px 0 0 var(--ink); } }
 .seat-head { display: grid; gap: 14px; margin-bottom: 28px; }
 .seat-head h1 { font-size: clamp(36px, 5vw, 56px); line-height: 1.02; }
-.seat-head .stamp { margin-right: 8px; }
 .meter { display: grid; gap: 6px; }
 .meter-bar { height: 10px; border: 1px solid var(--line-field); transform: skewX(var(--shear)); overflow: hidden; }
 .meter-bar > span { display: block; height: 100%; background: var(--ink); }

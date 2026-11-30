@@ -40,8 +40,8 @@ export function useNow(every = 1000) {
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "solid" | "outline" | "quiet"; size?: "sm" | "lg"; busy?: boolean; block?: boolean };
 
-export function Button({ kind = "outline", size, busy = false, block = false, children, disabled, type = "button", ...rest }: ButtonProps) {
-  const cls = ["btn", kind === "solid" && "btn-solid", kind === "quiet" && "btn-quiet", size && `btn-${size}`, block && "btn-block"].filter(Boolean).join(" ");
+export function Button({ kind = "outline", size, busy = false, block = false, children, disabled, type = "button", class: extra, ...rest }: ButtonProps) {
+  const cls = ["btn", kind === "solid" && "btn-solid", kind === "quiet" && "btn-quiet", size && `btn-${size}`, block && "btn-block", extra].filter(Boolean).join(" ");
   return (
     <button {...rest} type={type as "button"} class={cls} disabled={disabled || busy} aria-busy={busy ? "true" : undefined}>
       {busy && <span class="spinner" aria-hidden="true" />}
