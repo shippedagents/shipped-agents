@@ -29,7 +29,7 @@ const usageBillSchema = z.strictObject({
   due: units,
 });
 
-export const billSchema = z.strictObject({ fee: units, usage: nullable(usageBillSchema).describe("Usage since the last bill, for a renewal."), total: units }).describe("A seat's price, itemised.");
+export const billSchema = z.strictObject({ fee: units, usage: nullable(z.strictObject({ due: units })).describe("For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."), total: units }).describe("A seat's price: the month's fee and the usage it bills.");
 
 export const termsSchema = z.strictObject({
   format: z.literal("shipped-agents/terms/v1"),
@@ -115,7 +115,7 @@ export const seatViewSchema = z.strictObject({
   since: at,
   endsAt: at,
   graceUntil: nullable(at),
-  renews: z.boolean().describe("False once the client cancelled renewal."),
+  renews: z.boolean().describe("True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."),
   endedBy: nullable(z.enum(["expiry", "operator", "client"])),
   inbox: nullable(text),
   periods: z.array(z.strictObject({ taskId: text, engagementId: nullable(text), start: at, end: at, endedAt: nullable(at), fee: units, usage: units, paid: nullable(units), released: units, refunded: units })),
@@ -236,9 +236,16 @@ export interface UsageBill {
   due: string;
 }
 
-/** What a seat quote charges, itemised in its signed terms. */
+/** What a seat quote charges, itemised. Only its holder reads the usage: the signed terms carry `TermsBill`. */
 export interface Bill {
   fee: string;
   usage: UsageBill | null;
+  total: string;
+}
+
+/** A seat's bill as its public terms carry it: the fee, the usage due and the total. */
+export interface TermsBill {
+  fee: string;
+  usage: { due: string } | null;
   total: string;
 }

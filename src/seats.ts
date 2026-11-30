@@ -10,11 +10,11 @@ import { DeskError } from "./errors.ts";
 import type { Holdings, Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Notebook } from "./notes.ts";
+import { seatBill } from "./quote.ts";
 import type { Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
 import { seatMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
-import type { Bill } from "./shapes.ts";
 import type { SeatUsage } from "./usage.ts";
 
 const FRESH = 600;
@@ -442,7 +442,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const agentId = c.req.param("agentId");
       await reader(c, agentId);
       const book = notebook(agentId);
-      return c.json({ notes: book.list().map((name) => ({ name, bytes: Buffer.byteLength(book.read(name) ?? ""), markdown: `${config.publicUrl}/v1/seats/${agentId}/notes/${name}` })), notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
+      return c.json({ notes: book.list().map((name) => ({ name, bytes: Buffer.byteLength(book.read(name) ?? ""), url: `${config.publicUrl}/v1/seats/${agentId}/notes/${name}` })), notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
     });
 
     app.get("/:agentId/notes/:name", async (c) => {
@@ -484,8 +484,8 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       };
     });
     const bills = periods.flatMap((p) => {
-      const terms = JSON.parse(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!.terms) as { bill?: Bill };
-      return terms.bill ? [{ taskId: p.task_id, fee: terms.bill.fee, usage: terms.bill.usage, total: terms.bill.total }] : [];
+      const bill = seatBill(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!);
+      return [{ taskId: p.task_id, fee: bill.fee, usage: bill.usage, total: bill.total }];
     });
     const unbilled = usage.meter(h.agent_id, h.billed_through, at + 1);
     return {

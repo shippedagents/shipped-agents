@@ -314,7 +314,7 @@ Usage: npm run cli -- seat <command> <agentId> [arguments]
                                         The list is public and needs no wallet.
   secrets <agentId> list|set <skill> <NAME>|delete <skill> <NAME>
                                         A secret's value is typed at a hidden prompt or piped in, never a flag.
-  cancel-renewal <agentId>              Stop the seat renewing.
+  cancel-renewal <agentId>              Take back a paid renewal before its month starts.
   delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
                                         skills, secrets, schedules, and the text and results of its messages.
                                         The seat keeps running, empty, until its month ends.

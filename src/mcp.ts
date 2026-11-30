@@ -308,7 +308,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "take_seat",
     {
       title: "Take a monthly seat",
-      description: "Take a seat: an agent that works only for the user for 30 days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; the quote itemises it.",
+      description: "Take a seat: an agent that works only for the user for 30 days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; seat_usage itemises it.",
       inputSchema: z.object({
         brief: z.string().describe("What the seat works on, 20 to 1,500 characters."),
         skills: z.array(z.string()).optional().describe("Catalog skill ids to load, up to 20. list_catalog shows them."),

@@ -179,13 +179,14 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | A backup is being restored now. (and 2 more) | `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
+| `busy` | A backup is being restored now. (and 3 more) | `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
 | `changed` | The stored bundle does not match its hash. | `/v1/catalog` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
+| `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
 | `not_held` | The payment is …; only money still in the till can be refunded. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -217,7 +218,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `quote_expired` | That quote has expired. Ask for a new one. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `seat_ended` | This seat's month ended on …. Messages wait and your data is kept until …. To continue, ask for a renewal quote with product "seat" and agentId …. (and 1 more) | `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats/{agentId}/topups` |
+| `seat_ended` | This seat was ended early on … and cannot be renewed. Its data is kept until …, then wiped. To continue, take a new seat. (and 2 more) | `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats/{agentId}/topups` |
 | `seat_released` | This seat has ended and its data is being wiped. (and 1 more) | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `topup_expired` | This top-up can no longer be paid. Ask for a new one. Nothing was charged. (and 1 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
 

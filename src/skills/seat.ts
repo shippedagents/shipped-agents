@@ -5,7 +5,6 @@ import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import { blocks, type Policy } from "../policy.ts";
 import type { Sealer } from "../seal.ts";
-import type { Terms } from "../quote.ts";
 import type { Vault } from "../secrets.ts";
 import type { TaskRow } from "../store.ts";
 import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
@@ -89,7 +88,6 @@ export class SeatSkillError extends Error {
 }
 
 type TaskLike = Pick<TaskRow, "product" | "agent_id">;
-type TermsLike = Pick<Terms, "skills">;
 
 /**
  * A seat's skills: its client's uploads, the catalog skills its client picked (pinned to the version picked until the
@@ -154,12 +152,15 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
   const api = {
     adopt,
 
-    /** The skill set for one task, in the shape the worker's `SkillSource` returns, plus MCP servers and the library. */
-    load(task: TaskLike, terms: TermsLike | null): Loaded {
+    /**
+     * The skill set for one task, in the shape the worker's `SkillSource` returns, plus MCP servers and the library. A
+     * seat's picks from its quote were adopted when it opened, so a client who removed them, or deleted the seat's data,
+     * does not get them back here.
+     */
+    load(task: TaskLike): Loaded {
       const agentId = task.agent_id;
       let loaded: Loaded;
       if (task.product === "seat") {
-        if (terms?.skills?.length) adopt(agentId, terms.skills);
         const picked: CatalogSkill[] = [];
         for (const s of selections(agentId)) {
           const at = catalog.skillAt(s.product, s.version);
@@ -176,9 +177,9 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
       return { ...loaded, library: tracked(agentId, loaded.library, loaded) };
     },
 
-    /** For `createWorker({ skills })`: `(task, terms) => SkillSet`. */
+    /** For `createWorker({ skills })`. */
     source() {
-      return (task: TaskLike, terms: TermsLike) => api.load(task, terms);
+      return (task: TaskLike) => api.load(task);
     },
 
     list(agentId: string) {
@@ -258,8 +259,10 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
         "select * from skill_record where id in (select max(id) from skill_record where agent_id = ? and action not in ('used', 'released') group by source, name) order by source, name",
         agentId,
       );
+      // A pick whose publisher withdrew it stays in the history and leaves what loads now.
+      const loads = new Set(selections(agentId).filter((s) => catalog.skillAt(s.product, s.version)).map((s) => s.product));
       const current = latest
-        .filter((r) => r.action !== "removed" && (r.source === "built-in" || r.id > release))
+        .filter((r) => r.action !== "removed" && (r.source === "built-in" || r.id > release) && (r.source !== "catalog" || loads.has(r.name)))
         .map(({ at, source, name, version, hash, product_version }) => ({ at, source, name, version, hash, productVersion: product_version }));
       return { current, history };
     },

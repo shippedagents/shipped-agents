@@ -42,7 +42,7 @@ export function termsFields(terms: Terms, { termsHash, termsURI }: { termsHash: 
     if (terms.product === "seat") {
       fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, { k: "Skills", v: terms.skills.length ? terms.skills.join(", ") : "None" });
       const bill = terms.bill;
-      if (bill?.usage) fields.push({ k: "Bill", v: <>Fee {usdg(bill.fee)}, plus usage {usdg(bill.usage.due)}: {usdg(bill.usage.charge)} charged less {usdg(bill.usage.credit)} of top-up credit</>, wide: true });
+      if (bill?.usage) fields.push({ k: "Bill", v: <>Fee {usdg(bill.fee)}, plus usage {usdg(bill.usage.due)} after top-up credit. Your usage statement itemises it.</>, wide: true });
     }
   }
   fields.push(
