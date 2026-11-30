@@ -21,7 +21,7 @@ import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import type { Outcome, Store, TaskRow } from "./store.ts";
-import { buildTools, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
+import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
 
@@ -222,6 +222,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (at >= 0) tools.splice(at, 1);
       tools.push(extra);
     }
+    // An operator can fail the task while it runs: from then on no tool runs, and the run stops before its next turn.
+    const halt = new AbortController();
+    const stopped = () => {
+      if (store.tasks.get(task.id)?.state !== "working") halt.abort();
+      return halt.signal.aborted;
+    };
+    const guarded = tools.map((spec): ToolSpec => ({ ...spec, run: (input, call) => (stopped() ? Promise.reject(new ToolError("stopped", "This task was stopped. Stop now.")) : spec.run(input, call)) }));
 
     // The memory and the brief vary per run, so they open the conversation; the system prompt before them stays the
     // same for every run of this agent and is what the cache keeps.
@@ -242,17 +249,18 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const outcome = await driver.run({
       system: `${RULES}\n\n${set.prompt}`,
       prompt,
-      tools,
+      tools: guarded,
       transcript: tx,
       research: true,
       mcp: set.mcp?.length ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
       limits,
-      signal: shutdown.signal,
+      signal: AbortSignal.any([shutdown.signal, halt.signal]),
       onTurn: (turn, message) => usage.record(task.id, agent.row.agent_id, turn, usageOf(message, config.model.name)),
       onState: (next) => {
         state = next;
+        stopped();
       },
       delivered: () => runs.delivery(task.id) !== null,
     });
