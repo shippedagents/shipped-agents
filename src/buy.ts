@@ -56,7 +56,7 @@ export interface CardSeller {
   pays: readonly { chainId: number; asset: Address; decimals: number }[];
   /** The address its 402 names as payee, when it is pinned; an offer to anyone else is refused. */
   payTo: Address | null;
-  /** The face values it sells, dollars at 18 decimals, and whether they go in whole cents. */
+  /** The face values it sells, dollars at 18 decimals. The buyer takes whole cents only, from every seller. */
   range: { min: bigint; max: bigint };
   /** The most it may ask, in the paying token's units, for a card of `face`. */
   price(face: bigint, decimals: number): bigint;

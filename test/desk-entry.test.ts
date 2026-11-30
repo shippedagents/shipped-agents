@@ -54,6 +54,8 @@ test("the desk entry point mounts the public record, the numbers, MCP, A2A and t
 
   const mcp = await app.request("/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } }) });
   assert.equal(mcp.status, 200, await mcp.clone().text());
+  const initialized = JSON.parse((await mcp.text()).match(/^data: (.+)$/m)![1]!) as { result: { instructions: string } };
+  assert.match(initialized.result.instructions, /This desk runs in development mode, not in an enclave/);
   const a2a = (await (await app.request("/a2a", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: "nope" } }) })).json()) as { jsonrpc: string; error?: { message: string } };
   assert.equal(a2a.error?.message, "No task has that id.");
 });

@@ -14,6 +14,7 @@ import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
 import { MARKS, type Mark } from "./marks.ts";
 import { DOCUMENT_LIMITS, fetchDocument } from "./net.ts";
 import { deedJobs, figures, type Amount, type Hire, type JobFacts, type JobOf, type NumbersDocument, type ShippedWallet } from "./numbers.ts";
+import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
 
@@ -413,7 +414,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     return { ...v, report: ledgerReport(v) };
   };
 
-  add("agent_runtime", agent.ok, agent.ok ? `The agent's runtime evidence passed${agent.verified ? " every check" : `, with ${agent.unchecked.length} items not checked`}.` : `The agent's runtime evidence failed: ${agent.failures.join(", ")}. Run verify agent ${agentId} for details.`);
+  add("agent_runtime", agent.ok, agent.ok ? `The agent's runtime evidence passed${agent.verified ? " every check" : `, with ${plural(agent.unchecked.length, "item")} not checked`}.` : `The agent's runtime evidence failed: ${agent.failures.join(", ")}. Run verify agent ${agentId} for details.`);
   if (agent.unchecked.length) unchecked.push({ name: "agent_unchecked", ok: false, detail: `Items of the agent's evidence that were not checked: ${agent.unchecked.map((c) => c.name).join(", ")}.` });
 
   let text: string;
@@ -597,8 +598,8 @@ export function ledgerReport(v: LedgerVerification): string {
     "",
     line("Entries", String(v.entries)),
     line("Head", v.head),
-    line("Checkpoint", v.checkpoint ? `${v.checkpoint.count} entries, ${v.checkpoint.type === "tdx" ? "attested" : "not attested"}, made ${time(v.checkpoint.at)}` : null),
-    line("Agent", v.agent.ok ? (v.agent.verified ? "runtime evidence verified" : `runtime evidence passed, ${v.agent.unchecked.length} items not checked`) : `runtime evidence failed: ${v.agent.failures.join(", ")}`),
+    line("Checkpoint", v.checkpoint ? `${plural(v.checkpoint.count, "entry", "entries")}, ${v.checkpoint.type === "tdx" ? "attested" : "not attested"}, made ${time(v.checkpoint.at)}` : null),
+    line("Agent", v.agent.ok ? (v.agent.verified ? "runtime evidence verified" : `runtime evidence passed, ${plural(v.agent.unchecked.length, "item")} not checked`) : `runtime evidence failed: ${v.agent.failures.join(", ")}`),
   ];
   out.push(...checkLines(v.checks, v.unchecked));
   if (v.payments.length) {
@@ -991,7 +992,12 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
  * machine can be checked; any other address goes through the network guard. Both stop at the same size and time, and
  * neither follows a redirect.
  */
-function evidenceFrom(desk: string, get: Fetch): FetchEvidence {
+/**
+ * Reads evidence on `desk`'s own origin from the desk directly, with the guard's size and time limits and no
+ * redirects, so an agent of a development desk on loopback can be checked. Evidence anywhere else goes through the
+ * network guard.
+ */
+export function evidenceFrom(desk: string, get: Fetch = globalThis.fetch): FetchEvidence {
   const origin = new URL(desk).origin;
   return async (url) => {
     if (!URL.canParse(url) || new URL(url).origin !== origin) return fetchDocument(url);

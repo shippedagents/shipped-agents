@@ -116,12 +116,18 @@ export async function loadAccount({ env = process.env, keystore, ask = askSecret
   return privateKeyToAccount(openKeystore(json, passphrase));
 }
 
-/** The checks that need Node, for `createClient`: Intel's collateral for TDX quotes, and full agent verification. */
-export function nodeChecks({ rpc, pccsUrl }: { rpc?: string; pccsUrl?: string } = {}): Pick<ClientOptions, "verifyQuote" | "verifyAgent"> {
+/**
+ * The checks that need Node, for `createClient`: Intel's collateral for TDX quotes, and full agent verification.
+ * `desk` names a desk whose own evidence addresses are read from it directly, as `verify agent --desk` does, which is
+ * how an agent of a development desk at http://127.0.0.1 is checked. Without it every evidence address goes through
+ * the network guard, which takes public https addresses only.
+ */
+export function nodeChecks({ rpc, pccsUrl, desk }: { rpc?: string; pccsUrl?: string; desk?: string } = {}): Pick<ClientOptions, "verifyQuote" | "verifyAgent"> {
   return {
     verifyQuote: async (quote) => (await import("../evidence.ts")).verifyQuote(quote, { pccsUrl }),
     verifyAgent: async (agentId, { allowUnattested, registry }) => {
-      const result = await (await import("../verify.ts")).verifyAgent({ agentId, registry, rpc, allowUnattested, pccsUrl });
+      const verify = await import("../verify.ts");
+      const result = await verify.verifyAgent({ agentId, registry, rpc, allowUnattested, pccsUrl, ...(desk ? { fetchEvidence: verify.evidenceFrom(desk) } : {}) });
       return result as unknown as Awaited<ReturnType<NonNullable<ClientOptions["verifyAgent"]>>>;
     },
   };

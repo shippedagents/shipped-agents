@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "no
 import { basename, join, resolve } from "node:path";
 import { hashJson } from "@shippedcalls/sdk";
 import { CLI } from "../cli-name.ts";
+import { plural } from "../plural.ts";
 import { checkSkill, readDir, toBundle, type Checked, type Problem } from "./check.ts";
 import { skillNameProblem } from "./manifest.ts";
 
@@ -13,7 +14,6 @@ const USAGE = `Usage: ${CLI} skills <command> <dir>
                         Check it, then write the upload bundle and print its hashes.
   hash <dir>            Print the skill's hash, as a seat's record shows it.`;
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const kb = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`);
 
 function skillMd(name: string) {

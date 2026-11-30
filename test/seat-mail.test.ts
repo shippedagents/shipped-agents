@@ -70,7 +70,7 @@ test("mail from a contact the client allowed wakes the seat through the webhook,
     attachments: [],
   };
   const deliver = (id: string, signature = "ok") => d.request("/v1/inbound/email", { method: "POST", headers: { "x-test-signature": signature, "x-test-id": id }, body: JSON.stringify(mail) });
-  assert.equal((await deliver("evt-1", "forged")).status, 401, "an unsigned webhook is refused");
+  assert.equal((await deliver("evt-1", "forged")).status, 401, "a webhook with the wrong signature is refused");
   const res = await deliver("evt-1");
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal(((await res.json()) as { stored: number }).stored, 1);

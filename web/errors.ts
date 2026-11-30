@@ -30,12 +30,16 @@ const WALLET: Record<number, Pick<Problem, "title" | "detail">> = {
 
 const DESK: Record<string, Pick<Problem, "title" | "detail">> = {
   no_agent: { title: "No agent is free right now", detail: "Every agent that does this work is busy. Ask again in a few minutes; nothing was charged." },
-  payments_off: { title: "This desk is not taking payments", detail: "Runs and seats cannot be paid for at the moment. Nothing was charged." },
-  seat_taken: { title: "Someone took this seat first", detail: "Nothing was charged. Ask for a new quote and another seat is offered if one is free." },
-  quote_used: { title: "This quote was already used", detail: "Ask for a new quote. Nothing more was charged." },
   quote_expired: { title: "This quote has expired", detail: "Quotes are open for an hour. Ask for a new one; nothing was signed or charged." },
-  not_taking_work: { title: "This wallet gets no new quotes", detail: "Jobs this wallet left unfunded, or left unreviewed after delivery, reached this desk's limit, so the desk takes no new work from it." },
   no_wallet: { title: "Connect a wallet first", detail: "This step needs a wallet to sign." },
+};
+
+/** Titles for the desk's other refusals. The detail under them is the desk's own message, which says what to do. */
+const REFUSED: Record<string, string> = {
+  payments_off: "This desk is not taking payments",
+  seat_taken: "Someone took this seat first",
+  quote_used: "This quote was already used",
+  not_taking_work: "This wallet gets no new quotes",
 };
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -49,10 +53,9 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof OverLimit) return { kind: "check", title: "Over your limit", detail: error.message, wait: null, code: error.code };
   if (error instanceof RateLimited) return { kind: "busy", title: "Too many requests", detail: `The desk asked to wait${error.retryAfter ? ` ${error.retryAfter} seconds` : ""} before trying again. Nothing was charged.`, wait: error.retryAfter, code: error.code };
   if (error instanceof DeskRefusal) {
-    const known = DESK[error.code];
     const wait = error.retryAfter;
-    if (error.code === "no_agent") return { kind: "busy", ...known!, wait, code: error.code };
-    return { kind: error.status === 503 ? "busy" : "desk", title: known?.title ?? "The desk said no", detail: known && !error.message ? known.detail : error.message, wait, code: error.code };
+    if (error.code === "no_agent") return { kind: "busy", ...DESK.no_agent!, wait, code: error.code };
+    return { kind: error.status === 503 ? "busy" : "desk", title: REFUSED[error.code] ?? "The desk said no", detail: error.message, wait, code: error.code };
   }
   if (error instanceof Unreachable) return { kind: "network", title: "The desk could not be reached", detail: "Check your connection and try again. Trying again is safe: nothing is signed or paid twice.", wait: null, code: error.code };
   if (error instanceof ShippedError) {

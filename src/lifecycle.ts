@@ -28,9 +28,9 @@ import type { Vault } from "./secrets.ts";
  *   active     the first paid month's engagement is on chain. Messages, schedules and mail wake the agent. A renewal
  *              paid before the end opens an engagement that starts at the current end, so the months join without a
  *              gap or an overlap.
- *   grace      the last paid month ended with no next one. Messages and schedules wait, the data is kept and the
- *              client can still renew: a renewal paid now starts when it is recorded, and the time in between is on
- *              the record as a gap. After SA_SEAT_GRACE the seat is released.
+ *   grace      the last paid month ended with no next one. New messages are refused and schedules pause, the data is
+ *              kept and the client can still renew: a renewal paid now starts when it is recorded, and the time in
+ *              between is on the record as a gap. After SA_SEAT_GRACE the seat is released.
  *   releasing  over. The notebook, thread memory, mail, skills, secrets and message contents are wiped, each wipe is
  *              checked on disk and in sqlite, open engagements are ended on chain, and only then is the agent offered
  *              again. A wipe that fails is retried and the agent is never offered meanwhile.
@@ -385,7 +385,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
       const h = store.seats.live(agentId);
       if (!h) throw new DeskError(404, "no_seat", "No active seat has that id.");
       if (h.state === "grace" && closed(h)) throw new DeskError(410, "seat_ended", `This seat was ended early on ${day(h.ends_at)} and cannot be renewed. Its data is kept until ${day(h.grace_until ?? h.ends_at)}, then wiped. To continue, take a new seat.`);
-      if (h.state === "grace") throw new DeskError(410, "seat_ended", `This seat's month ended on ${day(h.ends_at)}. Messages wait and your data is kept until ${day(h.grace_until ?? h.ends_at)}. To continue, ask for a renewal quote with product "seat" and agentId ${agentId}.`);
+      if (h.state === "grace") throw new DeskError(410, "seat_ended", `This seat's month ended on ${day(h.ends_at)}, so it takes no new messages. Your data is kept until ${day(h.grace_until ?? h.ends_at)}. To continue, ask for a renewal quote with product "seat" and agentId ${agentId}.`);
       if (h.state !== "active") throw new DeskError(410, "seat_released", "This seat has ended and is being released.");
       const period = covering(h, at);
       if (!period) throw new DeskError(409, "not_started", `This seat's next month starts on ${day(store.seats.periods(h.id).find((p) => p.start_at > at)?.start_at ?? h.ends_at)}.`);

@@ -265,7 +265,7 @@ record page, and its id stays with its owner wallet; submitting again lists it a
 
 #### Web app
 
-On `/list`, under **Withdraw a listing**, enter the **Product id**, choose **Find it**, then **Sign and withdraw**
+On `/list`, under **A listed product**, enter the **Product id**, choose **Find it**, then **Sign and withdraw**
 with the owner wallet.
 
 #### CLI

@@ -156,7 +156,7 @@ tooling on anvil 1.5.1 (`foundryup --install v1.5.1`); without `ANVIL_BIN`, the 
 ```sh
 npm run build:web
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
-export ANVIL_BIN=<path to anvil 1.5.x>
+export ANVIL_BIN=<path to anvil 1.5.1>
 npm run smoke:desk -- --keep
 ```
 

@@ -93,6 +93,7 @@ export const taskViewSchema = z.strictObject({
   engagementId: nullable(text),
   jobId: nullable(text),
   error: nullable(text),
+  notice: nullable(text).describe("What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing."),
   visibility: z.enum(["public", "parties"]),
   status: text,
   report: nullable(text).describe("Where the report is, once delivered. A parties report needs the client's or reviewer's signature."),
@@ -111,7 +112,7 @@ const usageCap = z.strictObject({ used: units, cap: units, percent: z.number() }
 export const seatViewSchema = z.strictObject({
   agentId: text,
   client: text,
-  state: z.enum(["active", "grace", "releasing", "released"]).describe("grace: the month ended; messages wait, the data is kept and the seat can still be renewed."),
+  state: z.enum(["active", "grace", "releasing", "released"]).describe("grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."),
   since: at,
   endsAt: at,
   graceUntil: nullable(at),

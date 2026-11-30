@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -29,6 +29,11 @@ test("the runtime image installs what the desk runs and leaves the TypeScript co
   };
   const missing = [["", lock.packages[""]!] as const, ...Object.entries(lock.packages).filter(([path]) => installed.has(path))].flatMap(([path, p]) => Object.keys(p.dependencies ?? {}).filter((name) => !resolves(path, name)).map((name) => `${path || "the desk"} needs ${name}`));
   assert.deepEqual(missing, []);
+});
+
+test("every path the build context lets in is in the repository", () => {
+  const kept = readFileSync(join(root, ".dockerignore"), "utf8").split("\n").filter((line) => line.startsWith("!")).map((line) => line.slice(1));
+  assert.deepEqual(kept.filter((path) => !existsSync(join(root, path))), []);
 });
 
 test("the registry deploy asks for confirmation on every chain that is not an anvil node", async () => {

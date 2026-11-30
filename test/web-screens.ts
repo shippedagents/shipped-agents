@@ -239,7 +239,7 @@ try {
   await shot(page, "task-unknown", "A task id the desk does not know.");
 
   const down = await world.open();
-  await down.page.route(`${DESK}/v1/config`, (route) => route.fulfill({ status: 503, body: "" }));
+  await down.page.route(`${DESK}/v1/config`, (route) => route.abort("connectionrefused"));
   await down.page.goto(`${DESK}/`);
   await heading(down.page, "The desk did not answer");
   await shot(down.page, "offline", "The page when the desk cannot be reached.");

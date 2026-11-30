@@ -81,8 +81,8 @@ async function renew(client: PrivateKeyAccount, agentId: string) {
   return { q, taskId: body.task.id };
 }
 
-/** Model cost for the seat agent, recorded as the worker does for one turn of a message. */
 let turn = 0;
+/** Model cost for the seat agent, recorded as the worker does for one turn of a message. */
 const spendModel = (agentId: string, taskId: string, usdg: number) =>
   d.runUsage.record(taskId, agentId, ++turn, { model: "claude-opus-5-5", input: 1000, output: 100, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: Math.round(usdg * 1e9) });
 const finish = (taskId: string, summary = "Done.") => d.store.tasks.update(taskId, { state: "delivered", deliverable: JSON.stringify({ summary, body: "# Result", stuck: [], payments: [] }), report: "{}" });
@@ -312,7 +312,7 @@ test("the month ends into grace, a late renewal starts when recorded, and the ga
   assert.equal(d.store.agents.get(agentId)!.status, "reserved", "a seat in grace is not offered");
   const refused = await send(client, agentId, "Are you there?");
   assert.equal(refused.status, 410);
-  assert.match(((await refused.json()) as { detail: string }).detail, /ask for a renewal quote/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This seat's month ended on \d{4}-\d\d-\d\d, so it takes no new messages\. Your data is kept until \d{4}-\d\d-\d\d\. To continue, ask for a renewal quote/);
   assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).state, "grace", "the data is still there to read");
 
   const { taskId } = await renew(client, agentId);
@@ -650,7 +650,7 @@ test("a note that no longer opens is listed as unreadable, left out of the expor
   assert.deepEqual(await one.json(), { error: "note_unreadable", detail: "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again." });
   assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/partners`)).status, 200);
   const all = await (await read(client, agentId, `/v1/seats/${agentId}/notebook`)).text();
-  assert.match(all, /1 note\. Left out because their stored copies can no longer be opened: prices\.\n/);
+  assert.match(all, /1 note, and 1 left out because its stored copy can no longer be opened: prices\.\n/);
   assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
 
   const remove = async (name: string, by = client) => d.post(`/v1/seats/${agentId}/notes/${name}/delete`, await act(by, agentId, hashJson({ action: "note.delete", name })));
@@ -660,14 +660,24 @@ test("a note that no longer opens is listed as unreadable, left out of the expor
   assert.deepEqual([removed.status, await removed.json()], [200, { deleted: "prices" }]);
   assert.deepEqual(d.notes(agentId).list(), ["partners"]);
   assert.equal((await remove("missing")).status, 404);
-  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }], 0), /0 notes\. Left out because their stored copies can no longer be opened: prices\.\n$/);
+  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }], 0), /0 notes, and 1 left out because its stored copy can no longer be opened: prices\.\n$/);
+  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }, { name: "rates", text: null }], 0), /0 notes, and 2 left out because their stored copies can no longer be opened: prices, rates\.\n$/);
 });
 
 test("schedules are limited, run as ordinary messages under the caps, and a firing missed by downtime is skipped", async () => {
   const { client, agentId, holding } = await buy();
   const add = async (plan: Record<string, unknown>) => d.post(`/v1/seats/${agentId}/schedules`, { ...plan, ...(await act(client, agentId, hashJson({ action: "schedule.add", ...plan }))) });
   const base = { text: "Summarise yesterday's partner mail for the team.", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], timeZone: "UTC" };
-  assert.equal((await add({ ...base, times: ["08:00", "08:30"] })).status, 400, "times at least an hour apart");
+  const tooClose = await add({ ...base, times: ["08:00", "08:30"] });
+  assert.deepEqual([tooClose.status, await tooClose.json()], [400, { error: "too_often", detail: "Times in a schedule are at least an hour apart." }]);
+  const gap = d.config.seats.schedules.gap;
+  d.config.seats.schedules.gap = 5_400;
+  try {
+    const set = await add({ ...base, times: ["08:00", "09:00"] });
+    assert.deepEqual([set.status, await set.json()], [400, { error: "too_often", detail: "Times in a schedule are at least 90 minutes apart." }], "the message follows SA_SEAT_SCHEDULE_GAP");
+  } finally {
+    d.config.seats.schedules.gap = gap;
+  }
   assert.equal((await add({ ...base, times: ["08:00"], timeZone: "Mars/Olympus" })).status, 400);
   const at = new Date(Date.now() + 2 * 3_600_000);
   const hh = String(at.getUTCHours()).padStart(2, "0");

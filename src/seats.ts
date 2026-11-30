@@ -10,6 +10,7 @@ import { DeskError } from "./errors.ts";
 import type { Holdings, Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Notebook } from "./notes.ts";
+import { plural } from "./plural.ts";
 import { seatBill } from "./quote.ts";
 import type { Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
@@ -155,6 +156,11 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const signed = signatures(db, { verify: verifier(reads), now });
   const SCHEDULES = config.seats.schedules;
+  /** The least gap between a schedule's times, in words. Times are whole minutes, so the setting rounds up to one. */
+  const apart = () => {
+    const minutes = Math.ceil(SCHEDULES.gap / 60);
+    return minutes === 60 ? "an hour" : minutes % 60 === 0 ? plural(minutes / 60, "hour") : plural(minutes, "minute");
+  };
 
   /** The client who may act on the seat: its holder, while it is active or in grace. */
   function holding(agentId: string): HoldingRow {
@@ -274,7 +280,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     if (minutes.length !== plan.times.length) throw new DeskError(400, "bad_schedule", "List each time once.");
     for (let i = 0; i < minutes.length; i++) {
       const gap = i === 0 ? minutes[0]! + 1_440 - minutes.at(-1)! : minutes[i]! - minutes[i - 1]!;
-      if (minutes.length > 1 && gap * 60 < SCHEDULES.gap) throw new DeskError(400, "too_often", "Times in a schedule are at least an hour apart.");
+      if (minutes.length > 1 && gap * 60 < SCHEDULES.gap) throw new DeskError(400, "too_often", `Times in a schedule are at least ${apart()} apart.`);
     }
     const existing = schedules(h.id);
     if (existing.length >= SCHEDULES.max) throw new DeskError(409, "too_many_schedules", `A seat keeps at most ${SCHEDULES.max} schedules. Delete one first.`);
@@ -572,8 +578,8 @@ export function readNotes(book: Pick<Notebook, "list" | "read">): { name: string
 export function notebookMarkdown(agentId: string, client: string, all: readonly { name: string; text: string | null }[], at: number) {
   const notes = all.filter((n): n is { name: string; text: string } => n.text !== null);
   const unreadable = all.filter((n) => n.text === null).map((n) => n.name);
-  const left = unreadable.length ? ` Left out because their stored copies can no longer be opened: ${unreadable.join(", ")}.` : "";
-  const head = [`# Notebook of seat ${agentId}`, "", `Exported for ${client} on ${new Date(at * 1000).toISOString().slice(0, 10)}. ${notes.length} ${notes.length === 1 ? "note" : "notes"}.${left}`, ""];
+  const left = unreadable.length ? `, and ${unreadable.length} left out because ${unreadable.length === 1 ? "its stored copy" : "their stored copies"} can no longer be opened: ${unreadable.join(", ")}` : "";
+  const head = [`# Notebook of seat ${agentId}`, "", `Exported for ${client} on ${new Date(at * 1000).toISOString().slice(0, 10)}. ${plural(notes.length, "note")}${left}.`, ""];
   if (notes.length === 0) return `${(unreadable.length ? head.slice(0, -1) : [...head, "The notebook is empty."]).join("\n")}\n`;
   const contents = notes.map((n) => `- [${n.name}](#${n.name.replace(/[^a-z0-9-]/g, "-")})`);
   const bodies = notes.map((n) => `## ${n.name}\n\n${fence(n.text).trimEnd()}\n`);

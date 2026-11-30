@@ -205,9 +205,12 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(tampered.text(), /FAIL  envelope/);
   assert.match(tampered.text(), /NOT VERIFIED: envelope, deliverable failed/);
 
+  const notice = "The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  h.store.tasks.update(taskId, { notice });
   const status = terminal(null);
   assert.equal(await status.run(["status", taskId]), EXIT.ok);
   assert.match(status.text(), /State +The report is delivered\./);
+  assert.ok(status.text().includes(`Notice      ${notice}`), status.text());
   assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
 });
 
@@ -320,6 +323,9 @@ test("an unknown command or option exits as a usage error, and every command's h
   const acceptHelp = terminal(null);
   await acceptHelp.run(["accept", "--help"]);
   for (const flag of ["--reason", "--force", "--allow-unattested"]) assert.match(acceptHelp.text(), new RegExp(`^  ${flag} `, "m"), `accept --help lists ${flag}`);
+  const reportHelp = terminal(null);
+  await reportHelp.run(["report", "--help"]);
+  assert.match(reportHelp.text().replace(/\s+/g, " "), /Exits 3 when any check fails, unless the only failure is one --allow-unattested allows\./, "the exit code the report command really gives");
   const rejectHelp = terminal(null);
   await rejectHelp.run(["reject", "--help"]);
   assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force or --allow-unattested\./m);
