@@ -244,7 +244,7 @@ export function createClient(options: ClientOptions = {}) {
       const usage = (t as { bill?: Bill | null }).bill?.usage;
       if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill: ${formatUsdg(BigInt(usage.charge))} USDG charged, less ${formatUsdg(BigInt(usage.credit))} USDG of top-up credit.`);
     }
-    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : "readable by you and your reviewer only"}. Terms: ${view.termsURI}`);
+    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : "readable by you and your reviewer only"}. The terms, brief included, are public at ${view.termsURI}`);
     return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
   }
 
@@ -541,10 +541,10 @@ export function createClient(options: ClientOptions = {}) {
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const [onChain, enclave] = await Promise.all([
-      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, registry: f.registry, deeds: options.deeds }) : { checks: [], warnings: [] },
+      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds }) : { checks: [], notChecked: [], warnings: [] },
       runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
-    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...noChain, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, task };
   }
 

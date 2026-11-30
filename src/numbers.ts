@@ -1,11 +1,11 @@
 import type { Context, Hono } from "hono";
 import { getAddress, parseAbi, zeroAddress, type Address, type Hash, type PublicClient } from "viem";
-import { DEEDS, readJobTag } from "@shippedcalls/sdk";
+import { DEEDS, readJobTag, USDG } from "@shippedcalls/sdk";
 import type { PublicRecord, RecordPayment } from "./checkpoints.ts";
 import type { Config } from "./config.ts";
 import type { Indexer } from "./indexer.ts";
 import type { Mark } from "./marks.ts";
-import { escape, layout, REPOSITORY, table } from "./pages.ts";
+import { escape, layout, RECORD_HEADERS, REPOSITORY, table } from "./pages.ts";
 import { format } from "./policy.ts";
 import type { Outcome, Store } from "./store.ts";
 
@@ -264,7 +264,7 @@ export function storeHires({ config, store, till, index, desk }: { config: Confi
         provider: engagement?.provider ?? desk,
         product: task.product,
         openedAt: engagement?.openedAt ?? task.created_at,
-        price: { chainId: config.chainId, asset: config.caps[0]?.asset ?? zeroAddress, amount: quote?.price ?? "0" },
+        price: { chainId: config.chainId, asset: USDG, amount: quote?.price ?? "0" },
         payment: payment ? { payer: getAddress(payment.payer!), amount: payment.amount, tx: payment.settle_tx as Hash } : null,
         moves: payment ? till!.moves(payment.id).filter((m) => m.state === "done" && m.tx).map((m) => ({ kind: m.kind, to: getAddress(m.to_address), amount: m.value, tx: m.tx as Hash })) : [],
         job: task.job_id ? { id: task.job_id, outcome: task.outcome } : null,
@@ -391,7 +391,7 @@ ${wallets}
 
 /** `GET /numbers`, `/numbers.json` and `/numbers/hires.json`. */
 export function mountNumbers(app: Hono, figures: Numbers) {
-  const send = (c: Context, body: string, type: string) => c.body(body, 200, { "content-type": type, "cache-control": "public, max-age=60, stale-while-revalidate=300", "x-content-type-options": "nosniff", "access-control-allow-origin": "*" });
+  const send = (c: Context, body: string, type: string) => c.body(body, 200, { ...RECORD_HEADERS, "content-type": type, "cache-control": "public, max-age=60, stale-while-revalidate=300", "access-control-allow-origin": "*" });
   app.get("/numbers", async (c) => send(c, await figures.page(), "text/html; charset=utf-8"));
   app.get("/numbers.json", async (c) => send(c, JSON.stringify(await figures.document()), "application/json; charset=utf-8"));
   app.get("/numbers/hires.json", async (c) => send(c, JSON.stringify(await figures.hires()), "application/json; charset=utf-8"));

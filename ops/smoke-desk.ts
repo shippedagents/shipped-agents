@@ -121,7 +121,7 @@ const mcp = await fetch(`${API}/mcp`, { method: "POST", headers: { "content-type
 assert.equal(mcp.status, 200, await mcp.text());
 step("MCP answers initialize");
 
-const verify = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", "verify", agentId!, "--registry", registry, "--rpc", LOCAL, "--allow-unattested"], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+const verify = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", "verify", agentId!, "--registry", registry, "--rpc", LOCAL, "--desk", API, "--allow-unattested"], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
 dump.verify = verify.stdout + verify.stderr;
 writeFileSync(join(OUT, "smoke-desk.json"), JSON.stringify(dump, null, 2));
 // Exit 3 is verify's "not fully checked": no check failed, and dev evidence leaves attestation and the release list open.

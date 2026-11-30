@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { createPublicClient, fallback, getAddress, http, isAddress, parseAbiItem, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, isAddress, parseAbiItem, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
 import { canonical } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
@@ -11,6 +11,7 @@ import type { Kind } from "./ledger.ts";
 import { checkEvidence, CollateralError, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
 import { MARKS, type Mark } from "./marks.ts";
+import { DOCUMENT_LIMITS, fetchDocument } from "./net.ts";
 import { deedJobs, figures, type Amount, type Hire, type JobFacts, type JobOf, type NumbersDocument, type ShippedWallet } from "./numbers.ts";
 import { format } from "./policy.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
@@ -54,6 +55,8 @@ export interface Verification {
 }
 
 type Fetch = typeof globalThis.fetch;
+/** Reads a document at a URL a provider wrote on chain. The default is `fetchDocument`, through the network guard. */
+type FetchEvidence = (url: string) => Promise<string>;
 type VerifyQuote = (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
 
 /** The outcome of one verify command as an exit code. */
@@ -66,7 +69,7 @@ export const exitOf = (v: { ok: boolean; verified: boolean }) => (!v.ok ? EXIT.f
  * The evidence URI is only in the RuntimeSet event, so the event is found from the record's `setAt`: a binary search
  * for the blocks with that timestamp, then one log query over them. That avoids scanning the chain from genesis.
  */
-export async function verifyAgent({ agentId, registry, rpc, reads: given, allowUnattested = false, pccsUrl, maxAgeDays = 30, pins, fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline }: { agentId: bigint | string; registry: Address; rpc?: string; reads?: PublicClient; allowUnattested?: boolean; pccsUrl?: string; maxAgeDays?: number; pins?: Pins; fetch?: Fetch; verifyQuote?: VerifyQuote }): Promise<Verification> {
+export async function verifyAgent({ agentId, registry, rpc, reads: given, allowUnattested = false, pccsUrl, maxAgeDays = 30, pins, fetchEvidence = fetchDocument, verifyQuote = verifyQuoteOnline }: { agentId: bigint | string; registry: Address; rpc?: string; reads?: PublicClient; allowUnattested?: boolean; pccsUrl?: string; maxAgeDays?: number; pins?: Pins; fetchEvidence?: FetchEvidence; verifyQuote?: VerifyQuote }): Promise<Verification> {
   const id = BigInt(agentId);
   const reads = given ?? connect({ rpc }).reads;
   const chainId = await reads.getChainId();
@@ -77,8 +80,12 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
   const uncovered: Check[] = [];
   const warnings: string[] = [];
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+  // Only the contract refusing the call means there is no such agent or value; an RPC that fails says nothing either way.
   const readIdentity = <T>(functionName: "ownerOf" | "getAgentWallet" | "tokenURI") =>
-    reads.readContract({ address: identity, abi: identityAbi, functionName, args: [id] }).then((value) => value as T, () => null);
+    reads.readContract({ address: identity, abi: identityAbi, functionName, args: [id] }).then(
+      (value) => value as T,
+      (error: unknown) => (reverted(error) ? null : Promise.reject(error)),
+    );
 
   const [owner, wallet, agentURI] = await Promise.all([readIdentity<Address>("ownerOf"), readIdentity<Address>("getAgentWallet"), readIdentity<string>("tokenURI")]);
   const result = (rest: Partial<Verification>): Verification => {
@@ -149,12 +156,10 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
 
   let served: string;
   try {
-    const response = await get(evidenceURI, { signal: AbortSignal.timeout(15_000) });
-    if (!response.ok) throw new Error(`the server answered ${response.status}`);
-    served = await response.text();
+    served = await fetchEvidence(evidenceURI);
     add("fetch", true, `Fetched the evidence from ${evidenceURI}.`);
   } catch (error) {
-    add("fetch", false, `Could not fetch the evidence from ${evidenceURI}: ${(error as Error).message}.`);
+    add("fetch", false, `Could not fetch the evidence from ${evidenceURI}: ${reasonOf(error).replace(/\.$/, "")}.`);
     return result({ provider, engagements, runtime: summary });
   }
 
@@ -177,19 +182,27 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
   }
 }
 
+const reverted = (error: unknown) => error instanceof BaseError && Boolean(error.walk((e) => e instanceof ContractFunctionRevertedError));
+
+/** The first block at or after `time`, by binary search over block timestamps. */
+async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
+  let lo = 0n;
+  let hi = await reads.getBlockNumber();
+  while (lo < hi) {
+    const mid = (lo + hi) / 2n;
+    if ((await reads.getBlock({ blockNumber: mid })).timestamp < time) lo = mid + 1n;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** The evidence URI of the RuntimeSet event behind the current record, found by the record's timestamp. */
 async function runtimeEvent(reads: PublicClient, registry: Address, agentId: bigint, setAt: bigint, evidenceHash: Hash): Promise<string | null> {
   const head = await reads.getBlockNumber();
   const timeOf = async (n: bigint) => (await reads.getBlock({ blockNumber: n })).timestamp;
-  let lo = 0n;
+  const first = await blockAt(reads, setAt);
+  let lo = first;
   let hi = head;
-  while (lo < hi) {
-    const mid = (lo + hi) / 2n;
-    if ((await timeOf(mid)) < setAt) lo = mid + 1n;
-    else hi = mid;
-  }
-  const first = lo;
-  hi = head;
   while (lo < hi) {
     const mid = (lo + hi + 1n) / 2n;
     if ((await timeOf(mid)) > setAt) hi = mid - 1n;
@@ -214,7 +227,8 @@ const line = (label: string, value: string | null) => `${label.padEnd(12)} ${val
 function checkLines(checks: readonly Check[], unchecked: readonly Check[], uncovered: readonly Check[] = []): string[] {
   const failed = checks.filter((c) => !c.ok);
   const passed = checks.filter((c) => c.ok);
-  const row = (mark: string, c: Check) => `  ${mark}  ${c.name.padEnd(22)} ${c.detail}`;
+  const width = Math.max(22, ...[...checks, ...unchecked, ...uncovered].map((c) => c.name.length));
+  const row = (mark: string, c: Check) => `  ${mark}  ${c.name.padEnd(width)} ${c.detail}`;
   return [
     ...(failed.length ? ["", `Failed (${failed.length})`, ...failed.map((c) => row("FAIL", c))] : []),
     ...(unchecked.length ? ["", `Not checked (${unchecked.length})`, ...unchecked.map((c) => row("--  ", c))] : []),
@@ -331,7 +345,7 @@ const checkpointsSchema = z.object({
  * up each settled entry's transaction: amount, asset, payee, and that the agent's wallet (or the desk's card wallet
  * the entry names) sent it.
  */
-export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline, agent: known }: {
+export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, agent: known }: {
   agentId: string;
   registry: Address;
   rpc?: string;
@@ -340,17 +354,20 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   allowUnattested?: boolean;
   pccsUrl?: string;
   pins?: Pins;
+  /** The oldest runtime evidence the agent check accepts. */
+  maxAgeDays?: number;
   /** RPC endpoints for chains other than the registry's, by chain id. */
   chainRpcs?: Record<number, string>;
   fromBlock?: bigint;
   fetch?: Fetch;
+  fetchEvidence?: FetchEvidence;
   verifyQuote?: VerifyQuote;
   /** The agent's verification when the caller already ran it. */
   agent?: Verification;
 }): Promise<LedgerVerification> {
   const reads = given ?? connect({ rpc }).reads;
   const base = desk.replace(/\/$/, "");
-  const agent = known ?? (await verifyAgent({ agentId, registry, reads, allowUnattested, pccsUrl, pins, fetch: get, verifyQuote }));
+  const agent = known ?? (await verifyAgent({ agentId, registry, reads, allowUnattested, pccsUrl, pins, maxAgeDays, fetchEvidence, verifyQuote }));
   const checks: Check[] = [];
   const unchecked: Check[] = [];
   const warnings: string[] = [];
@@ -403,7 +420,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     return finish();
   }
   const broken = brokenAt(entries, agentId);
-  add("chain", broken === null, broken ? broken.reason : `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.`);
+  add("chain", broken === null, broken ? broken.reason : entries.length ? `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.` : "The ledger has no entries yet.");
   if (broken) return finish();
 
   const headAt = (count: number) => (count === 0 ? zeroHash : entries[count - 1]?.hash);
@@ -620,13 +637,24 @@ export interface NumbersVerification {
 const openedEvent = engagementRegistryAbi.find((item) => item.type === "event" && item.name === "EngagementOpened") as Extract<(typeof engagementRegistryAbi)[number], { type: "event"; name: "EngagementOpened" }>;
 
 /**
+ * Where the registry's history has to be read from: `from`, or the block engagement 1 was opened in when that is
+ * earlier. Engagements are numbered from 1 as they are opened, so no hire can sit before it, whatever block the desk
+ * says it reads from.
+ */
+async function historyStart(reads: PublicClient, registry: Address, from: bigint): Promise<bigint> {
+  const first = await readRegistry(reads, registry).engagement(1n).catch((error: unknown) => (reverted(error) ? null : Promise.reject(error)));
+  if (!first || first.openedAt > (await reads.getBlock({ blockNumber: from })).timestamp) return from;
+  return blockAt(reads, first.openedAt);
+}
+
+/**
  * Recomputes every public number from Robinhood Chain and the public exports and compares it with what the desk
  * publishes. Hires come from the Engagement Registry's events and must match the hires export one for one; each x402
  * payment and each till movement is looked up on chain, and every outflow of the till must be one the export lists;
  * jobs are read from Shipped's deeds registry; label totals come from the agents' ledgers, each checked as
  * `verify ledger` does. The figures are then computed with the same function the desk uses.
  */
-export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, chainRpcs, fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline, jobOf }: {
+export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, jobOf }: {
   registry?: Address;
   rpc?: string;
   reads?: PublicClient;
@@ -634,8 +662,10 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   allowUnattested?: boolean;
   pccsUrl?: string;
   pins?: Pins;
+  maxAgeDays?: number;
   chainRpcs?: Record<number, string>;
   fetch?: Fetch;
+  fetchEvidence?: FetchEvidence;
   verifyQuote?: VerifyQuote;
   jobOf?: JobOf;
 }): Promise<NumbersVerification> {
@@ -669,8 +699,9 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const chainId = await reads.getChainId();
   add("chain", chainId === doc.chainId, `The RPC serves chain ${chainId}; the numbers are for chain ${doc.chainId}.`);
   const providers = new Set(doc.providers.map((p) => p.toLowerCase()));
-  const fromBlock = BigInt(doc.fromBlock);
   const head = await reads.getBlockNumber();
+  const stated = BigInt(doc.fromBlock);
+  const fromBlock = await historyStart(reads, registry, stated < head ? stated : head);
 
   // Every engagement these providers opened, from the registry's own events.
   const opened: { id: string; agentId: string; client: Address; provider: Address }[] = [];
@@ -694,22 +725,29 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const confirmed: Hire[] = [];
   const problems: string[] = [];
   const transfers = async (tx: Hash) => (await reads.getTransactionReceipt({ hash: tx })).logs.filter((l) => l.topics[0] === TRANSFER_TOPIC && l.topics.length === 3);
-  const moved = (logs: Awaited<ReturnType<typeof transfers>>, asset: Address, from: Address, to: Address, amount: string) =>
-    logs.some((l) => getAddress(l.address) === getAddress(asset) && getAddress(`0x${l.topics[1]!.slice(26)}`) === getAddress(from) && getAddress(`0x${l.topics[2]!.slice(26)}`) === getAddress(to) && BigInt(l.data) === BigInt(amount));
-  const listedMoves = new Set<string>();
+  const logKey = (l: { transactionHash: Hash; logIndex: number }) => `${l.transactionHash.toLowerCase()}:${l.logIndex}`;
+  // A transfer log backs one payment or one move at most, as in verify ledger, so one transfer cannot pay for two hires.
+  const used = new Set<string>();
   for (const hire of hires) {
     if (hire.product === "job" || !hire.payment) {
       confirmed.push(hire);
       continue;
     }
+    const taken = new Set<string>();
+    const take = async (tx: Hash, from: Address, to: Address, amount: string, what: string) => {
+      const matching = (await transfers(tx)).filter((l) => getAddress(l.address) === getAddress(hire.price.asset) && getAddress(`0x${l.topics[1]!.slice(26)}`) === getAddress(from) && getAddress(`0x${l.topics[2]!.slice(26)}`) === getAddress(to) && BigInt(l.data) === BigInt(amount));
+      const free = matching.find((l) => !used.has(logKey(l)) && !taken.has(logKey(l)));
+      if (!free) throw new Error(matching.length ? `${tx} moves ${what}, and that transfer already backs another hire in the export` : `${tx} does not move ${what}`);
+      taken.add(logKey(free));
+    };
     try {
       if (!till) throw new Error("the numbers name no till");
-      if (!moved(await transfers(hire.payment.tx), hire.price.asset, hire.payment.payer, till, hire.payment.amount)) throw new Error(`${hire.payment.tx} does not move ${hire.payment.amount} from ${hire.payment.payer} to the till`);
+      await take(hire.payment.tx, hire.payment.payer, till, hire.payment.amount, `${hire.payment.amount} from ${hire.payment.payer} to the till`);
       for (const m of hire.moves) {
-        if (!moved(await transfers(m.tx), hire.price.asset, till, m.to, m.amount)) throw new Error(`${m.tx} does not move ${m.amount} from the till to ${m.to}`);
+        await take(m.tx, till, m.to, m.amount, `${m.amount} from the till to ${m.to}`);
         if (m.kind === "refund" && getAddress(m.to) !== getAddress(hire.payment.payer)) throw new Error(`refund ${m.tx} goes to ${m.to}, not the payer`);
-        listedMoves.add(`${m.tx.toLowerCase()}:${getAddress(m.to)}:${BigInt(m.amount)}`);
       }
+      for (const key of taken) used.add(key);
       confirmed.push(hire);
     } catch (error) {
       problems.push(`hire ${hire.engagementId}: ${reasonOf(error)}`);
@@ -723,7 +761,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
     const unlisted: string[] = [];
     for (const asset of assets) {
       await ranges().walk(fromBlock, head, (from, to) => reads.getLogs({ address: asset, event: transferEvent, args: { from: till }, fromBlock: from, toBlock: to, strict: true }), (_f, _t, logs) => {
-        for (const log of logs) if (!listedMoves.has(`${log.transactionHash.toLowerCase()}:${getAddress(log.args.to)}:${log.args.value}`)) unlisted.push(`${log.transactionHash} sent ${log.args.value} to ${log.args.to}`);
+        for (const log of logs) if (!used.has(logKey(log))) unlisted.push(`${log.transactionHash} sent ${log.args.value} to ${log.args.to}`);
       });
     }
     add("till_complete", unlisted.length === 0, unlisted.length ? `The till moved money the hires export does not list: ${unlisted[0]}.` : "Every transfer out of the till is a refund or a release the export lists.");
@@ -757,7 +795,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const settled: LedgerVerification["settled"] = [];
   const derived: ShippedWallet[] = [...doc.providers.map((address) => ({ address: getAddress(address), role: "desk" as const })), ...(till ? [{ address: till, role: "till" as const }] : [])];
   for (const { agentId } of doc.ledgers) {
-    const v = await verifyLedger({ agentId, registry, reads, desk, allowUnattested, pccsUrl, pins, chainRpcs, fromBlock, fetch: get, verifyQuote });
+    const v = await verifyLedger({ agentId, registry, reads, desk, allowUnattested, pccsUrl, pins, maxAgeDays, chainRpcs, fromBlock, fetch: get, fetchEvidence, verifyQuote });
     ledgers.push({ agentId, ok: v.ok, verified: v.verified, failures: v.failures });
     if (v.agent.wallet) derived.push({ address: v.agent.wallet, role: "agent" });
     if (v.ok) settled.push(...v.settled);
@@ -775,11 +813,14 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
 
   const recomputed = figures({ hires: confirmed, jobs, payments: settled, excluded, display: (a) => amountText(a) });
   for (const mine of recomputed) {
-    const theirs = doc.figures.find((f) => f.id === mine.id);
-    const ok = Boolean(theirs) && canonical(theirs!.value) === canonical(mine.value);
-    results.push({ id: mine.id, title: mine.title, published: theirs?.value ?? null, recomputed: mine.value, display: theirs?.display ?? "", ok });
-    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs!.display}` : `${mine.title}: published ${canonical(theirs?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
+    const theirs = doc.figures.filter((f) => f.id === mine.id);
+    const wrong = theirs.find((f) => canonical(f.value) !== canonical(mine.value));
+    const ok = theirs.length > 0 && !wrong;
+    results.push({ id: mine.id, title: mine.title, published: theirs[0]?.value ?? null, recomputed: mine.value, display: theirs[0]?.display ?? "", ok });
+    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs[0]!.display}` : `${mine.title}: published ${canonical((wrong ?? theirs[0])?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
   }
+  // The page shows every published figure, so one this verifier does not compute is listed, never passed over.
+  for (const f of doc.figures.filter((f) => !recomputed.some((mine) => mine.id === f.id))) unchecked.push({ name: `figure_${f.id}`, ok: false, detail: `${f.title}: the desk publishes ${canonical(f.value)}, and this verifier does not compute that figure.` });
   warnings.push("A wallet Shipped runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.");
   return finish();
 }
@@ -798,17 +839,18 @@ export function numbersReport(v: NumbersVerification): string {
 
 const USAGE = `Usage:
   shipped-agents verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
-  shipped-agents verify ledger <agentId> [--pins <file>] [--allow-unattested] [--chain-rpc <chainId>=<url>]
-  shipped-agents verify numbers [--pins <file>] [--allow-unattested] [--chain-rpc <chainId>=<url>]
+  shipped-agents verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  shipped-agents verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
 
 Every command reads public data only: Robinhood Chain, the Engagement Registry, Intel's collateral and the desk's
-public exports. Common options: --registry <address>, --rpc <url>, --desk <url> (default ${DEFAULT_DESK}, or
-SHIPPED_AGENTS_URL), --json.
+public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or
+SHIPPED_AGENTS_RPC), --desk <url> (default ${DEFAULT_DESK}, or SHIPPED_AGENTS_URL), --json. --max-age is the
+oldest runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it.
 
 Exit codes: 0 every check passed and nothing was left unchecked; 1 a check failed; 2 usage; 3 no check failed and
 some items were not checked; 4 the check could not run.`;
 
-export async function main(argv: string[], { fetch: get = globalThis.fetch, verifyQuote = verifyQuoteOnline, env = process.env }: { fetch?: Fetch; verifyQuote?: VerifyQuote; env?: NodeJS.ProcessEnv } = {}): Promise<number> {
+export async function main(argv: string[], { fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, env = process.env }: { fetch?: Fetch; fetchEvidence?: FetchEvidence; verifyQuote?: VerifyQuote; env?: NodeJS.ProcessEnv } = {}): Promise<number> {
   const args = /^\d+$/.test(argv[0] ?? "") ? ["agent", ...argv] : argv;
   let parsed;
   try {
@@ -839,12 +881,13 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, veri
     return values.help ? EXIT.verified : EXIT.usage;
   }
 
-  // Only three of the desk's settings matter to a verifier, so they are read here rather than through loadConfig, which
-  // also requires settings only a desk has.
-  const envRegistry = env.SA_ENGAGEMENT_REGISTRY && isAddress(env.SA_ENGAGEMENT_REGISTRY, { strict: false }) ? getAddress(env.SA_ENGAGEMENT_REGISTRY) : undefined;
+  // The command line's own names come first. The desk's names for the registry and the RPC were documented for verify,
+  // so they still work.
+  const named = env.SHIPPED_AGENTS_REGISTRY || env.SA_ENGAGEMENT_REGISTRY;
+  const envRegistry = named && isAddress(named, { strict: false }) ? getAddress(named) : undefined;
   const pccsUrl = env.SA_PCCS_URL || undefined;
   const desk = (values.desk ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK).replace(/\/$/, "");
-  const rpc = values.rpc ?? (env.SA_RPC_URL || undefined);
+  const rpc = values.rpc ?? (env.SHIPPED_AGENTS_RPC || env.SA_RPC_URL || undefined);
   const maxAgeDays = values["max-age"] === undefined ? undefined : Number(values["max-age"]);
   if (maxAgeDays !== undefined && !(maxAgeDays > 0)) {
     console.error("--max-age is a number of days.");
@@ -879,14 +922,40 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, veri
       console.error("Pass --registry with the Engagement Registry's address.");
       return EXIT.usage;
     }
-    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, fetch: get, verifyQuote };
-    if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!), maxAgeDays }));
-    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs }));
-    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs }));
+    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, maxAgeDays, fetchEvidence: fetchEvidence ?? evidenceFrom(desk, get), verifyQuote };
+    if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!) }));
+    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: get }));
+    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: get }));
   } catch (error) {
     console.error(`Verification could not run: ${reasonOf(error)}`);
     return EXIT.unavailable;
   }
+}
+
+/**
+ * Evidence on the desk the reader named is read from that desk, as its exports are, so a desk on the reader's own
+ * machine can be checked; any other address goes through the network guard. Both stop at the same size and time, and
+ * neither follows a redirect.
+ */
+function evidenceFrom(desk: string, get: Fetch): FetchEvidence {
+  const origin = new URL(desk).origin;
+  return async (url) => {
+    if (!URL.canParse(url) || new URL(url).origin !== origin) return fetchDocument(url);
+    const response = await get(url, { redirect: "manual", signal: AbortSignal.timeout(DOCUMENT_LIMITS.timeoutMs) });
+    if (!response.ok || !response.body) throw new Error(`The server answered ${response.status}.`);
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      size += part.value.length;
+      if (size > DOCUMENT_LIMITS.maxBytes) {
+        await reader.cancel();
+        throw new Error(`The document is larger than ${DOCUMENT_LIMITS.maxBytes.toLocaleString("en")} bytes.`);
+      }
+      chunks.push(part.value);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  };
 }
 
 /** The registry the desk says it uses, when none is given. A reader who knows the address should pass --registry. */
