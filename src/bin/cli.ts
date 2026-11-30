@@ -912,7 +912,7 @@ function help(io: Io, name: string, code: number = EXIT.ok): number {
 function exitFor(error: unknown): number {
   if (error instanceof Declined) return EXIT.declined;
   if (error instanceof CheckFailed || error instanceof OverLimit) return EXIT.check;
-  if (error instanceof ShippedError && ["limit_required", "bad_id", "no_wallet", "bad_key", "two_keys", "bad_keystore", "no_keystore", "bad_passphrase", "no_terminal"].includes(error.code)) return EXIT.usage;
+  if (error instanceof ShippedError && ["limit_required", "bad_id", "bad_amount", "no_wallet", "bad_key", "two_keys", "bad_keystore", "no_keystore", "bad_passphrase", "no_terminal"].includes(error.code)) return EXIT.usage;
   return EXIT.refused;
 }
 
