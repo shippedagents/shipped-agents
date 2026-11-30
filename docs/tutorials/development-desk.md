@@ -138,8 +138,9 @@ export DESK=http://127.0.0.1:8642
 Open http://127.0.0.1:8642 in a browser. It is the app a client hires through. Its top line reads **Development desk:
 reports are not attested**, and the prices on the three cards are the development desk's test values.
 
-The page reads Robinhood Chain through the chain's public endpoints, not through your fork, so use it here to look
-around rather than to hire. [Rehearse a whole hire](rehearse-a-hire.md) shows a hire from start to finish.
+The page reads the chain through your fork, the local node the desk itself uses, while your wallet keeps its own
+Robinhood Chain endpoints, so use the page here to look around rather than to hire. [Rehearse a whole
+hire](rehearse-a-hire.md) shows a hire from start to finish.
 
 ### The desk's settings
 
@@ -168,10 +169,12 @@ curl -s $DESK/ready | jq -c '.checks | map_values(.ok)'
 ```
 
 ```json
-{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"indexer":true,"rpc":true,"registry":true}
+{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"indexer":true,"registry":true,"attention":true}
 ```
 
-`/ready` answers 503 until every check passes. Here only `model` fails, because no model key is set.
+`/ready` answers 503 until every check passes. Here only `model` fails, because no model key is set. `attention`
+passes because nothing needs a person: the script met every funding need, including the pool agent's bond float,
+which the desk asks for once that agent exists.
 
 ### The agents and their records
 

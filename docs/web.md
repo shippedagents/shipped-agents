@@ -59,8 +59,8 @@ copyright notices and the licence are in `web/fonts/OFL.txt`.
 
 `src/webapp.ts` exports `mountWebapp(app, { dir, rpc, publicUrl })`. It reads the build into memory, answers the
 manifest's routes with `index.html`, serves `/web/*` with a year's immutable caching (brotli or gzip when the browser
-asks), and `/web/settings.json` with the public RPC endpoints the page reads the chain through. Without a build it
-mounts nothing and returns false.
+asks), and `/web/settings.json` with the RPC endpoints the page reads the chain through
+([below](#run-it-against-a-development-desk)). Without a build it mounts nothing and returns false.
 
 Every page carries:
 
@@ -128,12 +128,13 @@ Against a desk you run yourself: build, start the desk (`src/bin/desk.ts` mounts
 `SA_WEB_DIR`, whenever it holds a build), and open its address in a browser with a wallet on the desk's chain. The page
 reads the chain through the endpoints in `/web/settings.json`:
 
-- on chain 4663, the SDK's public `RPC_URLS`, in development mode too. On a development desk that forks Robinhood
-  Chain, the page's chain reads therefore go to mainnet, not to the fork;
-- on any other chain in development mode, the desk's own `SA_RPC_URL`, such as a local node;
-- on any other chain outside development mode, none.
+- in development mode, the entries of the desk's own `SA_RPC_URL` that point at the local machine (`127.0.0.1`,
+  `localhost` or `[::1]`), on any chain. On a development desk that forks Robinhood Chain, the page reads the fork:
+  `{"rpc":["http://127.0.0.1:8641"]}`;
+- otherwise, on chain 4663, the SDK's public `RPC_URLS`;
+- otherwise, none.
 
-Outside development mode the desk never hands the page its `SA_RPC_URL`, which can carry a key.
+The desk never hands the page a remote `SA_RPC_URL`, which can carry a key, in development mode or outside it.
 
 The browser tests reach anvil through a stand-in host, because Chromium keeps a page on a public origin from calling
 a loopback address; a page on `localhost` may call anvil directly.

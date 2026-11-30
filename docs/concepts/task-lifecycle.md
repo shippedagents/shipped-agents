@@ -93,6 +93,11 @@ attempts the worker waits longer each time.
 A failed task keeps the reason in `error` and the step it failed at. What happens to the money depends on where it
 failed:
 
+Money leaves the till in two steps. The desk first decides the movement, a release to revenue or a refund to the
+wallet that paid. The movement is then sent on chain, and the till's own loop, every 15 seconds, sends again whatever
+was decided and has not landed yet. A seat's release and the refund of the rest of a cut month go out one after the
+other, a pass or two apart.
+
 - **Before a payment settles**: nothing was charged. An authorization that was never used expires unused.
 - **A run or seat that cannot open**: the till pays the payment back to the wallet that paid, and an engagement that
   was already recorded is ended.
@@ -116,9 +121,9 @@ recorded on chain.
 Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the task
 fails; a revert on chain fails it at once. A job whose agent still holds too little to open it when the tries run out
 fails with "The agent did not hold enough to open the job in time. Ask for a new quote." A failed task is final: the
-client asks for a new quote. `npm run cli -- ops retry <taskId>` pushes a payment movement the till has decided, or runs
-the opening step of a task still in `opening`, now; for a failed task it answers `409 nothing_to_retry`. [Operate a
-desk](../operate/operations.md) covers the operator commands.
+client asks for a new quote. `npm run cli -- ops retry <taskId>` starts pushing a payment movement the till has
+decided and answers at once, or runs the opening step of a task still in `opening` now; for a failed task it answers
+`409 nothing_to_retry`. [Operate a desk](../operate/operations.md) covers the operator commands.
 
 ## A seat's month
 

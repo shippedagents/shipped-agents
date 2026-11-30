@@ -91,7 +91,8 @@ of the web app it serves (trimmed here):
 ```
 
 Every URL in a log line is cut to its scheme, because RPC URLs can carry keys. The data folder is `./data` in the
-checkout, which git ignores. The desk listens on every network interface at `SA_PORT`, not only on 127.0.0.1.
+checkout, which git ignores. In development mode the desk listens on 127.0.0.1 only, at `SA_PORT`. To reach it from
+another machine, or from outside a container through a published port, set `SA_HOST=0.0.0.0`.
 
 ## Fund the agents
 
@@ -133,7 +134,9 @@ npm run cli -- ops funding
 }
 ```
 
-Give each of those wallets 0.01 ETH on the fork:
+Until these needs are met, `/ready` also fails its `attention` check, "Needs a person: funding.", and
+`npm run cli -- ops alerts` lists one `funding` alert per need ([Alerts](operations.md#alerts)). Give each of those
+wallets 0.01 ETH on the fork:
 
 ```sh
 npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "ETH") | .address' | while read address; do
@@ -178,14 +181,15 @@ npm run -s cli -- ops funding | jq -r '.needs[] | select(.token == "USDG") | "\(
   done
 ```
 
-`ops funding` then answers `{"needs": []}`, and `/ready` fails only the model check:
+`ops funding` then answers `{"needs": []}`, the funding alerts clear within a pass, and `/ready` fails only the model
+check:
 
 ```sh
 curl -s http://127.0.0.1:8642/ready | jq -c '.checks | map_values(.ok)'
 ```
 
 ```json
-{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"registry":true,"indexer":true}
+{"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"registry":true,"indexer":true,"attention":true}
 ```
 
 [Operate a desk](operations.md) covers every operator command from here.
@@ -282,9 +286,19 @@ headers, each counted when it appears exactly once; Mailgun adds them only when 
 ### The web app
 
 The desk serves the build in `SA_WEB_DIR` (default `web/dist`) whenever one is there, and logs its tree hash in the
-`listening` line (`null` without a build). On chain 4663 the page reads the chain through Robinhood Chain's public
-endpoints, also in development mode, so it sees mainnet rather than your fork. [The web app](../web.md) covers the
-build and the headers.
+`listening` line (`null` without a build). In development mode the page reads the chain through the entries of
+`SA_RPC_URL` that point at the local machine, so with the settings above it reads your fork:
+
+```sh
+curl -s http://127.0.0.1:8642/web/settings.json
+```
+
+```json
+{"rpc":["http://127.0.0.1:8641"]}
+```
+
+A remote `SA_RPC_URL` is never handed to the page, since it can carry a key; on chain 4663 the page then reads
+Robinhood Chain's public endpoints. [The web app](../web.md) covers the build and the headers.
 
 ### The data folder
 
@@ -319,7 +333,9 @@ otherwise, with each check's result:
 | `model` | `SA_ANTHROPIC_API_KEY` is set |
 | `payments` | always; its detail says whether x402 is on and names the till |
 | `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |
+| `attention` | nothing needs a person: "Nothing needs a person.", or "Not checked yet." before the alerts loop's first pass. Otherwise it fails with the kinds only, such as "Needs a person: funding."; `ops alerts` has the details ([Alerts](operations.md#alerts)) |
 | `shutdown` | listed only while the desk shuts down, and failing |
+| `restore` | listed only while a desk started with `SA_RESTORE=1` waits for a backup, and failing ([Restore a backup](operations.md#restore-a-backup)) |
 
 Neither route is rate limited or logged per request.
 
@@ -332,7 +348,8 @@ Neither route is rate limited or logged per request.
 | `Chain <id> is not an anvil node, so the deploy spends real gas …` from the deploy script | `DEPLOY_RPC_URL` is not your fork | Point it at the fork's port |
 | `Error: SA_ENGAGEMENT_REGISTRY is not set.` when the desk starts | No registry address | Deploy the registry and set it |
 | `Error: Set SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN, SA_PRICE_SEAT (in USDG). Prices have defaults only in development mode (SA_DEV=1).` | `SA_DEV` is not `1` | Set `SA_DEV=1` |
-| `Error: Unix socket file /var/run/dstack.sock does not exist` | Outside development mode the desk asks dstack for its keys | Set `SA_DEV=1` on your machine |
+| `Error: No dstack guest agent with the v1 API answers at /var/run/dstack.sock. In a CVM the desk needs a dstack 0.6 OS image; outside one, development runs with SA_DEV=1. …` | Outside development mode the desk asks dstack for its keys | Set `SA_DEV=1` on your machine |
+| The desk answers on its own machine, but not from another one or from outside its container | In development mode the desk listens on 127.0.0.1 only | Set `SA_HOST=0.0.0.0` |
 | `/ready`: `registry` "No contract at the configured Engagement Registry." | The fork was restarted | [Reset](#reset) |
 | `/ready`: `agent` "No pool agent is registered and attested yet." | The agents' wallets wait for gas | Send what `ops funding` lists |
 | `/ready`: `indexer` far behind the head | The fork mines only on demand, or `SA_REGISTRY_FROM_BLOCK` is 0 | Start anvil with `--block-time`, and set the deploy block |
