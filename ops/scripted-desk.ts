@@ -14,7 +14,7 @@
 // With SA_RPC_URL set it starts no fork and reads every setting from the environment, as src/bin/desk.ts does: that is
 // how ops/smoke-desk.ts --scripted and the rehearsal's crash scenario start it. SCRIPTED_SHOP then names the wallet the
 // canned work pays.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -112,11 +112,14 @@ async function ownFork() {
     SA_OPERATORS: operator.address,
     SA_IDLE_SEATS: process.env.SA_IDLE_SEATS ?? "1",
   });
-  // The desk's own log lines, without one per request.
-  const log = logger({ write: (line) => void (line.includes('"msg":"request"') ? undefined : process.stdout.write(`${line}\n`)) });
+  // The desk's own log lines, without one per request or per treasury pass.
+  const log = logger({ write: (line) => void (/"msg":"(ops: )?request"/.test(line) ? undefined : process.stdout.write(`${line}\n`)) });
   const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
 
-  // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list.
+  // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list. A seat agent
+  // is listed only once a client holds it, so each one also gets a float when it appears: a reader's first message
+  // would otherwise pay before the next pass.
+  const floated = new Set<string>();
   const treasury = async () => {
     const res = await fetch(`${API}/v1/ops/funding`, { headers: await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }) });
     const { needs } = (await res.json()) as { needs: { address: Address; amount: string | null; token: string }[] };
@@ -124,10 +127,14 @@ async function ownFork() {
       if (need.amount === null) continue;
       await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.01).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
     }
+    for (const seat of desk.booted.store.agents.list().filter((a) => a.kind === "seat" && !floated.has(a.agent_id))) {
+      floated.add(seat.agent_id);
+      await fund(getAddress(seat.wallet), "0", "5");
+    }
   };
   let funding = Promise.resolve();
   const keepFunded = () => (funding = funding.then(treasury).catch((error: Error) => log.warn("treasury pass failed", { error })));
-  const fundingTimer = setInterval(() => void keepFunded(), 10_000);
+  const fundingTimer = setInterval(() => void keepFunded(), 5_000);
   // The indexer reads 20 blocks behind the head, and a fork only mines when something is sent.
   const miningTimer = setInterval(() => void test.mine({ blocks: 1 }).catch(() => {}), 3_000);
   for (const timer of [fundingTimer, miningTimer]) timer.unref();
@@ -177,11 +184,15 @@ Ctrl-C stops the desk and the fork.
 
 /** The tour a reader takes with the CLI, each command's exit code checked. Prints what each command printed. */
 async function tour({ vars, pool }: { vars: Record<string, string>; pool: string }) {
-  const cli = (args: string[], extra: Record<string, string> = {}) => {
-    const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", ...args], { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...vars, ...extra }, encoding: "utf8", timeout: 600_000 });
-    const out = `${run.stdout}${run.stderr}`.trim();
-    console.log(`\n$ npm run -s cli -- ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")}${extra.SHIPPED_AGENTS_KEY ? "   # as the reviewer" : ""}\n${out}\n(exit ${run.status})`);
-    return { status: run.status, out };
+  // Asynchronous: the desk answers from this same process.
+  const cli = async (args: string[], extra: Record<string, string> = {}) => {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", ...args], { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...vars, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (out += chunk));
+    const status = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    console.log(`\n$ npm run -s cli -- ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")}${extra.SHIPPED_AGENTS_KEY ? "   # as the reviewer" : ""}\n${out.trim()}\n(exit ${status})`);
+    return { status, out };
   };
   const expect = (run: { status: number | null; out: string }, codes: number[], what: string) => assert.ok(codes.includes(run.status ?? -1), `${what}: exit ${run.status}`);
   const row = (out: string, name: string, what: string) => {
@@ -190,29 +201,30 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
     return value;
   };
   try {
-    const job = cli(["hire", "job", "--title", "Five x402 sellers", "--brief", "List the five largest x402 sellers on Base with what each one sells and a source for each.", "--amount", "5", "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--yes"]);
+    const job = await cli(["hire", "job", "--title", "Five x402 sellers", "--brief", "List the five largest x402 sellers on Base with what each one sells and a source for each.", "--amount", "5", "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--yes"]);
     expect(job, [0], "hire job");
     const jobTask = row(job.out, "Task", "hire job");
-    expect(cli(["status", jobTask, "--wait", "--timeout", "300"]), [0], "status --wait");
-    expect(cli(["report", jobTask, "--allow-unattested"]), [0], "report");
-    expect(cli(["accept", jobTask, "--reason", "Canned, as the scripted desk says.", "--allow-unattested"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! }), [0], "accept");
-    const run = cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--max", "5", "--yes", "--wait"]);
+    expect(await cli(["status", jobTask, "--wait", "--timeout", "300"]), [0], "status --wait");
+    expect(await cli(["report", jobTask, "--allow-unattested"]), [0], "report");
+    expect(await cli(["accept", jobTask, "--reason", "Canned, as the scripted desk says.", "--allow-unattested", "--yes"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! }), [0], "accept");
+    const run = await cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--max", "5", "--yes", "--wait"]);
     expect(run, [0], "hire run");
-    const seat = cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", "5", "--yes", "--wait"]);
+    const seat = await cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", "5", "--yes", "--wait"]);
     expect(seat, [0], "hire seat");
     const seatId = row(seat.out, "Agent", "hire seat");
-    expect(cli(["seat", "message", seatId, "Note the three newest x402 sellers on Base."]), [0], "seat message");
+    expect(await cli(["seat", "message", seatId, "Note the three newest x402 sellers on Base.", "--yes"]), [0], "seat message");
     let results = { status: null as number | null, out: "" };
     for (let i = 0; i < 60; i++) {
-      results = cli(["seat", "results", seatId]);
+      results = await cli(["seat", "results", seatId]);
       if (/delivered|Canned/i.test(results.out)) break;
       await wait(3_000);
     }
     expect(results, [0], "seat results");
+    assert.match(results.out, /"status": "settled"/, "the seat's canned payment settled");
     // Exit 3 is "no check failed, and something was left unchecked": a development runtime is not attested.
-    expect(cli(["verify", "agent", pool, "--allow-unattested"]), [0, 3], "verify agent");
-    expect(cli(["verify", "ledger", pool, "--allow-unattested"]), [0, 3], "verify ledger");
-    expect(cli(["verify", "numbers", "--allow-unattested"]), [0, 3], "verify numbers");
+    expect(await cli(["verify", "agent", pool, "--allow-unattested"]), [0, 3], "verify agent");
+    expect(await cli(["verify", "ledger", pool, "--allow-unattested"]), [0, 3], "verify ledger");
+    expect(await cli(["verify", "numbers", "--allow-unattested"]), [0, 3], "verify numbers");
     const entries = (await (await fetch(`${vars.SHIPPED_AGENTS_URL}/agents/${pool}/ledger.jsonl`)).text()).trim().split("\n").length;
     assert.ok(entries > 4, `the pool agent's public ledger has ${entries} entries`);
     console.log(`\nPASS: every command of the tour ran; agent ${pool}'s public ledger holds ${entries} entries.`);
