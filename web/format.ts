@@ -2,7 +2,7 @@ import { formatUsdg } from "../src/client/checks.ts";
 
 /** USDG base units (6 decimals), as a string or bigint, in words a reader expects: "12.5 USDG". */
 export const usdg = (units: string | bigint | null | undefined) => {
-  if (units === null || units === undefined || (typeof units === "string" && !/^\d+$/.test(units))) return "—";
+  if (units === null || units === undefined || (typeof units === "string" && !/^\d+$/.test(units))) return "Not set";
   return `${formatUsdg(BigInt(units))} USDG`;
 };
 

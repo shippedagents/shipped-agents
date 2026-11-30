@@ -51,7 +51,7 @@ test("chrome: the header and footer for the record pages carry the product names
 test("format: amounts in USDG, spans in two units, times in UTC", () => {
   assert.equal(usdg("12500000"), "12.5 USDG");
   assert.equal(usdg(250000n), "0.25 USDG");
-  assert.equal(usdg("x"), "—");
+  assert.equal(usdg("x"), "Not set");
   assert.equal(span(59), "under a minute");
   assert.equal(span(3 * 86_400 + 4 * 3_600 + 5 * 60), "3 days 4 hours");
   assert.equal(span(3_600), "1 hour");

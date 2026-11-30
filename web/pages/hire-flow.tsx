@@ -26,7 +26,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
   const { terms, termsHash, termsURI } = quote;
   const message = quote.typedData.message;
   // A start of 0 is the moment the registry records the engagement.
-  const at = (value: string | undefined) => (value === "0" ? "When the engagement is recorded" : value && /^\d+$/.test(value) ? dateTime(Number(value)) : "—");
+  const at = (value: string | undefined) => (value === "0" ? "When the engagement is recorded" : value && /^\d+$/.test(value) ? dateTime(Number(value)) : "Not set");
   const fields: LabelField[] = [
     {
       k: "Agent",
@@ -59,7 +59,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
   if (terms.product === "job" && terms.review) {
     const council = terms.review.reviewer === "council";
     fields.push(
-      { k: "Due", v: terms.deadline ? dateTime(terms.deadline) : "—" },
+      { k: "Due", v: terms.deadline ? dateTime(terms.deadline) : "Not set" },
       { k: "Reviewer", v: council ? "Shipped's council" : <Addr value={terms.review.reviewer} /> },
       { k: "Reviewer fee", v: BigInt(terms.review.reviewerFee) > 0n ? `${usdg(terms.review.reviewerFee)}, from the price` : "None" },
       { k: "Agent's bond", v: usdg(terms.review.workerBond) },

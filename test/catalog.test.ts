@@ -415,10 +415,12 @@ test("the routes serve the catalog, take signed submissions and keep review behi
   assert.match(page, /-webkit-font-smoothing:antialiased/);
   assert.match(page, /@media \(max-width:560px\)/);
   assert.match(page, /<a href="\/catalog\/acme">Acme<\/a>/);
+  assert.match(page, /<a href="\/hire#product=seat&amp;skills=acme">Hire an agent with this skill<\/a>/);
   const detail = await (await app.request("/catalog/acme")).text();
   assert.match(detail, /Earned: bought on a paid job for another client\./);
   assert.doesNotMatch(detail, /Related/);
   assert.match(detail, /href="\/products\/acme"/);
+  assert.match(detail, /<a href="\/hire#product=seat&amp;skills=acme">Hire an agent with this skill<\/a>: a monthly seat with it already chosen/);
   assert.equal((await app.request("/catalog/missing")).status, 404);
 });
 

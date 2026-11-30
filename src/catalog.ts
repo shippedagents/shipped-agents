@@ -8,7 +8,7 @@ import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import { DeskError } from "./errors.ts";
 import type { Product } from "./marks.ts";
-import { escape, layout, productDocument, RECORD_HEADERS, REPOSITORY } from "./pages.ts";
+import { escape, hireWith, layout, productDocument, RECORD_HEADERS, REPOSITORY } from "./pages.ts";
 import { checkSkill, fromBundle, readDir, toBundle, type Bundle, type Checked, type Problem } from "./skills/check.ts";
 import { BUILTIN_DIR, pathClash, writeSkill, type CatalogSkill } from "./skills/load.ts";
 import { imitates } from "./skills/names.ts";
@@ -648,7 +648,7 @@ const hostOf = (site: string) => new URL(site).hostname;
 
 export function catalogPage(products: readonly Listing[]): string {
   const items = products.map(
-    (p) => `<li><h2><a href="/catalog/${escape(p.id)}">${escape(p.name)}</a></h2><p>${escape(p.description)}</p><p class="muted">${escape(hostOf(p.site))} · version ${p.version} · <a href="/products/${escape(p.id)}">payments on the record</a></p></li>`,
+    (p) => `<li><h2><a href="/catalog/${escape(p.id)}">${escape(p.name)}</a></h2><p>${escape(p.description)}</p><p class="muted">${escape(hostOf(p.site))} · version ${p.version} · <a href="/products/${escape(p.id)}">payments on the record</a> · <a href="${escape(hireWith(p.id))}">Hire an agent with this skill</a></p></li>`,
   );
   return layout(
     "Catalog · Shipped Agents",

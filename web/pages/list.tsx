@@ -144,9 +144,9 @@ export function ListPage() {
             titleEmpty={!product.name.trim()}
             sub={product.description.trim() || undefined}
             fields={[
-              { k: "Skill", v: id || "—" },
-              { k: "Version", v: manifest?.version ?? "—" },
-              { k: "Hosts", v: hosts.length ? hosts.join(", ") : "—", wide: true },
+              { k: "Skill", v: id || "Not chosen yet" },
+              { k: "Version", v: manifest?.version ?? "Not read yet" },
+              { k: "Hosts", v: hosts.length ? hosts.join(", ") : "None", wide: true },
               { k: "Payees", v: payees.length ? <span class="stack-sm">{payees.map((p) => <Addr key={p} value={p} />)}</span> : "None", wide: true },
               { k: "Owner", v: session ? <Addr value={session.account} /> : "The wallet that signs", wide: true },
               { k: "Price", v: "Free to list" },

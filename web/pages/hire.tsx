@@ -378,8 +378,8 @@ function JobPage() {
             titleEmpty={!form.title.trim()}
             sub={form.brief.trim() || undefined}
             fields={[
-              { k: "Price", v: form.amount ? `${form.amount} USDG` : "—", big: true },
-              { k: "Due", v: form.deadline ? dateTime(form.deadline) : "—" },
+              { k: "Price", v: form.amount ? `${form.amount} USDG` : "Not set", big: true },
+              { k: "Due", v: form.deadline ? dateTime(form.deadline) : "Not set" },
               { k: "Reviewer", v: reviewer.startsWith("0x") ? <span class="addr">{reviewer}</span> : reviewer, wide: true },
               { k: "Report", v: form.reviewer === "council" || form.visibility === "public" ? "Public" : "You and the reviewer" },
               { k: "Bond", v: `${bond} of the price` },
