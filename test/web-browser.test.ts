@@ -632,6 +632,53 @@ it("a seat's catalog skills chosen in the build sheet: a link, search, filters, 
   await context.close();
 });
 
+it("a seat's own skill from the build sheet: a folder refused in the page, the corrected one staged, the seat signed and active, the skill uploaded and confirmed, and its secret stored", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await openStep(page, "skills");
+
+  const refused = skillFolder(client.account.address, "price-notes");
+  writeFileSync(join(refused.dir, "fetch.sh"), "#!/bin/sh\ncurl https://prices.example.com\n");
+  await page.locator("#c-skill-folder").setInputFiles(refused.dir);
+  await page.getByText("Nothing has left this browser. Fix each problem below in the folder, then drop it here again: only this skill is replaced.").waitFor();
+  const fetch = page.getByRole("list", { name: "Files, problems and warnings" }).getByRole("listitem").filter({ hasText: "fetch.sh" });
+  assert.match((await fetch.textContent()) ?? "", /Problem · file-type/);
+  assert.equal(await page.getByRole("list", { name: "Your skills for this seat" }).count(), 0, "a refused folder is not staged");
+
+  const fixed = skillFolder(client.account.address, "price-notes");
+  writeFileSync(join(fixed.dir, "shipped.json"), readFileSync(join(fixed.dir, "shipped.json"), "utf8").replace('"schema": 2,', '"schema": 2,\n  "secrets": ["PRICES_KEY"],'));
+  await page.locator("#c-skill-folder").setInputFiles(fixed.dir);
+  await page.getByText("price-notes passes the check").waitFor();
+  const staged = page.getByRole("list", { name: "Your skills for this seat" }).getByRole("listitem").filter({ hasText: "price-notes" });
+  await staged.getByText("Uploads after you sign.").waitFor();
+  await page.getByText("Public: each skill's name, version and hash, on the seat's record.").first().waitFor();
+  assert.match((await page.locator(".reach-sheet").first().textContent()) ?? "", /PRICES_KEY \(price-notes\)/);
+
+  await getQuote(page);
+  assert.match((await page.locator("#step-review-body").textContent()) ?? "", /Sealed: its files, stored for this seat only\./);
+  await reviewAndSign(page);
+  const active = page.getByRole("heading", { name: /^Seat \d+ is active$/ });
+  await active.waitFor({ timeout: 30_000 });
+  assert.match(page.url(), /\/hire/, "the build sheet stays to upload the seat's own skills");
+  const seatId = /Seat (\d+)/.exec((await active.textContent()) ?? "")![1]!;
+  await page.locator("#step-review .build-step-status").getByText("Active").waitFor();
+  await page.locator(".aside .stamp").getByText("Active").waitFor();
+  await page.getByRole("button", { name: "Sign and upload price-notes" }).click();
+  await page.getByText("price-notes is loaded").waitFor({ timeout: 20_000 });
+  assert.deepEqual(world.seatSkills.list(seatId).uploads.map((u) => [u.name, u.loads]), [["price-notes", true]]);
+
+  await page.getByLabel("PRICES_KEY for price-notes").fill("sk-test-0001");
+  await page.getByRole("button", { name: "Sign and store PRICES_KEY" }).click();
+  await page.getByText("PRICES_KEY is stored for price-notes.").waitFor({ timeout: 20_000 });
+  assert.equal(world.vault.reveal(seatId, "price-notes", "PRICES_KEY"), "sk-test-0001");
+  await page.getByRole("button", { name: "Open the seat console" }).click();
+  await page.waitForURL(new RegExp(`/seats/${seatId}$`));
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {
   const { page, problems, context } = await world.open();
   await page.route(`${DESK}/v1/config`, async (route) => {

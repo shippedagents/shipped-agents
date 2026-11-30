@@ -42,13 +42,15 @@ export function Findings({ report, where = "on the seat's public record" }: { re
               {f.problems.length ? "Refused" : f.warnings.length ? "Warning" : f.size !== null ? bytes(f.size) : "OK"}
             </span>
             {f.problems.map((p) => (
-              <span key={p} class="finding" data-kind="problem">
-                {p}
+              <span key={p.message} class="finding" data-kind="problem">
+                {p.line ? `Line ${p.line}: ` : ""}
+                {p.message}
               </span>
             ))}
             {f.warnings.map((w) => (
-              <span key={w} class="finding" data-kind="warning">
-                {w}
+              <span key={w.message} class="finding" data-kind="warning">
+                {w.line ? `Line ${w.line}: ` : ""}
+                {w.message}
               </span>
             ))}
           </li>

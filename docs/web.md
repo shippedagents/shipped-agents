@@ -38,8 +38,11 @@ The build's state, its checks, the request it becomes and the order line's figur
   the listing's) and its review date from `/v1/catalog/<id>`. The loadout lists the chosen products in name order; the
   reach sheet sums up their hosts, payees and labels, spend limits, secrets and tool servers, and is repeated under
   Review and sign. Over 20 products, a product no longer listed, or two products asking for the same secret name are
-  said at the products that cause them. A job or a run says why it takes none: the desk's shared agent reads any listed
-  skill when the brief needs it.
+  said at the products that cause them. A seat also takes skills of the client's own: a folder dropped on the step or
+  chosen, checked in the page with the desk's checker (each finding with its rule and line), staged in the build, its
+  files kept in memory and in the tab's storage while they fit (`sessionStorage` `sa:upload:<hash>`), and uploaded
+  once the seat is active. An upload named like a built-in skill or like a chosen catalog product stops the quote. A
+  job or a run says why it takes none: the desk's shared agent reads any listed skill when the brief needs it.
 - **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
   report; a seat's month.
 - **Wallet**: what the agent may spend from its own wallet, per payment, per task and per day on each chain, from the
@@ -47,7 +50,9 @@ The build's state, its checks, the request it becomes and the order line's figur
 - **Review and sign**: the problems still in the way, each a link to its field, then **Get a quote**. The quote opens in
   the step, its terms in the order the wallet asks for them (the engagement's typed data, then the money, then the rest
   of the terms), and the hire runs from there exactly as on the quote page. A build changed after its quote says so and
-  asks for a new one; a signed build is fixed until its hire finishes.
+  asks for a new one; a signed build is fixed until its hire finishes. A seat with skills of the client's own stays on
+  the step after signing: Pending until the chain records the seat, then Active, then each skill signed, uploaded and
+  confirmed from the seat's record, then a form for the secrets its skills name.
 
 The order line shows what is due now (the quote's price, else the desk's published price, else the price you typed) and
 what the agent may spend later (its caps, or a seat's month allowances) as two separate figures, never added, with
@@ -161,7 +166,10 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
   another browser's task page says so.
 - `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
 - `sessionStorage` `sa:draft:console` (and `sa:draft:console:renew:<agentId>` for a renewal): the build sheet being
-  filled in, with the id of its quote. It is dropped once the hire has its task.
+  filled in, with the id of its quote and the names, versions and hashes of a seat's own skills. It is dropped once the
+  hire has its task, or, for a seat with skills of its own, once the client opens the seat console.
+- `sessionStorage` `sa:upload:<hash>`: a checked skill folder's files until they are uploaded, while they fit in the
+  tab's storage. Never sent anywhere before the seat is signed.
 - `sessionStorage` `sa:draft:job`, `sa:draft:run`, `sa:draft:seat`: a draft on the earlier forms.
 
 Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
@@ -206,6 +214,9 @@ of the build it serves.
 
 - `test/web-state.test.ts`: routes, forms and the requests they become, saved hires, task phases, the verification panel,
   error wording, the Markdown reader, the shims and the skill folder check.
+- `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
+  catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
+  for after signing, and the template passing the check.
 - `test/web-console.test.ts`: the build sheet: where each check lands, when a step shows its problems, the request a
   build becomes, a quote going stale, engagements that keep each other's answers, and the order line's two figures.
 - `test/webapp.test.ts`: the build is byte for byte reproducible and carries nothing from the machine that built it,

@@ -223,6 +223,6 @@ test("skill folders: checked in the page with the desk's own checker, packed exa
   assert.deepEqual(bundleOf(report.entries), toBundle(entries), "the same bundle, so the same signed hash");
   const bad = checkPicked(await readPicked([{ path: "x/run.sh", size: 2, read: async () => new TextEncoder().encode("#!") }]));
   assert.equal(bad.checked.ok, false);
-  assert.ok(bad.files.find((f) => f.path === "run.sh")!.problems.some((p) => /runs no code/.test(p)));
+  assert.ok(bad.files.find((f) => f.path === "run.sh")!.problems.some((p) => /runs no code/.test(p.message) && p.rule === "file-type"));
   assert.ok(bad.files.find((f) => f.path === "SKILL.md")!.problems.length > 0, "a missing SKILL.md is listed against its own path");
 });

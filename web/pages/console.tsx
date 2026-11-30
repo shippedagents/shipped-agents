@@ -13,6 +13,10 @@ import { Button, described, Field, Label, Notice, ProblemNotice, Stamp, useNow }
 import { useQuote } from "./hire.tsx";
 import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
+import { AfterSign, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
+import { bundleOf, type Report } from "../skills.ts";
+import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
+import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
 const DRAFT = "sa:draft:console";
@@ -50,7 +54,7 @@ function startBuild(renew: string | null, fragment: string): Build {
   return applyLink(build, fragment);
 }
 
-const STATUS_WORD: Record<Status, string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending" };
+const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
 const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
 
 const excerpt = (text: string, n = 64) => {
@@ -87,8 +91,10 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
   const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed }), [build, config, session?.account, now, listed]);
   const loadout = useMemo(() => (catalog.listings ?? []).filter((l) => build.skills.includes(l.id)), [catalog.listings, build.skills]);
-  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null), [loadout, catalog.bundled, session?.account]);
-  const conflicts = useMemo(() => conflictsOf(build.skills, reach, SKILL_LIMIT), [build.skills, reach]);
+  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : []), [loadout, catalog.bundled, session?.account, build.uploads, build.product]);
+  const conflicts = useMemo(() => [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)], [build.skills, build.uploads, reach]);
+  const [checked, setChecked] = useState<Report | null>(null);
+  const [seatActive, setSeatActive] = useState(false);
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [sheet, setSheet] = useState<string | null>(null);
   const wide = useWide();
@@ -100,12 +106,16 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     if (!renew) setBuild((b) => applyLink(b, fragment));
   }, [fragment]);
 
-  // A hire that already has its task, finished from the quote page or before a reload, goes on at the task page.
+  // A hire that already has its task, finished from the quote page or before a reload, goes on at the task page; a seat
+  // with skills of the client's own still to upload stays here for them.
   useEffect(() => {
-    if (hire?.taskId && phase === "terms") {
-      dropDraft(build.renew);
-      navigate(href.task(hire.taskId), { replace: true });
+    if (!hire?.taskId || phase !== "terms" || build.seat) return;
+    if (build.product === "seat" && build.uploads.some((u) => u.state === "waiting")) {
+      update({ seat: { taskId: hire.taskId, agentId: hire.quote.terms.agentId } });
+      return;
     }
+    dropDraft(build.renew);
+    navigate(href.task(hire.taskId), { replace: true });
   }, [hire?.taskId, phase]);
 
   const locked = Boolean(hire?.signature);
@@ -171,6 +181,33 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     dropDraft(build.renew);
   };
 
+  const onChecked = (report: Report) => {
+    setChecked(report);
+    const staged = stageOf(report);
+    if (!staged) return;
+    keepFiles(staged.hash, bundleOf(report.entries));
+    setBuild((b) => ({ ...b, uploads: replaceStaged(b.uploads, staged) }));
+  };
+  const removeUpload = (name: string) => {
+    const gone = build.uploads.find((u) => u.name === name);
+    if (gone) forgetFiles(gone.hash);
+    setBuild((b) => ({ ...b, uploads: b.uploads.filter((u) => u.name !== name) }));
+  };
+  const onUploaded = (name: string, state: Staged["state"], reason: string | null) => setBuild((b) => ({ ...b, uploads: b.uploads.map((u) => (u.name === name ? { ...u, state, reason } : u)) }));
+  // A seat with skills of the client's own stays here after signing, to upload them once it is active.
+  const onHired = (result: HireResult) => {
+    if (build.product === "seat" && build.uploads.some((u) => u.state === "waiting")) {
+      update({ seat: { taskId: result.task.id, agentId: result.task.agentId } });
+      return;
+    }
+    done();
+    navigate(href.task(result.task.id), { replace: true });
+  };
+  const needed = secretsNeeded(
+    build.uploads.filter((u) => u.state === "loaded"),
+    loadout.map((l) => ({ skill: l.id, secrets: catalog.bundled.get(l.id)?.manifest?.secrets ?? [] })),
+  );
+
   const toggleSkill = (id: string) => update({ skills: build.skills.includes(id) ? build.skills.filter((s) => s !== id) : [...build.skills, id] });
   const sheetListing = sheet ? (catalog.listings?.find((l) => l.id === sheet) ?? null) : null;
   // Closing the sheet puts focus back on the line it was opened from.
@@ -186,12 +223,12 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     skills: skillsSummary(build),
     terms: termsSummary(build, now),
     wallet: walletSummary(capsOf(config)),
-    review: !hire ? "Not quoted yet" : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
+    review: !hire ? "Not quoted yet" : seatActive ? `Seat ${build.seat?.agentId ?? ""} is active` : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
   };
 
   const step = (key: StepKey, body: ComponentChildren) => {
     const meta = STEPS.find((s) => s.key === key)!;
-    const status = statusOf(key, build, problems, locked);
+    const status = key === "review" && seatActive ? "active" : statusOf(key, build, problems, locked);
     const isOpen = open === key;
     return (
       <li key={key} class="build-step" data-status={status} data-open={isOpen ? "true" : undefined}>
@@ -238,19 +275,23 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
         <ol class="build-sheet" aria-label="Build sheet">
           {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
           {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} />)}
-          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} inlineSheet={!wide} />)}
+          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} inlineSheet={!wide} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
           {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
           {step("wallet", <WalletStep build={build} />)}
           {step(
             "review",
-            <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p) => { setHire(h); setPhase(p); }} onDone={done} reach={build.product === "seat" ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" /> : null} />,
+            build.seat ? (
+              <AfterSign seat={build.seat} uploads={build.uploads} secrets={needed} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} />
+            ) : (
+              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p) => { setHire(h); setPhase(p); }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
+            ),
           )}
         </ol>
         <aside class="aside" aria-label={wide && open === "skills" && sheetListing ? "The skill you are reading" : "The build as drafted"}>
           {wide && open === "skills" && sheetListing ? (
             <SkillSheet listing={sheetListing} catalog={catalog} chosen={build.skills.includes(sheetListing.id)} onToggle={() => toggleSkill(sheetListing.id)} onClose={closeSheet} locked={locked} />
           ) : (
-            <DraftLabel build={build} hire={stale ? null : hire} phase={phase} />
+            <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
           )}
         </aside>
       </div>
@@ -268,7 +309,8 @@ function briefSummary(b: Build) {
 function skillsSummary(b: Build) {
   if (b.product === "job" || b.product === "run") return `Not chosen for ${b.product === "job" ? "a job" : "a run"}`;
   if (b.product === null) return "Chosen for a seat";
-  return b.skills.length ? `${b.skills.length} of ${SKILL_LIMIT} chosen` : "None chosen";
+  const own = b.uploads.length ? `, ${b.uploads.length} of your own` : "";
+  return b.skills.length || b.uploads.length ? `${b.skills.length} of ${SKILL_LIMIT} from the catalog${own}` : "None chosen";
 }
 
 function termsSummary(b: Build, now: number) {
@@ -384,7 +426,7 @@ function BriefStep({ build, update, locked, err }: StepProps) {
   );
 }
 
-function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, inlineSheet }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; inlineSheet: boolean }) {
+function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, inlineSheet, uploads }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; inlineSheet: boolean; uploads: ComponentChildren }) {
   if (build.product !== "seat") {
     return (
       <div class="stack-sm">
@@ -419,7 +461,8 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
           locked={locked}
         />
       )}
-      <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="skills-reach" />
+      {uploads}
+      <ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="skills-reach" />
     </div>
   );
 }
@@ -600,7 +643,7 @@ function ReviewStep({
   onAsk: () => void;
   onGoTo: (key: StepKey, field?: string) => void;
   onChange: (hire: Hire, phase: Phase) => void;
-  onDone: () => void;
+  onDone: (result: HireResult) => void;
   reach: ComponentChildren;
 }) {
   const { config, session } = useApp();
@@ -642,15 +685,8 @@ function ReviewStep({
   );
 }
 
-function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase) => void; onDone: () => void }) {
-  const { navigate } = useApp();
-  const flow = useHireFlow(initial, {
-    onChange,
-    onDone: (result) => {
-      onDone();
-      navigate(href.task(result.task.id), { replace: true });
-    },
-  });
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase) => void; onDone: (result: HireResult) => void }) {
+  const flow = useHireFlow(initial, { onChange, onDone });
   const { hire, phase, left } = flow;
   const terms = hire.quote.terms;
 
@@ -677,9 +713,9 @@ function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { 
   );
 }
 
-function DraftLabel({ build, hire, phase }: { build: Build; hire: Hire | null; phase: Phase }) {
+function DraftLabel({ build, hire, phase, active = false }: { build: Build; hire: Hire | null; phase: Phase; active?: boolean }) {
   const { config } = useApp();
-  const stamp = hire ? <Stamp word={hire.signature ? "Pending" : phase === "review" ? "Reviewing" : "Quoted"} tone="live" /> : undefined;
+  const stamp = hire ? <Stamp word={active ? "Active" : hire.signature ? "Pending" : phase === "review" ? "Reviewing" : "Quoted"} tone="live" /> : undefined;
   if (build.product === "job") {
     const job = build.job;
     const reviewer = job.reviewer === "council" ? "Shipped's council" : job.reviewerWallet || "A wallet of yours";
@@ -733,7 +769,7 @@ function DraftLabel({ build, hire, phase }: { build: Build; hire: Hire | null; p
         sub={build.brief.trim() || undefined}
         fields={[
           { k: "Price", v: hire ? usdg(hire.quote.terms.price.amount) : `${usdg(config.prices.seat)} a month`, big: true },
-          { k: "Skills", v: build.skills.length ? build.skills.length : "None yet" },
+          { k: "Skills", v: build.skills.length + build.uploads.length ? `${build.skills.length} from the catalog${build.uploads.length ? `, ${build.uploads.length} of your own` : ""}` : "None yet" },
           { k: "Includes", v: <>Model use up to {usdg(config.seats.modelCap)} and spending up to {usdg(config.seats.spendCap)} each month. More can be paid in advance.</>, wide: true },
           { k: "Paid", v: "Now, over x402" },
           { k: "Report", v: "Only you" },

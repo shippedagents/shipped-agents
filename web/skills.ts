@@ -1,7 +1,7 @@
 // A skill folder chosen in the browser, read into the entries the desk's own checker takes, checked here with that same
 // checker before anything is signed or sent, and packed into the upload bundle the desk expects.
 
-import { checkSkill, MAX_FILE, MAX_FILES, type Checked, type Entry } from "../src/skills/check.ts";
+import { checkSkill, MAX_FILE, MAX_FILES, type Checked, type Entry, type Problem } from "../src/skills/check.ts";
 
 export interface Picked {
   path: string;
@@ -41,8 +41,9 @@ export async function readPicked(files: readonly Picked[]): Promise<Read> {
 export interface FileFinding {
   path: string;
   size: number | null;
-  problems: string[];
-  warnings: string[];
+  /** The checker's findings on this file, each with its rule and, where known, its line. */
+  problems: Problem[];
+  warnings: Problem[];
 }
 
 export interface Report {
@@ -63,8 +64,8 @@ export function checkPicked(read: Read): Report {
     return r;
   };
   for (const entry of read.entries) row(entry.path).size = entry.bytes?.length ?? null;
-  for (const p of checked.problems) row(p.path).problems.push(p.message);
-  for (const w of checked.warnings) row(w.path).warnings.push(w.message);
+  for (const p of checked.problems) row(p.path).problems.push(p);
+  for (const w of checked.warnings) row(w.path).warnings.push(w);
   const files = [...rows.values()].sort((a, b) => (a.path === "." ? -1 : b.path === "." ? 1 : a.path < b.path ? -1 : 1));
   return { checked, entries: read.entries, files, skipped: read.skipped };
 }
