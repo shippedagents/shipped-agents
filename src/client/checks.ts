@@ -1,6 +1,7 @@
 import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
 import type { z } from "zod";
 import { canonical, COUNCIL_MIN_FEE, usdgToUnits } from "@shippedcalls/sdk";
+import { plural } from "../plural.ts";
 import type { quoteRequest } from "../quote.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
@@ -128,7 +129,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (engagement.start !== 0n && !(renewal && engagement.start > BigInt(now - DAY) && engagement.start < engagement.end)) fail("typed_data", "The engagement does not start when it is recorded. Nothing was signed.");
   if (engagement.end <= BigInt(now) || engagement.end > BigInt(terms.validUntil + 60 * DAY)) fail("typed_data", "The engagement's end is outside what any product runs. Nothing was signed.");
   if (engagement.deadline !== BigInt(terms.validUntil)) fail("typed_data", "The signature's deadline is not the quote's. Nothing was signed.");
-  if (terms.validUntil - now < MARGIN[request.product]) throw new QuoteExpired("quote_expired", terms.validUntil <= now ? "The quote has expired. Ask for a new one; nothing was signed or charged." : `The quote ends in under ${Math.ceil(MARGIN[request.product] / 60)} minutes, too soon to finish this step. Ask for a new one; nothing was signed or charged.`);
+  if (terms.validUntil - now < MARGIN[request.product]) throw new QuoteExpired("quote_expired", terms.validUntil <= now ? "The quote has expired. Ask for a new one; nothing was signed or charged." : `The quote ends in under ${plural(Math.ceil(MARGIN[request.product] / 60), "minute")}, too soon to finish this step. Ask for a new one; nothing was signed or charged.`);
   return engagement;
 }
 

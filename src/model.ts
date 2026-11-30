@@ -3,6 +3,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlock, BetaMessage, BetaMessageParam, BetaToolResultBlockParam, BetaToolUnion, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import type { Config } from "./config.ts";
+import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import { usageOf } from "./runs.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
@@ -362,7 +363,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const l = limits!;
       if (final()) return;
       if (state.turns >= l.turns || state.input >= l.inputTokens || state.output >= l.outputTokens) {
-        const which = state.turns >= l.turns ? `its ${l.turns} model turns` : state.input >= l.inputTokens ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
+        const which = state.turns >= l.turns ? `its ${plural(l.turns, "model turn")}` : state.input >= l.inputTokens ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
         goFinal(`This task has used ${which}.`);
       } else if (l.cutoff - at <= 120) {
         goFinal("This task is about to reach its cutoff.");

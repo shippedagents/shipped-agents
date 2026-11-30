@@ -4,6 +4,7 @@ import { MIN_GAS } from "./agents.ts";
 import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
+import { plural } from "./plural.ts";
 import type { Store } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -236,7 +237,7 @@ export async function fundingBatches({ config, chains, safe, needs, wallets, reg
       createdAt: at * 1000,
       meta: {
         name: `Shipped Agents funding, ${name}, ${day}`,
-        description: `Tops up ${list.length} ${list.length === 1 ? "wallet" : "wallets"} the desk runs to their floors on ${name}: ${totals.map((t) => `${t.amount} ${t.token}`).join(", ")}. Computed by the desk at ${new Date(at * 1000).toISOString()}.`,
+        description: `Tops up ${plural(list.length, "wallet")} the desk runs to ${list.length === 1 ? "its floor" : "their floors"} on ${name}: ${totals.map((t) => `${t.amount} ${t.token}`).join(", ")}. Computed by the desk at ${new Date(at * 1000).toISOString()}.`,
         createdFromSafeAddress: getAddress(safe),
         createdFromOwnerAddress: "",
       },

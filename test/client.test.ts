@@ -144,7 +144,7 @@ test("refuses a quote that expired or is about to, and the desk's own 410", asyn
   const desk = fakeDesk();
   desk.setClock(() => Math.floor(Date.now() / 1000) - 3_570);
   const { client, signer } = setup({}, desk);
-  await assert.rejects(client.hireJob(jobOf(signer.address)), (e: unknown) => e instanceof QuoteExpired && /under 1 minutes|has expired/.test(e.message));
+  await assert.rejects(client.hireJob(jobOf(signer.address)), (e: unknown) => e instanceof QuoteExpired && /under 1 minute,|has expired/.test(e.message));
   assert.equal(signer.signed.length, 0);
 
   const later = fakeDesk();

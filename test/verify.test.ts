@@ -21,7 +21,7 @@ import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts, type N
 import { mountRecord, pages } from "../src/pages.ts";
 import { format, policyOf } from "../src/policy.ts";
 import { openStore, type Store } from "../src/store.ts";
-import { EXIT, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
+import { EXIT, ledgerReport, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
 import { world, type World } from "./anvil.ts";
 import { tdxEvidence } from "./fixtures/tdx.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
@@ -371,6 +371,12 @@ test("verify ledger recomputes the chain, checks it against an attested checkpoi
   assert.deepEqual(v.payments.map((p) => p.ok), [true]);
   assert.deepEqual(v.totals.earned.map((t) => t.amount), ["1000000"]);
   assert.match(v.report, /VERIFIED/);
+
+  const { osImages: _osImages, ...fewer } = pins;
+  const partly = await verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins: fewer, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
+  assert.equal(partly.checks.find((c) => c.name === "agent_runtime")?.detail, "The agent's runtime evidence passed, with 1 item not checked.");
+  assert.match(partly.report, /^Agent +runtime evidence passed, 1 item not checked$/m);
+  assert.match(ledgerReport({ ...partly, checkpoint: { ...partly.checkpoint!, count: 1 } }), /^Checkpoint +1 entry, attested/m);
 
   const devLedger = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(devLedger.failures.includes("checkpoint_attested") && devLedger.failures.includes("agent_runtime"));

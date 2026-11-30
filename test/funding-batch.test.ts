@@ -210,6 +210,8 @@ test("a chain whose needs fail a check gets no batch, and the reason; the other 
     assert.equal(out.refused.length, 1, what);
     assert.match(out.refused[0]!.reason, reason, what);
   }
+  const one = await fundingBatches({ config: config(), chains, safe, needs: [gas], wallets: wallets() });
+  assert.match(one.batches[0]!.file.meta.description, /^Tops up 1 wallet the desk runs to its floor on chain 31337: 0\.0001 ETH\./);
   const elsewhere = await fundingBatches({ config: config(), chains, safe, needs: [{ ...gas, chainId: 9999, chain: "chain 9999" }], wallets: wallets() });
   assert.deepEqual(elsewhere.refused, [{ chainId: 9999, chain: "chain 9999", reason: "chain 9999 is not a chain agents pay on." }]);
 });

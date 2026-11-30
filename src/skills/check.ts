@@ -152,7 +152,7 @@ function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: 
   const description = text(fields.description)?.trim() ?? null;
   if (!name || !description) {
     const missing = [!name && "name", !description && "description"].filter(Boolean).join(" and ");
-    problems.push({ path: at, message: `SKILL.md starts with front matter that gives a name and a description. ${missing} is missing or empty.` });
+    problems.push({ path: at, message: `SKILL.md starts with front matter that gives a name and a description. ${missing} ${name || description ? "is" : "are"} missing or empty.` });
   }
   if (name) {
     const problem = skillNameProblem(name);

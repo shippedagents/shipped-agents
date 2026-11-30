@@ -112,3 +112,12 @@ test("a registration whose receipt was not seen is found on the next pass, never
   assert.equal(await w.reads.readContract({ address: IDENTITY_REGISTRY, abi: identity8004Abi, functionName: "tokenURI", args: [agentId] }), registrationUri(config, agentId), "the URI is set on the identity it found");
   assert.equal((await readRegistry(w.reads, registry).runtimeOf(agentId))?.evidenceHash, evidenceHashOf(added.evidence!));
 });
+
+test("a wallet rotation waits for the agent's work in flight, and says how much there is", async () => {
+  const agent = store.agents.list()[0]!.agent_id;
+  const task = (id: string) => store.tasks.add({ id, product: "run", quote_id: `quote-${id}`, engagement_id: null, agent_id: agent, client: w.accounts.desk.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  task("busy-1");
+  await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent} has 1 task in flight or waiting for a reviewer. Rotate it once the task finishes.` });
+  task("busy-2");
+  await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent} has 2 tasks in flight or waiting for a reviewer. Rotate it once they finish.` });
+});

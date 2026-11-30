@@ -106,6 +106,7 @@ test("the front matter follows the Agent Skills rules for name and description",
   assert.match(problems(skill(`name: lookup\ndescription: ${"a".repeat(1025)}`)), /at most 1024 characters. This one is 1025/);
   assert.match(problems(skill("name: lookup\ndescription: \"\"")), /description is missing or empty/);
   assert.match(problems(skill("name: lookup")), /description is missing/);
+  assert.match(problems(skill("license: MIT")), /name and description are missing or empty/);
   assert.match(problems(skill("name: lookup\ndescription: Looks up.", "")), /no instructions after the front matter/);
   assert.equal(skill("name: lookup\ndescription: Looks up.").name, "lookup");
   assert.equal(skill("name: lookup\ndescription: [a list]").name, "lookup");

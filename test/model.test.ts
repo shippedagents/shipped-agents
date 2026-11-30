@@ -204,7 +204,7 @@ test("out of turns, the model is asked to deliver, other calls are refused, and 
   ], { limits: limits({ turns: 1 }), now: () => 2_000 });
   const outcome = await run.go();
   assert.equal(outcome.stop, "end_turn");
-  assert.match(systemTexts(run.requests[1]!).join(), /used its 1 model turns.*Call deliver now/s);
+  assert.match(systemTexts(run.requests[1]!).join(), /used its 1 model turn\..*Call deliver now/s);
   assert.match((run.requests[2]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content, /budget_exhausted/);
   assert.deepEqual(run.ran, ["notes_write:x"]);
 });

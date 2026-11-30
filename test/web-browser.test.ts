@@ -681,7 +681,7 @@ it("a seat note that no longer opens is listed as unreadable and left out of the
   const [download] = await Promise.all([page.waitForEvent("download"), exportAll.click()]);
   const exported = readFileSync((await download.path())!, "utf8");
   assert.match(exported, /\n## weekly-sellers\n\nThree new sellers this week, each with a \*\*source\*\*\.\n/);
-  assert.match(exported, /1 note\. Left out because their stored copies can no longer be opened: prices\./);
+  assert.match(exported, /1 note, and 1 left out because its stored copy can no longer be opened: prices\./);
   const signed = client.calls.filter((c) => c === "personal_sign").length;
   await page.getByRole("button", { name: "Remove it" }).click();
   await page.getByText("The note prices is removed. The agent can write it again.").waitFor({ timeout: 20_000 });

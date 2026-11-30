@@ -650,7 +650,7 @@ test("a note that no longer opens is listed as unreadable, left out of the expor
   assert.deepEqual(await one.json(), { error: "note_unreadable", detail: "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again." });
   assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/partners`)).status, 200);
   const all = await (await read(client, agentId, `/v1/seats/${agentId}/notebook`)).text();
-  assert.match(all, /1 note\. Left out because their stored copies can no longer be opened: prices\.\n/);
+  assert.match(all, /1 note, and 1 left out because its stored copy can no longer be opened: prices\.\n/);
   assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
 
   const remove = async (name: string, by = client) => d.post(`/v1/seats/${agentId}/notes/${name}/delete`, await act(by, agentId, hashJson({ action: "note.delete", name })));
@@ -660,7 +660,8 @@ test("a note that no longer opens is listed as unreadable, left out of the expor
   assert.deepEqual([removed.status, await removed.json()], [200, { deleted: "prices" }]);
   assert.deepEqual(d.notes(agentId).list(), ["partners"]);
   assert.equal((await remove("missing")).status, 404);
-  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }], 0), /0 notes\. Left out because their stored copies can no longer be opened: prices\.\n$/);
+  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }], 0), /0 notes, and 1 left out because its stored copy can no longer be opened: prices\.\n$/);
+  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }, { name: "rates", text: null }], 0), /0 notes, and 2 left out because their stored copies can no longer be opened: prices, rates\.\n$/);
 });
 
 test("schedules are limited, run as ordinary messages under the caps, and a firing missed by downtime is skipped", async () => {
