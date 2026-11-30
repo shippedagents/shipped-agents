@@ -114,6 +114,10 @@ key service.
      images and volumes on every boot. The desk pulls public images by digest and needs none of it.
    - `--no-public-logs`, `--no-public-sysinfo`: the CVM's container logs and system information are not published.
      `public_tcbinfo` stays on so Phala's Trust Center and outside verifiers can read the attestation.
+   - Turn on PROXY protocol for port 443: `"port_policy": {"ports": [{"port": 443, "pp": true}]}` in the app compose,
+     which is Phala Cloud's "Proxy protocol (pp)" switch on that port (dstack-gateway and guest 0.5.9 or later, which
+     dstack-0.6.5 is). It is part of the app compose, so the compose hash covers it. The ingress takes each client's
+     address from it and refuses a connection without it.
    - Keep `--fs` at its default (zfs) and never use `--ephemeral-data-disk`, which wipes the data disk on every boot.
    - Exactly one instance: the desk keeps state in sqlite on the data disk and the gateway has no session affinity.
 

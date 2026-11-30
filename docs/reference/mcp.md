@@ -34,7 +34,9 @@ and reads the desk as the request that called it, so the desk's rate limits see 
 > one every two minutes. Every other request counts against the general per-address limit, and so do the server's own
 > reads of the desk inside a call: `wait_for_task` reads the task every two seconds, and `list_agents` without an id
 > reads every agent's record. A request over the limit is answered in JSON-RPC: HTTP 429 with `Retry-After` and error
-> code `-32029`. [Errors and rate limits](errors.md#rate-limits) has every limit.
+> code `-32029`. A `quote` refused by the quote limit is a tool result with `isError` and the text
+> `rate_limited: Too many requests from this address. Try again in <n> seconds.`
+> [Errors and rate limits](errors.md#rate-limits) has every limit.
 
 [Examples](examples.md#connect-an-mcp-client-to-the-desk) connects with curl and with the MCP SDK's client.
 

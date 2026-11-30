@@ -114,7 +114,7 @@ shipped_agents_seat_releases_stuck 0
 | --- | --- | --- |
 | `shipped_agents_http_requests_total{method,route,status}` | counter | Requests by route and status |
 | `shipped_agents_http_request_duration_seconds{method,route}` | histogram | Request time, in buckets from 0.01 to 30 seconds |
-| `shipped_agents_rate_limited_total{rule}` | counter | Requests refused by a rate limit |
+| `shipped_agents_rate_limited_total{rule}` | counter | Requests refused by a rate limit: `ip`, `ops` (signed operator routes, counted apart) or `quote-ip` |
 | `shipped_agents_loop_errors_total{loop}` | counter | Failed passes of the `desk`, `seats` and `pool` loops |
 | `shipped_agents_tasks{product,state}` | gauge | Tasks by product and state |
 | `shipped_agents_quotes_open` | gauge | Quotes open now |

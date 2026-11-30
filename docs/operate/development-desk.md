@@ -295,7 +295,7 @@ otherwise, with each check's result:
 | --- | --- |
 | `blocked_payees` | `SA_BLOCKED_PAYEES` is set (to a list, or empty to block none). In development mode it passes unset |
 | `operators` | always; its detail says whether operator wallets are set, since without one `/v1/ops` and `/metrics` are closed |
-| `proxies` | always; its detail says whether forwarded client addresses are read from trusted proxies |
+| `proxies` | `SA_TRUSTED_PROXIES` is set; its detail says whether client addresses come from the PROXY protocol header or a forwarded header. In development mode it passes unset |
 | `rpc` | the chain answers with its block number within 5 seconds |
 | `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY` |
 | `agent` | a job agent that is not retired has recorded evidence |

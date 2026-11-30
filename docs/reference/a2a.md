@@ -64,7 +64,8 @@ answers with the `contextId` you send, or a new one when you send none. Requests
 > A quote request sent over A2A spends a token from the per-address quote bucket, as one sent to `POST /v1/quotes`
 > does: 20 at once, refilled at one every two minutes. Every other call, `GetTask` included, counts only against the
 > general per-address limit, and a call over it is answered in JSON-RPC: HTTP 429 with `Retry-After` and error code
-> `-32029`. [Errors and rate limits](errors.md#rate-limits) lists every limit.
+> `-32029`. A quote request refused by the quote limit is answered with a message that says so and when to try again,
+> as other refused quote requests are. [Errors and rate limits](errors.md#rate-limits) lists every limit.
 
 ## Ask for a quote
 
