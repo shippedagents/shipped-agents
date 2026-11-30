@@ -210,6 +210,7 @@ export const configSchema = z.strictObject({
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
   takesWork: z.boolean().describe("False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."),
+  work: z.enum(["model", "scripted"]).describe("Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."),
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
   buy: z.boolean(),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),

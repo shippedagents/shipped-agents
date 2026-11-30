@@ -120,7 +120,7 @@ function Header({ route }: { route: Route }) {
       <div class="topline">
         <div class="wrap">
           <span>Desk · {chainName(config.chainId)} · Prices in USDG</span>
-          {config.runtime === "dev" ? <span class="dev">Development desk: reports are not attested</span> : <span>Times in UTC</span>}
+          {config.work === "scripted" ? <span class="dev">Scripted development desk: the work is canned and reports are not attested</span> : config.runtime === "dev" ? <span class="dev">Development desk: reports are not attested</span> : <span>Times in UTC</span>}
         </div>
       </div>
       <div class="wrap header-row">

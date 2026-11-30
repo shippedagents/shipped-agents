@@ -22,6 +22,7 @@
     "typecheck:web": "tsc --noEmit -p web",
     "build:web": "node --disable-warning=ExperimentalWarning ops/build-web.ts",
     "desk": "node --disable-warning=ExperimentalWarning src/bin/desk.ts",
+    "desk:scripted": "node --disable-warning=ExperimentalWarning ops/scripted-desk.ts",
     "cli": "node --disable-warning=ExperimentalWarning src/bin/cli.ts",
     "mcp": "node src/bin/mcp.ts",
     "contracts:test": "cd contracts && forge test",

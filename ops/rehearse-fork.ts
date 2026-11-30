@@ -1,49 +1,50 @@
 // End-to-end rehearsal on an anvil fork of Robinhood Chain mainnet, against the live ERC-8004 Identity Registry, the
-// live Shipped registry and live USDG. Nothing is sent to a real network: every sender is a fresh key or impersonated.
+// live Shipped job registry and live USDG. Nothing is sent to a real network: every sender is a fresh key or impersonated.
 //
-//   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts
+//   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts [--only <name>,<name>] [--list]
 //
 // FORK_RPC_URL is the Robinhood Chain mainnet RPC to fork (required, never printed). ANVIL_BIN names the anvil to start;
 // CI pins 1.5.1, the version tested on a Robinhood Chain fork, and the script prints which anvil it starts.
 //
-// Scenarios: a job reviewed by a wallet, whose report only its parties read and whose on-chain evidence is the report's
-// envelope; a commissioned run paid into the till and released to revenue on delivery; a run that fails and is refunded
-// from the till; two clients racing for one seat, where the loser's payment is never settled; then the winner's whole
-// seat month, with the desk's clock and the chain's moved together: a catalog pick, a skill upload, a secret used by
-// reference against a mock host, a message and its result, the 80% notice, a renewal with its usage itemised, the
-// month running into grace, and the release with a checked wipe, after which the agent is offered again clean.
-import { spawn } from "node:child_process";
+// One desk, opened as src/bin/desk.ts opens it with its public record, plays every scenario; a script stands in for the
+// model and the brief review applies the rules only. Each scenario uses wallets of its own, checks money and state end
+// to end (balances before and after, Shipped's registry, the Engagement Registry, the till, the agent's ledger and the
+// public record) and prints one line. A failing scenario does not stop the others; the exit code is 1 when any failed.
+// Scenarios run in the order listed: the crash runs a second desk process on the chain's own clock, so it comes before
+// any scenario moves the clock, and the seats' months come last.
+import { spawn, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, keccak256, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hex, type PrivateKeyAccount } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, keccak256, parseAbi, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { createClient, DEEDS } from "@shippedcalls/sdk";
+import { createClient, DEEDS, hashJson } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
-import { hashJson } from "@shippedcalls/sdk";
 import { signOperator, signRead, signSeatRead } from "../src/access.ts";
-import { submitHash } from "../src/catalog.ts";
-import { guard } from "../src/net.ts";
-import { messageHash, seatMessage } from "../src/seats.ts";
-import { toBundle, type Entry } from "../src/skills/check.ts";
-import { catalogMessage } from "../src/skills/signed.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
-import type { Views } from "../src/api.ts";
+import { openDesk } from "../src/bin/desk.ts";
+import { submitHash } from "../src/catalog.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
+import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkReport } from "../src/envelope.ts";
+import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
-import { scriptedDriver } from "../src/model.ts";
+import { scriptedDriver, type Step } from "../src/model.ts";
+import { guard } from "../src/net.ts";
 import { engagementTypedData, readRegistry } from "../src/registry.ts";
+import { messageHash, seatMessage } from "../src/seats.ts";
 import { tokenAbi } from "../src/settlement.ts";
-import { boot } from "../src/server.ts";
+import { toBundle, type Entry } from "../src/skills/check.ts";
+import { catalogMessage } from "../src/skills/signed.ts";
 import { anvilBin } from "./anvil.ts";
+import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
 // Agents pay on the home chain only here: nothing in the rehearsal reads or writes Base.
 process.env.SA_PAY_CHAINS = "";
@@ -51,10 +52,25 @@ const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const API = `http://127.0.0.1:${API_PORT}`;
-const ANVIL = anvilBin();
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
+const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
-const FAIL = "Stop before delivering: this run is rehearsed as a failure.";
+const FAIL = "Stop before delivering: this task is rehearsed as a failure.";
+const DATASET = "Buy the partner dataset for this week.";
+const ACME = "Look Acme up in the partner API and keep a note for next time.";
+const SETTLED = 4;
+const RULING = { accepted: 1, rejected: 2, conceded: 5, default: 6 } as const;
+const deedsAbi = parseAbi([
+  "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
+  "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
+  "function getDeed(uint256 deedId) view returns (Deed)",
+  "function owed(address account, address asset) view returns (uint256)",
+]);
+
+const only = (() => {
+  const at = process.argv.indexOf("--only");
+  return at >= 0 ? new Set((process.argv[at + 1] ?? "").split(",").filter(Boolean)) : null;
+})();
 
 function upstream(): string {
   const url = process.env.FORK_RPC_URL;
@@ -62,22 +78,591 @@ function upstream(): string {
   return url;
 }
 
+// The scenarios run against the desk and the fork set up below.
+const scenarios: { name: string; run: () => Promise<string> }[] = [
+  {
+    // A second desk process, killed between its agent's signed payment and the receipt, then started on the same data.
+    name: "crash-mid-payment",
+    async run() {
+      const crashDir = mkdtempSync(join(tmpdir(), "shipped-agents-crash-"));
+      const crashShop = fresh().address;
+      const crashRevenue = fresh().address;
+      const port = PORT + 2;
+      const base = `http://127.0.0.1:${port}`;
+      const env = { PATH: process.env.PATH, HOME: process.env.HOME, SA_DEV: "1", SA_DATA_DIR: crashDir, SA_PORT: String(port), SA_PUBLIC_URL: base, SA_RPC_URL: LOCAL, SA_ENGAGEMENT_REGISTRY: registry, SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(), SA_REVENUE_WALLET: crashRevenue, SA_OPERATORS: operator.address, SA_IDLE_SEATS: "0", SA_PAY_CHAINS: "", SA_WEB_DIR: join(crashDir, "no-web"), SCRIPTED_SHOP: crashShop };
+      let logs = "";
+      const start = () => {
+        const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(ROOT, "ops", "scripted-desk.ts")], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+        children.add(child);
+        child.stdout.on("data", (d) => (logs += d));
+        child.stderr.on("data", (d) => (logs += d));
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve(void children.delete(child))));
+        return { child, exited };
+      };
+      let second = start();
+      try {
+        await until(async () => (await fetch(`${base}/health`).catch(() => null))?.ok === true, () => `the second desk to start:\n${logs.slice(-2000)}`, 60_000);
+        await until(async () => {
+          await treasury(base);
+          const ready = (await (await fetch(`${base}/ready`)).json()) as { checks: Record<string, { ok: boolean }> };
+          return ready.checks.agent?.ok === true;
+        }, () => `the second desk's pool agent:\n${logs.slice(-2000)}`, 180_000);
+        await treasury(base);
+        const client = fresh();
+        await fund(client.address, "0", "5");
+        const quote = (await call("/v1/quotes", run(client.address), {}, base)) as Quoted;
+        const wallet = await agentWallet(quote.terms.agentId);
+        const ledgerFile = join(crashDir, "ledgers", `${quote.terms.agentId}.jsonl`);
+        const signature = await sign(client, quote);
+
+        // From here blocks are mined one at a time, and the agent's payment is caught waiting in the pool.
+        await test.setAutomine(false);
+        let caught: Hash | null = null;
+        const watch = (async () => {
+          for (let i = 0; i < 900 && !caught; i++) {
+            const pool = (await pub.request({ method: "txpool_content" } as never)) as { pending: Record<string, Record<string, { hash: Hash }>> };
+            const pending = Object.entries(pool.pending).find(([from]) => getAddress(from) === wallet);
+            if (pending) {
+              caught = Object.values(pending[1])[0]!.hash;
+              second.child.kill("SIGKILL");
+              return;
+            }
+            await test.mine({ blocks: 1 });
+            await sleep(100);
+          }
+        })();
+        const paid = await payQuote(client, quote, signature, [], base);
+        assert.equal(paid.status, 202, await paid.clone().text());
+        const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+        await watch;
+        assert.ok(caught, "the agent's payment was seen waiting for its block");
+        const tx: Hash = caught;
+        await second.exited;
+        const atKill = readEntries(ledgerFile).entries;
+        const authorized = atKill.filter((e) => e.type === "authorized" && e.kind === "payment" && e.scope === `task:${taskId}`);
+        assert.equal(authorized.length, 1);
+        const ref = authorized[0]!.seq;
+        assert.deepEqual(atKill.filter((e) => "ref" in e && e.ref === ref).map((e) => [e.type, "tx" in e ? e.tx : null]), [["sent", tx]], "killed once the payment was signed and sent, before its receipt");
+        assert.equal(await usdgOf(crashShop), 0n);
+
+        await test.mine({ blocks: 1 });
+        await test.setAutomine(true);
+        assert.equal((await pub.getTransactionReceipt({ hash: tx })).status, "success");
+        assert.equal(await usdgOf(crashShop), parseUnits(CANNED_PAYMENT, 6), "the payment landed while the desk was down");
+
+        second = start();
+        await until(async () => ((await (await fetch(`${base}/v1/tasks/${taskId}`).catch(() => null))?.json().catch(() => null)) as { state?: string } | null)?.state === "delivered", () => `the run to be delivered after the restart:\n${logs.slice(-2000)}`, 120_000);
+        assert.equal(await usdgOf(crashShop), parseUnits(CANNED_PAYMENT, 6), "the payment was not made again");
+        const after = readEntries(ledgerFile).entries;
+        assert.equal(after.filter((e) => e.type === "authorized" && e.kind === "payment" && e.scope === `task:${taskId}`).length, 1, "one payment in the ledger");
+        assert.deepEqual(after.filter((e) => "ref" in e && e.ref === ref).map((e) => [e.type, "tx" in e ? e.tx : null]), [["sent", tx], ["settled", tx]]);
+        const report = JSON.parse(await (await fetch(`${base}/v1/tasks/${taskId}/report`)).text()) as { deliverable: { payments: { amount: string; status: string; tx: string }[] } };
+        assert.deepEqual(report.deliverable.payments.map((p) => [p.amount, p.status, p.tx]), [[parseUnits(CANNED_PAYMENT, 6).toString(), "settled", tx]], "the report lists it once, settled");
+        await until(async () => (await usdgOf(crashRevenue)) === 2_000_000n, "the run's payment to reach revenue", 120_000);
+        assert.ok(await reader.isEngaged(BigInt(quote.terms.agentId), client.address, BigInt(nowS())));
+        await publicHolds(quote.terms.agentId, [tx], base);
+        return `killed a desk between agent ${quote.terms.agentId}'s signed ${CANNED_PAYMENT} USDG payment (${short(tx)}) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its ${usdg(2_000_000n)} from the till to revenue`;
+      } finally {
+        await test.setAutomine(true).catch(() => {});
+        second.child.kill("SIGTERM");
+        await second.exited;
+        rmSync(crashDir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    name: "run-paid",
+    async run() {
+      const client = fresh();
+      await fund(client.address, "0", "5");
+      const quote = (await call("/v1/quotes", run(client.address))) as Quoted;
+      const signature = await sign(client, quote);
+      const paid = await payQuote(client, quote, signature);
+      const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+      assert.equal(paid.status, 202);
+      assert.deepEqual(app.till.forTask(taskId).map((p) => [p.state, p.amount, getAddress(p.payer!)]), [["held", "2000000", client.address]], "the payment waits in the till");
+      const seen: Request[] = [];
+      const retried = await payQuote(client, quote, signature, seen);
+      assert.equal(retried.status, 200);
+      assert.equal(((await retried.json()) as { task: { id: string } }).task.id, taskId);
+      assert.equal(seen.length, 1, "a retried pay was answered before any payment was asked for");
+      assert.equal(await usdgOf(client.address), 3_000_000n);
+      await drive(taskId, "delivered", "the run");
+      const report = JSON.parse(app.store.tasks.get(taskId)!.report!) as { deliverable: { heading: string; payments: unknown[] } };
+      assert.ok(report.deliverable.heading.startsWith(`Commissioned by ${client.address}`));
+      assert.deepEqual(report.deliverable.payments, [], "the 50 USDG payment was refused by the cap before it was authorized");
+      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 200, "a run's report is public");
+      await until(async () => {
+        await app.till.push();
+        return (await movesOf(taskId)).payment.state === "released";
+      }, "the release to revenue");
+      const { moves } = await movesOf(taskId);
+      assert.deepEqual(moves.map((m) => [m.kind, getAddress(m.to_address), m.value, m.state]), [["release", revenue, "2000000", "done"]]);
+      assert.ok(await reader.isEngaged(agent.id, client.address, BigInt(nowS())));
+      assert.equal(await usdgOf(client.address), 3_000_000n);
+      return `paid ${usdg(2_000_000n)} over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (${short(moves[0]!.tx!)})`;
+    },
+  },
+  {
+    name: "run-refunded",
+    async run() {
+      const client = fresh();
+      await fund(client.address, "0", "5");
+      const quote = (await call("/v1/quotes", run(client.address, `Sign up from the public docs. ${FAIL}`))) as Quoted;
+      const paid = await payQuote(client, quote, await sign(client, quote));
+      const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+      assert.equal(paid.status, 202);
+      assert.equal(await usdgOf(client.address), 3_000_000n);
+      await drive(taskId, "failed", "the failing run");
+      await until(async () => {
+        await app.till.push();
+        return (await usdgOf(client.address)) === 5_000_000n;
+      }, "the refund");
+      const view = (await call(`/v1/tasks/${taskId}`)) as { error: string; payment: { state: string; movedTx: string } };
+      assert.equal(view.payment.state, "refunded");
+      assert.match(view.error, /goes back to/);
+      const { moves } = await movesOf(taskId);
+      assert.deepEqual(moves.map((m) => [m.kind, getAddress(m.to_address), m.value, m.state]), [["refund", client.address, "2000000", "done"]]);
+      return `a run that ended without a delivery failed, and its ${usdg(2_000_000n)} went back from the till to the wallet that paid (${short(view.payment.movedTx)}); nothing reached revenue`;
+    },
+  },
+  {
+    name: "job-accepted",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "30");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const float = await usdgOf(agentAddress);
+      const revenueBefore = await usdgOf(revenue);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address);
+      assert.equal(quote.terms.visibility, "parties");
+      const again = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature: await sign(client, quote) })) as Accepted;
+      assert.equal(again.task.id, taskId, "accepting again returns the same task");
+      assert.ok(await reader.isEngaged(agent.id, client.address, BigInt(nowS() + 60)));
+      assert.equal((await deed(jobId)).balance, 11_000_000n, "the job holds the price and the agent's bond");
+      await drive(taskId, "delivered", "the job's delivery");
+      const report = JSON.parse(app.store.tasks.get(taskId)!.report!) as { deliverable: { payments: { mark: string; amount: string; status: string }[] } };
+      assert.deepEqual(report.deliverable.payments.map((p) => [p.mark, p.amount, p.status]), [["earned", "1000000", "settled"]]);
+      const posted = await pub.getLogs({ address: DEEDS, event: parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)"), args: { deedId: BigInt(jobId) }, fromBlock: (await pub.getBlockNumber()) - 50n, toBlock: "latest" });
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0]!.args.uri, `${API}/v1/tasks/${taskId}/envelope`);
+      const envelope = await (await fetch(posted[0]!.args.uri!)).text();
+      assert.equal(keccak256(stringToBytes(envelope)), posted[0]!.args.contentHash, "the hash on chain is the served envelope's");
+      assert.ok(!envelope.includes("The rehearsal ran."), "the envelope carries no body");
+      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 401, "the report needs a party's signature");
+      const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId) });
+      assert.equal(party.status, 200);
+      assert.deepEqual(checkReport(await party.text(), envelope), [], "the report the reviewer read is the one the envelope describes");
+
+      await shipped(reviewer).jobs.accept(jobId, "Rehearsal accepted.");
+      await drive(taskId, "paid", "the collection and the sweep");
+      const settled = await deed(jobId);
+      assert.deepEqual([settled.status, settled.ruling], [SETTLED, RULING.accepted]);
+      assert.equal(await owed(agentAddress), 0n, "the agent collected everything it was owed");
+      // Shipped's fee comes out of everything the job paid the worker, its returned bond included.
+      const fee = (units: bigint) => (units * BigInt(settled.feeBps)) / 10_000n;
+      const [collected, swept] = [11_000_000n - fee(11_000_000n), 10_000_000n - fee(10_000_000n)];
+      const book = ledgerOf(agent.id, taskId);
+      assert.deepEqual(book.map((p) => [p.kind, p.amount, p.status]), [["bond", "1000000", "settled"], ["payment", "1000000", "settled"], ["float", collected.toString(), "settled"], ["sweep", swept.toString(), "settled"]]);
+      assert.equal((await usdgOf(revenue)) - revenueBefore, swept);
+      assert.equal(float - (await usdgOf(agentAddress)), 1_000_000n + fee(1_000_000n), "the float paid for the dataset and the fee on its returned bond");
+      assert.equal(await usdgOf(client.address), 20_000_000n);
+      const entries = await publicHolds(agent.id, book.map((p) => p.tx));
+      return `the client funded job ${jobId} with ${usdg(10_000_000n)}; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected ${usdg(collected)} (its bond back less Shipped's ${settled.feeBps / 100}% fee on it), swept ${usdg(swept)} to revenue and is down ${usdg(1_000_000n + fee(1_000_000n))}; all four entries on the public ledger (${entries} entries)`;
+    },
+  },
+  {
+    // The desk keeps one pool agent (src/agents.ts `keep`): two jobs at once share its float.
+    name: "jobs-at-once",
+    async run() {
+      const pairs = [[fresh(), fresh()], [fresh(), fresh()]] as const;
+      for (const [client, reviewer] of pairs) {
+        await fund(client.address, "1", "20");
+        await fund(reviewer.address, "1", "0");
+      }
+      await treasury();
+      const floorNeed = async () => Number(((await opsGet(API, "/v1/ops/funding")).needs as { address: string; token: string; amount: string | null }[]).find((n) => getAddress(n.address) === agentAddress && n.token === "USDG")?.amount ?? 0);
+      assert.equal(await floorNeed(), 0, "the float is at the floor the funding list asks for");
+      const float = await usdgOf(agentAddress);
+      const revenueBefore = await usdgOf(revenue);
+      const jobs: Awaited<ReturnType<typeof openJob>>[] = [];
+      for (const [client, reviewer] of pairs) jobs.push(await openJob(client, reviewer.address, { fundIt: false }));
+      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n, "both bonds came out of the one float");
+      for (const j of jobs) assert.equal((await deed(j.jobId)).balance, 1_000_000n);
+      assert.equal(await floorNeed(), 2, "the funding list asks for the two locked bonds");
+      for (const [i, j] of jobs.entries()) await shipped(pairs[i]![0]).jobs.fund(j.jobId, agreementOf(j.accepted));
+      let together = 0;
+      await until(async () => {
+        await app.worker.tick();
+        together = Math.max(together, jobs.filter((j) => ["working", "delivered"].includes(state(j.taskId))).length);
+        return jobs.every((j) => state(j.taskId) === "delivered");
+      }, "both jobs' deliveries");
+      assert.equal(together, 2, "both jobs were in flight together");
+      for (const [i, j] of jobs.entries()) await shipped(pairs[i]![1]).jobs.accept(j.jobId, "Rehearsal accepted.");
+      for (const j of jobs) await drive(j.taskId, "paid", "both collections and sweeps");
+      const feeBps = BigInt((await deed(jobs[0]!.jobId)).feeBps);
+      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n + (2_000_000n * feeBps) / 10_000n, "both bonds came back less the fee; the float paid for two datasets");
+      assert.equal((await usdgOf(revenue)) - revenueBefore, 20_000_000n - (20_000_000n * feeBps) / 10_000n);
+      for (const j of jobs) {
+        const d = await deed(j.jobId);
+        assert.deepEqual([d.status, d.ruling], [SETTLED, RULING.accepted]);
+      }
+      await publicHolds(agent.id, jobs.flatMap((j) => ledgerOf(agent.id, j.taskId).map((p) => p.tx)));
+      return `two jobs opened on agent ${agent.id} at once, both bonds (${usdg(2_000_000n)}) out of one float and the funding list asking for them back; both funded, in flight together, delivered and accepted; ${usdg(20_000_000n - (20_000_000n * feeBps) / 10_000n)} to revenue and the bonds returned`;
+    },
+  },
+  {
+    name: "job-rejected-late",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const float = await usdgOf(agentAddress);
+      const revenueBefore = await usdgOf(revenue);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address);
+      await drive(taskId, "delivered", "the job's delivery");
+      await travel(quote.terms.deadline! - nowS() + 120);
+      const before = { client: await owed(client.address), agent: await owed(agentAddress) };
+      await shipped(reviewer).jobs.reject(jobId, "Two of the five sources do not load.");
+      await drive(taskId, "refunded", "the rejection");
+      assert.equal(app.store.tasks.get(taskId)!.outcome, "rejected");
+      const ruled = await deed(jobId);
+      assert.deepEqual([ruled.status, ruled.ruling], [SETTLED, RULING.rejected]);
+      const toClient = (await owed(client.address)) - before.client;
+      const toAgent = (await owed(agentAddress)) - before.agent;
+      assert.deepEqual([toClient, toAgent], [11_000_000n, 0n], "the price and the agent's bond are credited to the client");
+      await shipped(client).jobs.collect();
+      assert.equal(await usdgOf(client.address), 21_000_000n, "the client withdrew the price and the bond");
+      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n, "the agent lost its bond and what it spent");
+      assert.equal(await usdgOf(revenue), revenueBefore);
+      const book = ledgerOf(agent.id, taskId);
+      assert.deepEqual(book.map((p) => [p.kind, p.status]), [["bond", "settled"], ["payment", "settled"]]);
+      await publicHolds(agent.id, book.map((p) => p.tx));
+      return `the reviewer rejected job ${jobId} after its deadline; the registry credited the client ${usdg(toClient)} (price and bond), the client withdrew it, the agent is down ${usdg(2_000_000n)} (bond and dataset) and nothing reached revenue`;
+    },
+  },
+  {
+    name: "job-silence",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const float = await usdgOf(agentAddress);
+      const revenueBefore = await usdgOf(revenue);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address);
+      await drive(taskId, "delivered", "the job's delivery");
+      const before = { client: await owed(client.address), agent: await owed(agentAddress) };
+      await travel(quote.terms.deadline! + quote.terms.review!.window - nowS() + 120);
+      await drive(taskId, "refunded", "the default settlement");
+      assert.equal(app.store.tasks.get(taskId)!.outcome, "silence");
+      const ruled = await deed(jobId);
+      assert.deepEqual([ruled.status, ruled.ruling], [SETTLED, RULING.default]);
+      const toClient = (await owed(client.address)) - before.client;
+      const toAgent = (await owed(agentAddress)) - before.agent;
+      assert.deepEqual([toClient, toAgent], [11_000_000n, 0n], "silence refunds the client the price and the agent's bond");
+      await shipped(client).jobs.collect();
+      assert.equal(await usdgOf(client.address), 21_000_000n, "the client withdrew what the registry credited");
+      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded"), 1, "the wallet's silences count it");
+      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n, "the agent lost its bond and what it spent");
+      assert.equal(await usdgOf(revenue), revenueBefore);
+      const book = ledgerOf(agent.id, taskId);
+      assert.deepEqual(book.map((p) => [p.kind, p.status]), [["bond", "settled"], ["payment", "settled"]]);
+      await publicHolds(agent.id, book.map((p) => p.tx));
+      return `nobody ruled on job ${jobId}; past the review window the desk settled it by default, the registry credited the client ${usdg(toClient)} (price and bond), the client withdrew it, and the wallet's silences now count 1`;
+    },
+  },
+  {
+    name: "job-unfunded",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "15");
+      await treasury();
+      const float = await usdgOf(agentAddress);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address, { fundIt: false, seconds: 3_740 });
+      assert.equal(state(taskId), "awaiting_funds");
+      assert.equal((await deed(jobId)).balance, 1_000_000n, "the agent's bond is locked in the job");
+      await app.worker.tick();
+      assert.equal(state(taskId), "awaiting_funds", "with time left for the work, the job waits");
+      const before = { client: await owed(client.address), agent: await owed(agentAddress) };
+      await travel(quote.terms.deadline! - 900 - nowS() + 30);
+      await drive(taskId, "refunded", "the job to be given up");
+      assert.equal(app.store.tasks.get(taskId)!.outcome, "unfunded");
+      const ruled = await deed(jobId);
+      assert.deepEqual([ruled.status, ruled.ruling], [SETTLED, RULING.conceded], "conceded on Shipped's registry");
+      assert.equal((await owed(client.address)) - before.client, 1_000_000n, "the bond is credited to the client, as the registry rules");
+      assert.equal((await owed(agentAddress)) - before.agent, 0n);
+      await shipped(client).jobs.collect();
+      assert.equal(await usdgOf(client.address), 16_000_000n, "the client withdrew the agent's bond");
+      assert.equal(float - (await usdgOf(agentAddress)), 1_000_000n);
+      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded"), 1);
+      const book = ledgerOf(agent.id, taskId);
+      assert.deepEqual(book.map((p) => [p.kind, p.status]), [["bond", "settled"]]);
+      await publicHolds(agent.id, book.map((p) => p.tx));
+      return `job ${jobId} was never funded; at the run's cutoff the agent conceded it, the registry credited its ${usdg(1_000_000n)} bond to the client, who withdrew it, and the wallet's lapses now count 1`;
+    },
+  },
+  {
+    name: "job-conceded",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await treasury();
+      const float = await usdgOf(agentAddress);
+      const { taskId, jobId } = await openJob(client, reviewer.address, { brief: `Collect the dataset and summarize it in one page. ${FAIL}` });
+      const before = await owed(client.address);
+      await drive(taskId, "failed", "the run to end without a delivery");
+      assert.equal(app.store.tasks.get(taskId)!.outcome, "conceded");
+      const ruled = await deed(jobId);
+      assert.deepEqual([ruled.status, ruled.ruling], [SETTLED, RULING.conceded]);
+      assert.equal((await owed(client.address)) - before, 11_000_000n, "everything the job held is credited to the client");
+      await shipped(client).jobs.collect();
+      assert.equal(await usdgOf(client.address), 21_000_000n);
+      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n, "the agent lost its bond and what it spent");
+      const book = ledgerOf(agent.id, taskId);
+      assert.deepEqual(book.map((p) => [p.kind, p.status]), [["bond", "settled"], ["payment", "settled"]]);
+      await publicHolds(agent.id, book.map((p) => p.tx));
+      return `the agent could not deliver job ${jobId} and conceded it at once; the client withdrew ${usdg(11_000_000n)} (price and bond) and the agent is down ${usdg(2_000_000n)}`;
+    },
+  },
+  {
+    name: "seat-race",
+    async run() {
+      await idleSeat();
+      const [a, b] = [fresh(), fresh()];
+      await fund(a.address, "0", "5");
+      await fund(b.address, "0", "5");
+      const brief = "Answer our partner inbox and keep notes on every thread.";
+      const qa = (await call("/v1/quotes", { product: "seat", client: a.address, brief })) as Quoted;
+      const qb = (await call("/v1/quotes", { product: "seat", client: b.address, brief })) as Quoted;
+      assert.equal(qb.terms.agentId, qa.terms.agentId, "an open quote does not block a seat");
+      const seatId = qa.terms.agentId;
+      const [seenA, seenB]: [Request[], Request[]] = [[], []];
+      const [sa, sb] = [await sign(a, qa), await sign(b, qb)];
+      const [ra, rb] = await Promise.all([payQuote(a, qa, sa, seenA), payQuote(b, qb, sb, seenB)]);
+      assert.deepEqual([ra.status, rb.status].sort(), [202, 409]);
+      const [winner, loser, loserSeen, won] = ra.status === 202 ? [a, b, seenB, ra] : [b, a, seenA, rb];
+      assert.equal(await usdgOf(loser.address), 5_000_000n, "the loser kept every unit");
+      for (const req of loserSeen) {
+        const header = req.headers.get("payment-signature");
+        if (!header) continue;
+        const auth = (decodePaymentSignatureHeader(header).payload as { authorization: { from: Address; nonce: Hex } }).authorization;
+        assert.equal(await pub.readContract({ address: USDG, abi: tokenAbi, functionName: "authorizationState", args: [auth.from, auth.nonce] }), false, "the loser's authorization was never used");
+      }
+      const taskId = ((await won.json()) as { task: { id: string } }).task.id;
+      await until(() => app.store.agents.get(seatId)!.status === "active", "the seat to start");
+      assert.equal(app.desk.seatOf(seatId)!.client, winner.address);
+      assert.equal(await usdgOf(winner.address), 2_000_000n);
+      assert.deepEqual(app.till.forTask(taskId).map((p) => [p.state, p.amount, getAddress(p.payer!)]), [["held", "3000000", winner.address]], "the month's fee is held in the till");
+      assert.ok(await reader.isEngaged(BigInt(seatId), winner.address, BigInt(nowS())));
+      assert.equal(await reader.isEngaged(BigInt(seatId), loser.address, BigInt(nowS())), false);
+      return `two clients paid for seat ${seatId} at once; one holds it with its ${usdg(3_000_000n)} held in the till, the other was refused before settlement and kept its ${usdg(5_000_000n)}`;
+    },
+  },
+  {
+    name: "seat-topup",
+    async run() {
+      const holder = fresh();
+      await fund(holder.address, "0", "10");
+      const seat = await takeSeat(holder);
+      const shopBefore = await usdgOf(shop);
+      const first = await seat.result((await seat.message(DATASET)).taskId);
+      assert.deepEqual(first.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]]);
+      const second = await seat.message(`${DATASET} The second batch.`);
+      assert.match(second.warnings[0] ?? "", /85% of its spending allowance/);
+      const refused = await seat.result(second.taskId);
+      assert.deepEqual(refused.result.payments.filter((p) => p.status === "settled"), [], "a payment past the month's allowance is refused");
+      const request = { model: "0", spend: "1000000" };
+      const { topup } = (await call(`/v1/seats/${seat.seatId}/topups`, { ...request, ...(await seat.signed(hashJson({ action: "usage.topup", ...request }))) })) as { topup: { id: string; amount: string } };
+      assert.equal(topup.amount, "1000000");
+      const paid = await payer(holder)(`${API}/v1/seats/${seat.seatId}/topups/${topup.id}/pay`, { method: "POST" });
+      assert.equal(paid.status, 202, await paid.clone().text());
+      await until(() => app.usage.get(topup.id)?.state === "paid", "the top-up to settle");
+      assert.equal(await usdgOf(holder.address), 6_000_000n, "the holder paid the month and the top-up, nothing else");
+      // The seat agent pays from its own float, which the treasury tops up from the funding list.
+      const seatWallet = await agentWallet(seat.seatId);
+      const need = ((await opsGet(API, "/v1/ops/funding")).needs as { address: string; token: string; amount: string | null }[]).find((n) => getAddress(n.address) === seatWallet && n.token === "USDG");
+      assert.equal(need?.amount, "1", "the funding list asks for the seat agent's raised allowance");
+      await treasury();
+      const third = await seat.result((await seat.message(`${DATASET} The third batch.`)).taskId);
+      assert.deepEqual(third.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]], "the top-up raised the allowance");
+      assert.equal((await usdgOf(shop)) - shopBefore, 1_700_000n);
+      const statement = (await seat.read(`/v1/seats/${seat.seatId}/usage`)) as { topups: { id: string; state: string; amount: string }[]; months: { spend: { cap: string } }[] };
+      assert.deepEqual(statement.topups.map((t) => [t.id, t.state, t.amount]), [[topup.id, "paid", "1000000"]]);
+      assert.equal(statement.months[0]!.spend.cap, "2000000");
+      await publicHolds(seat.seatId, [first.result.payments[0]!.tx, third.result.payments[0]!.tx]);
+      return `seat ${seat.seatId} spent ${usdg(850_000n)} of its ${usdg(1_000_000n)} allowance, was warned at 80% and had the next payment refused; a ${usdg(1_000_000n)} top-up paid over x402 into the till raised the allowance to ${usdg(2_000_000n)}, and the same payment then settled`;
+    },
+  },
+  {
+    name: "seat-renewed",
+    async run() {
+      const holder = fresh();
+      await fund(holder.address, "0", "10");
+      const seat = await takeSeat(holder);
+      const used = await seat.result((await seat.message(DATASET)).taskId);
+      assert.deepEqual(used.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]]);
+      const firstEnd = app.store.seats.live(seat.seatId)!.ends_at;
+      await travel(firstEnd - nowS() - 6 * 86_400);
+      await app.holdings.tick();
+      await app.till.push();
+      assert.ok(BigInt(app.till.forTask(seat.taskId)[0]!.released) > 0n, "the month's fee moves to revenue as it is used");
+      const renewal = await renew(holder, seat.seatId);
+      assert.deepEqual(renewal.quote.terms.bill, { fee: "3000000", usage: { due: "850000" }, total: "3850000" }, "the public terms carry the totals only");
+      assert.equal(await usdgOf(holder.address), 10_000_000n - 3_000_000n - 3_850_000n);
+      const billed = (await seat.read(`/v1/seats/${seat.seatId}/usage`)) as { bills: { taskId: string; usage: { spend: { label: string; amount: string }[] } | null }[] };
+      assert.deepEqual(billed.bills.find((b) => b.taskId === renewal.taskId)!.usage!.spend.map((x) => [x.label, x.amount]), [["earned", "850000"]], "the holder's statement itemises the usage");
+      const next = await reader.engagement(BigInt(app.store.tasks.get(renewal.taskId)!.engagement_id!));
+      assert.equal(Number(next.start), firstEnd, "the renewal starts where the first month ends");
+      assert.deepEqual(app.till.forTask(renewal.taskId).map((p) => [p.state, p.amount]), [["held", "3850000"]]);
+      await travel(firstEnd - nowS() + 60);
+      await app.holdings.tick();
+      assert.equal(app.store.seats.live(seat.seatId)!.state, "active", "the second month runs on");
+      await seat.result((await seat.message("Anything new from Acme today?")).taskId);
+      assert.ok(await reader.isEngaged(BigInt(seat.seatId), holder.address, BigInt(nowS())));
+      return `seat ${seat.seatId} was renewed in its last week for ${usdg(3_850_000n)} (the month and ${usdg(850_000n)} of usage, itemised in the holder's statement) held in the till; the renewal's engagement starts where the first month ends, and the seat took a message in its second month`;
+    },
+  },
+  {
+    name: "seat-renewal-cancelled",
+    async run() {
+      const holder = fresh();
+      await fund(holder.address, "0", "10");
+      const seat = await takeSeat(holder);
+      const firstEnd = app.store.seats.live(seat.seatId)!.ends_at;
+      await travel(firstEnd - nowS() - 6 * 86_400);
+      const renewal = await renew(holder, seat.seatId);
+      assert.deepEqual(renewal.quote.terms.bill, { fee: "3000000", usage: { due: "0" }, total: "3000000" }, "no usage since the first bill");
+      assert.equal(await usdgOf(holder.address), 4_000_000n);
+      const cancelled = (await call(`/v1/seats/${seat.seatId}/renewal/cancel`, await seat.signed(hashJson({ action: "renewal.cancel" })))) as { refunded: string[]; seat: { renews: boolean; endsAt: number } };
+      assert.deepEqual(cancelled.refunded, [renewal.taskId]);
+      assert.deepEqual([cancelled.seat.renews, cancelled.seat.endsAt], [false, firstEnd]);
+      await until(async () => {
+        await app.holdings.tick();
+        await app.till.push();
+        return (await usdgOf(holder.address)) === 7_000_000n;
+      }, "the renewal's fee to come back");
+      const { payment, moves } = await movesOf(renewal.taskId);
+      assert.equal(payment.state, "refunded");
+      assert.deepEqual(moves.map((m) => [m.kind, getAddress(m.to_address), m.value, m.state]), [["refund", holder.address, "3000000", "done"]]);
+      assert.equal(await reader.isEngaged(BigInt(seat.seatId), holder.address, BigInt(firstEnd + 60)), false, "nothing is engaged past the first month");
+      await travel(2);
+      const again = await raw(`/v1/seats/${seat.seatId}/renewal/cancel`, await seat.signed(hashJson({ action: "renewal.cancel" })));
+      assert.deepEqual([again.status, ((await again.json()) as { error: string }).error], [409, "no_renewal"]);
+      return `seat ${seat.seatId}'s holder paid a ${usdg(3_000_000n)} renewal and cancelled it before its month began; the till refunded all of it (${short(moves[0]!.tx!)}), the seat ends with its first month, and a second cancel had nothing to take back`;
+    },
+  },
+  {
+    name: "seat-lapsed",
+    async run() {
+      const holder = fresh();
+      await fund(holder.address, "0", "10");
+      const seat = await takeSeat(holder);
+      const { seatId } = seat;
+      const file = (name: string, content: string): Entry => ({ path: name, kind: "file", executable: false, bytes: Buffer.from(content) });
+      const owner = fresh();
+      const name = `acme-prices-${seatId}`;
+      const productBundle = toBundle([
+        file("SKILL.md", `---\nname: ${name}\ndescription: Daily closes for tokens and listed stocks from Acme Prices.\n---\n\n# Acme Prices\n\nCall prices.acme-prices.example for daily closes.\n`),
+        file("shipped.json", JSON.stringify({ schema: 2, name, version: "1.0.0", hosts: ["acme-prices.example", "prices.acme-prices.example"], spend: [], payees: [], publisher: owner.address })),
+      ]);
+      const product = { id: name, name: "Acme Prices", description: "Acme Prices sells daily closes for tokens and listed stocks.", site: "https://acme-prices.example", owner: owner.address, payees: [] as Address[] };
+      const submittedAt = nowS();
+      const submission = (await call("/v1/catalog/submissions", { product, bundle: productBundle, at: submittedAt, signature: await owner.signMessage({ message: catalogMessage(product.id, submittedAt, submitHash(product, productBundle)) }) })) as { id: string };
+      const approvePath = `/v1/ops/catalog/submissions/${submission.id}/approve`;
+      await call(approvePath, {}, await signOperator(operator, { desk: API, method: "POST", path: approvePath, body: "{}" }));
+      await call(`/v1/seats/${seatId}/skills/catalog`, { product: name, ...(await seat.signed(hashJson({ action: "skill.select", product: name }))) });
+      const upload = toBundle([
+        file("SKILL.md", "---\nname: partner-desk\ndescription: Look partners up in the client's partner API before replying to them.\n---\n\n# Partner desk\n\nCall https://api.partner.example/v1/partners/<name> with authorization Bearer {{secret:PARTNER_API_KEY}}.\n"),
+        file("shipped.json", JSON.stringify({ schema: 2, name: "partner-desk", version: "1.0.0", hosts: ["api.partner.example"], spend: [], payees: [], secrets: ["PARTNER_API_KEY"] })),
+      ]);
+      await call(`/v1/seats/${seatId}/skills`, { bundle: upload, ...(await seat.signed(hashJson(upload))) });
+      const putSecret = await fetch(`${API}/v1/seats/${seatId}/secrets/partner-desk/PARTNER_API_KEY`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: PARTNER_KEY, ...(await seat.signed(hashJson({ action: "secret.put", skill: "partner-desk", name: "PARTNER_API_KEY", value: PARTNER_KEY }))) }) });
+      assert.equal(putSecret.status, 201);
+      const loads = ((await call(`/v1/seats/${seatId}/skills`)) as { skills: { name: string; source: string }[] }).skills.filter((s) => s.source !== "built-in").map((s) => s.name).sort();
+      assert.deepEqual(loads, [name, "partner-desk"].sort());
+
+      const calls = partnerCalls.length;
+      const sent = await seat.message(ACME);
+      const message = await seat.result(sent.taskId);
+      assert.equal(message.result.summary, "Looked Acme up in the partner API and noted it.");
+      assert.deepEqual(message.result.payments.map((p) => [p.mark, p.amount, p.status]), [["earned", "850000", "settled"]]);
+      assert.deepEqual(partnerCalls.slice(calls), [`Bearer ${PARTNER_KEY}`], "the key left the enclave only in the header, to the skill's own host");
+      const transcript = readFileSync(join(dataDir, "transcripts", `${sent.taskId}.jsonl`), "utf8");
+      assert.ok(!transcript.includes(PARTNER_KEY), "the echoed key was scrubbed before the agent or the transcript saw it");
+      assert.ok(transcript.includes("[secret:PARTNER_API_KEY]"));
+
+      const end = app.store.seats.live(seatId)!.ends_at;
+      await travel(end - nowS() + 3_600);
+      await app.holdings.tick();
+      assert.equal(app.store.seats.live(seatId)!.state, "grace");
+      const late = await raw(`/v1/seats/${seatId}/messages`, { text: "Still there?", ...(await seat.signed(messageHash("Still there?"))) });
+      assert.equal(late.status, 410);
+      assert.equal(((await seat.read(`/v1/seats/${seatId}`)) as { state: string }).state, "grace", "the client can still read its data");
+
+      await travel(config.seats.grace + 60);
+      await app.holdings.tick();
+      await app.holdings.tick();
+      const released = app.store.seats.forAgent(seatId).at(-1)!;
+      assert.equal(released.state, "released", released.wipe_error ?? "");
+      for (const gone of [join(dataDir, "notes", `seat-${seatId}`), join(dataDir, "seats", seatId), join(dataDir, "secrets", seatId), join(dataDir, "transcripts", `${sent.taskId}.jsonl`)]) assert.ok(!existsSync(gone), `${gone} is wiped`);
+      const left = (sql: string, ...args: string[]) => (app.store.db.prepare(sql).get(...args) as { n: number }).n;
+      assert.equal(left("select count(*) as n from seat_catalog where agent_id = ?", seatId), 0);
+      assert.equal(left("select count(*) as n from seat_memory where seat like ?", `${seatId}:%`), 0);
+      assert.equal(left("select count(*) as n from tasks where parent in (select task_id from seat_periods where holding_id = ?) and (brief is not null or report is not null or deliverable is not null)", released.id), 0);
+      assert.equal(app.vault.list(seatId).length, 0);
+      assert.equal(await reader.isEngaged(BigInt(seatId), holder.address, BigInt(nowS())), false);
+      assert.equal(app.store.agents.get(seatId)!.status, "idle");
+      await until(async () => {
+        await app.holdings.tick();
+        await app.till.push();
+        return (await movesOf(seat.taskId)).payment.state === "released";
+      }, "the month's fee to reach revenue");
+      const { moves } = await movesOf(seat.taskId);
+      assert.equal(moves.filter((m) => m.kind === "release" && m.state === "done").reduce((sum, m) => sum + BigInt(m.value), 0n), 3_000_000n, "the whole month's fee went to revenue, in steps");
+      assert.ok(moves.every((m) => getAddress(m.to_address) === revenue));
+      await publicHolds(seatId, [message.result.payments[0]!.tx]);
+      const offered = (await call("/v1/quotes", { product: "seat", client: fresh().address, brief: "Watch our support inbox and summarise it every morning." })) as Quoted;
+      const clean = ((await call(`/v1/seats/${offered.terms.agentId}/skills`)) as { skills: { source: string }[] }).skills.filter((s) => s.source !== "built-in");
+      assert.deepEqual(clean, []);
+      return `seat ${seatId} picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its ${usdg(3_000_000n)} reached revenue in ${moves.length} steps`;
+    },
+  },
+];
+
+if (process.argv.includes("--list")) {
+  for (const s of scenarios) console.log(s.name);
+  process.exit(0);
+}
+const unknown = only ? [...only].filter((name) => !scenarios.some((s) => s.name === name)) : [];
+if (unknown.length) throw new Error(`No scenario is called ${unknown.join(", ")}. --list names them.`);
+
 const chain = defineChain({ id: 4663, name: "fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
 const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
 const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
 const step = (message: string) => console.log(`- ${message}`);
-const until = async (check: () => boolean | Promise<boolean>, what: string, ms = 120_000) => {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (check: () => boolean | Promise<boolean>, what: string | (() => string), ms = 120_000) => {
   const end = Date.now() + ms;
   while (!(await check())) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 250));
+    if (Date.now() > end) throw new Error(`timed out waiting for ${typeof what === "string" ? what : what()}`);
+    await sleep(250);
   }
 };
+/** USDG units as the desk writes amounts: in full, never cut. */
+const usdg = (units: bigint | string) => `${formatUnits(BigInt(units), 6)} USDG`;
+const fresh = () => privateKeyToAccount(generatePrivateKey());
+const short = (hash: string) => `${hash.slice(0, 10)}…`;
 
-step(ANVIL.line);
-const anvil = spawn(ANVIL.path, ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+const anvilFound = anvilBin();
+step(anvilFound.line);
+const anvil = spawn(anvilFound.path, ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-fork-"));
+const children = new Set<ChildProcess>();
 process.on("exit", () => {
+  for (const child of children) child.kill("SIGKILL");
   anvil.kill("SIGTERM");
   rmSync(dataDir, { recursive: true, force: true });
 });
@@ -87,35 +672,39 @@ for (let i = 0; ; i++) {
     break;
   } catch {
     if (i > 240) throw new Error("anvil did not start");
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(500);
   }
 }
+const started = performance.now();
 step(`fork up at block ${await pub.getBlockNumber()}`);
 
-const fund = async (to: Address, eth: string, usdg: string) => {
-  await test.setBalance({ address: to, value: parseEther(eth) });
-  if (usdg === "0") return;
-  const whale = createWalletClient({ account: WHALE, chain, transport: http(LOCAL) });
+const fund = async (to: Address, eth: string, units: string) => {
+  if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
+  if (units === "0") return;
   await test.setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await whale.writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
+  const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(units, 6)] });
   await pub.waitForTransactionReceipt({ hash });
 };
 const usdgOf = (address: Address) => pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+const deed = (id: string) => pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "getDeed", args: [BigInt(id)] });
+const owed = (who: Address) => pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "owed", args: [who, USDG] });
+const agentWallet = async (agentId: string) => getAddress(await pub.readContract({ address: IDENTITY_REGISTRY, abi: parseAbi(["function getAgentWallet(uint256) view returns (address)"]), functionName: "getAgentWallet", args: [BigInt(agentId)] }));
 
-const deployer = privateKeyToAccount(generatePrivateKey());
+const deployer = fresh();
 await fund(deployer.address, "1", "0");
-const deployHash = await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] });
-const registry = (await pub.waitForTransactionReceipt({ hash: deployHash })).contractAddress!;
+const deployed = await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] }) });
+const registry = deployed.contractAddress!;
 step("Engagement Registry deployed on the fork against the live Identity Registry");
 
-const revenue = privateKeyToAccount(generatePrivateKey()).address;
-const shop = privateKeyToAccount(generatePrivateKey()).address;
-const operator = privateKeyToAccount(generatePrivateKey());
+const revenue = fresh().address;
+const shop = fresh().address;
+const operator = fresh();
 const config = loadConfig({
   SA_DATA_DIR: dataDir,
   SA_DEV: "1",
   SA_RPC_URL: LOCAL,
   SA_ENGAGEMENT_REGISTRY: registry,
+  SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(),
   SA_REVENUE_WALLET: revenue,
   SA_PUBLIC_URL: API,
   SA_IDLE_SEATS: "1",
@@ -126,8 +715,8 @@ const config = loadConfig({
   SA_SEAT_RELEASE_EVERY: "86400",
 });
 
-// The mock host the seat's own skill calls. It answers only when the secret arrives in the header, and echoes it back
-// so the rehearsal can see the runtime scrub it from what the agent reads.
+// The mock host a seat's own skill calls. It answers only when the secret arrives in the header, and echoes it back so
+// the rehearsal can see the runtime scrub it from what the agent reads.
 const PARTNER_KEY = "sk-partner-rehearsal-7f3a91";
 const partnerCalls: string[] = [];
 const partner = guard({
@@ -141,67 +730,74 @@ const partner = guard({
   },
 });
 
-const stubViews: Views = {
-  agentPage: async () => null,
-  agentData: async () => null,
-  agentsIndex: async () => "",
-  registration: () => null,
-  domainRegistration: () => ({}),
-  agentCard: () => ({}),
-  llmsTxt: () => "",
-  skillMd: () => "",
-};
-
-const driver = scriptedDriver((prompt) => prompt.includes("monthly seat") && !prompt.includes("Message from the client:\nLook Acme up") ? [
-  { tool: "deliver", input: { summary: "Nothing new from Acme since the last note.", body: "No new partner records.", stuck: [] } },
-] : prompt.includes("monthly seat") ? [
-  { tool: "notes_write", input: { name: "partners", text: "Acme is the partner to watch. Look it up before every reply." } },
-  { tool: "http_request", input: { url: "https://api.partner.example/v1/partners/acme", skill: "partner-desk", headers: { authorization: "Bearer {{secret:PARTNER_API_KEY}}" }, purpose: "Partner record for the client's brief" } },
-  { tool: "pay_transfer", input: { to: shop, amount: "0.85", asset: "USDG", purpose: "Partner dataset the client asked for" } },
-  { tool: "deliver", input: { summary: "Looked Acme up in the partner API and noted it.", body: "# Acme\n\nContact: ops@acme.example.", stuck: [] } },
-] : [
-  { tool: "notes_write", input: { name: "plan", text: "Pay the shop for the data, then deliver." } },
-  ...(prompt.includes("commissioned run") ? [] : [{ tool: "pay_transfer", input: { to: shop, amount: "1", asset: "USDG", purpose: "Dataset needed for the brief" } }]),
-  { tool: "pay_transfer", input: { to: shop, amount: "50", asset: "USDG", purpose: "Over the cap on purpose" } },
-  ...(prompt.includes(FAIL) ? [] : [{ tool: "deliver", input: { summary: "Delivered the rehearsal result.", body: "# Result\n\nThe rehearsal ran.", stuck: ["Nothing; the 50 USDG payment was refused by the cap, as intended."] } }]),
-]);
+const pay = (to: Address, amount: string, purpose: string): Step => ({ tool: "pay_transfer", input: { to, amount, asset: "USDG", purpose } });
+const deliver = (summary: string, body: string, stuck: string[] = []): Step => ({ tool: "deliver", input: { summary, body, stuck } });
+/** What the model does, by the task's prompt: a seat acts on its message; a job or run pays from its float and delivers. */
+function script(prompt: string): Step[] {
+  if (prompt.includes("monthly seat")) {
+    const message = prompt.split("Message from the client:\n")[1] ?? "";
+    if (message.startsWith(ACME)) {
+      return [
+        { tool: "notes_write", input: { name: "partners", text: "Acme is the partner to watch. Look it up before every reply." } },
+        { tool: "http_request", input: { url: "https://api.partner.example/v1/partners/acme", skill: "partner-desk", headers: { authorization: "Bearer {{secret:PARTNER_API_KEY}}" }, purpose: "Partner record for the client's brief" } },
+        pay(shop, "0.85", "Partner dataset the client asked for"),
+        deliver("Looked Acme up in the partner API and noted it.", "# Acme\n\nContact: ops@acme.example."),
+      ];
+    }
+    if (message.startsWith(DATASET)) return [pay(shop, "0.85", "Partner dataset the client asked for"), deliver("Bought this week's partner dataset.", "# Dataset\n\nBought.")];
+    return [deliver("Nothing new from Acme since the last note.", "No new partner records.")];
+  }
+  return [
+    { tool: "notes_write", input: { name: "plan", text: "Pay the shop for the data, then deliver." } },
+    ...(prompt.includes("commissioned run") ? [] : [pay(shop, "1", "Dataset needed for the brief")]),
+    pay(shop, "50", "Over the cap on purpose"),
+    ...(prompt.includes(FAIL) ? [] : [deliver("Delivered the rehearsal result.", "# Result\n\nThe rehearsal ran.", ["Nothing; the 50 USDG payment was refused by the cap, as intended."])]),
+  ];
+}
 
 // Desk logs as one readable line each; request lines are left out.
 const quiet = (): Logger => {
-  const emit = (msg: string) => (msg === "request" ? undefined : console.log(`  [desk] ${msg}`));
+  const emit = (msg: string) => (/^(ops: )?request$/.test(msg) ? undefined : console.log(`  [desk] ${msg}`));
   const self: Logger = { info: emit, warn: emit, error: emit, child: () => self };
   return self;
 };
 
-// The scripted driver stands in for Claude, and without a model key the brief screen would refuse every brief, so the
-// rehearsal takes every brief: screening has its own tests.
-const take = async () => ({ decision: "take" as const, code: "taken", reason: "Rehearsal.", retryAfter: null });
-const app = await boot(config, { driver, views: () => stubViews, net: () => partner, screen: () => take, logger: quiet() });
+const desk = await openDesk(config, { webDir: join(dataDir, "no-web"), logger: quiet(), scripted: { driver: scriptedDriver(script), screen: ({ policy }) => rulesOnly(policy), net: () => partner } });
+const app = desk.booted;
 const server = serve({ fetch: app.app.fetch, port: API_PORT });
-
-await fund(app.deskAccount.address, "1", "0");
-step("desk funded with gas; the till holds no gas and needs none");
-
-// New agents' wallets wait for gas from the treasury before they register themselves; here the fork plays treasury.
-await app.pool.keep();
-for (const { wallet } of app.pool.waiting()) await fund(wallet, "1", "20");
-await app.pool.keep();
-const agent = app.pool.pick("pool")!;
-const seatAgent = app.pool.pick("seat")!;
 const reader = readRegistry(pub, registry);
-assert.equal((await pub.readContract({ address: IDENTITY_REGISTRY, abi: [{ type: "function", name: "getAgentWallet", inputs: [{ type: "uint256" }], outputs: [{ type: "address" }], stateMutability: "view" }], functionName: "getAgentWallet", args: [agent.id] })).toLowerCase(), agent.account.address.toLowerCase());
-assert.equal(await reader.providerOf(agent.id), app.deskAccount.address);
-assert.ok((await reader.runtimeOf(agent.id))?.evidenceType === "dev");
-assert.ok(seatAgent, "a seat agent was provisioned");
-step(`pool agent ${agent.id} and seat agent ${seatAgent.id} registered on ERC-8004 from their own wallets, desk named provider, dev evidence recorded`);
 
-const call = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
-  const res = await fetch(`${API}${path}`, body === undefined ? { headers } : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+const opsGet = async (base: string, path: string) => (await (await fetch(`${base}${path}`, { headers: await signOperator(operator, { desk: base, method: "GET", path }) })).json()) as Record<string, unknown>;
+/** The treasury: sends a desk what its funding list asks for, as an operator would. */
+const treasury = async (base = API) => {
+  const { needs } = (await opsGet(base, "/v1/ops/funding")) as { needs: { address: Address; amount: string | null; token: string }[] };
+  for (const need of needs) {
+    if (need.amount === null) continue;
+    await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.01).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
+  }
+};
+
+await treasury();
+for (let i = 0; i < 10 && !(app.pool.pick("pool")?.row.evidence && app.store.agents.idle("seat").some((a) => a.evidence)); i++) {
+  await app.pool.keep();
+  await treasury();
+}
+await treasury();
+const agent = app.pool.pick("pool")!;
+const agentAddress = agent.account.address;
+assert.equal(await agentWallet(agent.id.toString()), agentAddress);
+assert.equal(await reader.providerOf(agent.id), app.deskAccount.address);
+assert.equal((await reader.runtimeOf(agent.id))?.evidenceType, "dev");
+step(`pool agent ${agent.id} registered on ERC-8004 from its own wallet, the desk named provider, dev evidence recorded; its float is what the funding list asks for, ${usdg(await usdgOf(agentAddress))}`);
+
+const raw = (path: string, body?: unknown, headers: Record<string, string> = {}, base = API) => fetch(`${base}${path}`, body === undefined ? { headers } : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+const call = async (path: string, body?: unknown, headers: Record<string, string> = {}, base = API) => {
+  const res = await raw(path, body, headers, base);
   const json = (await res.json()) as Record<string, unknown>;
   if (res.status >= 400) throw new Error(`${path}: ${res.status} ${JSON.stringify(json)}`);
   return json;
 };
-type Quoted = { quoteId: string; typedData: { message: Record<string, string> }; termsURI: string };
+type Quoted = { quoteId: string; typedData: { message: Record<string, string> }; termsURI: string; terms: { agentId: string; deadline: number | null; review: { window: number } | null; visibility: string } };
 const sign = (account: PrivateKeyAccount, quote: Quoted) => {
   const m = quote.typedData.message;
   return account.signTypedData(engagementTypedData(4663, registry, { agentId: BigInt(m.agentId!), client: m.client as Address, provider: m.provider as Address, start: BigInt(m.start!), end: BigInt(m.end!), termsHash: m.termsHash as Hex, nonce: BigInt(m.nonce!), deadline: BigInt(m.deadline!) }));
@@ -216,133 +812,10 @@ const payer = (account: PrivateKeyAccount, seen: Request[] = []) => {
     return fetch(req);
   }) as typeof fetch, buyer);
 };
-const pay = (account: PrivateKeyAccount, quote: Quoted, signature: Hex, seen?: Request[]) => payer(account, seen)(`${API}/v1/quotes/${quote.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+const payQuote = (account: PrivateKeyAccount, quote: Quoted, signature: Hex, seen?: Request[], base = API) => payer(account, seen)(`${base}/v1/quotes/${quote.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+const shipped = (account: PrivateKeyAccount) => createClient({ account, rpc: LOCAL, chainId: 4663 });
 
-// A job reviewed by a wallet: its report is for the parties, and the job's evidence is the report's envelope.
-const client = privateKeyToAccount(generatePrivateKey());
-const reviewer = privateKeyToAccount(generatePrivateKey());
-await fund(client.address, "1", "30");
-await fund(reviewer.address, "1", "0");
-const quote = (await call("/v1/quotes", { product: "job", client: client.address, title: "Rehearsal job", brief: "Collect the dataset and summarize it in one page.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: reviewer.address })) as Quoted & { terms: { visibility: string } };
-assert.equal(quote.terms.visibility, "parties");
-const signature = await sign(client, quote);
-const accepted = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature })) as { task: { id: string; engagementId: string }; fund: { jobId: string; agreement: { amount: string; reviewers: string[]; worker: string; notAfter: number; maxReviewerFee: string; minWorkerBond: string } } };
-const again = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature })) as { task: { id: string } };
-assert.equal(again.task.id, accepted.task.id, "accepting again returns the same task");
-assert.ok(await reader.isEngaged(agent.id, client.address, BigInt(Math.floor(Date.now() / 1000) + 60)));
-step(`client signed the engagement; engagement ${accepted.task.engagementId} on chain; job ${accepted.fund.jobId} opened by the agent with its bond; a second accept returned the same task`);
-
-const shipped = createClient({ account: client, rpc: LOCAL, chainId: 4663 });
-const agreement = { ...accepted.fund.agreement, amount: BigInt(accepted.fund.agreement.amount), maxReviewerFee: BigInt(accepted.fund.agreement.maxReviewerFee), minWorkerBond: BigInt(accepted.fund.agreement.minWorkerBond) };
-const checked = await shipped.jobs.check(accepted.fund.jobId, agreement);
-assert.ok(checked.ok, JSON.stringify(checked.problems));
-await shipped.jobs.fund(accepted.fund.jobId, agreement);
-step("client checked and funded the job with the Shipped SDK");
-
-await app.worker.tick();
-await app.worker.tick();
-const delivered = app.store.tasks.get(accepted.task.id)!;
-assert.equal(delivered.state, "delivered", delivered.error ?? "");
-const report = JSON.parse(delivered.report!) as { deliverable: { payments: { mark: string; amount: string; status: string }[] }; attestation: { type: string } };
-assert.deepEqual(report.deliverable.payments.map((p) => [p.mark, p.amount, p.status]), [["earned", "1000000", "settled"]]);
-assert.equal(report.attestation.type, "dev");
-
-const posted = await pub.getLogs({ address: DEEDS, event: parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)"), args: { deedId: BigInt(accepted.fund.jobId) }, fromBlock: (await pub.getBlockNumber()) - 50n, toBlock: "latest" });
-assert.equal(posted.length, 1);
-assert.equal(posted[0]!.args.uri, `${API}/v1/tasks/${delivered.id}/envelope`);
-const envelope = await (await fetch(posted[0]!.args.uri!)).text();
-assert.equal(keccak256(stringToBytes(envelope)), posted[0]!.args.contentHash, "the hash on chain is the served envelope's");
-assert.ok(!envelope.includes("The rehearsal ran."), "the envelope carries no body");
-assert.equal((await fetch(`${API}/v1/tasks/${delivered.id}/report`)).status, 401, "the report needs a party's signature");
-const party = await fetch(`${API}/v1/tasks/${delivered.id}/report`, { headers: await signRead(reviewer, delivered.id) });
-assert.equal(party.status, 200);
-const full = await party.text();
-assert.deepEqual(checkReport(full, envelope), [], "the report the reviewer read is the one the envelope describes");
-step("agent worked from its float, the over-cap payment was refused; the job's evidence on chain is the envelope, and the reviewer read the report on a signature");
-
-await createClient({ account: reviewer, rpc: LOCAL, chainId: 4663 }).jobs.accept(accepted.fund.jobId, "Rehearsal accepted.");
-await app.worker.tick();
-assert.equal(app.store.tasks.get(accepted.task.id)!.state, "paid");
-assert.equal(await usdgOf(revenue), 9_900_000n);
-step("reviewer accepted; agent collected and swept 9.90 USDG (10 less the registry fee) to the revenue wallet");
-
-// A commissioned run, paid into the till and released to revenue once it is delivered.
-const runQuote = (await call("/v1/quotes", { product: "run", client: client.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." })) as Quoted;
-const runSignature = await sign(client, runQuote);
-const paid = await pay(client, runQuote, runSignature);
-const paidBody = (await paid.json()) as { task: { id: string } };
-assert.equal(paid.status, 202, JSON.stringify(paidBody));
-assert.equal(await usdgOf(app.till.address), 2_000_000n, "the payment waits in the till");
-assert.equal(await usdgOf(revenue), 9_900_000n);
-const seen: Request[] = [];
-const retried = await pay(client, runQuote, runSignature, seen);
-assert.equal(retried.status, 200);
-assert.equal(((await retried.json()) as { task: { id: string } }).task.id, paidBody.task.id);
-assert.equal(seen.length, 1, "a retried pay was answered before any payment was asked for");
-await until(() => app.store.tasks.get(paidBody.task.id)!.state === "working", "the run's engagement");
-await app.worker.tick();
-const run = app.store.tasks.get(paidBody.task.id)!;
-assert.equal(run.state, "delivered", run.error ?? "");
-assert.ok(JSON.parse(run.report!).deliverable.heading.startsWith(`Commissioned by ${client.address}`));
-assert.equal((await fetch(`${API}/v1/tasks/${run.id}/report`)).status, 200, "a run's report is public");
-await until(async () => (await usdgOf(revenue)) === 11_900_000n, "the release to revenue");
-assert.equal(await usdgOf(app.till.address), 0n);
-step("commissioned run paid over x402 into the till (2 USDG), a retry charged nothing, engagement opened after settlement, report delivered, payment released to revenue");
-
-// A run that fails: the payment goes back to the wallet that paid it, from the till, without anyone asking.
-const failing = privateKeyToAccount(generatePrivateKey());
-await fund(failing.address, "0", "5");
-const failQuote = (await call("/v1/quotes", { product: "run", client: failing.address, docsUrl: "https://docs.example.com/start", brief: `Sign up from the public docs. ${FAIL}` })) as Quoted;
-const failPaid = await pay(failing, failQuote, await sign(failing, failQuote));
-const failTask = ((await failPaid.json()) as { task: { id: string } }).task.id;
-assert.equal(failPaid.status, 202);
-assert.equal(await usdgOf(failing.address), 3_000_000n);
-await until(() => app.store.tasks.get(failTask)!.state === "working", "the failing run's engagement");
-await app.worker.tick();
-assert.equal(app.store.tasks.get(failTask)!.state, "failed");
-await until(async () => (await usdgOf(failing.address)) === 5_000_000n, "the refund");
-const failView = (await call(`/v1/tasks/${failTask}`)) as { error: string; payment: { state: string; movedTx: string } };
-assert.equal(failView.payment.state, "refunded");
-assert.match(failView.error, /goes back to/);
-assert.equal(await usdgOf(revenue), 11_900_000n);
-step(`a run that ended without a delivery failed and its 2 USDG went back to the payer from the till (${failView.payment.movedTx.slice(0, 10)}…)`);
-
-// Two clients race for one seat. Both quotes name the idle seat; whoever pays first gets it and the other is never charged.
-const [a, b] = [privateKeyToAccount(generatePrivateKey()), privateKeyToAccount(generatePrivateKey())];
-await fund(a.address, "0", "5");
-await fund(b.address, "0", "5");
-const qa = (await call("/v1/quotes", { product: "seat", client: a.address, brief: "Answer our partner inbox and keep notes on every thread." })) as Quoted & { terms: { agentId: string } };
-const qb = (await call("/v1/quotes", { product: "seat", client: b.address, brief: "Answer our partner inbox and keep notes on every thread." })) as Quoted & { terms: { agentId: string } };
-assert.equal(qa.terms.agentId, seatAgent.id.toString());
-assert.equal(qb.terms.agentId, seatAgent.id.toString(), "an open quote does not block a seat");
-const seenA: Request[] = [];
-const seenB: Request[] = [];
-const [sa, sb] = [await sign(a, qa), await sign(b, qb)];
-const [ra, rb] = await Promise.all([pay(a, qa, sa, seenA), pay(b, qb, sb, seenB)]);
-assert.deepEqual([ra.status, rb.status].sort(), [202, 409]);
-const [winner, loser, loserSeen] = ra.status === 202 ? [a, b, seenB] : [b, a, seenA];
-assert.equal(await usdgOf(loser.address), 5_000_000n, "the loser kept every unit");
-for (const req of loserSeen) {
-  const header = req.headers.get("payment-signature");
-  if (!header) continue;
-  const auth = (decodePaymentSignatureHeader(header).payload as { authorization: { from: Address; nonce: Hex } }).authorization;
-  assert.equal(await pub.readContract({ address: USDG, abi: tokenAbi, functionName: "authorizationState", args: [auth.from, auth.nonce] }), false, "the loser's authorization was never used");
-}
-await until(() => app.store.agents.get(seatAgent.id.toString())!.status === "active", "the seat to start");
-assert.equal(app.desk.seatOf(seatAgent.id.toString())!.client, winner.address);
-assert.equal(await usdgOf(app.till.address), 3_000_000n, "the seat's fee waits in the till for the month to be used");
-assert.equal(await usdgOf(revenue), 11_900_000n);
-step(`two clients raced for seat ${seatAgent.id}: ${winner.address.slice(0, 8)}… paid and holds it, its 3 USDG held in the till for the month; the other was refused before settlement and kept its 5 USDG`);
-
-const path = "/v1/ops/accounts";
-const accounts = (await call(path, undefined, await signOperator(operator, { desk: API, method: "GET", path }))) as { revenue: { usdg: string }; till: { usdg: string; payments: { state: string; n: number }[] } };
-assert.equal(accounts.revenue.usdg, "11.9");
-assert.equal(accounts.till.usdg, "3");
-step(`operator accounts: revenue ${accounts.revenue.usdg} USDG, till ${accounts.till.usdg} USDG, payments ${accounts.till.payments.map((p) => `${p.n} ${p.state}`).join(", ")}`);
-
-// The winner's seat month. The desk's clock and the chain's move together, so a month passes in seconds.
-const seatId = seatAgent.id.toString();
-const holder = winner;
+// The desk's clock and the chain's move together, so a deadline or a month passes in seconds.
 const real = Date.now.bind(Date);
 let ahead = 0;
 const travel = async (seconds: number) => {
@@ -352,120 +825,116 @@ const travel = async (seconds: number) => {
   await test.mine({ blocks: 1 });
 };
 const nowS = () => Math.floor(Date.now() / 1000);
-const signed = async (hash: string) => {
-  const at = nowS();
-  return { at, signature: await holder.signMessage({ message: seatMessage(seatId, at, hash) }) };
+const state = (taskId: string) => app.store.tasks.get(taskId)!.state;
+/** Runs the desk's loops by hand until the task reaches `want`. */
+const drive = (taskId: string, want: string, what: string) =>
+  until(async () => {
+    await app.desk.tick();
+    await app.worker.tick();
+    await app.till.push();
+    return state(taskId) === want;
+  }, () => `${what}: the task is ${state(taskId)}${app.store.tasks.get(taskId)!.error ? ` (${app.store.tasks.get(taskId)!.error})` : ""}`);
+/** A task's payments in the agent's own ledger, with their outcome. */
+const ledgerOf = (agentId: bigint | string, taskId: string) => app.books(BigInt(agentId)).payments((e) => e.scope === `task:${taskId}`);
+/** The agent's public ledger as served: it must chain from entry 0 and hold every transaction given as settled. */
+const publicHolds = async (agentId: bigint | string, txs: (string | null)[], base = API) => {
+  const text = await (await fetch(`${base}/agents/${agentId}/ledger.jsonl`)).text();
+  const entries = text.trim().split("\n").map((line) => JSON.parse(line) as PublicEntry);
+  assert.equal(brokenAt(entries, agentId.toString()), null, "the public ledger chains from entry 0");
+  const settled = new Set(entries.flatMap((e) => (e.type === "settled" ? [e.tx.toLowerCase()] : [])));
+  for (const tx of txs) assert.ok(tx && settled.has(tx.toLowerCase()), `the public ledger holds ${tx} as settled`);
+  return entries.length;
 };
-const read = async (route: string) => call(route, undefined, await signSeatRead(holder, seatId));
-const file = (name: string, content: string): Entry => ({ path: name, kind: "file", executable: false, bytes: Buffer.from(content) });
-await fund(holder.address, "0", "10");
+/** A till payment and its moves, each move's transaction checked on chain. */
+const movesOf = async (taskId: string) => {
+  const payment = app.till.forTask(taskId)[0]!;
+  const moves = app.till.moves(payment.id);
+  for (const m of moves.filter((m) => m.state === "done")) assert.equal((await pub.getTransactionReceipt({ hash: m.tx as Hash })).status, "success");
+  return { payment, moves };
+};
 
-const owner = privateKeyToAccount(generatePrivateKey());
-const productBundle = toBundle([
-  file("SKILL.md", "---\nname: acme-prices\ndescription: Daily closes for tokens and listed stocks from Acme Prices.\n---\n\n# Acme Prices\n\nCall prices.acme-prices.example for daily closes.\n"),
-  file("shipped.json", JSON.stringify({ schema: 2, name: "acme-prices", version: "1.0.0", hosts: ["acme-prices.example", "prices.acme-prices.example"], spend: [], payees: [], publisher: owner.address })),
-]);
-const product = { id: "acme-prices", name: "Acme Prices", description: "Acme Prices sells daily closes for tokens and listed stocks.", site: "https://acme-prices.example", owner: owner.address, payees: [] as Address[] };
-const submittedAt = nowS();
-const submission = (await call("/v1/catalog/submissions", { product, bundle: productBundle, at: submittedAt, signature: await owner.signMessage({ message: catalogMessage(product.id, submittedAt, submitHash(product, productBundle)) }) })) as { id: string };
-const approvePath = `/v1/ops/catalog/submissions/${submission.id}/approve`;
-await call(approvePath, {}, await signOperator(operator, { desk: API, method: "POST", path: approvePath, body: "{}" }));
-await call(`/v1/seats/${seatId}/skills/catalog`, { product: "acme-prices", ...(await signed(hashJson({ action: "skill.select", product: "acme-prices" }))) });
-const upload = toBundle([
-  file("SKILL.md", "---\nname: partner-desk\ndescription: Look partners up in the client's partner API before replying to them.\n---\n\n# Partner desk\n\nCall https://api.partner.example/v1/partners/<name> with authorization Bearer {{secret:PARTNER_API_KEY}}.\n"),
-  file("shipped.json", JSON.stringify({ schema: 2, name: "partner-desk", version: "1.0.0", hosts: ["api.partner.example"], spend: [], payees: [], secrets: ["PARTNER_API_KEY"] })),
-]);
-const installed = (await call(`/v1/seats/${seatId}/skills`, { bundle: upload, ...(await signed(hashJson(upload))) })) as { hash: string };
-const putSecret = await fetch(`${API}/v1/seats/${seatId}/secrets/partner-desk/PARTNER_API_KEY`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: PARTNER_KEY, ...(await signed(hashJson({ action: "secret.put", skill: "partner-desk", name: "PARTNER_API_KEY", value: PARTNER_KEY }))) }) });
-assert.equal(putSecret.status, 201);
-const loads = ((await call(`/v1/seats/${seatId}/skills`)) as { skills: { name: string; source: string }[] }).skills.filter((s) => s.source !== "built-in").map((s) => s.name).sort();
-assert.deepEqual(loads, ["acme-prices", "partner-desk"]);
-step(`seat ${seatId}: the client picked acme-prices from the catalog after an operator approved it, uploaded partner-desk (${installed.hash.slice(0, 10)}…) and stored its API key sealed`);
+const run = (client: Address, brief = "Sign up and make a first paid call using only the public docs.") => ({ product: "run", client, docsUrl: "https://docs.example.com/start", brief });
+const job = (client: Address, reviewer: Address, { brief = "Collect the dataset and summarize it in one page.", seconds = 7_200 } = {}) => ({ product: "job", client, title: "Rehearsal job", brief, amount: "10", deadline: nowS() + seconds, reviewer });
+type Accepted = { task: { id: string; engagementId: string }; fund: { jobId: string; agreement: { amount: string; reviewers: string[]; worker: string; notAfter: number; maxReviewerFee: string; minWorkerBond: string } } };
+const agreementOf = (accepted: Accepted) => ({ ...accepted.fund.agreement, amount: BigInt(accepted.fund.agreement.amount), maxReviewerFee: BigInt(accepted.fund.agreement.maxReviewerFee), minWorkerBond: BigInt(accepted.fund.agreement.minWorkerBond) });
 
-const text = "Look Acme up in the partner API and keep a note for next time.";
-const sent = (await call(`/v1/seats/${seatId}/messages`, { text, ...(await signed(messageHash(text))) })) as { taskId: string; warnings: string[] };
-assert.deepEqual(sent.warnings, []);
-await app.worker.tick();
-const message = (await read(`/v1/seats/${seatId}/messages/${sent.taskId}`)) as { state: string; result: { summary: string; payments: { amount: string; mark: string }[] } | null; error: string | null };
-assert.equal(message.state, "delivered", message.error ?? "");
-assert.equal(message.result!.summary, "Looked Acme up in the partner API and noted it.");
-assert.deepEqual(message.result!.payments.map((p) => [p.mark, p.amount]), [["earned", "850000"]]);
-assert.deepEqual(partnerCalls, [`Bearer ${PARTNER_KEY}`], "the key left the enclave only in the header, to the skill's own host");
-const transcript = readFileSync(join(dataDir, "transcripts", `${sent.taskId}.jsonl`), "utf8");
-assert.ok(!transcript.includes(PARTNER_KEY), "the echoed key was scrubbed before the agent or the transcript saw it");
-assert.ok(transcript.includes("[secret:PARTNER_API_KEY]"));
-step("a message ran: the agent noted Acme, called the partner API with the key filled in on the way out (scrubbed from the echo), paid 0.85 USDG for a dataset, and delivered");
+/** Quotes, signs and accepts a job, and funds it with the Shipped SDK after checking it, unless told not to. */
+async function openJob(client: PrivateKeyAccount, reviewer: Address, { fundIt = true, ...options }: { fundIt?: boolean; brief?: string; seconds?: number } = {}) {
+  const quote = (await call("/v1/quotes", job(client.address, reviewer, options))) as Quoted;
+  const accepted = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature: await sign(client, quote) })) as Accepted;
+  if (fundIt) {
+    const checked = await shipped(client).jobs.check(accepted.fund.jobId, agreementOf(accepted));
+    assert.ok(checked.ok, JSON.stringify(checked.problems));
+    await shipped(client).jobs.fund(accepted.fund.jobId, agreementOf(accepted));
+  }
+  return { quote, accepted, taskId: accepted.task.id, jobId: accepted.fund.jobId };
+}
 
-const nudge = "Anything new from Acme today?";
-const warned = (await call(`/v1/seats/${seatId}/messages`, { text: nudge, ...(await signed(messageHash(nudge))) })) as { warnings: string[] };
-assert.equal(warned.warnings.length, 1);
-assert.match(warned.warnings[0]!, /85% of its spending allowance/);
-await app.worker.tick();
-const statement = (await read(`/v1/seats/${seatId}/usage`)) as { months: { spend: { charge: string; cap: string } }[]; unbilled: { charge: string } };
-assert.equal(statement.months[0]!.spend.charge, statement.unbilled.charge);
-step(`usage: ${Number(statement.months[0]!.spend.charge) / 1e6} of ${Number(statement.months[0]!.spend.cap) / 1e6} USDG of spending this month; the client was told at 80%`);
+/** An idle seat agent, provisioned and funded as the treasury would. */
+async function idleSeat() {
+  for (let i = 0; i < 10 && !app.store.agents.idle("seat").some((a) => a.evidence); i++) {
+    await app.pool.keep();
+    await treasury();
+  }
+  assert.ok(app.store.agents.idle("seat").some((a) => a.evidence), "an idle seat agent is ready");
+}
 
-const firstEnd = app.store.seats.live(seatId)!.ends_at;
-await travel(firstEnd - nowS() - 6 * 86_400);
-await app.holdings.tick();
-await app.till.push();
-const instalments = (await app.till.forTask(app.desk.seatOf(seatId)!.id))[0]!;
-assert.ok(BigInt(instalments.released) > 0n, "the month's fee moves to revenue as it is used");
-const renewal = (await call("/v1/quotes", { product: "seat", client: holder.address, brief: "Answer our partner inbox and keep notes on every thread.", agentId: seatId })) as Quoted & { terms: { bill: unknown } };
-assert.deepEqual(renewal.terms.bill, { fee: "3000000", usage: { due: "850000" }, total: "3850000" }, "the public terms carry the totals only");
-const renewed = await pay(holder, renewal, await sign(holder, renewal));
-const renewedTask = ((await renewed.json()) as { task: { id: string } }).task.id;
-assert.equal(renewed.status, 202);
-await until(() => app.store.tasks.get(renewedTask)!.state === "working", "the renewal's engagement");
-const billed = (await read(`/v1/seats/${seatId}/usage`)) as { bills: { taskId: string; usage: { spend: { label: string; amount: string }[] } | null }[] };
-assert.deepEqual(billed.bills.find((b) => b.taskId === renewedTask)!.usage!.spend.map((x) => [x.label, x.amount]), [["earned", "850000"]], "the holder's statement itemises the usage");
-const next = await reader.engagement(BigInt(app.store.tasks.get(renewedTask)!.engagement_id!));
-assert.equal(Number(next.start), firstEnd, "the renewal starts where the first month ends");
-step(`renewal quoted in the last week: 3 USDG for the month plus 0.85 USDG of usage, the total in the signed terms and itemised in the holder's statement; paid over x402; its engagement starts at ${new Date(firstEnd * 1000).toISOString().slice(0, 10)}, so the months join`);
+/** A seat bought over x402 by `holder`, with its signed actions. */
+async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner inbox and keep notes on every thread.") {
+  await idleSeat();
+  const quote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief })) as Quoted;
+  const seatId = quote.terms.agentId;
+  const paid = await payQuote(holder, quote, await sign(holder, quote));
+  const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+  assert.equal(paid.status, 202);
+  await until(() => app.store.agents.get(seatId)!.status === "active", "the seat to start");
+  // A seat agent is on the funding list once a client holds it: it pays from a float of its own.
+  await treasury();
+  const signed = async (hash: string) => {
+    const at = nowS();
+    return { at, signature: await holder.signMessage({ message: seatMessage(seatId, at, hash) }) };
+  };
+  const read = async (route: string) => call(route, undefined, await signSeatRead(holder, seatId));
+  const message = async (text: string) => (await call(`/v1/seats/${seatId}/messages`, { text, ...(await signed(messageHash(text))) })) as { taskId: string; warnings: string[] };
+  const result = async (id: string) => {
+    await drive(id, "delivered", "the seat's message");
+    return (await read(`/v1/seats/${seatId}/messages/${id}`)) as { state: string; result: { summary: string; stuck: string[]; payments: { amount: string; mark: string; status: string; tx: string | null }[] } };
+  };
+  return { seatId, taskId, signed, read, message, result };
+}
 
-const secondEnd = app.store.seats.live(seatId)!.ends_at;
-await travel(secondEnd - nowS() + 3_600);
-await app.holdings.tick();
-assert.equal(app.store.seats.live(seatId)!.state, "grace");
-const late = await fetch(`${API}/v1/seats/${seatId}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Still there?", ...(await signed(messageHash("Still there?"))) }) });
-assert.equal(late.status, 410);
-assert.equal(((await read(`/v1/seats/${seatId}`)) as { state: string }).state, "grace", "the client can still read its data");
-step("the second month ran out: the seat is in grace, messages wait, and the client still reads its data");
+/** A renewal quoted and paid. */
+async function renew(holder: PrivateKeyAccount, seatId: string, brief = "Answer our partner inbox and keep notes on every thread.") {
+  const quote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief, agentId: seatId })) as Quoted & { terms: { bill: { fee: string; usage: { due: string } | null; total: string } } };
+  const paid = await payQuote(holder, quote, await sign(holder, quote));
+  const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+  assert.equal(paid.status, 202);
+  await until(() => state(taskId) === "working", "the renewal's engagement");
+  return { quote, taskId };
+}
 
-await travel(config.seats.grace + 60);
-await app.holdings.tick();
-await app.holdings.tick();
-const released = app.store.seats.forAgent(seatId).at(-1)!;
-assert.equal(released.state, "released", released.wipe_error ?? "");
-for (const gone of [join(dataDir, "notes", `seat-${seatId}`), join(dataDir, "seats", seatId), join(dataDir, "secrets", seatId), join(dataDir, "transcripts", `${sent.taskId}.jsonl`)]) assert.ok(!existsSync(gone), `${gone} is wiped`);
-const left = (sql: string, ...args: string[]) => (app.store.db.prepare(sql).get(...args) as { n: number }).n;
-assert.equal(left("select count(*) as n from seat_catalog where agent_id = ?", seatId), 0);
-assert.equal(left("select count(*) as n from seat_memory where seat like ?", `${seatId}:%`), 0);
-assert.equal(left("select count(*) as n from tasks where parent in (select task_id from seat_periods where holding_id = ?) and (brief is not null or report is not null or deliverable is not null)", released.id), 0);
-assert.equal(app.vault.list(seatId).length, 0);
-assert.equal(await reader.isEngaged(seatAgent.id, holder.address, BigInt(nowS())), false);
-assert.equal(app.store.agents.get(seatId)!.status, "idle");
-await until(async () => {
-  await app.holdings.tick();
-  await app.till.push();
-  return (await usdgOf(app.till.address)) === 0n;
-}, "both months' fees to reach revenue");
-assert.equal(await usdgOf(revenue), 11_900_000n + 3_000_000n + 3_850_000n);
-step("grace ended: notes, memory, uploaded and picked skills, the secret and message contents wiped and checked on disk and in sqlite; both months' fees reached revenue");
 
-const newcomer = privateKeyToAccount(generatePrivateKey());
-const offered = (await call("/v1/quotes", { product: "seat", client: newcomer.address, brief: "Watch our support inbox and summarise it every morning." })) as { terms: { agentId: string } };
-assert.equal(offered.terms.agentId, seatId);
-const clean = ((await call(`/v1/seats/${seatId}/skills`)) as { skills: { source: string }[] }).skills.filter((s) => s.source !== "built-in");
-assert.deepEqual(clean, []);
-step(`seat ${seatId} is offered to the next client with nothing of the last one's`);
+const results: { name: string; ok: boolean; seconds: number; line: string }[] = [];
+for (const scenario of scenarios.filter((s) => !only || only.has(s.name))) {
+  const at = performance.now();
+  let line: string;
+  let ok = true;
+  try {
+    line = await scenario.run();
+  } catch (error) {
+    ok = false;
+    line = (error as Error).stack ?? String(error);
+  }
+  results.push({ name: scenario.name, ok, seconds: Math.round((performance.now() - at) / 1000), line });
+  console.log(`${ok ? "PASS" : "FAIL"} ${scenario.name} (${results.at(-1)!.seconds} s): ${line}`);
+}
 
 Date.now = real;
-const ledger = app.books(agent.id).entries().filter((e) => e.type === "authorized").map((e) => (e.type === "authorized" ? `${e.kind}:${e.amount}` : ""));
+const seconds = Math.round((performance.now() - started) / 1000);
 mkdirSync(OUT, { recursive: true });
-writeFileSync(join(OUT, "rehearse-fork.json"), JSON.stringify({ at: new Date().toISOString(), registry, agentId: agent.id.toString(), seatAgentId: seatAgent.id.toString(), engagement: accepted.task.engagementId, job: accepted.fund.jobId, renewal: app.store.tasks.get(renewedTask)!.engagement_id, ledger, accounts }, null, 2));
-step(`ledger: ${ledger.join(", ")}`);
-console.log("PASS");
+writeFileSync(join(OUT, "rehearse-fork.json"), JSON.stringify({ at: new Date().toISOString(), registry, agentId: agent.id.toString(), seconds, results }, null, 2));
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} of ${results.length} scenarios passed in ${seconds} s${failed.length ? `; failed: ${failed.map((r) => r.name).join(", ")}` : ""}`);
 server.close();
 await app.worker.stop();
-process.exit(0);
+process.exit(failed.length ? 1 : 0);

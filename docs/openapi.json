@@ -452,6 +452,14 @@
                       "type": "boolean",
                       "description": "False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."
                     },
+                    "work": {
+                      "type": "string",
+                      "enum": [
+                        "model",
+                        "scripted"
+                      ],
+                      "description": "Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."
+                    },
                     "email": {
                       "type": "boolean",
                       "description": "Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."
@@ -515,6 +523,7 @@
                     "caps",
                     "model",
                     "takesWork",
+                    "work",
                     "email",
                     "buy",
                     "seats",

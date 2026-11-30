@@ -52,15 +52,15 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_DEV` | Development only | none | 1 runs outside a TEE with a local sealing key. Everything it produces is marked dev, and verify refuses dev evidence unless given --allow-unattested. Never set it in a release. | `src/config.ts`, `src/evidence.ts`, `ops/release-compose.ts` |
+| `SA_DEV` | Development only | none | 1 runs outside a TEE with a local sealing key. Everything it produces is marked dev, and verify refuses dev evidence unless given --allow-unattested. Never set it in a release. | `src/config.ts`, `src/evidence.ts`, `ops/release-compose.ts`, `ops/scripted-desk.ts` |
 | `SA_DATA_DIR` | Desk, measured | `./data` | Where the desk keeps its store, its sealed keys and its notes. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_HOST` | Desk, measured | none | The address the desk listens on: 127.0.0.1 in development, every interface otherwise. Set 0.0.0.0 to reach a development desk in a container through a published port. | `src/config.ts` |
 | `SA_PORT` | Desk, measured | `8080` | The port the desk listens on. | `src/config.ts` |
 | `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
-| `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts` |
+| `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts`, `ops/scripted-desk.ts` |
 | `SA_PCCS_URL` | Desk, measured | none | The PCCS that Intel collateral is read from for TDX quote checks. Phala's when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |
-| `SA_WEB_DIR` | Desk, measured | `web/dist` | Where the desk finds the web app build (node ops/build-web.ts). | `src/bin/desk.ts` |
+| `SA_WEB_DIR` | Desk, measured | `web/dist` | Where the desk finds the web app build (node ops/build-web.ts). | `src/bin/desk.ts`, `ops/scripted-desk.ts` |
 
 ### Record and money
 
@@ -79,7 +79,7 @@ dollars.
 | `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. | `src/config.ts` |
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | A dollar total across chains, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
-| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat. | `src/config.ts` |
+| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat. | `src/config.ts`, `ops/scripted-desk.ts` |
 | `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. BLOCKED_PAYEES is read too. Outside development mode the desk does not boot without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
 
 ### Chains agents pay on
@@ -87,7 +87,7 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_CHAINS` | Desk, measured | none | Extra chains and tokens for the chain registry, as JSON (src/chains.ts). | `src/chains.ts` |
-| `SA_PAY_CHAINS` | Desk, measured | none | Chain ids agents may pay on, comma-separated. Every chain in the registry when unset; empty means the home chain only. | `src/chains.ts`, `ops/rehearse-fork.ts` |
+| `SA_PAY_CHAINS` | Desk, measured | none | Chain ids agents may pay on, comma-separated. Every chain in the registry when unset; empty means the home chain only. | `src/chains.ts`, `ops/rehearse-fork.ts`, `ops/scripted-desk.ts` |
 | `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id, such as Base. | `src/chains.ts` |
 | `SA_RECEIPT_TIMEOUT_MS` | Desk, measured | `180000` | How long the desk waits for a transaction's receipt, in milliseconds. | `src/chain.ts` |
 | `SA_TX_STUCK_MS` | Desk, measured | `45000` | How long a transaction may sit unmined before it is sent again at a higher price, in milliseconds. | `src/chain.ts` |
@@ -221,9 +221,10 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `FORK_RPC_URL` | Tooling, secret | none | A Robinhood Chain mainnet RPC to fork for npm run rehearse:fork, ops/smoke-desk.ts and the fork tests. | `ops/rehearse-fork.ts`, `ops/smoke-desk.ts` |
+| `FORK_RPC_URL` | Tooling, secret | none | A Robinhood Chain mainnet RPC to fork for npm run rehearse:fork, npm run desk:scripted, ops/smoke-desk.ts and the fork tests. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
 | `ANVIL_BIN` | Tooling | none | The anvil the fork tooling starts; 1.5.1 is the version tested. Both scripts default to ~/.foundry/versions/stable/anvil and print which they start. | `ops/anvil.ts` |
-| `FORK_PORT` | Tooling | none | The local fork's port: 8611 for npm run rehearse:fork, 8621 for ops/smoke-desk.ts, whose desk takes the next port. | `ops/rehearse-fork.ts`, `ops/smoke-desk.ts` |
+| `FORK_PORT` | Tooling | none | The local fork's port: 8611 for npm run rehearse:fork, 8641 for npm run desk:scripted, 8621 for ops/smoke-desk.ts. The desk takes the next port. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
+| `SCRIPTED_SHOP` | Tooling | none | The wallet a scripted desk's canned work pays, when it is started on an existing chain. A fresh address otherwise. | `ops/scripted-desk.ts` |
 | `SA_FORK_TEST` | Tooling | none | 1 runs the tests that need FORK_RPC_URL. | tests |
 | `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |
 | `WEB_FAIL_SHOTS` | Tooling | none | A folder where a failing browser test leaves a screenshot of every open page. | tests |

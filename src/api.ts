@@ -59,6 +59,14 @@ export interface Lifecycle {
 
 export type { Seats };
 
+/** Who does a desk's work: the model, or on a development desk a script whose work is canned. */
+export type Work = "model" | "scripted";
+
+export const SCRIPTED = "Scripted development desk: a script plays the model, so the work in every report is canned.";
+
+/** Shown at the top of every page of a scripted desk's record. */
+const SCRIPTED_NOTICE = `<div class="notice"><strong>Scripted development desk.</strong> A script plays the model here, so the work in every report is canned. Payments and the record are real on this desk's chain.</div>`;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
@@ -102,10 +110,22 @@ export interface ApiDeps {
   metrics: Metrics;
   lifecycle: Lifecycle;
   log: Logger;
+  work?: Work;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
   const app = new Hono();
+  // The record's pages are built in their own modules; on a scripted desk each says so at the top.
+  if (work === "scripted") {
+    app.use("*", async (c, next) => {
+      await next();
+      if (!c.res.headers.get("content-type")?.startsWith("text/html")) return;
+      const html = await c.res.text();
+      const headers = new Headers(c.res.headers);
+      headers.delete("content-length");
+      c.res = new Response(html.replace("<main>", `<main>${SCRIPTED_NOTICE}`), { status: c.res.status, headers });
+    });
+  }
   const reads = chains.reads as PublicClient;
   const sources: Sources = { config, store, payments: till.forTask };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
@@ -298,9 +318,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.get("/openapi.json", (c) => c.json(openapi(config)));
   // Caps for a chain the agents do not pay on (not in SA_PAY_CHAINS, or with no RPC) would promise spending that never happens.
   const paysOn = (chainId: number) => chains.networks?.has(chainId) ?? chainId === config.chainId;
+  // A scripted desk takes work without a model key: its script does the work.
   app.get("/v1/config", (c) => {
     const view = publicView(config);
-    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), till: getAddress(till.address) }));
+    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, till: getAddress(till.address) }));
   });
 
   app.post("/v1/quotes", async (c) => {

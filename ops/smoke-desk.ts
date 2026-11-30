@@ -1,7 +1,10 @@
 // Boots the real server entry (src/bin/desk.ts) in dev mode against an anvil fork of Robinhood Chain mainnet, funds
 // what it asks for, waits for its pool agent, then reads every public surface and runs `verify` on the agent.
 //
-//   FORK_RPC_URL=<Robinhood Chain mainnet RPC> node --disable-warning=ExperimentalWarning ops/smoke-desk.ts [--keep]
+//   FORK_RPC_URL=<Robinhood Chain mainnet RPC> node --disable-warning=ExperimentalWarning ops/smoke-desk.ts [--keep] [--scripted]
+//
+// --scripted boots the scripted development desk (ops/scripted-desk.ts) instead: the same entry with a script for a
+// model, so /ready passes and says so.
 //
 // FORK_RPC_URL is required and never printed. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested
 // on a Robinhood Chain fork, and the script prints which anvil it starts.
@@ -24,6 +27,7 @@ const LOCAL = `http://127.0.0.1:${PORT}`;
 const ANVIL = anvilBin();
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const KEEP = process.argv.includes("--keep");
+const SCRIPTED = process.argv.includes("--scripted");
 const OUT = join(import.meta.dirname, "out");
 
 const upstream = process.env.FORK_RPC_URL;
@@ -69,7 +73,7 @@ const registry = deploy.contractAddress!;
 step("registry deployed on the fork");
 
 const operator = privateKeyToAccount(generatePrivateKey());
-const desk = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/desk.ts"], {
+const desk = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SCRIPTED ? "ops/scripted-desk.ts" : "src/bin/desk.ts"], {
   cwd: join(import.meta.dirname, ".."),
   env: { PATH: process.env.PATH, SA_DEV: "1", SA_DATA_DIR: dataDir, SA_PORT: String(PORT + 1), SA_PUBLIC_URL: API, SA_RPC_URL: LOCAL, SA_ENGAGEMENT_REGISTRY: registry, SA_REGISTRY_FROM_BLOCK: deploy.blockNumber.toString(), SA_REVENUE_WALLET: privateKeyToAccount(generatePrivateKey()).address, SA_IDLE_SEATS: "1", SA_OPERATORS: operator.address, SA_PAY_CHAINS: "" },
   stdio: ["ignore", "pipe", "pipe"],
@@ -133,11 +137,12 @@ for (const path of surfaces) {
 step(`all ${surfaces.length} public surfaces answer 200`);
 assert.equal((await get("/v1/ops/funding")).status, 401, "funding needs are behind operator auth");
 const ready = await get("/ready");
-const checks = (JSON.parse(ready.text) as { checks: Record<string, { ok: boolean }> }).checks;
-assert.equal(ready.status, 503, "not ready without a model key");
-assert.deepEqual(Object.entries(checks).filter(([, c]) => !c.ok).map(([name]) => name), ["model"]);
+const checks = (JSON.parse(ready.text) as { checks: Record<string, { ok: boolean; detail: string }> }).checks;
+assert.equal(ready.status, SCRIPTED ? 200 : 503, "not ready without a model key, unless a script plays the model");
+assert.deepEqual(Object.entries(checks).filter(([, c]) => !c.ok).map(([name]) => name), SCRIPTED ? [] : ["model"]);
+if (SCRIPTED) assert.match(checks.model!.detail, /^Scripted development desk/);
 assert.ok(!ready.text.includes(upstream), "the RPC URL is not in the readiness answer");
-step("ready names each check; only the model key is missing");
+step(SCRIPTED ? "ready passes every check and says a script plays the model" : "ready names each check; only the model key is missing");
 assert.ok(!JSON.stringify(dump).includes(upstream), "the RPC URL leaked into a public surface");
 
 const mcp = await fetch(`${API}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }) });
