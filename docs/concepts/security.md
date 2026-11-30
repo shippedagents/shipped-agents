@@ -1,6 +1,6 @@
 # Security
 
-Shipped Agents moves money on behalf of the people who hire its agents, so the design keeps every decision that
+Shipped Agents is built to move money for the people who hire its agents, so the design keeps every decision that
 matters checkable: who signed what, which code holds an agent's keys, and where each payment went. What the enclave
 does not protect is set out in [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
 
