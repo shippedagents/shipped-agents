@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
@@ -457,6 +458,51 @@ test("every way a run ends writes a transcript line saying why", async () => {
   aborted.abort();
   assert.equal((await ends([], { signal: aborted.signal }))[0], "aborted");
   assert.match((await ends([() => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers()))]))[1]!, /stopped on an error: .*overloaded/);
+});
+
+test("a transcript drops a final line a crash cut short, keeps a whole one that lost its newline, and refuses damage anywhere else", () => {
+  const path = join(temp(), "t.jsonl");
+  const tx = transcript(path);
+  tx.add({ type: "brief", text: "Do the work." });
+  tx.add({ type: "model", text: "Starting.", stop: "tool_use" });
+  const whole = readFileSync(path, "utf8");
+  appendFileSync(path, '{"type":"tool_call","id":"toolu_1","na');
+  const recovered: string[] = [];
+  const reopened = transcript(path, { onRecover: (m) => recovered.push(m) });
+  assert.equal(reopened.lines().length, 2);
+  assert.match(recovered[0]!, /dropped a torn final line of 38 bytes/);
+  assert.equal(readFileSync(path, "utf8"), whole);
+  reopened.add({ type: "model", text: "Again.", stop: "end_turn" });
+  assert.equal(transcript(path).lines().length, 3);
+
+  writeFileSync(path, readFileSync(path, "utf8").slice(0, -1));
+  assert.equal(transcript(path).lines().length, 3, "a whole final line without its newline is kept");
+  assert.ok(readFileSync(path, "utf8").endsWith("}\n"));
+
+  writeFileSync(path, whole.replace("Starting.", "Started."));
+  assert.throws(() => transcript(path), /does not hash-chain/);
+  writeFileSync(path, `{"type":"brief"\n${whole}`);
+  assert.throws(() => transcript(path), /unreadable line at 0/);
+});
+
+test("a transcript line the disk cuts short is undone, so the next line does not land behind it", (t) => {
+  const path = join(temp(), "t.jsonl");
+  const tx = transcript(path);
+  tx.add({ type: "brief", text: "Do the work." });
+  const append = fs.appendFileSync;
+  t.mock.method(fs, "appendFileSync", (file: string, data: string) => {
+    append(file, data.slice(0, 20));
+    throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => tx.add({ type: "model", text: "Lost.", stop: "end_turn" }), /ENOSPC/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  tx.add({ type: "end", stop: "error", detail: "The run stopped on an error." });
+  assert.deepEqual(transcript(path).lines().map((l) => l.type), ["brief", "end"]);
 });
 
 test("a summary is one low-effort call with no tools, and a refusal is an error", async () => {
