@@ -1,18 +1,17 @@
 # The enclave
 
-Shipped Agents is built to run every agent inside one confidential virtual machine on Phala Cloud. Each agent's
-wallet key is created at random inside that machine and is written to disk only in sealed (encrypted) form. For each
-agent the machine publishes an evidence document: a hardware-signed statement that this wallet belongs to an agent
-running this exact code, on Intel's confidential hardware. Anyone can check it from public data with `npm run cli --
-verify agent <agentId>` from a checkout of the repository.
+Shipped Agents is built to run every agent inside one confidential virtual machine on Phala Cloud, where each agent's
+wallet key is created at random and written to disk only in sealed (encrypted) form. For each agent the machine
+publishes an evidence document: a hardware-signed statement that this wallet belongs to an agent running this exact
+code, on Intel's confidential hardware.
+
+Anyone can check the evidence from public data with `npm run cli --
+verify agent <agentId>` from a checkout of the repository. [Runtime evidence, field by field](verify/evidence.md)
+lists every check on it, and [Releasing the enclave](release.md) gives the release procedure.
 
 No release has been deployed yet. The TDX path has run end to end against dstack's simulator, and quote verification
 has been tested on real Intel-signed quotes; [The simulator](#the-simulator) below says what that does and does not
 show.
-
-This page covers what runs where, what the enclave protects and what it does not, who can run other code against the
-keys, and how keys are sealed. The evidence document and every check on it are in
-[Runtime evidence, field by field](verify/evidence.md). The release procedure is in [release.md](release.md).
 
 ## Terms
 
@@ -68,11 +67,11 @@ certificate inside the CVM with a DNS-01 challenge, so the private key never lea
 
 - **Prompts and what the agent reads.** They go to Anthropic's API over TLS. The model vendor sees them.
 - **Anything the agent sends out**: payments, mail, requests to other services.
-- **Physical and side-channel attacks on the hardware.** Intel TDX does not defend against an attacker with physical
-  access to the machine or against every side channel. Intel publishes advisories for known ones; see
+- **Physical and side-channel attacks on the hardware.** Intel TDX does not defend against physical access to the
+  machine or against every side channel. Intel publishes advisories for known ones; see
   [TCB status](verify/evidence.md#tcb-status).
 - **Availability.** The host can stop or delete the CVM. Keys survive only as sealed copies (see backups in
-  release.md).
+  [Releasing the enclave](release.md)).
 - **Unmeasured inputs.** The encrypted secrets are not in the compose hash: `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`,
   `SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` and `SA_BLOCKED_PAYEES` (or its older name
   `BLOCKED_PAYEES`) for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`. Whoever deploys
@@ -81,9 +80,9 @@ certificate inside the CVM with a DNS-01 challenge, so the private key never lea
   refused; a different mail key or webhook secret changes which mail account an agent's mail goes through and who can
   deliver mail to it; a different Cloudflare token changes who can edit the desk's DNS records.
   Each secret reaches only the setting of its own name: the measured compose may admit only these secrets as encrypted
-  variables, and only on a line `NAME: ${NAME}` or `NAME: ${NAME?message}` of the service that takes them. Every other setting is written into
-  the measured compose, and the desk refuses to boot, and `verify` fails `settings_measured`, when a compose admits
-  another variable, takes settings or code from outside itself, or is not plain YAML.
+  variables, and only on a line `NAME: ${NAME}` or `NAME: ${NAME?message}` of the service that takes them. Every
+  other setting is written into the measured compose. When a compose admits another variable, takes settings or code
+  from outside itself, or is not plain YAML, the desk refuses to boot and `verify` fails `settings_measured`.
 - **Code in the TLS ingress container.** `dstack-ingress` holds dstack's socket to obtain the desk's certificate, so
   its code is trusted as the desk's is: it could derive the sealing key and make quotes. Its image is pinned by digest
   in the measured compose, like the desk's.
@@ -105,8 +104,8 @@ owner can add one. With the owner a Safe on Base, every code change is a public 
 `addComposeHash` before the new code can get keys, and anyone can read the allow-list. What stays trusted: the Safe's
 signers, who can approve new code (so the operator is constrained only as far as every approval is public and
 visible before it takes effect); Phala's 2-of-3 Safe that owns the shared KMS contract and its list of allowed OS
-images; and the KMS itself, which runs in its own TEE. [release.md](release.md#one-time-setup) gives the steps for this
-mode.
+images; and the KMS itself, which runs in its own TEE. [Releasing the enclave](release.md#one-time-setup) gives the
+steps for this mode.
 
 ## Keys and sealing
 
@@ -126,10 +125,12 @@ old one sealed.
 
 Every sealed file starts with a header: format version `2`, the root epoch and app epoch (u32, big endian), and a label
 such as `key:agent-3` or `note:seat-1:plan`. The whole header is AES-GCM associated data, so a file moved to another
-slot, relabelled or given other epochs fails to open. At every boot the enclave walks the data directory, finds files
-sealed under older epochs, asks the KMS for those epochs' key explicitly (`getKey(domain, alg, rootEpoch, appEpoch)`)
-and re-seals them under the current one. The KMS answers that only while the running compose hash is allowed at the
-old epoch too, which release.md covers.
+slot, relabelled or given other epochs fails to open.
+
+At every boot the enclave walks the data directory and finds files sealed under older epochs. It asks the KMS for
+those epochs' key explicitly (`getKey(domain, alg, rootEpoch, appEpoch)`) and re-seals them under the current one. The
+KMS answers only while the running compose hash is allowed at the old epoch too
+([Releasing the enclave](release.md)).
 
 Files are written atomically (temporary file, fsync, rename, fsync of the directory) with mode 0600 in 0700
 directories. Decrypted key buffers and the derived AES key are overwritten after use. Node keeps private keys as
@@ -138,7 +139,7 @@ memory is inside the TD.
 
 The data volume also holds, unsealed, the sqlite store (agents, tasks, quotes), each agent's private ledger, each
 task's transcript and the catalog's skill files. dstack encrypts the whole data disk with a key bound to the app id and
-instance, so they are unreadable outside this CVM. Backups seal them (see release.md).
+instance, so they are unreadable outside this CVM. Backups seal them (see [Releasing the enclave](release.md)).
 
 ## Runtime evidence
 
@@ -200,5 +201,5 @@ What it does not show: anything about real hardware. The simulator's measurement
 quotes are signed by a test PKI. Quote verification against Intel was tested separately on two real quotes: Phala's
 published production quote (`GET https://cloud-api.phala.com/api/v1/attestations/raw/b920…d6f6`) and the original
 quote inside dstack's fixture. Both verify `UpToDate` with collateral from Phala's PCCS and from Intel's PCS, and the
-fixture's quote with its report data patched fails its signature, as it should. The measurements of this image on a real
-CVM can be checked only after a first deploy (release.md).
+fixture's quote with its report data patched fails its signature. The measurements of this image on a real CVM can be
+checked only after a first deploy ([Releasing the enclave](release.md)).
