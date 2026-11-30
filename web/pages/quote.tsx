@@ -38,7 +38,7 @@ export function termsFields(terms: Terms, { termsHash, termsURI }: { termsHash: 
     );
   } else {
     fields.push({ k: "Paid through", v: "x402, into the desk's till" });
-    if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "—", wide: true }, { k: "Report due", v: terms.deadline ? dateTime(terms.deadline) : "—" });
+    if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "—", wide: true });
     if (terms.product === "seat") {
       fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, { k: "Skills", v: terms.skills.length ? terms.skills.join(", ") : "None" });
       const bill = terms.bill;
@@ -78,7 +78,7 @@ function signSteps(terms: Terms, till: string | null, chain: string): { title: s
   }
   return [
     engagement,
-    { title: `Sign the payment of ${usdg(terms.price.amount)}`, body: `An EIP-3009 authorization that moves exactly ${usdg(terms.price.amount)} from your wallet to the desk's till${till ? ` ${short(till)}` : ""}, once, within five minutes. You send no transaction and pay no gas. The till releases it to the desk ${terms.product === "run" ? "when the report is delivered" : "when the seat starts"}, and sends it back to you if the work fails.` },
+    { title: `Sign the payment of ${usdg(terms.price.amount)}`, body: `An EIP-3009 authorization that moves exactly ${usdg(terms.price.amount)} from your wallet to the desk's till${till ? ` ${short(till)}` : ""}, once, within five minutes. You send no transaction and pay no gas. ${terms.product === "run" ? "The till releases it to the desk when the report is delivered, and sends it back to you if the run fails." : "The till releases the month's fee to the desk in steps as the month passes. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does."}` },
   ];
 }
 

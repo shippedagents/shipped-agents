@@ -11,11 +11,13 @@ const call = async (op: string, ...args: unknown[]) => {
   return answer.result as never;
 };
 
-export const jobs: ClientOptions["jobs"] = () =>
+export const jobs: ClientOptions["jobs"] = (signer) =>
   ({
     get: (id: unknown) => call("get", id),
     check: (id: unknown, agreement: unknown) => call("check", id, agreement),
     fund: (id: unknown, agreement: unknown) => call("fund", id, agreement),
     accept: (id: unknown, reason?: string) => call("accept", id, reason),
     reject: (id: unknown, reason: string) => call("reject", id, reason),
+    owed: () => call("owed", signer.address),
+    collect: () => call("collect", signer.address),
   }) as never;

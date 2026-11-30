@@ -86,6 +86,8 @@ export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: B
   const funded = new Set<string>();
   /** Jobs calls that fail once each, as a flaky RPC would. */
   const failJobs = new Set<string>();
+  /** What Shipped's registry holds for each wallet, in USDG units, as settled jobs credit it. */
+  const owed = new Map<string, bigint>();
 
   const answerJobs = async (op: string, args: unknown[]): Promise<unknown> => {
     jobs.push({ op, args });
@@ -102,6 +104,11 @@ export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: B
     }
     if (op === "accept") return { id, tx: { hash: `0x${"cd".repeat(32)}` } };
     if (op === "reject") return { id, tx: { hash: `0x${"ef".repeat(32)}` } };
+    if (op === "owed") return String(owed.get(getAddress(id)) ?? 0n);
+    if (op === "collect") {
+      owed.delete(getAddress(id));
+      return { tx: { hash: `0x${"0c".repeat(32)}` } };
+    }
     throw new Error(`no such jobs call: ${op}`);
   };
 
@@ -211,6 +218,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: B
     wallet,
     jobs,
     failJobs,
+    owed,
     stop: () => {
       h.stop();
       rmSync(dir, { recursive: true, force: true });
