@@ -264,7 +264,7 @@ function errorsBlock(): string {
     `| \`quoteIp\` | Quotes from one network address, on top of \`ip\` | ${DEFAULT_LIMITS.quoteIp.burst} | ${DEFAULT_LIMITS.quoteIp.perMinute} a minute |`,
     `| \`quoteClient\` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | ${DEFAULT_LIMITS.quoteClient.burst} | ${DEFAULT_LIMITS.quoteClient.perMinute} a minute |`,
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
-    `| \`silences\` | Delivered jobs left to a refund without a ruling, after which a wallet gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
+    `| \`silences\` | Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");
   const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`.`;
   return `${limits}\n\n${jsonRpc}\n\n## Every error code\n\n${tables.join("\n\n")}`;

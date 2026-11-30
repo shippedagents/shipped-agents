@@ -19,7 +19,7 @@ export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfund
  * - delivered: the report is stored. Final for a run and a seat message; a job still waits for its reviewer.
  * - paid, refunded: how a job ended on Shipped.
  * - ended: a seat whose engagement was ended before its month ran out.
- * - failed: stopped early, and `error` says why. Only an operator sends a failed task back to the step it failed at.
+ * - failed: stopped early, and `error` says why. Final: what was paid goes back, and the engagement is ended.
  */
 export const MOVES = {
   paying: ["opening", "failed"],
@@ -30,7 +30,7 @@ export const MOVES = {
   paid: [],
   refunded: [],
   ended: [],
-  failed: ["opening", "working"],
+  failed: [],
 } as const satisfies Record<TaskState, readonly TaskState[]>;
 
 export const LIVE: readonly TaskState[] = ["paying", "opening", "awaiting_funds", "working"];
@@ -345,10 +345,14 @@ export function openStore(dataDir: string) {
         const where = filters.length ? `where ${filters.map(([sql]) => sql).join(" and ")}` : "";
         return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.map(([, v]) => v as Value), limit);
       },
-      /** Jobs this client was refunded on in the given way after the agent had delivered. */
-      outcomes: (client: string, outcome: Outcome) => Number(one<{ n: number }>("select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome = ? and report is not null", client, outcome)!.n),
+      /** This client's jobs that ended in any of these ways. */
+      outcomes: (client: string, ...outcomes: Outcome[]) => Number(one<{ n: number }>(`select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome in (${outcomes.map(() => "?").join(",")})`, client, ...outcomes)!.n),
+      /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
+      unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */
       openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid', 'refunded') order by created_at"),
+      /** Failed tasks whose engagement is on chain and not ended yet. */
+      unended: () => all<TaskRow>("select * from tasks where state = 'failed' and parent is null and engagement_id is not null and engagement_ended_at is null order by created_at"),
       counts: () => all<{ product: Product; state: TaskState; n: number }>("select product, state, count(*) as n from tasks group by product, state"),
       /** Writes a patch; a state in it must be a legal move from the task's current state. Throws IllegalMove if not. */
       update: (id: string, patch: Patch) => {

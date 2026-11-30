@@ -22,7 +22,7 @@ test("a task moves only along the lifecycle, and each move is recorded", () => {
   assert.deepEqual(store.tasks.events(t.id).map((e) => [e.from_state, e.to_state]), [[null, "paying"], ["paying", "opening"], ["opening", "failed"]]);
   assert.equal(store.tasks.events(t.id).at(-1)!.note, "The engagement could not be recorded.");
   assert.throws(() => store.tasks.update(t.id, { state: "delivered" }), /cannot move from failed to delivered/);
-  for (const end of ["paid", "refunded", "ended"] as const) assert.deepEqual(MOVES[end], [], `${end} is final`);
+  for (const end of ["paid", "refunded", "ended", "failed"] as const) assert.deepEqual(MOVES[end], [], `${end} is final`);
   assert.ok(TASK_STATES.every((s) => MOVES[s].every((next) => TASK_STATES.includes(next))));
 });
 

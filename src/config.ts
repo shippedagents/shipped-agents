@@ -80,7 +80,7 @@ export interface Limits {
   quoteClient: Bucket;
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
-  /** Delivered jobs left to a silence refund after which a wallet gets no new quotes. */
+  /** Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes. */
   silences: number;
 }
 

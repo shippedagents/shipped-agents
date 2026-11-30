@@ -416,6 +416,8 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
       const message = `The seat was ended early on ${day(at)}: ${reason} The unused part of its payment goes back to the wallet that paid.`;
       const cutTasks = store.tx(() => {
         const tasks = cut(h, at, () => true, message);
+        // Its messages stop with it: the worker ends a run whose task is no longer working.
+        for (const task of live(h)) store.tasks.move(task.id, "working", "failed", { error: message });
         move(h, grace ? "grace" : "releasing", { ends_at: Math.min(h.ends_at, at), grace_until: grace ? at + settings.grace : null, ended_by: "operator", reason, renew: 0, retire: retire ? 1 : h.retire });
         store.quotes.expireFor(agentId);
         status(agentId, "reserved");

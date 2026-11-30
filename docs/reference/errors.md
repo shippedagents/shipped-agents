@@ -77,7 +77,7 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `quoteIp` | Quotes from one network address, on top of `ip` | 20 | 0.5 a minute |
 | `quoteClient` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | 10 | 0.5 a minute |
 | `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
-| `silences` | Delivered jobs left to a refund without a ruling, after which a wallet gets no new quotes | 2 | |
+| `silences` | Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes | 2 | |
 
 On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`.
 
@@ -153,7 +153,7 @@ On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC inste
 | `not_a_party` | Only the client and the reviewer can read this report. | `src/access.ts` |
 | `not_an_operator` | That wallet is not an operator of this desk. | `src/access.ts` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `src/catalog.ts` |
-| `not_taking_work` | … jobs delivered to this wallet were left unreviewed until they refunded it, so the desk takes no new work from it. | `src/desk.ts` |
+| `not_taking_work` | … jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it. | `src/desk.ts` |
 | `not_the_holder` | Only the client who holds this seat can read it. | `src/access.ts` |
 
 ### 404 Not found
@@ -178,6 +178,7 @@ On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC inste
 | `changed` | The stored bundle does not match its hash. | `src/catalog.ts` |
 | `conflict` | The task moved on while this request ran. Read it again. | `src/api.ts` |
 | `finished` | The task is already …. | `src/desk.ts` |
+| `insufficient_usdg` | This wallet holds …. Funding this job takes ……. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `src/desk.ts` |
 | `movement_under_way` | Varies. | `src/desk.ts` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `src/skills/seat.ts` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `src/desk.ts` |
@@ -190,7 +191,6 @@ On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC inste
 | `paying` | The payment is still settling. Wait for it to settle or lapse. | `src/desk.ts` |
 | `payment_used` | That payment authorization was already used. Nothing more was charged. Pay again from your wallet. | `src/desk.ts`, `src/usage.ts` |
 | `quote_used` | That quote has already been used. Ask for a new one. (and 1 more) | `src/desk.ts` |
-| `refund_under_way` | The refund has started, so the task cannot be retried. | `src/desk.ts` |
 | `releasing` | This seat is already being released. | `src/lifecycle.ts` |
 | `renewal_closing` | This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you. | `src/desk.ts` |
 | `renewal_not_open` | This seat runs until …. Renewal opens … days before that. | `src/desk.ts` |

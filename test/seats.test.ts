@@ -479,6 +479,19 @@ test("an operator ends a seat early: the fee for the time used moves to revenue 
   assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).endedBy, "operator");
 });
 
+test("an operator ending a seat early stops the messages it is running", async () => {
+  const { client, agentId } = await buy();
+  const sent = sentSchema.parse(await (await send(client, agentId, "Summarise the partner thread from Monday.")).json());
+  assert.equal(d.store.tasks.get(sent.taskId)!.state, "working");
+  const path = `/v1/ops/seats/${agentId}/end`;
+  const body = JSON.stringify({ reason: "The client asked us to stop.", grace: true });
+  const res = await d.request(path, { method: "POST", headers: { "content-type": "application/json", ...(await d.opsHeaders("POST", path, body)) }, body });
+  assert.equal(res.status, 200, await res.clone().text());
+  const message = d.store.tasks.get(sent.taskId)!;
+  assert.equal(message.state, "failed");
+  assert.match(message.error!, /ended early.*The client asked us to stop\./);
+});
+
 test("cancelling renewal refunds a renewal paid for a month that has not started, and keeps the usage it paid for", async () => {
   const { client, agentId, holding } = await buy();
   const msg = sentSchema.parse(await (await send(client, agentId, "One thing before the month ends.")).json());

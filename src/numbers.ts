@@ -55,6 +55,8 @@ export interface JobFacts {
   ruling: number;
   ruledBy: Address;
   settled: boolean;
+  /** It held its amount and the worker's bond at some point, so its client funded it. */
+  funded: boolean;
 }
 
 export type JobOf = (jobId: string) => Promise<JobFacts | null>;
@@ -75,7 +77,7 @@ export function deedJobs(reads: Pick<PublicClient, "readContract">, deeds: Addre
     const deed = await reads.readContract({ address: deeds, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)] });
     if (deed.creator === zeroAddress) return null;
     const tag = readJobTag(deed.terms.milestone);
-    const facts: JobFacts = { worker: getAddress(deed.creator), client: getAddress(deed.terms.refundTo), amount: tag?.amount ?? 0n, remainderBps: deed.remainderBps, ruling: deed.ruling, ruledBy: getAddress(deed.ruledBy), settled: deed.status === SETTLED };
+    const facts: JobFacts = { worker: getAddress(deed.creator), client: getAddress(deed.terms.refundTo), amount: tag?.amount ?? 0n, remainderBps: deed.remainderBps, ruling: deed.ruling, ruledBy: getAddress(deed.ruledBy), settled: deed.status === SETTLED, funded: tag !== null && deed.balance >= tag.amount + tag.bond };
     if (facts.settled) settled.set(jobId, facts);
     return facts;
   };
@@ -157,7 +159,7 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
   const ended = hires
     .filter((h) => h.product === "job" && h.job && outside(h))
     .map((h) => jobs.get(h.job!.id))
-    .filter((j): j is JobFacts => Boolean(j))
+    .filter((j): j is JobFacts => Boolean(j?.funded))
     .map(jobOutcome)
     .filter((o) => o === "accepted" || o === "rejected" || o === "silence" || o === "conceded");
   const accepted = ended.filter((o) => o === "accepted").length;

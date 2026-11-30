@@ -1,8 +1,21 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
-import type { Hex } from "viem";
+import { parseSignature, type Hex } from "viem";
+import { USDG, USDG_DOMAIN } from "../src/chain.ts";
+import { tokenAbi } from "../src/settlement.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+
+const transferTypes = {
+  TransferWithAuthorization: [
+    { name: "from", type: "address" },
+    { name: "to", type: "address" },
+    { name: "value", type: "uint256" },
+    { name: "validAfter", type: "uint256" },
+    { name: "validBefore", type: "uint256" },
+    { name: "nonce", type: "bytes32" },
+  ],
+} as const;
 
 let d: DeskWorld;
 let seatId: string;
@@ -172,6 +185,34 @@ test("the worker's hooks can fire twice after a crash and the money still moves 
   assert.equal((d.store.tasks.get(failed.taskId)!.error!.match(/goes back to/g) ?? []).length, 1, "the refund line is written once");
 });
 
+
+test("a payment whose request ended before settlement frees the seat at once, and goes back if it settles later", async () => {
+  await d.addAgent("seat");
+  const a = await d.client(10_000_000n);
+  const q = await d.quote(seat(a.address));
+  const id = (q.terms as { agentId: string }).agentId;
+  const message = { from: a.address, to: d.tillAddress, value: SEAT, validAfter: 0n, validBefore: (await d.w.reads.getBlock()).timestamp + 300n, nonce: `0x${"04".repeat(32)}` as Hex };
+  const signature = await a.signTypedData({ domain: { ...USDG_DOMAIN, chainId: 31337, verifyingContract: USDG }, types: transferTypes, primaryType: "TransferWithAuthorization", message });
+  const payload = { signature, authorization: { ...message, value: SEAT.toString(), validAfter: "0", validBefore: message.validBefore.toString() } };
+  const task = await d.desk.holdPaid(q.quoteId, await d.sign(a, q), payload);
+  d.desk.canceled(payload, "The connection closed before settlement.");
+  assert.equal(d.store.tasks.get(task.id)!.state, "failed");
+  assert.equal(d.store.agents.get(id)!.status, "idle", "the seat is free again at once");
+
+  // Whoever holds the signed authorization can still submit it while it is valid.
+  const till = await d.balance(d.tillAddress);
+  const { v, r, s } = parseSignature(signature);
+  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [message.from, message.to, message.value, 0n, message.validBefore, message.nonce, Number(v), r, s] }) });
+  assert.equal(await d.balance(a.address), 10_000_000n - SEAT);
+  d.store.db.prepare("update till_payments set created_at = created_at - 600 where task_id = ?").run(task.id);
+  await d.desk.tick();
+  await until(() => d.till.forTask(task.id)[0]!.state === "refunded", "the late payment to go back");
+  assert.equal(await d.balance(a.address), 10_000_000n, "the payer has every unit back");
+  assert.equal(await d.balance(d.tillAddress), till, "nothing of it stays in the till");
+  assert.match(d.store.tasks.get(task.id)!.error!, /settled after its request had ended.*goes back to/);
+  assert.equal(d.store.tasks.get(task.id)!.state, "failed");
+  d.store.agents.setStatus(id, "retired");
+});
 
 test("a payment whose settlement is unconfirmed waits for the chain; one that never settled is voided and frees the seat", async () => {
   const id = await d.addAgent("seat");
