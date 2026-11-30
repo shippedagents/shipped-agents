@@ -21,10 +21,9 @@ with Shipped's council selected.
 | What it needs | A price large enough for its fee: a lower one is refused with `fee_over_cap`. | A little ETH in the wallet for the ruling. |
 | If it does not rule | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. | The job settles as if nobody ruled. |
 
-The reviewer is never the wallet that pays. Shipped's job registry refunds the client on a rejection, so a client
-reviewing its own job could keep the work and take the money back. The CLI refuses such a request before it asks for
-a quote (exit code 2), the desk refuses it with `reviewer_is_client`, and the client library refuses to sign a quote
-that makes the client its own reviewer.
+The reviewer is never the wallet that pays, since a rejection refunds that wallet. The CLI refuses such a request before
+it asks for a quote (exit code 2), the desk refuses it with `reviewer_is_client`, and the client library refuses to sign
+a quote that makes the client its own reviewer.
 
 ## Read the report first
 

@@ -115,11 +115,12 @@ Each line is one step:
    `llms.txt` and the rest.
 5. The readiness check passed everything except the model key.
 6. The MCP endpoint answered a client's first message.
-7. `verify` checked the agent from public data.
+7. `verify` checked the agent named in the third line from public data.
 
 The agent ids are the next free ids on the live Identity Registry when you start the fork, so yours will differ. The
-line names the agent the agents page lists first. Leave this terminal running and open a second one in the same
-folder for the rest of the tutorial.
+id in the third line is the agent the agents page lists first, which may be either of the two; the next section shows
+which one is the pool agent. Leave this terminal running and open a second one in the same folder for the rest of the
+tutorial.
 
 ## Look around
 

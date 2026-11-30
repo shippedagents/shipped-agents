@@ -176,7 +176,7 @@ open, the task asks you to fund it, with the job and the agreement to check as t
       } }]
     }
   ],
-  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8682/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
+  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8632/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
 }
 ```
 
@@ -262,7 +262,7 @@ task `working`, with the desk's task id in the metadata:
       "timestamp": "2026-11-30T09:12:15.583Z"
     },
     "artifacts": [],
-    "metadata": { "shippedTaskId": "40c0bca6-17b8-42fa-aaf6-cdbac483a78a", "status": "http://127.0.0.1:8682/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a" }
+    "metadata": { "shippedTaskId": "40c0bca6-17b8-42fa-aaf6-cdbac483a78a", "status": "http://127.0.0.1:8632/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a" }
   }
 }
 ```
@@ -325,11 +325,11 @@ A delivered job, in A2A 0.3, from a development desk set to take every brief (th
       "…": "…",
       "parts": [
         { "kind": "data", "data": { "format": "shipped-agents/report-envelope/v1", "reportHash": "0x1b2c0eefa75f1d7daaaba1467144cd97f59e5b69e7c5acee631a7f053fa88c66", "termsHash": "0x83622e4bcd0cb4bf42818d6996a559f0aa349732f373f6466baab30d5e07ad04", "summary": "Median gas on Robinhood Chain last week, with the method.", "…": "…" } },
-        { "kind": "text", "text": "The full report: http://127.0.0.1:8682/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69/report (for the client and reviewer, on a wallet signature)" }
+        { "kind": "text", "text": "The full report: http://127.0.0.1:8632/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69/report (for the client and reviewer, on a wallet signature)" }
       ]
     }
   ],
-  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8682/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
+  "metadata": { "shippedTaskId": "3a1794e3-ca7f-4362-a02f-995fbed95b69", "status": "http://127.0.0.1:8632/v1/tasks/3a1794e3-ca7f-4362-a02f-995fbed95b69" }
 }
 ```
 
@@ -377,7 +377,7 @@ done
 
 ```text
 {"code":-32001,"message":"No task has that id."}
-{"id":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","state":"TASK_STATE_COMPLETED","artifacts":["envelope"],"metadata":{"shippedTaskId":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","status":"http://127.0.0.1:8682/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a"}}
+{"id":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","state":"TASK_STATE_COMPLETED","artifacts":["envelope"],"metadata":{"shippedTaskId":"40c0bca6-17b8-42fa-aaf6-cdbac483a78a","status":"http://127.0.0.1:8632/v1/tasks/40c0bca6-17b8-42fa-aaf6-cdbac483a78a"}}
 ```
 
 Keep `metadata.shippedTaskId` from the first answer that carries it. A signature or a payment sent on a quote id still

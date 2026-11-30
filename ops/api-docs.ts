@@ -87,11 +87,11 @@ export function render(doc: ReturnType<typeof openapi>): string {
   const out = [
     "# Shipped Agents API",
     "",
-    `Generated from \`/openapi.json\` by \`ops/api-docs.ts\`. A test fails when this file and the document disagree, so run \`node ops/api-docs.ts\` after changing a route. Version ${doc.info.version}.`,
+    `Generated from the desk's \`/openapi.json\`. Version ${doc.info.version}.`,
     "",
     doc.info.description,
     "",
-    `Every route is relative to \`${doc.servers[0]!.url}\`. For the whole hire, step by step, read [hiring.md](hiring.md).`,
+    `Every route is relative to \`${doc.servers[0]!.url}\`.${doc.servers[0]!.description ? ` ${doc.servers[0]!.description} [Status](status.md) says what is live.` : ""} For the whole hire, step by step, read [hiring.md](hiring.md).`,
     "",
     "## Signatures and payments",
     "",

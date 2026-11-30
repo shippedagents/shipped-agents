@@ -249,7 +249,8 @@ could not be checked is listed in `notChecked`, never as passed. The checks are 
 | `allowUnattested` | Accepts a report from a development runtime: `enclave` fails, is excused, and a warning says so. |
 | `termsHash` | Adds the `terms` check against the hash you signed. |
 
-Without an RPC (another chain and no `rpc`), the chain checks are listed as not checked under `chain`.
+Without an RPC (another chain and no `rpc`), the chain checks are listed as not checked under `chain`. Settled
+payments on another chain are listed under `other_chains`: `npm run cli -- verify ledger <agentId>` checks them.
 
 ### `readRaw(taskId, headers?)`
 
@@ -296,13 +297,13 @@ gives the exact messages and hashes.
 | `seat.schedules.delete(agentId, scheduleId)` | `POST /v1/seats/{id}/schedules/{scheduleId}/delete` | `{ deleted }`. |
 | `seat.topup(agentId, { model?, spend? }, { maxPrice? })` | `POST /v1/seats/{id}/topups`, then its `pay` | `{ topup }`. Orders model use and spending in USDG with a signed request, checks the desk priced it at exactly the sum (`CheckFailed` `price`), then pays over x402 under the checks a hire's payment gets. |
 | `seat.cancelRenewal(agentId)` | `POST /v1/seats/{id}/renewal/cancel` | `{ seat, refunded }`: the seat, and the renewals refunded. |
-| `seat.deleteData(agentId)` | `POST /v1/seats/{id}/data/delete` | `{ deleted, parts: [{ name, clean }] }`. It cannot be undone. |
+| `seat.deleteData(agentId)` | `POST /v1/seats/{id}/data/delete` | `{ deleted, parts: [{ name, clean }], at }`. It cannot be undone. |
 | `seat.skills.list(agentId)` | `GET /v1/seats/{id}/skills` | `{ skills }`. Public, unsigned. |
 | `seat.skills.install(agentId, bundle)` | `POST /v1/seats/{id}/skills` | `{ name, version, hash, warnings, files }`. `bundle` is `{ files: [{ path, content }] }` with base64 content, as `npm run cli -- skills pack` writes it from a checkout. |
 | `seat.skills.select(agentId, product)` | `POST /v1/seats/{id}/skills/catalog` | Loads a catalog skill by its product id. |
 | `seat.skills.remove(agentId, name)` | `POST /v1/seats/{id}/skills/{name}/remove` | Removes an upload or a catalog pick. |
 | `seat.secrets.put(agentId, skill, name, value)` | `PUT /v1/seats/{id}/secrets/{skill}/{name}` | `{ secret }`. The value goes to the desk once and is never shown again. |
-| `seat.secrets.list(agentId)` | `POST /v1/seats/{id}/secrets/list` | `{ secrets }`: names and times only. |
+| `seat.secrets.list(agentId)` | `POST /v1/seats/{id}/secrets/list` | `{ secrets: [{ skill, name, createdAt, updatedAt, unreadable? }] }`: names and times, never values. `unreadable: true` marks a secret whose sealed copy no longer opens: nothing can send it, and a run that needs it stops as stuck, until you store it again with `seat.secrets.put`. |
 | `seat.secrets.delete(agentId, skill, name)` | `POST /v1/seats/{id}/secrets/{skill}/{name}/delete` | `{ deleted: { skill, name } }`. |
 
 [Take a seat and send it work](../hire/seat.md) and [Skills and secrets on a seat](../hire/seat-skills.md) show them in
@@ -337,8 +338,9 @@ covers review.
 
 ## Errors
 
-Every error the client throws is a `ShippedError` with a stable `code` and a message that says what to do. The
-classes are exported from `src/client.ts`.
+Every error the client throws itself is a `ShippedError` with a stable `code` and a message that says what to do. The
+classes are exported from `src/client.ts`. Amount options and the funding step can also throw the error of Shipped's
+job SDK, `CallsError`, which carries a `code` too.
 
 | Class | `code` | Extra fields | When |
 | --- | --- | --- | --- |
@@ -346,7 +348,7 @@ classes are exported from `src/client.ts`.
 | `OverLimit` | `over_limit` | `limit`, `wanted` | A payment over `maxPrice` or what is left of `limit`. |
 | `Declined` | `declined` | | `confirm` returned false. |
 | `QuoteExpired` | `quote_expired` | | The quote ran out, or is too close to its end for the next step. Ask for a new one. |
-| `DeskRefusal` | the desk's code | `status`, `retryAfter` | The desk answered with an error. `code` and the message are the desk's own; [Errors and rate limits](errors.md) lists them. |
+| `DeskRefusal` | the desk's code | `status`, `retryAfter` | The desk answered with an error. `code` and the message are the desk's own, or `http_<status>` when the answer had no JSON error (a proxy's page, for example); [Errors and rate limits](errors.md) lists them. |
 | `RateLimited` | the desk's code | `status` 429, `retryAfter` | A rate limit whose wait is longer than `maxWait`, or one still in force after every attempt. |
 | `Unreachable` | `unreachable` or `unavailable` | | No answer after every attempt, or a desk still restarting (502, 504, or a 503 without its own reason). |
 | `ShippedError` | see below | | Everything else. |
@@ -394,6 +396,10 @@ sends job transactions through it, so the wallet signs them. Leave out `nodeChec
 listed as not checked, and `verifyAgent` throws `needs_node`. The hiring web app is built this way
 ([web/desk.ts](../../web/desk.ts)); its build ([ops/build-web.ts](../../ops/build-web.ts)) bundles the library with
 esbuild and maps `node:crypto`, `node:fs` and `node:path` to the small shims in [web/shims](../../web/shims).
+
+From a page on another origin, the desk answers its public routes and the seat routes cross-origin, from the origins
+it allows (`SA_CORS_ORIGINS`; any by default), and exposes `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE`, `X-Request-Id` and
+`Retry-After` to your script. Operator routes, `/metrics` and the mail webhook do not answer cross-origin.
 
 ## Lower-level modules
 

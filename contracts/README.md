@@ -2,8 +2,8 @@
 
 The Engagement Registry records three things about an ERC-8004 agent: the provider that runs it, the clients it works
 for and the period of each engagement, and where to find evidence about the runtime that holds its wallet key. A
-provider is recorded only with its own signature, and an engagement only with the client's. Engagements cannot be
-backdated and are never deleted; ending one only shortens it.
+provider is recorded only with its own consent (its signature, or its own transaction), and an engagement only with
+the client's. Engagements cannot be backdated and are never deleted; ending one only shortens it.
 
 There is one registry per chain, bound at deployment to one Identity Registry. It has no owner, no administrator, no
 upgrade path and no payable function. The interface in `src/IEngagementRegistry.sol` is a proposed extension to
@@ -13,34 +13,58 @@ may still change.
 
 The registry is not deployed on any mainnet.
 
-## Layout
+## Interface
 
-| Path | What it holds |
-| --- | --- |
-| `src/EngagementRegistry.sol`, `src/IEngagementRegistry.sol` | The contract and its interface |
-| `test/EngagementRegistry.t.sol` | Every rule of the interface and its reference values, 75 tests. It depends on nothing else in `test/` |
-| `test/EngagementRegistry.fuzz.t.sol` | 47 fuzz tests, at least one for each external function |
-| `test/EngagementRegistry.security.t.sol` | 21 tests for the security notes below |
-| `test/EngagementRegistry.invariant.t.sol` | The stateful invariant suite and its handler |
-| `test/mocks/` | An Identity Registry that answers like the one on Robinhood Chain, and ERC-1271 signers that misbehave in every way the tests need |
-| `lib/forge-std/` | [forge-std](https://github.com/foundry-rs/forge-std) v1.16.2, `src/` only, under its MIT or Apache-2.0 licence |
-| `.gas-snapshot` | `forge snapshot` output for the spec, fuzz and security suites |
-| `mutation-test.sh` | Makes 43 deliberate changes to the contract, one at a time, and checks that each one makes a test fail |
+A signed consent is an EIP-712 signature under the domain name `EngagementRegistry`, version `1`, the chain id and
+the registry's address (`DOMAIN_SEPARATOR()`), over one of two types:
 
-## Running the tests
-
-```sh
-forge test                        # about 2 min: 1,024 runs per fuzz test, 256 invariant runs of 100 calls
-FOUNDRY_PROFILE=deep forge test   # about 28 min: 20,000 runs per fuzz test, 1,024 invariant runs of 250 calls
-forge test --gas-report
-forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1 --check
-./mutation-test.sh                # about 30 min: every deliberate change, each against every suite
+```text
+Provider(uint256 agentId,address provider,address owner,uint256 nonce,uint256 deadline)
+Engagement(uint256 agentId,address client,address provider,uint64 start,uint64 end,bytes32 termsHash,uint256 nonce,uint256 deadline)
 ```
 
-From the repository root, `npm run contracts:test` runs `forge test`, and `npm run abi` rebuilds the contract and
-regenerates `src/abi`. The snapshot covers the spec, security and fuzz suites. The fuzz statistics in it repeat
-exactly with a fixed seed on one thread; more threads draw the inputs in a different order. The invariant suite
-reports calls rather than gas and is left out.
+| Function | Who may call it | What it does |
+| --- | --- | --- |
+| `setProvider(agentId, provider, nonce, deadline, signature)` | The agent's owner or an approved address | Names the provider. It takes the provider's `Provider` signature unless the provider is the caller, and deletes the agent's runtime record |
+| `unsetProvider(agentId)` | The provider, the owner or an approved address | Removes the provider record |
+| `openEngagement(agentId, client, start, end, termsURI, termsHash, nonce, deadline, clientSignature)` | The agent's current provider | Records an engagement and returns its id. It takes the client's `Engagement` signature unless the client is the provider. A `start` of 0 means now, an `end` of 0 means open-ended |
+| `endEngagement(engagementId)` | The client, the engagement's provider, the current provider, the owner or an approved address | Sets the end to now, or to the start if the engagement has not begun |
+| `setRuntime(agentId, evidenceType, measurement, evidenceURI, evidenceHash)` | The agent's current provider | Records runtime evidence, bound to the agent's current wallet |
+
+Anyone can read:
+
+| Function | Returns |
+| --- | --- |
+| `providerOf(agentId)` | The provider, or zero while another owner holds the agent |
+| `getEngagement(engagementId)` | The stored engagement: agent, client, provider, start, end, `openedAt` and terms hash |
+| `getAgentEngagements(agentId)`, `getClientEngagements(client)` | Every engagement id of the agent or the client, oldest first |
+| `isEngaged(agentId, client, timestamp)` | Whether an engagement of that client with that agent covers the time |
+| `bindingOf(agentId)` | `keccak256(abi.encode(chainid, identityRegistry, agentId, agentWallet))` |
+| `runtimeOf(agentId)` | The evidence type, measurement, evidence hash, binding and time recorded, or empty values while the record does not apply |
+| `nonceUsed(signer, nonce)` | Whether the signer's nonce is spent |
+| `getIdentityRegistry()`, `DOMAIN_SEPARATOR()` | The bound Identity Registry, and the EIP-712 domain separator |
+
+The terms URI and the evidence URI are emitted and not stored, so readers take them from the events.
+
+| Event | Emitted by | Indexed |
+| --- | --- | --- |
+| `ProviderSet(agentId, provider, owner)` | `setProvider` | All three |
+| `ProviderUnset(agentId, provider, unsetBy)` | `unsetProvider` | All three |
+| `EngagementOpened(engagementId, agentId, client, provider, start, end, termsURI, termsHash)` | `openEngagement`, with the stored start | `engagementId`, `agentId`, `client` |
+| `EngagementEnded(engagementId, agentId, endedBy, end)` | `endEngagement` | `engagementId`, `agentId`, `endedBy` |
+| `RuntimeSet(agentId, provider, evidenceType, measurement, evidenceURI, evidenceHash, binding)` | `setRuntime` | `agentId`, `provider` |
+
+| Error | When |
+| --- | --- |
+| `NotAuthorized` | The caller may not make this call |
+| `ZeroAddress` | A zero provider or client, an agent with no wallet in `setRuntime`, or a zero Identity Registry at deployment |
+| `NoProvider` | The agent has no current provider |
+| `InvalidSignature` | The signature is not the signer's |
+| `SignatureExpired` | The block's time is past the signature's deadline |
+| `NonceUsed` | The signer has spent that nonce |
+| `InvalidTerm` | The start is in the past, or the end is not after the start |
+| `UnknownEngagement` | No engagement has that id |
+| `AlreadyEnded` | The engagement has ended, or was ended before it began |
 
 ## Invariants
 
@@ -84,60 +108,6 @@ engagement never stored, an end never written, an inclusive end, the wrong party
 a provider or record evidence, evidence kept when a provider is named, `runtimeOf` ignoring its provider or its
 binding, a fixed chain id, events with the wrong values, and a payable, delegating or self-destructing function added,
 among others. Each change makes at least one test fail, and the script exits with an error if one does not.
-
-## Build and verification
-
-`foundry.toml` pins everything that reaches the compiler: solc 0.8.28, EVM target `prague` (forge's default changes
-between releases), the optimizer at 200 runs, no IR pipeline, and explicit remappings with auto-detection off (so a
-library added to `lib/` cannot change the metadata). The CBOR metadata stays in the bytecode with its IPFS hash
-(`bytecode_hash = "ipfs"`, `cbor_metadata = true`). Sourcify needs that hash for an exact match, and it changes only
-when a source file or a pinned setting changes. `src/abi/engagement-registry.bytecode.ts` is byte for byte what
-`forge build` produces; `npm run abi` regenerates it after any change to `src/`.
-
-The runtime code uses PUSH0 and MCOPY. A read-only `eth_call` on Robinhood Chain in November 2026 showed that the chain
-executes both.
-
-## Deploying
-
-```sh
-cd contracts && forge build && cd ..
-DEPLOY_RPC_URL=… DEPLOYER_KEY=… SHIPPED_MAINNET_GO=yes node ops/deploy-registry.ts
-```
-
-On every chain but an anvil node the script refuses to send without `SHIPPED_MAINNET_GO=yes`. It also refuses if
-`src/abi` differs from the build in `contracts/out`, and if `name()` on the Identity Registry is not `AgentIdentity`.
-After the deploy it checks that the registry is bound to the right Identity Registry and that the code at the new
-address is the build's runtime code with the Identity Registry address written into its immutable. It writes
-`contracts/deployments/4663.json` (address, block, transaction, code hash, compiler, EVM target) and prints the
-Sourcify command:
-
-```sh
-cd contracts && forge verify-contract --chain 4663 --verifier sourcify <address> \
-  src/EngagementRegistry.sol:EngagementRegistry --constructor-args <abi-encoded identity registry>
-```
-
-The deploy was rehearsed on an anvil fork of Robinhood Chain against the live Identity Registry, with a throwaway key.
-The script wrote `deployments/local-4663.json` (local records are gitignored) and its code check passed. A
-separate `solc --standard-json` compile from the metadata alone produced byte-identical code and identical
-metadata, and the CBOR in the deployed code carries the IPFS hash of that metadata, which is what Sourcify compares
-for an exact match. Sourcify lists chain 4663 as supported.
-
-Gas from transaction receipts on that fork. The figures include the 21,000 base cost; the L1 data fee on Robinhood
-Chain comes on top.
-
-| Call | Gas |
-| --- | --- |
-| Deploy | 1,929,127 |
-| `setProvider`, signed by the provider | 119,999 |
-| `setProvider`, owner names itself | 91,260 |
-| `setProvider`, over a provider that had recorded evidence | 54,608 |
-| `openEngagement`, client's first with this agent | 297,452 |
-| `openEngagement`, later ones | 246,267 |
-| `openEngagement`, provider as its own client | 212,120 |
-| `setRuntime` | 162,242 |
-| `endEngagement` | 35,669 |
-| `unsetProvider` | 27,073 |
-| `isEngaged`, per engagement in the agent's list (cold read) | about 4,740 |
 
 ## Security notes
 
@@ -208,3 +178,88 @@ owner holds the agent and applies again if the stored owner holds it again, so a
 transferred agent should call `unsetProvider`. Evidence is void while the agent's wallet differs from the one it is
 bound to and counts again if that wallet returns, so readers should treat any change of `agentWallet` after `setAt`
 as retiring it.
+
+## For contributors
+
+### Layout
+
+| Path | What it holds |
+| --- | --- |
+| `src/EngagementRegistry.sol`, `src/IEngagementRegistry.sol` | The contract and its interface |
+| `test/EngagementRegistry.t.sol` | Every rule of the interface and its reference values, 75 tests. It depends on nothing else in `test/` |
+| `test/EngagementRegistry.fuzz.t.sol` | 47 fuzz tests, at least one for each external function |
+| `test/EngagementRegistry.security.t.sol` | 21 tests for the security notes above |
+| `test/EngagementRegistry.invariant.t.sol` | The stateful invariant suite and its handler |
+| `test/mocks/` | An Identity Registry that answers like the one on Robinhood Chain, and ERC-1271 signers that misbehave in every way the tests need |
+| `lib/forge-std/` | [forge-std](https://github.com/foundry-rs/forge-std) v1.16.2, `src/` only, under its MIT or Apache-2.0 licence |
+| `.gas-snapshot` | `forge snapshot` output for the spec, fuzz and security suites |
+| `mutation-test.sh` | Makes 43 deliberate changes to the contract, one at a time, and checks that each one makes a test fail |
+
+### Running the tests
+
+```sh
+forge test                        # about 2 min: 1,024 runs per fuzz test, 256 invariant runs of 100 calls
+FOUNDRY_PROFILE=deep forge test   # about 28 min: 20,000 runs per fuzz test, 1,024 invariant runs of 250 calls
+forge test --gas-report
+forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1 --check
+./mutation-test.sh                # about 30 min: every deliberate change, each against every suite
+```
+
+From the repository root, `npm run contracts:test` runs `forge test`, and `npm run abi` rebuilds the contract and
+regenerates `src/abi`. The snapshot covers the spec, security and fuzz suites. The fuzz statistics in it repeat
+exactly with a fixed seed on one thread; more threads draw the inputs in a different order. The invariant suite
+reports calls rather than gas and is left out.
+
+### Build and verification
+
+`foundry.toml` pins everything that reaches the compiler: solc 0.8.28, EVM target `prague` (forge's default changes
+between releases), the optimizer at 200 runs, no IR pipeline, and explicit remappings with auto-detection off (so a
+library added to `lib/` cannot change the metadata). The CBOR metadata stays in the bytecode with its IPFS hash
+(`bytecode_hash = "ipfs"`, `cbor_metadata = true`). Sourcify needs that hash for an exact match, and it changes only
+when a source file or a pinned setting changes. `src/abi/engagement-registry.bytecode.ts` is byte for byte what
+`forge build` produces; `npm run abi` regenerates it after any change to `src/`.
+
+The runtime code uses PUSH0 and MCOPY. A read-only `eth_call` on Robinhood Chain in November 2026 showed that the chain
+executes both.
+
+### Deploying
+
+```sh
+cd contracts && forge build && cd ..
+DEPLOY_RPC_URL=… DEPLOYER_KEY=… SHIPPED_MAINNET_GO=yes node ops/deploy-registry.ts
+```
+
+On every chain but an anvil node the script refuses to send without `SHIPPED_MAINNET_GO=yes`. It also refuses if
+`src/abi` differs from the build in `contracts/out`, and if `name()` on the Identity Registry is not `AgentIdentity`.
+After the deploy it checks that the registry is bound to the right Identity Registry and that the code at the new
+address is the build's runtime code with the Identity Registry address written into its immutable. It writes
+`contracts/deployments/4663.json` (address, block, transaction, code hash, compiler, EVM target) and prints the
+Sourcify command:
+
+```sh
+cd contracts && forge verify-contract --chain 4663 --verifier sourcify <address> \
+  src/EngagementRegistry.sol:EngagementRegistry --constructor-args <abi-encoded identity registry>
+```
+
+The deploy was rehearsed on an anvil fork of Robinhood Chain against the live Identity Registry, with a throwaway key.
+The script wrote `deployments/local-4663.json` (local records are gitignored) and its code check passed. A
+separate `solc --standard-json` compile from the metadata alone produced byte-identical code and identical
+metadata, and the CBOR in the deployed code carries the IPFS hash of that metadata, which is what Sourcify compares
+for an exact match. Sourcify lists chain 4663 as supported.
+
+Gas from transaction receipts on that fork. The figures include the 21,000 base cost; the L1 data fee on Robinhood
+Chain comes on top.
+
+| Call | Gas |
+| --- | --- |
+| Deploy | 1,929,127 |
+| `setProvider`, signed by the provider | 119,999 |
+| `setProvider`, owner names itself | 91,260 |
+| `setProvider`, over a provider that had recorded evidence | 54,608 |
+| `openEngagement`, client's first with this agent | 297,452 |
+| `openEngagement`, later ones | 246,267 |
+| `openEngagement`, provider as its own client | 212,120 |
+| `setRuntime` | 162,242 |
+| `endEngagement` | 35,669 |
+| `unsetProvider` | 27,073 |
+| `isEngaged`, per engagement in the agent's list (cold read) | about 4,740 |

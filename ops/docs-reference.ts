@@ -76,7 +76,7 @@ function cliBlock(): string {
   const common = help([]).split("Every command also takes:")[1]!.split("\n\nExit codes:")[0]!.trimEnd();
   return CLI_COMMANDS.map(([name, args]) => {
     const text = name === "shipped-agents" ? help([]) : help(args).split("\n\nEvery command also takes:")[0]!;
-    return `### ${name === "shipped-agents" ? "Overview" : `\`${name}\``}\n\n\`\`\`text\n${text.replace(`Every command also takes:${common}`, "Every command also takes: see Common options.")}\n\`\`\``;
+    return `### ${name === "shipped-agents" ? "Overview" : `\`${name}\``}\n\n\`\`\`text\n${text.replace(`Every command also takes:${common}`, "Every command also takes the options under Output and settings, above.")}\n\`\`\``;
   }).join("\n\n");
 }
 
@@ -193,21 +193,112 @@ function configBlock(): string {
     .join("\n\n");
 }
 
-// Errors: every code the desk answers with, found where it is thrown.
+// Errors: every code the desk answers with, found where it is thrown, with the routes it comes from.
 
 interface Failure {
   status: number;
   code: string;
   detail: string;
   file: string;
+  /** Where a caller meets it: the HTTP routes, an MCP tool, or only the agent's own tool calls. */
+  reach: "http" | "mcp" | "agent";
 }
 
 const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized", 402: "Payment required", 403: "Forbidden", 404: "Not found", 409: "Conflict", 410: "Gone", 413: "Too large", 422: "Unprocessable", 429: "Too many requests", 500: "Server error", 502: "Upstream failure", 503: "Unavailable" };
 
+/** The routes each file's refusals come from. A file that throws and is not listed stops the generator. */
+const ROUTES: Record<string, string> = {
+  "src/access.ts": "Signed requests: private reports, seat reads, `/v1/ops`",
+  "src/catalog.ts": "`/v1/catalog`",
+  "src/desk.ts": "`/v1/quotes` (quote, accept, pay), `/v1/ops`",
+  "src/email.ts": "`POST /v1/inbound/email`",
+  "src/hiring.ts": "`/v1/tasks`",
+  "src/lifecycle.ts": "`/v1/seats`, renewal quotes, `/v1/ops`",
+  "src/mcp.ts": "`/mcp`",
+  "src/operator.ts": "`/v1/ops`",
+  "src/quote.ts": "`POST /v1/quotes`",
+  "src/seats.ts": "`/v1/seats`",
+  "src/secrets.ts": "`/v1/seats/{agentId}/secrets`",
+  "src/settlement.ts": "x402 payments",
+  "src/skills/seat.ts": "`/v1/seats/{agentId}/skills`",
+  "src/skills/signed.ts": "Signed seat skill, secret and catalog actions",
+  "src/usage.ts": "`/v1/seats/{agentId}/topups`",
+  "Shipped's SDK, job terms": "`POST /v1/quotes`",
+};
+
+/**
+ * src/api.ts holds the shared front of every route, so its codes are placed one by one. `null` marks a code no caller
+ * receives: the x402 layer answers a pay route without a payment before the route's own check runs.
+ */
+const API_ROUTES: Record<string, string | null> = {
+  bad_request: "Routes that take a body",
+  conflict: "Any route",
+  internal: "Any route",
+  not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`",
+  not_found: "Any route",
+  no_inbox: "`POST /v1/inbound/email`",
+  not_opened: "`POST /v1/quotes/{quoteId}/pay`",
+  payment_required: null,
+  payments_off: "x402 pay routes",
+  rate_limited: "Any route but `/health` and `/ready`",
+  shutting_down: "Any route",
+  too_large: "Routes that take a body",
+  topup_expired: "`POST /v1/seats/{agentId}/topups/{topupId}/pay`",
+  unknown_quote: "`/v1/quotes/{quoteId}` routes",
+  unknown_topup: "`POST /v1/seats/{agentId}/topups/{topupId}/pay`",
+};
+
+/**
+ * Stretches of code whose refusals never reach an HTTP caller: secret handling inside the agent's own requests (the
+ * agent's model reads them as tool errors), and MCP tools (returned as `isError` text). Each is found by its first and
+ * last line, and a marker that is missing stops the generator.
+ */
+const SPANS: { file: string; from: string; to: string; reach: Failure["reach"] }[] = [
+  { file: "src/secrets.ts", from: "export function injectSecrets(", to: "\nfunction forms(", reach: "agent" },
+  { file: "src/secrets.ts", from: "    reveal(agentId: string", to: "\n    },\n", reach: "agent" },
+  { file: "src/mcp.ts", from: "export const deskVerifier", to: "\nexport function inProcess(", reach: "mcp" },
+  { file: "src/bin/mcp.ts", from: "  const registryOf = ", to: "\n  };\n", reach: "mcp" },
+];
+
+function reachOf(file: string, text: string, index: number): Failure["reach"] {
+  for (const span of SPANS.filter((s) => s.file === file)) {
+    const from = text.indexOf(span.from);
+    if (from < 0) throw new Error(`ops/docs-reference.ts: ${JSON.stringify(span.from)} is no longer in ${file}. Update SPANS.`);
+    const to = text.indexOf(span.to, from + span.from.length);
+    if (to < 0) throw new Error(`ops/docs-reference.ts: the end of ${JSON.stringify(span.from)} in ${file} is not found. Update SPANS.`);
+    if (index >= from && index < to) return span.reach;
+  }
+  return "http";
+}
+
+/** The literal message, with each interpolation shown as an ellipsis. Nested template literals are skipped whole. */
 function detailOf(raw: string): string {
-  const literal = /^"((?:[^"\\]|\\.)*)"/.exec(raw) ?? /^'((?:[^'\\]|\\.)*)'/.exec(raw) ?? /^`((?:[^`\\]|\\.)*)`/.exec(raw);
+  if (raw.startsWith("`")) {
+    let out = "";
+    for (let i = 1, depth = 0; i < raw.length; i++) {
+      const c = raw[i]!;
+      if (c === "\\") {
+        if (depth === 0) out += raw.slice(i, i + 2);
+        i++;
+      } else if (depth === 0 && c === "`") return out.replace(/\\"/g, '"').replace(/\\n/g, " ").replace(/…(\s*…)+/g, "…");
+      else if (depth === 0 && c === "$" && raw[i + 1] === "{") {
+        depth = 1;
+        out += raw.startsWith("${seconds(", i) ? "… seconds" : "…";
+        i++;
+      } else if (depth > 0 && c === "{") depth++;
+      else if (depth > 0 && c === "}") depth--;
+      else if (depth === 0) out += c;
+      else if (c === "`") {
+        const close = raw.indexOf("`", i + 1);
+        if (close < 0) return "";
+        i = close;
+      }
+    }
+    return "";
+  }
+  const literal = /^"((?:[^"\\]|\\.)*)"/.exec(raw) ?? /^'((?:[^'\\]|\\.)*)'/.exec(raw);
   if (!literal) return "";
-  return literal[1]!.replace(/\$\{seconds\([^)]*\)\}/g, "… seconds").replace(/\$\{[^}]*\}/g, "…").replace(/\\"/g, '"').replace(/\\n/g, " ");
+  return literal[1]!.replace(/\\"/g, '"').replace(/\\n/g, " ");
 }
 
 // Each pattern looks ahead for the message instead of consuming it, so a throw that follows close behind another is
@@ -216,6 +307,7 @@ const THROWN: [RegExp, (m: RegExpMatchArray) => { status: number; code: string; 
   [/new (?:DeskError|HttpError|CatalogError|SeatSkillError|MailError)\(\s*(\d{3}),\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: Number(m[1]), code: m[2]!, raw: m[3]! })],
   [/new QuoteError\(\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: 400, code: m[1]!, raw: m[2]! })],
   [/new SecretError\(\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: m[1] === "too_many" ? 409 : 400, code: m[1]!, raw: m[2]! })],
+  [/new ShippedError\(\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: 0, code: m[1]!, raw: m[2]! })],
   [/json\(\{ error: "([a-z_]+)", detail: (?=([\s\S]{0,300}?) \}(?:, (\d{3}))?\))/g, (m) => ({ status: Number(m[3] ?? 200), code: m[1]!, raw: m[2]! })],
 ];
 
@@ -225,7 +317,7 @@ function sdkFailures(): Failure[] {
   const text = readFileSync(at(file), "utf8");
   const start = text.indexOf("export function jobTerms(");
   const body = text.slice(start, text.indexOf("\nexport function", start + 1));
-  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: detailOf(m[1]!), file: "Shipped's SDK, job terms" }));
+  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: detailOf(m[1]!), file: "Shipped's SDK, job terms", reach: "http" as const }));
 }
 
 function failures(): Failure[] {
@@ -235,28 +327,65 @@ function failures(): Failure[] {
     for (const [pattern, read] of THROWN) {
       for (const m of text.matchAll(pattern)) {
         const { status, code, raw } = read(m);
-        out.push({ status, code, detail: detailOf(raw), file });
+        const reach = reachOf(file, text, m.index!);
+        // A ShippedError carries no status: it reaches a caller only as an MCP tool's answer.
+        if (status === 0 && reach !== "mcp") continue;
+        out.push({ status, code, detail: detailOf(raw), file, reach });
       }
     }
   }
-  return [...out, ...sdkFailures()].filter((f) => f.status >= 400);
+  return [...out, ...sdkFailures()].filter((f) => f.status >= 400 || f.status === 0);
+}
+
+function routesOf(f: Failure): string {
+  if (f.file === "src/api.ts") {
+    const route = API_ROUTES[f.code];
+    if (route === undefined) throw new Error(`ops/docs-reference.ts: src/api.ts answers ${f.code}; add it to API_ROUTES.`);
+    return route ?? "";
+  }
+  const route = ROUTES[f.file];
+  if (!route) throw new Error(`ops/docs-reference.ts: ${f.file} throws ${f.code}; add the file to ROUTES.`);
+  return route;
+}
+
+const detailCell = (list: Failure[]) => {
+  const details = [...new Set(list.map((x) => x.detail).filter(Boolean))];
+  return `${cell(details[0] ?? "Varies.")}${details.length > 1 ? ` (and ${details.length - 1} more)` : ""}`;
+};
+
+/** The largest request body each part of the desk reads, from the bodyLimit calls that set it. */
+function sizesBlock(): string {
+  const limit = (file: string, mount: string) => {
+    const text = readFileSync(at(file), "utf8");
+    const m = new RegExp(`${mount.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")},\\s*bodyLimit\\(\\{ maxSize: ([\\d\\s*]+),`).exec(text);
+    if (!m) throw new Error(`ops/docs-reference.ts: no body limit for ${mount} in ${file}.`);
+    const bytes = m[1]!.split("*").reduce((n, x) => n * Number(x.trim()), 1);
+    return bytes % (1024 * 1024) === 0 ? `${bytes / 1024 / 1024} MB` : `${bytes / 1024} KB`;
+  };
+  return [
+    "## Request size",
+    "A request whose body is over its limit is refused with `413 too_large` before the desk reads it.",
+    ["| Requests | Largest body |", "| --- | --- |", `| Under \`/v1\`, a skill bundle or catalog submission included (after base64) | ${limit("src/api.ts", '"/v1/*"')} |`, `| Under \`/v1/ops\` | ${limit("src/api.ts", '"/v1/ops/*"')} |`, `| \`/mcp\` | ${limit("src/mcp.ts", "MCP_PATH")} |`, `| \`/a2a\` | ${limit("src/a2a.ts", "A2A_PATH")}, answered as JSON-RPC error \`-32600\` |`].join("\n"),
+  ].join("\n\n");
 }
 
 function errorsBlock(): string {
+  const all = failures();
   const byKey = new Map<string, Failure[]>();
-  for (const f of failures()) byKey.set(`${f.status} ${f.code}`, [...(byKey.get(`${f.status} ${f.code}`) ?? []), f]);
+  for (const f of all.filter((x) => x.reach === "http" && routesOf(x) !== "")) byKey.set(`${f.status} ${f.code}`, [...(byKey.get(`${f.status} ${f.code}`) ?? []), f]);
   const statuses = [...new Set([...byKey.values()].map((f) => f[0]!.status))].sort((a, b) => a - b);
   const tables = statuses.map((status) => {
     const rows = [...byKey.entries()]
       .filter(([, f]) => f[0]!.status === status)
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([, f]) => {
-        const details = [...new Set(f.map((x) => x.detail).filter(Boolean))];
-        const sources = [...new Set(f.map((x) => (x.file.startsWith("src/") ? `\`${x.file}\`` : x.file)))].join(", ");
-        return `| \`${f[0]!.code}\` | ${cell(details[0] ?? "Varies.")}${details.length > 1 ? ` (and ${details.length - 1} more)` : ""} | ${sources} |`;
-      });
-    return [`### ${status} ${STATUS[status] ?? ""}`.trimEnd(), "", "| `error` | Example `detail` | Thrown in |", "| --- | --- | --- |", ...rows].join("\n");
+      .map(([, f]) => `| \`${f[0]!.code}\` | ${detailCell(f)} | ${[...new Set(f.map(routesOf))].join("; ")} |`);
+    return [`### ${status} ${STATUS[status] ?? ""}`.trimEnd(), "", "| `error` | Example `detail` | Comes from |", "| --- | --- | --- |", ...rows].join("\n");
   });
+  const outside = (reach: Failure["reach"]) => {
+    const byCode = new Map<string, Failure[]>();
+    for (const f of all.filter((x) => x.reach === reach)) byCode.set(f.code, [...(byCode.get(f.code) ?? []), f]);
+    return ["| Code | Example detail |", "| --- | --- |", ...[...byCode.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([code, f]) => `| \`${code}\` | ${detailCell(f)} |`)].join("\n");
+  };
   const limits = [
     "| Limit | Applies to | Burst | Refill |",
     "| --- | --- | --- | --- |",
@@ -267,7 +396,19 @@ function errorsBlock(): string {
     `| \`silences\` | Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");
   const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`.`;
-  return `${limits}\n\n${jsonRpc}\n\n## Every error code\n\n${tables.join("\n\n")}`;
+  return [
+    limits,
+    jsonRpc,
+    sizesBlock(),
+    "## Every error code",
+    tables.join("\n\n"),
+    "### Codes only MCP tools return",
+    "An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP route sends them.",
+    outside("mcp"),
+    "### Codes an agent's own requests see",
+    "These come back to the agent's model when a request it makes with a stored secret is refused before it leaves the enclave. No caller receives them: the agent reports the task as stuck, and the seat's holder fixes the secret or the skill.",
+    outside("agent"),
+  ].join("\n\n");
 }
 
 // MCP: the tools each server lists, read from the servers themselves.
@@ -292,7 +433,7 @@ function toolTable(tools: Tool[]): string {
       const params = Object.entries(properties).map(([name, p]) => `| \`${name}\` | ${p.enum ? p.enum.map((v) => JSON.stringify(v)).join(" \\| ") : (p.type ?? "any")} | ${required.has(name) ? "yes" : "no"} | ${cell(p.description ?? "")} |`);
       const flags = Object.entries(tool.annotations ?? {}).filter(([k, v]) => k.endsWith("Hint") && v === true).map(([k]) => k.replace(/Hint$/, ""));
       const description = (tool.description ?? "").replace(/\s*This server signs and pays with[\s\S]*$/, "").replace(/\s*Wallet 0x[0-9a-fA-F]{40}; [\s\S]*$/, "");
-      return [`#### \`${tool.name}\``, "", tool.title ? `**${tool.title}.** ${description}` : description, "", ...(flags.length ? [`Hints: ${flags.join(", ")}.`, ""] : []), ...(params.length ? ["| Parameter | Type | Required | Notes |", "| --- | --- | --- | --- |", ...params] : ["No parameters."])].join("\n");
+      return [`### \`${tool.name}\``, "", tool.title ? `**${tool.title}.** ${description}` : description, "", ...(flags.length ? [`Hints: ${flags.join(", ")}.`, ""] : []), ...(params.length ? ["| Parameter | Type | Required | Notes |", "| --- | --- | --- | --- |", ...params] : ["No parameters."])].join("\n");
     })
     .join("\n\n");
 }

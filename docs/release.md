@@ -85,6 +85,10 @@ other setting arrives as an environment variable instead of in the measured comp
 
 ## One-time setup
 
+These steps set up the on-chain key service on Base, where new code gets keys only after the app's Safe approves its
+compose hash; [The enclave](enclave.md#who-can-run-other-code-against-the-keys) compares it with Phala Cloud's default
+key service.
+
 1. **Safe on Base.** The app contract lives on Base, whatever chain the agents work on, so the Safe that owns it is
    on Base too. Do not transfer the app contract to an address nobody controls: the CVM would be frozen on its current
    code.
@@ -133,14 +137,16 @@ other setting arrives as an environment variable instead of in the measured comp
 ```sh
 git status --short                        # clean tree; build from a fresh worktree of the release commit
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH \
+docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH --provenance=false --sbom=false \
   --output type=image,name=<registry>/shipped-agents:<release>,rewrite-timestamp=true,push=true .
 docker buildx imagetools inspect <registry>/shipped-agents:<release>     # the digest to pin
 ```
 
-Build twice from the same commit and compare the digests; if they differ, compare the two images with `diffoci` before
-trusting either. CI makes the same check on every change: it builds the image twice from scratch with
-`SOURCE_DATE_EPOCH` and `rewrite-timestamp` and fails when the two image manifests differ. Check the runtime before pinning it:
+`--provenance=false` and `--sbom=false` keep Docker from attaching attestations to the pushed image, so the digest
+names the image alone. Build twice from the same commit and compare the digests; if they differ, compare the two
+images with `diffoci` before trusting either. CI makes the same check on every change: it builds the image twice from
+scratch with these flags, `SOURCE_DATE_EPOCH` and `rewrite-timestamp`, and fails when the two image manifests differ.
+Check the runtime before pinning it:
 
 ```sh
 docker run --rm --read-only --entrypoint /nodejs/bin/node <image>@sha256:<digest> --version     # v24
@@ -148,8 +154,10 @@ docker run --rm --read-only --tmpfs /tmp -e SA_DEV=1 -e SA_DATA_DIR=/tmp/data -e
 curl -s localhost:8080/health                                          # {"ok":true}
 ```
 
-Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request, and checks
-that it runs Node and holds the web build. It does not push the image.
+Continuous integration builds the image for linux/amd64 on every push to `main` and every pull request. It checks that
+the image runs Node and holds the web build, boots the desk from it read-only in development mode against a local
+chain (the health, readiness, record and web routes have to answer, and the desk has to stop cleanly), and builds it a
+second time to compare. It does not push the image.
 
 ### Write the release compose
 
@@ -293,6 +301,9 @@ whole folder as one archive under the app's key (`backup` in `src/seal.ts`) and 
 files go in as they are and the store is encrypted by the archive itself. The archive opens in any CVM of the same app
 whose compose hash the KMS allows at those epochs, so it can be kept anywhere, including off Phala. The CLI writes it
 with mode 0600.
+
+The staging folder is in the CVM's `/tmp`, which the release compose sizes at 64 MB, so a backup needs the staging
+copy of the data folder, database included, to fit in 64 MB.
 
 Restoring is a library function today: `restore(archive, emptyDir, sealer, keyFor?)` in `src/seal.ts`. It refuses a
 data folder that is not empty, writes every file back, and re-seals them under the current epochs when the archive

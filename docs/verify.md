@@ -17,7 +17,7 @@ against a [development desk](tutorials/development-desk.md), which can show ever
 | That a delivered report is the one the enclave attested | `npm run cli -- report <taskId>` | [Read and verify a report](hire/reports.md) |
 | What the agent, product and numbers pages publish, and in which format | `curl` | [The public record](verify/public-record.md) |
 | What each field of the evidence document means, and which values to pin | | [Runtime evidence, field by field](verify/evidence.md) |
-| The same checks without this repository's code | `cast`, `curl`, `jq`, `openssl`, `dcap-qvl` | [Check it by hand](verify/by-hand.md) |
+| The same checks without this repository's code | `cast`, `curl`, `jq`, `shasum`, `xxd`, `openssl`, `dcap-qvl` | [Check it by hand](verify/by-hand.md) |
 
 The commands sign nothing and need no wallet. They read Robinhood Chain, the Engagement Registry, Intel's collateral
 for each quote, and the desk's public exports.
@@ -59,7 +59,8 @@ when the matching option is not given:
 | `SA_PCCS_URL` | | The PCCS Intel's collateral is fetched from. Phala's by default |
 
 These are the names the rest of the command line reads too. `SA_RPC_URL` and `SA_ENGAGEMENT_REGISTRY` still work when
-the new names are unset.
+the new names are unset. A registry variable that is not an address is ignored, and the desk then names the registry;
+`--registry` refuses a malformed address with exit 2.
 
 ### Options
 
@@ -67,11 +68,11 @@ the new names are unset.
 | --- | --- |
 | `--registry <address>` | The Engagement Registry. For `verify agent` and `verify ledger`, without it the desk's `/v1/config` names one. For `verify numbers`, the registry is the one `/numbers.json` names, and a registry you give is compared with it. Pass an address you trust from elsewhere, so you are not trusting the desk for it |
 | `--rpc <url>` | A Robinhood Chain endpoint. Public endpoints when none is given. Any honest node gives the same answers |
-| `--desk <url>` | Where `/v1/config` and the exports are read. `https://desk.shippedagents.com` by default. `verify agent` fetches the evidence from the address recorded on chain; when that address is on this desk's origin it is read from the desk directly, which is how a local development desk's agents are checked |
+| `--desk <url>` | Where `/v1/config` and the exports are read. `https://desk.shippedagents.com` by default. `verify agent` fetches the evidence from the address recorded on chain; when that address is on this desk's origin it is read from the desk directly, which is how a local development desk's agents are checked. No desk is deployed yet, so pass the address of the desk you are checking |
 | `--pins <file>` | Values to check the evidence against ([Items that need your pins](verify/agent.md#items-that-need-your-pins)) |
 | `--allow-unattested` | Accept evidence and checkpoints from a development runtime. They are listed as not checked, so the result is never `VERIFIED` |
 | `--max-age <days>` | The oldest evidence accepted, by the chain's clock. 30 by default. It applies to every command: `verify ledger` and `verify numbers` pass it to the agent checks they run |
-| `--chain-rpc <chainId>=<url>` | An endpoint for another chain agents pay on. Repeat it for more. Base (8453) has public endpoints built in |
+| `--chain-rpc <chainId>=<url>` | An endpoint for another chain agents pay on. Repeat it for more. Without it, `SA_RPC_URL_<chainId>` from your environment is used, then a chain's `rpc` in `SA_CHAINS`, then the public endpoints built in for Base (8453) |
 | `--json` | Print the result as JSON instead of the report, with the same exit code |
 | `-h`, `--help` | Print the usage and exit with 0 |
 
@@ -85,9 +86,9 @@ Every command uses the same codes:
 | --- | --- |
 | 0 | Every check passed, and nothing was left unchecked. The last line starts `VERIFIED` |
 | 1 | A check failed. The last line starts `FAILED` and names the checks. A desk export or an evidence address that does not answer, or that the network guard refuses, is a failed check (`export`, `exports`, `fetch`) |
-| 2 | The command line was wrong: an unknown option, a missing or malformed agent id, or a bad `--max-age`, `--chain-rpc` or pins file. Nothing was read |
+| 2 | The command line was wrong: an unknown option, a missing or malformed agent id, or a bad `--registry`, `--max-age`, `--chain-rpc` or pins file. Nothing was checked. A desk whose `/v1/config` names a registry that is not an address ends here too |
 | 3 | No check failed, and some items were not checked. The last line starts `NOT FULLY CHECKED` and names them. Intel's collateral that could not be fetched leaves `intel` here |
-| 4 | The check could not run: the RPC failed (a timeout, a 429, a 503), or no registry was given and the desk's `/v1/config` could not be read. The command prints `Verification could not run: …` and judges nothing. Only a contract revert means an agent does not exist |
+| 4 | The check could not run: the RPC failed (a timeout, a 429, a 503), or no registry was given and the desk's `/v1/config` could not be read or names none. The command prints `Verification could not run: …` and judges nothing. Only a contract revert means an agent does not exist |
 
 ## Reading the report
 

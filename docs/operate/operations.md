@@ -83,7 +83,9 @@ the indexer's lag. While the desk shuts down it answers 503 with a single failin
 checks](development-desk.md#health-and-readiness) lists each one. The release compose's container health check calls
 `/health`.
 
-`/metrics` needs an operator signature, like every operator route, so the CLI reads it:
+`/metrics` needs an operator signature, like every operator route, and each read needs its own: the signature holds
+for 60 seconds and its nonce is accepted once. A scraper has to sign every request the way the CLI does, so poll
+`ops metrics` from a host that holds an operator key, or watch `/ready`, which needs no signature. The CLI reads it:
 
 ```sh
 npm run cli -- ops metrics
@@ -250,10 +252,10 @@ npm run cli -- ops rotate 26695 Rehearsing a wallet rotation on the development 
 }
 ```
 
-The new key is created inside the desk. The agent's identity, its USDG and its gas move to it, the new key becomes the
-agent's wallet, the desk is named its provider again, and fresh evidence is recorded. The old key stays sealed under
-`keys/retired/` in case funds arrive at the old address later. That is up to five transactions from the agents'
-wallets and one from the desk.
+The new key is created inside the desk. The agent's identity, its USDG and its gas on Robinhood Chain move to it, the
+new key becomes the agent's wallet, the desk is named its provider again, and fresh evidence is recorded. Balances on
+any other chain, such as USDC on Base, stay at the old address. The old key stays sealed under `keys/retired/`, and no
+operator command spends from it. That is up to five transactions from the agents' wallets and one from the desk.
 
 The desk refuses a rotation while the agent has work in flight or a delivered job waiting for its reviewer (409
 `busy`), and for a retired agent (409 `retired`). If a rotation stops partway it answers 502 `rotation_incomplete`;
@@ -403,7 +405,7 @@ The desk refuses while the payment is still settling (409 `paying`) and for a ta
 ### Refund a payment
 
 `ops refund` sends a task's payment back from the till to the wallet that paid it, while the money is still in the
-till:
+till. A payment that is still settling can be refunded too, and the refund is made once it settles:
 
 ```sh
 npm run cli -- ops refund afed686c-0f59-471b-90e5-712478add796 The client asked to cancel before work began.
@@ -734,8 +736,9 @@ Wrote a sealed backup of 744087 bytes to desk-backup.sealed.
 
 The desk copies its data folder to a staging folder in the system's temporary directory, takes a consistent copy of
 its database there with sqlite's `VACUUM INTO`, seals the whole folder as one archive under the enclave's key, deletes
-the staging folder and returns the archive. The CLI writes it with mode 0600, and the desk logs `ops: backup taken`
-with its size.
+the staging folder and returns the archive. In a release that directory is the CVM's `/tmp`, which the release compose
+sizes at 64 MB, so a backup needs the staging copy of the data folder, database included, to fit in 64 MB. The CLI
+writes the archive with mode 0600, and the desk logs `ops: backup taken` with its size.
 
 The archive opens only inside a CVM of the same app whose code the key service allows, so it can be kept anywhere.
 Restoring it is a function in the code today, `restore` in `src/seal.ts`, with no command, route or script around it.
@@ -759,20 +762,49 @@ milliseconds and client address, and every operator request also gets an `ops: r
 wallet. A client can send its own `x-request-id` (8 to 64 letters, digits, dots, dashes or underscores); the desk uses
 it and returns it on the answer, so one id follows a request through the logs.
 
-Lines that need a person:
+These lines need a person. The worker writes its own lines at level `info`, each starting `task <id>:`; the last two
+rows are among them, so an alert on `warn` and `error` alone does not see them:
 
 | Line | What it means |
 | --- | --- |
+| `no operator wallet is set (SA_OPERATORS)…`, `no trusted proxy is set (SA_TRUSTED_PROXIES)…` (warn, at boot) | Outside development mode, a setting the release needs is empty. Set it in the release's settings and release again. |
 | `desk loop failed`, `seats loop failed`, `pool loop failed` (error) | One pass of a background loop failed; the next pass runs 15 seconds later. Also counted in `shipped_agents_loop_errors_total`. |
 | `indexer sync failed` (warn) | The indexer could not read the registry's events; `/ready` fails once it falls 600 blocks behind. |
 | `request failed` (error) | A request ended in a 500; the client was told to try again. |
+| `desk: agent cannot take a job` (warn) | The job agent lacks the gas or the bond to open a job, and clients are told to ask again in a few minutes (503 `agent_unavailable`). Run `ops funding` and send what it lists. |
+| `desk: advance failed` (error) | An opening step stopped on an error; the desk loop runs it again. If it repeats, read the task with `ops task`. |
+| `desk: job outcome not read` (warn) | The desk could not read how a job ended on Shipped's registry; the next pass reads it again. |
 | `till: release not decided`, `till: refund not decided` (error) | A payment's movement could not be decided; read the task with `ops task`. |
+| `till: movement will be retried`, `till: movement not done yet`, `seats: till movement will be retried`, `usage: top-up movement will be retried` (warn) | A release or refund the till decided has not reached the chain yet; the next pass tries again. If it repeats, `ops retry <taskId>` pushes it. |
+| `till: payment not checked against the chain yet` (warn) | The till could not read whether a payment settled. The payment stays pending and is read again on the next pass. |
+| `till: settlement payer differs from the authorization's signer` (warn) | The settlement names another payer than the wallet that signed, and the till records the settlement's payer. Read the task with `ops task` before you refund it. |
 | `seats: release step failed`, `seats: expiry step failed` (error) | A seat's release or month end failed; the desk retries, and `ops seat` shows the error. |
+| `seats: release not done; the agent stays held back` (warn) | A seat's release has not finished, and `why` says what is left; the desk tries again with a growing wait. |
 | `seats: a client's delete left data behind` (error) | A client's data deletion found something left; read it with `ops seat`. |
 | `desk: the bond is refused by the agent's policy` (error) | The job agent's caps do not allow the bond a job needs. |
 | `ops: rotating an agent's wallet` (warn) | An operator started a rotation, with the reason. |
+| `task <id>: concede failed: …` (info) | A failed job's concession did not reach the chain. The job's terms still refund the client, by a rejection or once the review window closes; read the task with `ops task`. |
+| `task <id>: dropped a torn final line of <n> bytes from <path>` (info) | A transcript whose last line was cut short by a stop was repaired when it was opened again. No action unless it repeats. |
 
-In the release compose, Docker keeps the desk's logs in up to five files of 10 MB each.
+In the release compose, Docker keeps the desk's logs in up to five files of 10 MB each. The release deploys the CVM
+with `--no-public-logs`, so its container logs are not published
+([Releasing the enclave](../release.md#one-time-setup)), and the image has no shell to read them from inside the
+container.
+
+## When the desk does not start
+
+The desk checks its configuration before it serves anything, and stops with one of these messages when a check
+fails. The measured configuration, the blocked-payee list and the dstack image are checked outside development mode
+only.
+
+| Message | Cause | What to do |
+| --- | --- | --- |
+| `The runtime configuration is not the measured one: …` | A setting differs from the measured compose (`<name> differs from the measured value`), is set outside it (`<name> is set but not in the measured compose`), a secret does not come from an encrypted variable (`<name> must come from an encrypted variable`), or `DSTACK_SIMULATOR_ENDPOINT` is set | Correct the release's settings, write the compose again and release it; pass secrets only as encrypted variables |
+| `SA_BLOCKED_PAYEES is not set. …` | The blocked-payee list is missing | Set it as an encrypted variable, empty to block none |
+| `<token> on <chain> signs under another domain than …` | The token the chain registry pins answers with another signing domain | Point the chain's RPC at the right chain, or correct the token's domain in `SA_CHAINS` |
+| `Two spending rules cover …`, `…'s caps have to grow from a payment to a job to a day.`, `A dollar total is set, and no spending rule is for a dollar stablecoin.`, and the other messages about spending rules | `SA_CAPS`, `SA_CAPS_TOTAL`, `SA_DOLLAR_ASSETS` and `SA_CHAINS` do not agree | Correct the settings the message names |
+| `The card limits have to grow from a card to a job to an agent's day to the desk's day.` | `SA_CARD_MAX`, `SA_CARD_PER_JOB`, `SA_CARD_PER_DAY` and `SA_CARD_DESK_PER_DAY` are out of order | Set them in that order, each no larger than the next |
+| `The dstack guest agent at … does not serve the v1 API, which needs a dstack 0.6 OS image: …` | The CVM runs an older dstack OS image | Deploy on the image [Releasing the enclave](../release.md#one-time-setup) names |
 
 ## What needs a person
 

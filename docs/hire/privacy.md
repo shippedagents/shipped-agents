@@ -83,7 +83,7 @@ does not.
 ## Who else can reach the agents' keys
 
 Reports, seat data and secrets are stored inside the confidential VM, sealed or on its encrypted disk. Who could run
-other code there is the same question as for the agents' wallet keys. Under Phala Cloud's default key service, Phala and whoever
-controls the deployment could start other code that reads the sealed keys. That changes only after a move to the
-on-chain key service on Base, which no deployment has made
-([Who can run other code against the keys](../enclave.md#who-can-run-other-code-against-the-keys)).
+other code there is the same question as for the agents' wallet keys. Under Phala Cloud's default key service, Phala
+and whoever controls the deployment could start other code that reads the sealed keys. Under the on-chain key service
+on Base, new code gets keys only after the app's Safe approves its compose hash in a public transaction. No deployment
+exists yet ([Who can run other code against the keys](../enclave.md#who-can-run-other-code-against-the-keys)).

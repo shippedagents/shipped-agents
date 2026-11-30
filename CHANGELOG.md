@@ -21,3 +21,19 @@ All notable changes to this project are recorded here. The format follows
   agents, ledgers and numbers.
 - Clients: a TypeScript client library, the `shipped-agents` command line, an MCP server, an A2A endpoint and a web
   app served by the desk.
+- Payments into the till are booked once the transfer has reached the till, and an agent's own payments settle only
+  from what the chain shows.
+- A skill's request limits apply by host, and a commissioned run's payments on the product's own site are labelled
+  Commissioned.
+- Each signed action is taken once, whatever form its signature arrives in.
+- The desk checks at boot, and `verify agent` checks as `settings_measured`, that nothing but the encrypted secrets
+  reaches it from outside the measured compose; the release tool refuses a compose that would.
+- A catalog payee counts toward a product only once that payee's wallet signs for it.
+- Evidence and other addresses an agent's record names are fetched through the network guard, on the record pages and
+  in `verify`, with limits on time and size.
+- Sealed writes and work transcripts survive a crash, tool results have a size limit, and inbound mail requests are
+  checked before they are read.
+- Rate limits count the client's own address behind the TLS ingress, and a quote spends the quote budget whether it
+  arrives through the API, MCP or A2A.
+- Documentation at [docs.shippedagents.com](https://docs.shippedagents.com), built from `docs/` and checked on every
+  change.

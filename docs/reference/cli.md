@@ -72,9 +72,9 @@ reads these from the environment when the flag is left out:
 | `SHIPPED_AGENTS_HOME` | | Where saved hires go. `~/.shipped-agents` by default. |
 | `SA_PCCS_URL` | | The collateral service Intel's quote checks read. |
 
-`verify`, `skills`, `mcp` and `ops` take their own flags, listed with each below. `ops` signs with `SA_OPERATOR_KEY`
-([Signatures and authentication](authentication.md#operators)), and `mcp` reads `SHIPPED_AGENTS_MAX_SPEND`
-([MCP](mcp.md)). [Configuration](configuration.md) lists every setting.
+`verify`, `skills` and `ops` take their own flags, listed with each below. `ops` signs with `SA_OPERATOR_KEY`
+([Signatures and authentication](authentication.md#operators)). `mcp` takes no flags of its own and reads its settings,
+`SHIPPED_AGENTS_MAX_SPEND` among them, from the environment ([MCP](mcp.md#your-own-server)). [Configuration](configuration.md) lists every setting.
 
 ## Exit codes
 
@@ -93,8 +93,7 @@ and some items were not checked, 4 the check could not run ([Verifying](../verif
 
 ## Every command
 
-The rest of this page is generated from the CLI by `ops/docs-reference.ts`, and CI fails when it differs from what the
-code prints.
+The rest of this page is the CLI's own help, generated from the code.
 
 <!-- generated:cli -->
 
@@ -141,7 +140,7 @@ Operate a desk
 
 Run npm run cli -- <command> --help for its flags and an example.
 
-Every command also takes: see Common options.
+Every command also takes the options under Output and settings, above.
 
 Exit codes:
   0  Done. For report, every check made passed.

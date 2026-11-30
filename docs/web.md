@@ -115,6 +115,8 @@ background refreshes never open the wallet and wait for the reader instead.
 ## Run it against a development desk
 
 The quickest full setup is the test world: anvil, the desk with the till and x402, a wallet injected into the page.
+The flows drive Playwright's Chromium, so install it once with `npx playwright-core install chromium` (add
+`--with-deps` on Linux). Without it every flow is skipped and the command still passes.
 
 ```sh
 node ops/build-web.ts
@@ -151,5 +153,5 @@ of the build it serves.
   and pins its files, the policy forbids inline script, eval and foreign origins, the mount serves the right paths
   with the right headers and leaves the desk's own alone.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
-- `test/web-browser.test.ts`: seven flows in Chromium against the desk on anvil. Skipped when Playwright's Chromium
+- `test/web-browser.test.ts`: eight flows in Chromium against the desk on anvil. Skipped when Playwright's Chromium
   is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

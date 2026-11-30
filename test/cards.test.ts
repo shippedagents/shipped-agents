@@ -124,6 +124,14 @@ test("llms.txt and skill.md give the real steps", () => {
   assert.ok(cards.llmsTxt().startsWith("# Shipped Agents\n\n> "));
 });
 
+test("skill.md describes the 402 the x402 layer sends, not a desk code", () => {
+  const { cards } = setup();
+  const text = cards.skillMd();
+  assert.ok(text.includes("`PAYMENT-REQUIRED` header"), "names the header that holds the requirement");
+  assert.ok(text.includes('{ "error": "Payment required" }'), "quotes the body x402 answers with");
+  assert.doesNotMatch(text, /payment_required/, "no code an agent could branch on that the pay routes never send");
+});
+
 test("public copy keeps to the copy standard", () => {
   const banned = ["—", "–", "delve", "seamless", "robust", "leverage", "unlock", "empower", "journey", "landscape", "harness", "independent", "unrelated", "no ties", "standalone", "third-party", "third party", "outside", "trustless", "guarantee", "unbreakable", "institutional", "secure", "canary", "rollout", "migration", "feature flag", "ticket", "/Users/"];
   const { cards } = setup();

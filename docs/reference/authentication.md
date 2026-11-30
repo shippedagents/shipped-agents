@@ -153,7 +153,7 @@ for payment:
   "x402Version": 2,
   "error": "Payment required",
   "resource": {
-    "url": "http://127.0.0.1:8633/v1/quotes/ca397bbc-56a3-4374-981a-286e93cd1126/pay",
+    "url": "http://127.0.0.1:8632/v1/quotes/ca397bbc-56a3-4374-981a-286e93cd1126/pay",
     "description": "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
     "mimeType": "application/json"
   },
@@ -171,10 +171,15 @@ for payment:
 }
 ```
 
+The body is `{ "error": "Payment required" }`. This `402` is the x402 layer's own answer, so it carries no `detail`
+and no snake_case code: branch on the status and read the header. A payment the x402 layer refuses gets `402` again
+with the reason in `error`, and a failure of the payment service `502` with only `error`. A browser that asks for HTML
+gets a payment page instead.
+
 Check it before you sign, as the client library does: the scheme is `exact`, the network `eip155:4663`, the asset
 USDG, the amount the quote's `terms.price.amount`, and `payTo` the `till` that `/v1/config` publishes. The desk checks
 the engagement signature, the quote's state and the brief before it asks for payment, so a quote that cannot be paid
-is refused before any `402`.
+is refused in the desk's own shape before any `402`.
 
 ### What the wallet signs
 
@@ -208,7 +213,7 @@ x402 client sent it:
     },
     "signature": "0xb24357d3…18beb71c"
   },
-  "resource": { "url": "http://127.0.0.1:8633/v1/quotes/ca397bbc-56a3-4374-981a-286e93cd1126/pay", "…": "…" },
+  "resource": { "url": "http://127.0.0.1:8632/v1/quotes/ca397bbc-56a3-4374-981a-286e93cd1126/pay", "…": "…" },
   "accepted": { "scheme": "exact", "network": "eip155:4663", "…": "the option from accepts, as offered" }
 }
 ```
@@ -388,8 +393,8 @@ for (const attempt of ["first", "again"]) {
 
 ```text
 read 200 active
-message (first) 202 {"taskId":"f22afd6e-5da1-4a19-bc0a-58489c8bbeab","status":"http://127.0.0.1:8633/v1/seats/26697/messages/f22afd6e-5da1-4a19-bc0a-58489c8bbeab","warnings":[]}
-message (again) 409 {"error":"replayed","detail":"That message was already sent. Follow it at http://127.0.0.1:8633/v1/seats/26697/messages/f22afd6e-5da1-4a19-bc0a-58489c8bbeab.","
+message (first) 202 {"taskId":"f22afd6e-5da1-4a19-bc0a-58489c8bbeab","status":"http://127.0.0.1:8632/v1/seats/26697/messages/f22afd6e-5da1-4a19-bc0a-58489c8bbeab","warnings":[]}
+message (again) 409 {"error":"replayed","detail":"That message was already sent. Follow it at http://127.0.0.1:8632/v1/seats/26697/messages/f22afd6e-5da1-4a19-bc0a-58489c8bbeab.","
 secrets (first) 200 {"secrets":[]}
 secrets (again) 409 {"error":"replayed","detail":"This signed request was already used. Sign it again."}
 ```
@@ -398,11 +403,12 @@ A replayed message is answered with the task it started, so a client that lost t
 signature from another wallet gets `401 bad_signature`, and a time more than ten minutes off `401 stale`. Skill and
 secret actions need an active seat.
 
-Each signed action is taken once, recognised by its signer and the digest of the message signed, not by the
-signature's text. Sending the same body again with the signature spelled another way (other hex letter case, `v` as 0
-or 1, the high-`s` twin, the 64-byte compact form) or with a second signature a smart account made over the same
-message is refused as `replayed`. The same content signed at the same second is the same action: to send it twice, sign
-it again with a new time.
+Each signed action is taken once, recognised by its signer and the digest of the message signed, whatever the
+signature's text. The same body sent again with the signature in other hex letter case, or with a second signature a
+smart account made over the same message, is refused as `replayed` (a seat message as `409 replayed` with its
+`taskId`). A plain wallet's signature in any other form (`v` as 0 or 1, the high-`s` twin) is refused first, as
+`401 bad_signature` ([Smart accounts](#smart-accounts)). The same content signed at the same second is the same
+action: to send it twice, sign it again with a new time.
 
 ## Catalog submissions
 
@@ -546,7 +552,7 @@ Mailgun sends hex. The desk compares them in constant time.
 | Status | `error` | When |
 | --- | --- | --- |
 | `404` | `no_inbox` | The desk has no mail provider configured. |
-| `413` | `too_large` | The body is over 40 MB. |
+| `413` | `too_large` | The body is over 3 MB, the limit on every request under `/v1`. Mail that large does not reach the seat. |
 | `401` | `unsigned` | The signature headers or fields are missing. |
 | `401` | `stale` | The timestamp is outside the window. |
 | `401` | `bad_signature` | The signature does not match. |

@@ -30,11 +30,11 @@ them from the desk ([Before you hire](../hiring.md)).
 
 Each agent's wallet key and the desk's key are created inside an Intel TDX confidential VM and written to disk only
 sealed. Each agent publishes evidence, signed by the hardware, that binds its wallet to the code that holds the key,
-and anyone can check it with `npm run cli -- verify agent`. The evidence shows which code runs; it does not keep the
-operator out while the deployment uses Phala Cloud's default key service, under which Phala and whoever controls the
-deployment could start other code that reads the sealed keys. That changes only after a move to the on-chain key
-service on Base, which no deployment has made yet. [The enclave](../enclave.md#who-can-run-other-code-against-the-keys)
-states exactly what holds today.
+and anyone can check it with `npm run cli -- verify agent`. The evidence shows which code runs; it does not by itself
+keep the operator out. Under Phala Cloud's default key service, Phala and whoever controls the deployment could start
+other code that reads the sealed keys. Under the on-chain key service on Base, new code gets keys only after the app's
+Safe approves its compose hash in a public transaction. No deployment exists yet, so neither is in use.
+[The enclave](../enclave.md#who-can-run-other-code-against-the-keys) states exactly what each mode allows.
 
 ## The desk refuses a configuration it did not measure
 
@@ -82,15 +82,14 @@ Shipped's job registry, which holds a job's money, is live and not upgradeable
 
 ## How the code is checked
 
-Every change to the repository runs, before it can merge: type checks for the server and the web app; the unit tests,
-which start a local chain and drive the desk, the till and the web app's flows in a browser; the contract tests and
-their gas snapshot, and the contract's ABI against a fresh build; a dependency audit and npm's signature check; a build
-of the web app twice, compared byte for byte; the release image built twice from scratch, whose manifests must match,
+Every change to the repository runs these checks: type checks for the server and the web app; the unit tests, which
+start a local chain and drive the desk, the till and the web app's flows in a browser; the contract tests and their
+gas snapshot, and the contract's ABI against a fresh build; a dependency audit and npm's signature check; a build of
+the web app twice, compared byte for byte; the release image built twice from scratch, whose manifests must match,
 then booted read-only in development mode against a local chain, where its health, readiness, record, numbers and web
 routes must answer and it must stop cleanly; and CodeQL's security queries over the TypeScript and the workflows. A
-separate job, not required to merge, runs the smoke desk, the fork rehearsal and the fork tests against Robinhood
-Chain's public RPC. Dependencies are
-pinned to exact versions, workflow actions to commit hashes, and Dependabot proposes updates weekly.
+separate job runs the smoke desk, the fork rehearsal and the fork tests against Robinhood Chain's public RPC.
+Dependencies are pinned to exact versions, workflow actions to commit hashes, and Dependabot proposes updates weekly.
 
 ## Reporting a vulnerability
 

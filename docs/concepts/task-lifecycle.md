@@ -2,7 +2,7 @@
 
 Every hire becomes a task on the desk, and every task moves through the same small set of states, from the payment or
 the signature to a delivered report and, for a job, the reviewer's ruling. This page lists each state, what moves a
-task out of it, the time limits on the work, and what happens when a step fails. A seat's month has a lifecycle of its
+task out of it, the limits on the work, and what happens when a step fails. A seat's month has a lifecycle of its
 own, covered at the end.
 
 ## States
@@ -49,9 +49,10 @@ stateDiagram-v2
   ended --> [*]
 ```
 
-The store that keeps tasks refuses any other move, so a task can never skip a step or come back from a final state.
-`paid`, `refunded` and `ended` are final. A seat's messages are tasks too: each starts directly in `working`, as a
-child of the month's task.
+The store that keeps tasks allows these moves and one more, `failed` → `working`, which no step of the desk and no
+operator command makes today. It refuses any other move, so a task can never skip a step or come back from a final
+state. `paid`, `refunded` and `ended` are final. A seat's messages are tasks too: each starts directly in `working`,
+as a child of the month's task.
 
 ## Per product
 
@@ -68,12 +69,23 @@ child of the month's task.
 | `SA_TASK_MAX_SECONDS` | 7,200 (two hours), at least 300 | The longest one task may run |
 | `SA_DEADLINE_MARGIN_SECONDS` | 900, at least 60 | How long before a job's deadline its run is cut, to leave time to post the report |
 | `SA_WORK_ATTEMPTS` | 3, at least 1 | How often a run that keeps failing is resumed before the task fails |
-| `SA_WORKERS` | 4 | Runs at once across all agents |
+| `SA_WORKERS` | 4, at least 1 | Runs at once across all agents |
 
-A job's run stops at whichever comes first, the task limit or the deadline less the margin, and the agent is asked to
-wrap up as it nears the end. Work is resumable: a run cut off by a restart continues from its last checkpoint, and a
-tool call it was making is never repeated ([The spend policy](spend-policy.md#the-ledger)). Between failed attempts
-the worker waits longer each time.
+A task also has a model budget, counted across every attempt:
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `SA_MAX_ITERATIONS` | 40, at least 1 | Model turns in one task |
+| `SA_TASK_MAX_INPUT_TOKENS` | 4,000,000, at least 100,000 | Input tokens in one task, cache reads included |
+| `SA_TASK_MAX_OUTPUT_TOKENS` | 200,000, at least 10,000 | Output tokens in one task |
+
+A run stops at whichever comes first: the task limit, a job's deadline less the margin, or the end of its model
+budget. At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. When the budget
+runs out, or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from
+then on. A run that ends without one fails with the reason, such as "The run used its model budget and did not
+deliver when asked to." Work is resumable: a run cut off by a restart continues from its last checkpoint, and a tool
+call it was making is never repeated ([The spend policy](spend-policy.md#the-ledger)). Between failed attempts the
+worker waits longer each time.
 
 ## When a step fails
 
@@ -84,14 +96,22 @@ failed:
 - **A run or seat that cannot open**: the till pays the payment back to the wallet that paid, and an engagement that
   was already recorded is ended.
 - **A job whose work fails**: the agent concedes the job, which pays everything it holds, the agent's bond included, to
-  the client.
+  the client. If the concession does not reach the chain, the job's terms still refund the client, by a rejection or
+  by settlement once the review window closes without a ruling.
 - **A run whose work fails**: the till pays the payment back to the wallet that paid.
+- **Work that already paid for something and has no checkpoint to resume from**: it fails instead of starting again
+  from the brief, so nothing is paid twice. The money then goes back as it does for any other failed task.
+- **A seat's message whose work fails**: the message fails on its own and the month runs on. The month's payment
+  covers its messages, so a failed message refunds nothing by itself.
+- **A seat's month an operator stops** (`ops fail`): the seat ends early and enters its grace period, the month's task
+  moves to `ended` instead of `failed`, and the fee for the rest of the month goes back to the wallet that paid.
 
-Opening is retried on its own several times, with a growing wait, before the task fails. Only an operator can send a
-failed task back: `npm run cli -- ops retry <taskId>` returns a task that failed while opening to `opening` and runs
-the step again, as long as its refund has not started. The same command pushes a stuck payment movement or a stuck
-opening step forward. No other failure can be retried; the client hires again instead.
-[Operate a desk](../operate/operations.md) covers the operator commands.
+Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the
+task fails; a revert on chain fails it at once. Only an operator can send a failed task back:
+`npm run cli -- ops retry <taskId>` returns a task that failed while opening to `opening` and runs the step again, as
+long as its refund has not started. The same command pushes a stuck payment movement or a stuck opening step
+forward. No other failure can be retried; the client hires again instead. [Operate a desk](../operate/operations.md)
+covers the operator commands.
 
 ## A seat's month
 
