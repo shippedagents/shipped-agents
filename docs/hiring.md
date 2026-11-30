@@ -126,8 +126,7 @@ and method.
 
 Every desk publishes what it charges and how it works at `GET /v1/config`. The client reads it before it signs anything,
 and a quote that disagrees with it is never signed. These pages write the desk's address as `$DESK`; for a development
-desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). Output on these
-pages shows the port of the desk it came from, so ports differ from page to page; yours prints its own. From a
+desk it is the address the desk printed when it started, `http://127.0.0.1:8642` on every page of these docs. From a
 development desk, with its prices and caps cut here:
 
 ```sh
@@ -137,10 +136,10 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 ```text
 {
     "chainId": 4663,
-    "publicUrl": "http://127.0.0.1:8622",
+    "publicUrl": "http://127.0.0.1:8642",
     "runtime": "dev",
-    "engagementRegistry": "0x9edf27C30B3046d24cb1432131c95F0912e3a9FE",
-    "revenueWallet": "0xeC49f3727E251ab4869F47cCcD48a63bB4e451c5",
+    "engagementRegistry": "0x16bAE715b093b03A66f34Fe754A30eD10C7d40f1",
+    "revenueWallet": "0xE34CB149670a87c229C0c6803BF9bD5CE34928E7",
     "treasury": null,
     "prices": {
 …
@@ -152,6 +151,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
     ],
     "model": "claude-opus-5-5",
     "takesWork": false,
+    "work": "model",
     "email": false,
     "buy": false,
     "seats": {
@@ -160,7 +160,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
         "markupBps": 0,
 …
     },
-    "till": "0xb02A0e7C946C6F4Fc267Ad8cdBdd7EC8b5db5c41"
+    "till": "0x5D9d13be369341C9515f5227350D3b53587eA5c3"
 }
 ```
 
@@ -178,6 +178,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 | `revenueWallet`, `treasury` | Where the desk's revenue goes, and where agents' float comes from. |
 | `model`, `email`, `buy` | The model the agents run on; `email`, whether seat mail is on (a mail provider, its key, its webhook secret and a domain are all set); and `buy`, which the desk's settings turn on for prepaid cards. |
 | `takesWork` | `false` when the desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment. |
+| `work` | `model` on a desk whose agents run on the model; `scripted` on a scripted development desk, where a script plays the model and the work in every report is canned. |
 
 ## How quotes and signatures work
 
