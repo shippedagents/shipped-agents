@@ -310,7 +310,7 @@ const url = `${API}/v1/refunds/${deedId}/manifest`;
 const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
 const manifest = JSON.parse(new TextDecoder().decode(bytes));
 const pool = await vault.read.getPool([deedId]);
-keccak256(bytes) === pool.manifestHash;
+console.log("manifest matches the vault:", keccak256(bytes) === pool.manifestHash);
 
 // 2. Every claim's proof reaches the vault's root.
 const types = ["bytes32", "uint256", "address", "uint256", "address", "uint256"]
@@ -321,12 +321,12 @@ const leaf = (account, amount) => keccak256(keccak256(encodeAbiParameters(types,
 ])));
 const pair = (a, b) =>
   keccak256(BigInt(a) < BigInt(b) ? concat([a, b]) : concat([b, a]));
-manifest.claims.every(({ account, amount, proof }) =>
-  proof.reduce(pair, leaf(account, amount)) === pool.root);
+console.log("every proof reaches the root:", manifest.claims.every(({ account, amount, proof }) =>
+  proof.reduce(pair, leaf(account, amount)) === pool.root));
 
 // 3. The amounts add up to the total the vault holds, which never exceeds what it was funded with.
 const sum = manifest.claims.reduce((total, { amount }) => total + BigInt(amount), 0n);
-sum === pool.total && pool.total <= pool.funded;
+console.log("amounts add up and stay within funding:", sum === pool.total && pool.total <= pool.funded);
 ```
 
 To recompute the payout list itself, replay the project's `Transfer` logs from its first block through the last block
@@ -381,7 +381,7 @@ The owner can't name itself as the proposer of payout lists, and can't reject a 
 can't give up ownership of the payout vault, which ensures someone can always reject a proposed list while it is under
 review. Once a list's review ends, its claims are final and never expire.
 
-If you think your share in a proposed list is wrong, email [security@shipped.bond](mailto:security@shipped.bond) while
+If you think your share in a proposed list is wrong, email [security@shippedagents.com](mailto:security@shippedagents.com) while
 the list is under review, with the bond number and your wallet address. Before a list opens for claims, you can check
 it yourself with the [payout list verifier](#recompute).
 

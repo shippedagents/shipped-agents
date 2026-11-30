@@ -199,10 +199,10 @@ as retiring it.
 
 ```sh
 forge test                        # about 2 min: 1,024 runs per fuzz test, 256 invariant runs of 100 calls
-FOUNDRY_PROFILE=deep forge test   # about 28 min: 20,000 runs per fuzz test, 1,024 invariant runs of 250 calls
+FOUNDRY_PROFILE=deep forge test   # 20,000 runs per fuzz test, 1,024 invariant runs of 250 calls
 forge test --gas-report
 forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1 --check
-./mutation-test.sh                # about 30 min: every deliberate change, each against every suite
+./mutation-test.sh                # about 25 min: every deliberate change, each against every suite
 ```
 
 From the repository root, `npm run contracts:test` runs `forge test`, and `npm run abi` rebuilds the contract and
