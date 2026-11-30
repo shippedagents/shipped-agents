@@ -1,18 +1,19 @@
-import { getAddress, isAddress, parseAbi, parseAbiItem, TransactionReceiptNotFoundError, zeroHash, type Address, type Hash, type LocalAccount, type PublicClient } from "viem";
+import { getAddress, isAddress, parseAbi, parseAbiItem, parseEventLogs, TransactionReceiptNotFoundError, type Address, type Hash, type LocalAccount, type PublicClient } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { on, type Chains } from "./chain.ts";
 import type { Domain } from "./chains.ts";
+import { ranges } from "./indexer.ts";
 import { MAX_AUTHORIZATION_SECONDS, type Authorized, type Ledger, type Status } from "./ledger.ts";
 import { NetError, type Net } from "./net.ts";
 
 const authorizationAbi = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
 const authorizationUsed = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
 
-/** How far back the log of a used authorization is looked for, to name its transaction. */
-const LOG_WINDOW = 20_000n;
+/** How far behind the ledger's clock the chain's block times may run, when searching for a payment's blocks. */
+const CLOCK_MARGIN = 600;
 
 export interface Resolution {
   status: Status;
@@ -57,21 +58,23 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
   const payer = entry.via ?? agent;
 
   if (!("authorization" in sent)) {
-    const receipt = await reads.getTransactionReceipt({ hash: sent.tx }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
-    if (receipt?.status === "success") {
-      settle(sent.tx);
-      return { status: "settled", tx: sent.tx, detail: `Paid in ${sent.tx}.` };
-    }
-    if (receipt) {
-      fail(`reverted in ${sent.tx}`);
-      return { status: "failed", tx: sent.tx, detail: `Not paid: ${sent.tx} reverted, so nothing moved.` };
-    }
-    if (sent.nonce !== undefined) {
-      const mined = await reads.getTransactionCount({ address: payer, blockTag: "latest" });
-      if (mined > sent.nonce) {
-        fail(`nonce ${sent.nonce} was used by another transaction`);
-        return { status: "failed", tx: sent.tx, detail: `Not paid: another transaction from the wallet took nonce ${sent.nonce}, so ${sent.tx} can never land.` };
+    // A stuck transfer is repriced at the same nonce, and whichever version is mined is the payment. The nonce is read
+    // before the receipts, so a version mined in between is still found by its receipt.
+    const mined = sent.nonce === undefined ? null : await reads.getTransactionCount({ address: payer, blockTag: "latest" });
+    for (const tx of ledger.transactions(entry.seq)) {
+      const receipt = await reads.getTransactionReceipt({ hash: tx }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
+      if (receipt?.status === "success") {
+        settle(tx);
+        return { status: "settled", tx, detail: `Paid in ${tx}.` };
       }
+      if (receipt) {
+        fail(`reverted in ${tx}`);
+        return { status: "failed", tx, detail: `Not paid: ${tx} reverted, so nothing moved.` };
+      }
+    }
+    if (mined !== null && sent.nonce !== undefined && mined > sent.nonce) {
+      fail(`nonce ${sent.nonce} was used by another transaction`);
+      return { status: "failed", tx: sent.tx, detail: `Not paid: another transaction from the wallet took nonce ${sent.nonce}, so ${sent.tx} can never land.` };
     }
     return { status: "sent", tx: sent.tx, detail: `Sent in ${sent.tx}, not mined yet. It may still land, so it counts against the caps; do not pay for the same thing again.` };
   }
@@ -79,9 +82,10 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
   const { nonce, validBefore } = sent.authorization;
   const used = await reads.readContract({ address: entry.asset, abi: authorizationAbi, functionName: "authorizationState", args: [payer, nonce] });
   if (used) {
-    const tx = sent.tx ?? (await usedIn(reads, entry.asset, payer, nonce));
-    settle(tx ?? zeroHash);
-    return { status: "settled", tx, detail: tx ? `Paid in ${tx}.` : "Paid: the seller used the signed authorization." };
+    const tx = await usedIn(reads, entry, payer, nonce, sent.tx ?? null);
+    if (!tx) return { status: "sent", tx: null, detail: "The seller used the signed authorization, and the transaction it was used in is not found yet. It counts against the caps; do not pay for the same thing again." };
+    settle(tx);
+    return { status: "settled", tx, detail: `Paid in ${tx}.` };
   }
   if (now > validBefore) {
     fail("the signed authorization expired unused");
@@ -90,15 +94,37 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
   return { status: "sent", tx: sent.tx ?? null, detail: `Signed and handed to the seller, not used yet. It can be used until ${new Date(validBefore * 1000).toISOString()}, so it counts against the caps until then; do not pay for the same thing again.` };
 }
 
-async function usedIn(reads: PublicClient, asset: Address, payer: Address, nonce: Hash): Promise<Hash | null> {
-  try {
-    const latest = await reads.getBlockNumber();
-    const logs = await reads.getLogs({ address: asset, event: authorizationUsed, args: { authorizer: payer, nonce }, fromBlock: latest > LOG_WINDOW ? latest - LOG_WINDOW : 0n, toBlock: latest });
-    return logs.at(-1)?.transactionHash ?? null;
-  } catch {
-    // The transaction is a label on a payment the chain already proved; an RPC that limits log ranges only loses it.
-    return null;
+/**
+ * The transaction a used authorization was used in: the one the seller named when its receipt logs the use, or else
+ * the one a search of the blocks since the payment was recorded finds. Null when neither shows it.
+ */
+async function usedIn(reads: PublicClient, entry: Authorized, payer: Address, nonce: Hash, named: Hash | null): Promise<Hash | null> {
+  if (named) {
+    const receipt = await reads.getTransactionReceipt({ hash: named }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
+    const logged = receipt?.status === "success" && parseEventLogs({ abi: [authorizationUsed], logs: receipt.logs, args: { authorizer: payer, nonce } }).some((log) => getAddress(log.address) === getAddress(entry.asset));
+    if (logged) return named;
   }
+  // The client caches the block number for a few seconds; a use mined just now would be past it.
+  const latest = await reads.getBlockNumber({ cacheTime: 0 });
+  const since = await blockAt(reads, BigInt(entry.at - CLOCK_MARGIN), latest);
+  let found: Hash | null = null;
+  await ranges({ retries: 2 }).walk(since, latest, (from, to) => reads.getLogs({ address: entry.asset, event: authorizationUsed, args: { authorizer: payer, nonce }, fromBlock: from, toBlock: to }), (_from, _to, logs) => {
+    found = logs[0]?.transactionHash ?? null;
+    return found === null;
+  });
+  return found;
+}
+
+/** The first block at or after `time`, up to `latest`. */
+async function blockAt(reads: PublicClient, time: bigint, latest: bigint): Promise<bigint> {
+  let lo = 0n;
+  let hi = latest;
+  while (lo < hi) {
+    const mid = (lo + hi) / 2n;
+    if ((await reads.getBlock({ blockNumber: mid })).timestamp < time) lo = mid + 1n;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** A refusal or failure of a payment step, with a code the model can act on. */
@@ -348,15 +374,12 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   const hash = settled?.transaction && /^0x[0-9a-fA-F]{64}$/.test(settled.transaction) ? (settled.transaction as Hash) : null;
   // A seller's word that the payment settled on another network than it was signed for is not taken.
   const sameNetwork = !settled?.network || settled.network === `eip155:${paying.chainId}`;
-  if (settled?.success && hash && sameNetwork) {
-    b.book.settle(paying.seq, hash);
-    return { res, entry: paying, refused, detail: "Settled." };
-  }
-  // Anything short of a settled payment leaves the signed authorization usable until it expires, so it stays spent
-  // until the chain says otherwise. A pending settlement names its transaction, which resolves it sooner.
+  // Only the chain settles a payment; the transaction the seller names is where it is read first. Until then the
+  // signed authorization is usable until it expires, so it stays spent.
   const sent = b.book.status(paying.seq).sent;
   if (hash && sameNetwork && sent && "authorization" in sent && !sent.tx) b.book.sent(paying.seq, { authorization: sent.authorization, tx: hash });
   const outcome = await resolved(paying);
-  const detail = settled?.errorReason === "settlement_pending" ? `The seller is still settling. ${outcome.detail}` : settled ? `The seller reports the payment failed (${String(settled.errorReason ?? "no reason").slice(0, 80)}). ${outcome.detail}` : `The seller did not say whether it settled. ${outcome.detail}`;
+  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled." };
+  const detail = settled?.success ? `The seller reports it settled, and the chain does not show it yet. ${outcome.detail}` : settled?.errorReason === "settlement_pending" ? `The seller is still settling. ${outcome.detail}` : settled ? `The seller reports the payment failed (${String(settled.errorReason ?? "no reason").slice(0, 80)}). ${outcome.detail}` : `The seller did not say whether it settled. ${outcome.detail}`;
   return { res, entry: paying, refused, detail };
 }

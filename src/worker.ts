@@ -420,8 +420,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount: revenue, to: config.revenueWallet });
     const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.revenueWallet, revenue] });
     try {
-      const hash = await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, (signed, nonce) => book.sent(entry.seq, { tx: signed, nonce }));
-      const receipt = await confirm(chains.reads, hash);
+      const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
+      const hash = await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned);
+      const receipt = await confirm(chains.reads, hash, { onSigned });
       book.settle(entry.seq, receipt.transactionHash);
     } catch (error) {
       const unknown = error instanceof SendError ? error.code === "unknown" : book.status(entry.seq).status === "sent";
