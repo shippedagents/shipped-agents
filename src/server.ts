@@ -4,7 +4,7 @@ import { getAddress, type Address, type LocalAccount, type Transport } from "vie
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
 import { attention, type Attention } from "./alerts.ts";
-import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
+import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type Work } from "./api.ts";
 import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
@@ -77,6 +77,11 @@ export interface BootOptions {
   /** Parts a seat's release wipes besides the desk's own, such as fetched mail. */
   wipers?: (parts: Parts) => Wiper[];
   logger?: Logger;
+  /**
+   * `driver` and `screen` are a script, as on a development desk anyone can start: /ready, /v1/config and the record's
+   * pages say the work is canned. Refused outside development mode.
+   */
+  scripted?: boolean;
 }
 
 export type Probe = () => Promise<{ ok: boolean; detail: string }>;
@@ -110,6 +115,9 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "operator
 
 /** Everything the one enclave runs: the desk, the till, the agent pool, the worker and the HTTP API. */
 export async function boot(config: Config, options: BootOptions) {
+  if (options.scripted && !config.dev) throw new Error("A scripted desk runs only in development mode (SA_DEV=1): its work is canned.");
+  if (options.scripted && !(options.driver && options.screen)) throw new Error("A scripted desk needs the script's driver and screen.");
+  const work: Work = options.scripted ? "scripted" : "model";
   if (!config.dev && config.blocked === null) throw new Error("SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.");
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.dev && !config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
@@ -223,7 +231,7 @@ export async function boot(config: Config, options: BootOptions) {
         const agent = store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
         return agent ? { ok: true, detail: `pool agent ${agent.agent_id}` } : { ok: false, detail: "No pool agent is registered and attested yet." };
       }),
-      run("model", async () => (config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
+      run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
       run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
@@ -250,7 +258,7 @@ export async function boot(config: Config, options: BootOptions) {
     ];
   }
 
-  const booted = { ...parts, worker, seats, lifecycle, probes, alerts };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, work };
   const views = options.views(booted);
   const app = createApi({
     config,
@@ -276,6 +284,7 @@ export async function boot(config: Config, options: BootOptions) {
     metrics,
     lifecycle,
     log,
+    work,
   });
   return { ...booted, views, app, ready, log, cards };
 }

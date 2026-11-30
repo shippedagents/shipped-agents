@@ -9,7 +9,7 @@ import type { Logger } from "../log.ts";
 import { deskVerifier, mountMcp } from "../mcp.ts";
 import { deedJobs, displayFor, mountNumbers, numbers, shippedWallets, storeHires } from "../numbers.ts";
 import { mountRecord, pages } from "../pages.ts";
-import { boot, run } from "../server.ts";
+import { boot, run, type BootOptions } from "../server.ts";
 import { skillRecord } from "../skills/seat.ts";
 import { mountWebapp, webTree } from "../webapp.ts";
 
@@ -34,11 +34,18 @@ export function webRpc(config: Pick<Config, "dev" | "rpc" | "chainId">): string[
   return config.chainId === 4663 ? [...RPC_URLS] : [];
 }
 
+export interface DeskOptions {
+  webDir?: string;
+  logger?: Logger;
+  /** A development desk whose model and brief review are a script (ops/scripted.ts), marked so wherever it shows. */
+  scripted?: Pick<BootOptions, "driver" | "screen" | "net">;
+}
+
 /**
  * The desk as it is deployed: `boot` plus the public record, the numbers, MCP, A2A and the web app, all mounted.
  * Nothing runs in the background until `start`, whose jobs `run` stops on shutdown.
  */
-export async function openDesk(config: Config, { webDir = "web/dist", logger }: { webDir?: string; logger?: Logger } = {}) {
+export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted }: DeskOptions = {}) {
   let index: ReturnType<typeof indexer> | null = null;
   let site: ReturnType<typeof pages> | null = null;
   let record: PublicRecord | null = null;
@@ -48,6 +55,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger }: 
   // payment labels from every product the catalog ever listed: both are boot's defaults.
   const booted = await boot(config, {
     logger,
+    ...(scripted ? { ...scripted, scripted: true } : {}),
     views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });
       index = registry;
@@ -88,10 +96,12 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger }: 
   };
 }
 
-if (import.meta.main) {
-  const config = loadConfig();
-  const webDir = process.env.SA_WEB_DIR ?? "web/dist";
-  const desk = await openDesk(config, { webDir });
-  run(desk.booted, { background: desk.start() });
-  desk.booted.log.info("listening", { port: config.port, config: publicView(config), web: desk.web });
+/** Serves `openDesk` with its background jobs until SIGTERM or SIGINT, and logs the line that says it is up. */
+export async function serveDesk(config: Config, options: DeskOptions = {}) {
+  const desk = await openDesk(config, options);
+  const served = run(desk.booted, { background: desk.start() });
+  desk.booted.log.info("listening", { port: config.port, work: desk.booted.work, config: publicView(config), web: desk.web });
+  return { ...desk, ...served };
 }
+
+if (import.meta.main) await serveDesk(loadConfig(), { webDir: process.env.SA_WEB_DIR ?? "web/dist" });

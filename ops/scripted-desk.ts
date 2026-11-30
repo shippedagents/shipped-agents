@@ -1,0 +1,224 @@
+// A development desk anyone can start: the real entry point (`serveDesk` in src/bin/desk.ts) on an anvil fork of
+// Robinhood Chain mainnet, with a script in place of the model and a brief review that applies the rules only
+// (ops/scripted.ts). Everything else is the desk's own code: quotes, the till, Shipped's live job registry, seats, the
+// public record, the numbers, MCP, A2A and the web app. The startup line, /ready, /v1/config, the web app and the
+// record's pages say the desk is scripted.
+//
+//   FORK_RPC_URL=<Robinhood Chain mainnet RPC> npm run desk:scripted [-- --check]
+//
+// It deploys the Engagement Registry on the fork, plays treasury (sends the desk and its agents what /v1/ops/funding
+// lists), funds a client and a reviewer wallet with fresh keys, and writes them with the desk's address to
+// ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits. ANVIL_BIN must be
+// anvil 1.5.x, as for ops/rehearse-fork.ts; FORK_PORT (8641) is the fork's port and the desk's is the next one.
+//
+// With SA_RPC_URL set it starts no fork and reads every setting from the environment, as src/bin/desk.ts does: that is
+// how ops/smoke-desk.ts --scripted and the rehearsal's crash scenario start it. SCRIPTED_SHOP then names the wallet the
+// canned work pays.
+import { spawn, spawnSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { signOperator } from "../src/access.ts";
+import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { serveDesk } from "../src/bin/desk.ts";
+import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
+import { loadConfig } from "../src/config.ts";
+import { logger } from "../src/log.ts";
+import { scriptedWork } from "./scripted.ts";
+
+const ROOT = join(import.meta.dirname, "..");
+const OUT = join(import.meta.dirname, "out");
+const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
+const CHECK = process.argv.includes("--check");
+const step = (message: string) => console.log(`- ${message}`);
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+if (process.env.SA_DEV !== undefined && process.env.SA_DEV !== "1") {
+  console.error("A scripted desk runs only in development mode: its work is canned. Leave SA_DEV unset, or set it to 1.");
+  process.exit(2);
+}
+
+// Agents pay on the home chain only: nothing here reads or writes Base.
+process.env.SA_PAY_CHAINS ??= "";
+
+if (process.env.SA_RPC_URL) {
+  const config = loadConfig({ ...process.env, SA_DEV: "1" });
+  const shop = process.env.SCRIPTED_SHOP ? getAddress(process.env.SCRIPTED_SHOP) : privateKeyToAccount(generatePrivateKey()).address;
+  await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), scripted: scriptedWork(shop) });
+} else {
+  await ownFork();
+}
+
+async function ownFork() {
+  const upstream = process.env.FORK_RPC_URL;
+  if (!upstream) {
+    console.error("Set FORK_RPC_URL to a Robinhood Chain mainnet RPC endpoint: the desk runs on a fork of it.");
+    process.exit(2);
+  }
+  const port = Number(process.env.FORK_PORT ?? 8641);
+  const LOCAL = `http://127.0.0.1:${port}`;
+  const API = `http://127.0.0.1:${port + 1}`;
+  const chain = defineChain({ id: 4663, name: "Robinhood Chain fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
+  const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
+  const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
+
+  const anvil = spawn(process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil"), ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+  const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-scripted-"));
+  process.on("exit", () => {
+    anvil.kill("SIGTERM");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  for (let i = 0; ; i++) {
+    try {
+      await pub.getChainId();
+      break;
+    } catch {
+      if (i > 240) throw new Error("anvil did not start");
+      await wait(500);
+    }
+  }
+
+  const fund = async (to: Address, eth: string, usdg: string) => {
+    if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
+    if (usdg === "0") return;
+    await test.setBalance({ address: WHALE, value: parseEther("1") });
+    const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
+    await pub.waitForTransactionReceipt({ hash });
+  };
+
+  const deployer = privateKeyToAccount(generatePrivateKey());
+  await fund(deployer.address, "1", "0");
+  const deployed = await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] }) });
+  const registry = deployed.contractAddress!;
+  step(`fork of Robinhood Chain at block ${deployed.blockNumber}, Engagement Registry ${registry}`);
+
+  const operatorKey = generatePrivateKey();
+  const operator = privateKeyToAccount(operatorKey);
+  const shop = privateKeyToAccount(generatePrivateKey()).address;
+  const config = loadConfig({
+    ...process.env,
+    SA_DEV: "1",
+    SA_DATA_DIR: dataDir,
+    SA_PORT: String(port + 1),
+    SA_PUBLIC_URL: API,
+    SA_RPC_URL: LOCAL,
+    SA_ENGAGEMENT_REGISTRY: registry,
+    SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(),
+    SA_REVENUE_WALLET: privateKeyToAccount(generatePrivateKey()).address,
+    SA_OPERATORS: operator.address,
+    SA_IDLE_SEATS: process.env.SA_IDLE_SEATS ?? "1",
+  });
+  // The desk's own log lines, without one per request.
+  const log = logger({ write: (line) => void (line.includes('"msg":"request"') ? undefined : process.stdout.write(`${line}\n`)) });
+  const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
+
+  // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list.
+  const treasury = async () => {
+    const res = await fetch(`${API}/v1/ops/funding`, { headers: await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }) });
+    const { needs } = (await res.json()) as { needs: { address: Address; amount: string | null; token: string }[] };
+    for (const need of needs) {
+      if (need.amount === null) continue;
+      await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.01).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
+    }
+  };
+  let funding = Promise.resolve();
+  const keepFunded = () => (funding = funding.then(treasury).catch((error: Error) => log.warn("treasury pass failed", { error })));
+  const fundingTimer = setInterval(() => void keepFunded(), 10_000);
+  // The indexer reads 20 blocks behind the head, and a fork only mines when something is sent.
+  const miningTimer = setInterval(() => void test.mine({ blocks: 1 }).catch(() => {}), 3_000);
+  for (const timer of [fundingTimer, miningTimer]) timer.unref();
+
+  const agents = async () => {
+    const ready = (await (await fetch(`${API}/ready`)).json()) as { checks: Record<string, { ok: boolean; detail: string }> };
+    const pool = desk.booted.store.agents.list().find((a) => a.kind === "pool" && a.evidence);
+    const seat = desk.booted.store.agents.idle("seat").find((a) => a.evidence);
+    const listed = pool ? (await (await fetch(`${API}/agents`)).text()).includes(`/agents/${pool.agent_id}"`) : false;
+    return ready.checks.agent?.ok && pool && (seat || config.idleSeats === 0) && listed ? { pool: pool.agent_id, seat: seat?.agent_id ?? null } : null;
+  };
+  let ready: Awaited<ReturnType<typeof agents>> = null;
+  for (let i = 0; i < 90 && !ready; i++) {
+    await keepFunded();
+    await desk.booted.pool.keep();
+    await desk.index.sync().catch(() => {});
+    ready = await agents();
+    if (!ready) await wait(2_000);
+  }
+  assert.ok(ready, "the desk's agents did not come up: see the log lines above");
+
+  const client = generatePrivateKey();
+  const reviewer = generatePrivateKey();
+  await fund(privateKeyToAccount(client).address, "0.05", "100");
+  await fund(privateKeyToAccount(reviewer).address, "0.05", "0");
+  mkdirSync(OUT, { recursive: true });
+  const envFile = join(OUT, "scripted-desk.env");
+  const vars = { SHIPPED_AGENTS_URL: API, SHIPPED_AGENTS_RPC: LOCAL, SHIPPED_AGENTS_REGISTRY: registry, SHIPPED_AGENTS_KEY: client, REVIEWER_KEY: reviewer, REVIEWER: privateKeyToAccount(reviewer).address, SA_OPERATOR_KEY: operatorKey };
+  writeFileSync(envFile, `${Object.entries(vars).map(([k, v]) => `export ${k}=${v}`).join("\n")}\n`, { mode: 0o600 });
+
+  console.log(`
+Scripted development desk: a script plays the model, so the work in every report is canned.
+  desk      ${API}${desk.web ? "  (web app, API and public record)" : "  (API and public record; npm run build:web adds the web app)"}
+  fork      ${LOCAL}  (Robinhood Chain mainnet, forked at block ${deployed.blockNumber})
+  registry  ${registry}
+  agents    pool agent ${ready.pool}${ready.seat ? `, seat agent ${ready.seat}` : ""}
+  client    ${privateKeyToAccount(client).address}  100 USDG and gas on the fork
+  reviewer  ${vars.REVIEWER}  gas on the fork
+Load the desk's address and both wallets into a shell with:  . ${relative(process.cwd(), envFile) || envFile}
+Ctrl-C stops the desk and the fork.
+`);
+
+  if (!CHECK) return;
+  const code = await tour({ vars, pool: ready.pool });
+  desk.shutdown("tour finished").finally(() => process.exit(code));
+}
+
+/** The tour a reader takes with the CLI, each command's exit code checked. Prints what each command printed. */
+async function tour({ vars, pool }: { vars: Record<string, string>; pool: string }) {
+  const cli = (args: string[], extra: Record<string, string> = {}) => {
+    const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", ...args], { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...vars, ...extra }, encoding: "utf8", timeout: 600_000 });
+    const out = `${run.stdout}${run.stderr}`.trim();
+    console.log(`\n$ npm run -s cli -- ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")}${extra.SHIPPED_AGENTS_KEY ? "   # as the reviewer" : ""}\n${out}\n(exit ${run.status})`);
+    return { status: run.status, out };
+  };
+  const expect = (run: { status: number | null; out: string }, codes: number[], what: string) => assert.ok(codes.includes(run.status ?? -1), `${what}: exit ${run.status}`);
+  const row = (out: string, name: string, what: string) => {
+    const value = out.match(new RegExp(`^${name}\\s+(\\S+)`, "m"))?.[1];
+    assert.ok(value, `${what}: no ${name} row in the output`);
+    return value;
+  };
+  try {
+    const job = cli(["hire", "job", "--title", "Five x402 sellers", "--brief", "List the five largest x402 sellers on Base with what each one sells and a source for each.", "--amount", "5", "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--yes"]);
+    expect(job, [0], "hire job");
+    const jobTask = row(job.out, "Task", "hire job");
+    expect(cli(["status", jobTask, "--wait", "--timeout", "300"]), [0], "status --wait");
+    expect(cli(["report", jobTask, "--allow-unattested"]), [0], "report");
+    expect(cli(["accept", jobTask, "--reason", "Canned, as the scripted desk says.", "--allow-unattested"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! }), [0], "accept");
+    const run = cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--max", "5", "--yes", "--wait"]);
+    expect(run, [0], "hire run");
+    const seat = cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", "5", "--yes", "--wait"]);
+    expect(seat, [0], "hire seat");
+    const seatId = row(seat.out, "Agent", "hire seat");
+    expect(cli(["seat", "message", seatId, "Note the three newest x402 sellers on Base."]), [0], "seat message");
+    let results = { status: null as number | null, out: "" };
+    for (let i = 0; i < 60; i++) {
+      results = cli(["seat", "results", seatId]);
+      if (/delivered|Canned/i.test(results.out)) break;
+      await wait(3_000);
+    }
+    expect(results, [0], "seat results");
+    // Exit 3 is "no check failed, and something was left unchecked": a development runtime is not attested.
+    expect(cli(["verify", "agent", pool, "--allow-unattested"]), [0, 3], "verify agent");
+    expect(cli(["verify", "ledger", pool, "--allow-unattested"]), [0, 3], "verify ledger");
+    expect(cli(["verify", "numbers", "--allow-unattested"]), [0, 3], "verify numbers");
+    const entries = (await (await fetch(`${vars.SHIPPED_AGENTS_URL}/agents/${pool}/ledger.jsonl`)).text()).trim().split("\n").length;
+    assert.ok(entries > 4, `the pool agent's public ledger has ${entries} entries`);
+    console.log(`\nPASS: every command of the tour ran; agent ${pool}'s public ledger holds ${entries} entries.`);
+    return 0;
+  } catch (error) {
+    console.error(`\nFAIL: ${(error as Error).message}`);
+    return 1;
+  }
+}
