@@ -135,10 +135,24 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   let lastReconcile = 0;
   let timer: NodeJS.Timeout | null = null;
 
+  /**
+   * Shipped's registry gives the agent no way out of an unfunded job that keeps its bond: conceding credits the bond to
+   * the client at once, and settling after the review window does the same later. So once the run could no longer
+   * start, the agent concedes: the job cannot be funded for work that will not be done, and the wallet's limits count
+   * it now rather than after the review window.
+   */
   async function watchFunding(task: TaskRow, agent: Agent) {
     const job = await agent.shipped.jobs.get(task.job_id!);
-    if (job.state === "in_progress") store.tasks.move(task.id, "awaiting_funds", "working");
-    else if (job.state === "refundable" || job.state === "refunded") store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job before its deadline." });
+    if (job.state === "in_progress") {
+      store.tasks.move(task.id, "awaiting_funds", "working");
+      return;
+    }
+    const open = job.state === "awaiting_funds" || job.state === "in_review" || job.state === "refundable";
+    if (!open && job.state !== "refunded") return;
+    if (open && now() < job.deadline - settings.margin) return;
+    if (open) await agent.shipped.jobs.concede(task.job_id!, job.funded ? "Funded too late for the work." : "Not funded in time for the work.");
+    if (job.funded) store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
+    else store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job in time for the work, so the agent gave it up and its bond was credited to the client." });
   }
 
   function limitsOf(task: TaskRow, terms: Terms, saved: RunState | null): RunLimits {
