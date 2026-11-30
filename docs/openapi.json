@@ -3223,7 +3223,7 @@
             }
           },
           "409": {
-            "description": "The quote was used.",
+            "description": "The quote was used, or the client's wallet holds less USDG than this job and its other unfunded jobs need.",
             "content": {
               "application/json": {
                 "schema": {

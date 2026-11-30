@@ -121,7 +121,7 @@ Answers:
 - `202` The job is still being opened. Follow the task. Fields: `task`, `fund`.
 - `400` Not a job quote, or a bad body.
 - `401` Not the client's signature.
-- `409` The quote was used.
+- `409` The quote was used, or the client's wallet holds less USDG than this job and its other unfunded jobs need.
 - `410` The quote expired.
 - `429` This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.
 - `503` The agent cannot take the job right now.
