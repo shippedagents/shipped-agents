@@ -15,6 +15,8 @@ import { seatUsage } from "../src/usage.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
+import type { Terms } from "../src/quote.ts";
+import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
@@ -557,11 +559,14 @@ test("an operator sees a seat's paused mail and lets it send again", async () =>
 });
 
 test("the client deletes the seat's data before the end, and the seat runs on empty", async () => {
-  const { client, agentId, holding } = await buy();
+  await listProduct("acme-notes");
+  const { client, agentId, holding } = await buy(undefined, { skills: ["acme-notes"] });
+  assert.deepEqual(d.seatSkills.list(agentId).catalog.map((c) => c.name), ["acme-notes"]);
   d.notes(agentId).write("plan", "Call Acme on Tuesday.");
   const msg = sentSchema.parse(await (await send(client, agentId, "Remember Acme's preferences.")).json());
   const busy = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
   assert.equal(busy.status, 409, "it waits for the message that is running");
+  assert.equal(((await busy.json()) as { detail: string }).detail, "A message is still running. Delete the data once it finishes.");
   finish(msg.taskId);
   const res = await d.post(`/v1/seats/${agentId}/data/delete`, await act(client, agentId, hashJson({ action: "data.delete" })));
   const report = wipeSchema.parse(await res.json());
@@ -570,7 +575,12 @@ test("the client deletes the seat's data before the end, and the seat runs on em
   assert.equal(d.notes(agentId).list().length, 0);
   assert.equal(d.store.tasks.get(msg.taskId)!.brief, null);
   assert.equal(holding().state, "active");
-  assert.equal((await send(client, agentId, "Start fresh.")).status, 202);
+  const fresh = sentSchema.parse(await (await send(client, agentId, "Start fresh.")).json());
+  // The worker loads the next message's skills with the terms of the month it belongs to.
+  const task = d.store.tasks.get(fresh.taskId)!;
+  const source: SkillSource = d.seatSkills.source();
+  source(task, JSON.parse(d.store.quotes.get(d.store.tasks.get(task.parent!)!.quote_id)!.terms) as Terms);
+  assert.deepEqual(d.seatSkills.list(agentId).catalog, [], "the picks named in the quote stay deleted");
 });
 
 test("the notebook exports as Markdown, one note at a time and as one document", async () => {
@@ -660,6 +670,16 @@ test("a seat quote's catalog skills must be listed, and a pick made at purchase 
   const { agentId } = await buy(undefined, { skills: ["acme-prices"] });
   assert.ok(d.seatSkills.list(agentId).catalog.some((c) => c.name === "acme-prices"));
 });
+
+async function listProduct(id: string) {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const bundle = toBundle(skillFiles(id, { publisher: owner.address }));
+  const product: ProductInput = { id, name: id, description: `${id} sells daily figures agents can read while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: [] };
+  const at = now();
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
+  assert.equal((await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) })).status, 200);
+}
 
 function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): Entry[] {
   const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });

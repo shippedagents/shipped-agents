@@ -79,6 +79,7 @@ const BACKOFF = [60, 300, 900, 3_600];
 /** A seat an operator ended, or whose agent is retiring, takes no renewal. */
 export const closed = (h: HoldingRow) => h.ended_by === "operator" || h.retire === 1;
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
+const stillRunning = (n: number) => (n === 1 ? "A message is still running" : `${n} messages are still running`);
 
 /**
  * The parts every release wipes that live in this desk's own files and tables, each through the module that owns it.
@@ -291,7 +292,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
       log.warn("seats: release not done; the agent stays held back", { agent: h.agent_id, attempts, why });
     };
     const running = live(h);
-    if (running.length) return retry(`${running.length} messages are still running.`);
+    if (running.length) return retry(`${stillRunning(running.length)}.`);
     usage.close(h, at);
     const report = await wipe(h);
     if (!report.clean) return retry(report.parts.filter((p) => p.left.length).map((p) => `${p.name}: ${p.left.slice(0, 3).join(", ")}`).join("; "));
@@ -368,7 +369,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     const h = holdingOf(agentId);
     if (h.state !== "active" && h.state !== "grace") throw new DeskError(410, "seat_released", "This seat has ended and its data is being wiped.");
     const running = live(h);
-    if (running.length) throw new DeskError(409, "busy", `${running.length} messages are still running. Delete the data once they finish.`, 60);
+    if (running.length) throw new DeskError(409, "busy", `${stillRunning(running.length)}. Delete the data once ${running.length === 1 ? "it finishes" : "they finish"}.`, 60);
     if (busy.has(h.id)) throw new DeskError(409, "busy", "A wipe is already running. Try again in a minute.", 60);
     return h;
   }

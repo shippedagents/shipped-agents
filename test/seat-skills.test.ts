@@ -69,7 +69,7 @@ test("a seat loads its uploads and its picks whole; the pool offers the catalog 
   skills.select("7", "acme");
   secrets.put("7", "acme", "ACME_MCP", "token-0123456789");
 
-  const forSeat = skills.load(seat, { skills: [] });
+  const forSeat = skills.load(seat);
   assert.match(forSeat.prompt, /ACME-BODY/);
   assert.match(forSeat.prompt, /MINE-BODY/);
   assert.doesNotMatch(forSeat.prompt, /ZETA-BODY|catalog-index/);
@@ -77,7 +77,7 @@ test("a seat loads its uploads and its picks whole; the pool offers the catalog 
   assert.match(forSeat.prompt, /ACME_MCP \(stored\)/);
   assert.deepEqual(forSeat.mcp.map((m) => [m.server, m.ready]), [["acme_search", true]]);
 
-  const forJob = skills.load(job, { skills: [] });
+  const forJob = skills.load(job);
   assert.doesNotMatch(forJob.prompt, /ACME-BODY|ZETA-BODY|MINE-BODY/);
   assert.deepEqual(forJob.active.filter((s) => !s.builtIn).map((s) => [s.name, s.mode]), [["acme", "index"], ["zeta", "index"]]);
   assert.deepEqual(forJob.mcp, []);
@@ -92,14 +92,14 @@ test("a pick stays on the version picked until the client moves it, and a withdr
   assert.deepEqual(skills.select("7", "acme"), { name: "acme", version: 1, hash: catalog.get("acme")!.skill.hash, changed: true });
   assert.equal(skills.select("7", "acme").changed, false);
   await listed(catalog, owner, "acme", { body: "VERSION-TWO", version: "2.0.0" });
-  assert.match(skills.load(seat, null).prompt, /VERSION-ONE/);
+  assert.match(skills.load(seat).prompt, /VERSION-ONE/);
   assert.deepEqual(skills.list("7").catalog.map((c) => [c.name, c.version, c.latest, c.loads]), [["acme", 1, 2, true]]);
   assert.equal(skills.select("7", "acme").version, 2);
-  assert.match(skills.load(seat, null).prompt, /VERSION-TWO/);
+  assert.match(skills.load(seat).prompt, /VERSION-TWO/);
 
   clock += 1;
   await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
-  const loaded = skills.load(seat, null);
+  const loaded = skills.load(seat);
   assert.doesNotMatch(loaded.prompt, /VERSION-TWO/);
   assert.deepEqual(loaded.skipped, [{ name: "acme", reason: "Its publisher withdrew it from the catalog, so it no longer loads." }]);
   assert.deepEqual(skills.record("7").current.filter((r) => r.source === "catalog"), [], "what the seat loads now leaves it out");
@@ -121,14 +121,15 @@ test("names cannot clash between a seat's uploads, its picks and the built-ins",
   assert.throws(() => skills.remove("7", "nothing"), (e: unknown) => e instanceof SeatSkillError && e.status === 404);
 });
 
-test("catalog skills in the seat's quote are picked once, at the start", async () => {
+test("catalog skills in the seat's quote are picked once, when it opens", async () => {
   const owner = privateKeyToAccount(generatePrivateKey());
   const { catalog, skills } = setup();
   await listed(catalog, owner, "acme");
-  skills.load(seat, { skills: ["acme", "unlisted"] });
+  skills.adopt("7", ["acme", "unlisted"]);
   assert.deepEqual(skills.list("7").catalog.map((c) => c.name), ["acme"]);
   skills.remove("7", "acme");
-  skills.load(seat, { skills: ["acme"] });
+  skills.adopt("7", ["acme"]);
+  skills.load(seat);
   assert.deepEqual(skills.list("7").catalog, []);
 });
 
@@ -136,11 +137,11 @@ test("the record shows every skill's hash and version with the time, and what lo
   const owner = privateKeyToAccount(generatePrivateKey());
   const { catalog, skills, secrets } = setup();
   await listed(catalog, owner, "acme");
-  skills.load(seat, null);
+  skills.load(seat);
   const builtins = skillRecord(skills)("7").current.filter((r) => r.source === "built-in");
   assert.equal(builtins.length, 7);
   assert.ok(builtins.every((r) => /^0x[0-9a-f]{64}$/.test(r.hash) && r.version === (r.name === "notes" ? "1.1.0" : "1.2.0")), JSON.stringify(builtins.map((r) => [r.name, r.version])));
-  skills.load(seat, null);
+  skills.load(seat);
   assert.equal(skills.record("7").history.filter((r) => r.action === "loaded").length, 7);
 
   clock += 10;
@@ -177,7 +178,7 @@ test("a pool agent's record counts each catalog skill it read, once per version"
   const { catalog, skills } = setup();
   await listed(catalog, owner, "acme");
   for (let i = 0; i < 2; i++) {
-    const loaded = skills.load(job, null);
+    const loaded = skills.load(job);
     await skillRead(loaded.library).run({ skill: "acme", path: "SKILL.md", offset: 0 } as never);
     await skillRead(loaded.library).run({ skill: "pay", path: "SKILL.md", offset: 0 } as never);
   }
