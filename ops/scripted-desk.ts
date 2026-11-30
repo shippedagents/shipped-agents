@@ -192,7 +192,8 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
   };
   const expect = (run: { status: number | null; out: string }, codes: number[], what: string) => assert.ok(codes.includes(run.status ?? -1), `${what}: exit ${run.status}`);
   const row = (out: string, name: string, what: string) => {
-    const value = out.match(new RegExp(`^${name}\\s+(\\S+)`, "m"))?.[1];
+    // The table row, not a progress line such as "Task <id>: The payment is being settled."
+    const value = out.match(new RegExp(`^${name}\\s+([^\\s:]+)(?=\\s|$)`, "m"))?.[1];
     assert.ok(value, `${what}: no ${name} row in the output`);
     return value;
   };
