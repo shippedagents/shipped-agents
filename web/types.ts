@@ -12,6 +12,8 @@ export interface Listing {
   site: string;
   owner: Address;
   payees: Address[];
+  /** The payees whose payments count toward the product: the owner's own wallet, and each wallet that signed for it. */
+  provenPayees: Address[];
   version: number;
   skill: { name: string; version: string; hash: Hex; hosts: string[] };
   listedAt: number;

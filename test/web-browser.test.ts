@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical } from "@shippedcalls/sdk";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -132,6 +132,32 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByText("price-notes passes the check").waitFor();
   await page.getByRole("button", { name: "Sign and upload price-notes" }).click();
   await page.getByText("Installed price-notes").waitFor({ timeout: 20_000 });
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a payee wallet signs for a listed product, which then counts payments to it, and releases itself", async () => {
+  const payee = await world.wallet();
+  await listProduct(world, "payee-prices", payee.account.address);
+  assert.deepEqual(world.catalog.get("payee-prices")!.provenPayees, []);
+  const { page, problems, context } = await world.open({ wallet: payee });
+  await page.goto(`${DESK}/list`);
+  await heading(page, "List your product");
+  await page.getByLabel("Product id").fill("payee-prices");
+  await page.getByRole("button", { name: "Find it" }).click();
+  await page.getByText("Not signed for this product. Payments to it are not counted toward it until this wallet signs.").waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Connect wallet" }).first().click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign as this product's payee" }).click();
+  await page.getByText("Payments to this wallet count toward Example Prices").waitFor({ timeout: 20_000 });
+  await page.getByText("Signed for this product. Payments to it count toward it.").waitFor();
+  assert.deepEqual(world.catalog.get("payee-prices")!.provenPayees, [payee.account.address]);
+  assert.ok(payee.calls.includes("eth_signTypedData_v4"));
+
+  await page.getByRole("button", { name: "Release this wallet" }).click();
+  await page.getByText("This wallet is released from Example Prices").waitFor({ timeout: 20_000 });
+  await page.getByText("Not signed for this product. Payments to it are not counted toward it until this wallet signs.").waitFor();
+  assert.deepEqual(world.catalog.get("payee-prices")!.provenPayees, []);
   assert.deepEqual(problems, []);
   await context.close();
 });

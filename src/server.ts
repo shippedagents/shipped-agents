@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { serve, type ServerType } from "@hono/node-server";
 import { getAddress, type Address, type LocalAccount, type Transport } from "viem";
-import { operatorAuth, verifier, type OperatorAuth } from "./access.ts";
+import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
 import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
@@ -126,7 +126,7 @@ export async function boot(config: Config, options: BootOptions) {
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
   // No product may name a wallet Shipped Agents runs, or a token, as its payee.
   const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
-  const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads) });
+  const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(chains.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId });
   const vault = openVault(config.dataDir, enclave.sealer);
   const cards: CardDesk | null = cardSettings().seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer }) : null;
   const seatSkills = openSeatSkills({ db: store.db, dataDir: config.dataDir, catalog, vault, sealer: enclave.sealer, policy });

@@ -289,7 +289,7 @@ export interface CheckpointRow {
   type: "tdx" | "dev";
 }
 
-/** Payments to a product: those booked with its id, and those to one of its payees. */
+/** Payments to a product: those booked with its id, and those booked with no product to one of its payees. */
 export interface ProductFilter {
   id: string;
   payees: readonly Address[];
@@ -380,7 +380,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
 
   const productWhere = (p: ProductFilter): [string, string[]] => {
     const payees = p.payees.map((a) => getAddress(a));
-    return [`(product = ?${payees.length ? ` or payee in (${payees.map(() => "?").join(", ")})` : ""})`, [p.id, ...payees]];
+    return [`(product = ?${payees.length ? ` or (product is null and payee in (${payees.map(() => "?").join(", ")}))` : ""})`, [p.id, ...payees]];
   };
 
   const counted = "kind = 'payment' and status != 'failed'";

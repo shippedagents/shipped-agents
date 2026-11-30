@@ -7,9 +7,12 @@ import { join } from "node:path";
 import { concat, keccak256, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { EXIT, main } from "../src/bin/cli.ts";
+import { submitHash } from "../src/catalog.ts";
 import type { ClientOptions } from "../src/client.ts";
 import { openKeystore } from "../src/client/node.ts";
 import type { Io } from "../src/client/terminal.ts";
+import { catalogMessage } from "../src/signing.ts";
+import { toBundle, type Entry } from "../src/skills/check.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
@@ -182,6 +185,30 @@ test("hire seat, then message it from a keystore wallet", async () => {
   assert.match(m.text(), /Sent\. Task [0-9a-f-]{36}\./);
   assert.doesNotMatch(m.text() + t.text(), /correct horse/, "the passphrase is never printed");
   assert.ok(!(m.text() + t.text()).includes(key.slice(2)), "nor the key");
+});
+
+test("catalog sign-payee and release-payee sign as the payee wallet, and the listing counts it in between", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const payeeKey = generatePrivateKey();
+  const payee = privateKeyToAccount(payeeKey).address;
+  const id = "cli-prices";
+  const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+  const bundle = toBundle([
+    file("SKILL.md", `---\nname: ${id}\ndescription: Daily prices for the client's research.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [payee], publisher: owner.address })),
+  ]);
+  const product = { id, name: "CLI Prices", description: "Daily prices for tokens and listed stocks, sold per request.", site: `https://${id}.example.com`, owner: owner.address, payees: [payee] };
+  const at = Math.floor(Date.now() / 1000);
+  h.catalog.approve((await h.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, at, submitHash(product, bundle)) }) })).id);
+  assert.deepEqual(h.catalog.get(id)!.provenPayees, []);
+
+  const t = terminal(payeeKey);
+  assert.equal(await t.run(["catalog", "sign-payee", id, "--yes"]), EXIT.ok, t.text());
+  assert.ok(t.text().includes(`Sign that payments to ${payee} count toward ${id}, listed by ${owner.address}.`), t.text());
+  assert.deepEqual(h.catalog.get(id)!.provenPayees, [payee]);
+  const r = terminal(payeeKey);
+  assert.equal(await r.run(["catalog", "release-payee", id, "--yes"]), EXIT.ok, r.text());
+  assert.deepEqual(h.catalog.get(id)!.provenPayees, []);
 });
 
 test("usage errors, help and exit codes", async () => {
