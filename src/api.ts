@@ -112,8 +112,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const sources: Sources = { config, store, payments: till.forTask };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
-  const requests = new WeakMap<Request, { id: string; ip: string }>();
-  const callerOf = (c: Context) => ipKey(requests.get(c.req.raw)?.ip ?? "unknown");
+  // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
+  const requests = new WeakMap<Context, { id: string; ip: string }>();
+  const callerOf = (c: Context) => ipKey(requests.get(c)?.ip ?? "unknown");
   const now = () => Math.floor(Date.now() / 1000);
 
   const json = <T>(c: Context, schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } } }): Promise<T> =>
@@ -147,7 +148,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     }
     if (error instanceof IllegalMove) return c.json({ error: "conflict", detail: "The task moved on while this request ran. Read it again." }, 409);
     if ((error instanceof HttpError && error.status < 500) || error instanceof MailError) return c.json({ error: error.code, detail: error.message }, error.status as 400);
-    log.error("request failed", { request: requests.get(c.req.raw)?.id, path: c.req.path, error });
+    log.error("request failed", { request: requests.get(c)?.id, path: c.req.path, error });
     return c.json({ error: "internal", detail: "Something went wrong on our side. Try again in a minute." }, 500);
   });
   app.notFound((c) => c.json({ error: "not_found", detail: `Nothing is at ${c.req.method} ${c.req.path}. The API is described at ${config.publicUrl}/openapi.json.` }, 404));
@@ -156,7 +157,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const given = c.req.header("x-request-id");
     const id = given && REQUEST_ID.test(given) ? given : randomUUID();
     const ip = clientIp(peerOf(c), c.req.raw.headers, { proxies, header });
-    requests.set(c.req.raw, { id, ip });
+    requests.set(c, { id, ip });
     c.header("x-request-id", id);
     if (lifecycle.draining && !UNLIMITED.has(c.req.path)) {
       c.header("connection", "close");
