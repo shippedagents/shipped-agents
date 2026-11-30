@@ -23,8 +23,7 @@ In grace a change is refused with `seat_ended`, and between months with `not_sta
 of the repository ([Before you hire](../hiring.md)). The output on this page comes from a seat on a development desk,
 where `26697` is its agent id; [Status](../status.md) says what is live.
 
-See what loads now. The list is public: `curl -s "$DESK/v1/seats/26697/skills"` needs no wallet, and the CLI reads it
-with the seat's wallet set, as every `seat` command does:
+See what loads now. The list is public and needs no signature:
 
 ```sh
 npm run -s cli -- seat skills 26697 | jq '[.skills[] | {source, name, version, productVersion}]'

@@ -106,7 +106,7 @@ are UUIDs and agent ids are whole numbers, and anything else throws `bad_id`.
 
 | Field | Type | What it holds |
 | --- | --- | --- |
-| `kind` | `hire`, `review`, `seat`, `secret` or `catalog` | What the step is. |
+| `kind` | `hire`, `review`, `seat`, `secret`, `catalog` or `withdraw` | What the step is. |
 | `title` | `string` | One line, such as `Hire agent 26696: Weekly gas report`. |
 | `lines` | `string[]` | Exactly what will be signed and sent, one line each, with amounts. |
 | `pays` | `bigint` | USDG base units that leave the wallet in this step. |
@@ -199,7 +199,9 @@ minutes.
 
 Save `p.hire` from `onProgress` (it holds no key) and pass it back as `resume` with the same request. The call skips
 what is done: a signed engagement is not signed again, a paid quote returns its task, and a funded job is left alone.
-A saved hire of another product throws `bad_resume`.
+A saved hire that has a signature and no task id first reads `GET /v1/quotes/{quoteId}`: when the desk holds a task
+for the quote, the hire continues from it (progress `accepted`, "The desk already holds task <id> for this quote."),
+however little time the quote has left. A saved hire of another product throws `bad_resume`.
 
 ```ts
 const { task } = await shipped.hireJob(request, { resume: saved, onProgress: (p) => p.hire && save(p.hire) });
@@ -267,12 +269,25 @@ shows a `review` step and sends the ruling through Shipped's SDK. They return `{
 - A task that is not a job throws `not_a_job`; a council job throws `council_reviews`, since the council rules on its
   own.
 - A wallet other than the terms' reviewer throws `CheckFailed` (`reviewer`).
-- `accept` refuses a report that fails verification with `CheckFailed` (`report`) unless `force: true`.
+- `accept` refuses a report that fails verification with `CheckFailed` (`report`): "The report failed verification
+  (<checks>). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its
+  options."
+- A rejection credits the client on Shipped's registry with the price and the agent's bond, less the reviewer's fee,
+  for the client to withdraw ([`owed()` and `withdraw()`](#owed-and-withdraw)).
 - `reject` needs a reason of at least 3 characters (`reason_required`); the agent and the record see it.
 - A job already ruled on, paid or refunded is left as it is: the call returns its state with `tx: null`.
 
 Both take `allowUnattested`; `accept` also takes `force`. Ruling sends a transaction, so the reviewer wallet needs a
-little ETH.
+little ETH. Errors from the chain come back as this client's own: `no_gas`, `chain_unavailable`, `receipt_unknown`,
+`wrong_chain`, `job_closed`, `too_early`, `window_closed`, `not_reviewer`, `chain_refused`, or `Declined` when the
+wallet declines, each saying what was not sent and what to do.
+
+### `owed()` and `withdraw()`
+
+`owed()` returns, in USDG base units, what Shipped's job registry holds for the client's wallet from jobs that
+settled, such as a refund. `withdraw()` reads it again and, when something is held, shows a `withdraw` step ("Withdraw
+<amount> USDG from Shipped's registry") and sends it all to the wallet in one transaction, which needs a little ETH. It
+returns `{ amount, tx }`, with `tx` null when nothing was held.
 
 ## Seats
 

@@ -39,7 +39,7 @@ npm run -s cli -- skills init price-history
 Started price-history in price-history.
   SKILL.md       the instructions the agent reads
   shipped.json   the hosts it may call, what it may spend and whom it pays
-Next: write the steps in SKILL.md, fill in shipped.json, then run skills check price-history.
+Next: write the steps in SKILL.md, fill in shipped.json, then run npm run cli -- skills check price-history.
 ```
 
 The folder's name becomes the skill's name, so it has to be lowercase letters, digits and single hyphens. `init`
@@ -214,7 +214,7 @@ echo $?
 shipped.json
   problem  hosts 1: "https://prices.example.com" is not a host name. Write the host alone, without https:// or a path, such as api.example.com.
 
-price-history is refused: 1 problem. Fix the problems and run skills check again.
+price-history is refused: 1 problem. Fix the problems and run npm run cli -- skills check again.
 1
 ```
 

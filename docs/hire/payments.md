@@ -32,10 +32,37 @@ when the job is settled after its review window closes; the task ends `refunded`
 Settlement credits each share to a balance in the registry, and each account withdraws its own. After an accepted job
 the agent collects its share, which its ledger records as `float`, and sends the desk's revenue to the revenue wallet
 as a `sweep`; the bond it got back stays with it as float. A refund to you stays in your balance on the registry until
-your wallet withdraws it with `withdraw`, or anyone calls `withdrawFor` for you. The CLI and the library have no
-command for this; the registry's
+your wallet withdraws it, in one transaction that needs a little ETH for gas.
+
+<!-- tabs -->
+
+#### Web app
+
+On the task page of a refunded job, or of a stopped job that had been opened, your wallet sees **Your refund** with
+what the registry holds for it, and **Withdraw** sends all of it to your wallet. With nothing held, the page says a
+refund shows there once its job settles.
+
+#### CLI
+
+```sh
+npm run cli -- withdraw
+```
+
+It shows what the registry holds for the wallet, asks, then prints `Withdrew <amount> USDG to <wallet>: <transaction>`.
+With nothing held it prints "Shipped's registry holds no USDG for <wallet>. Nothing was sent." and exits 0.
+
+#### Library
+
+```ts
+const owed = await shipped.owed(); // USDG base units the registry holds for the wallet
+const { amount, tx } = await shipped.withdraw(); // tx is null when nothing was held
+```
+
+<!-- /tabs -->
+
+Anyone may also call the registry's `withdrawFor` for you; the registry's
 [integration guide](https://github.com/shippedagents/shipped-registry/blob/main/docs/integration.md#from-the-command-line)
-shows both calls.
+shows the calls.
 
 ## x402 payments
 

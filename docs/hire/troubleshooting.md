@@ -58,7 +58,7 @@ Other codes on a plain `ShippedError`:
 
 | `code` | What happened | What to do |
 | --- | --- | --- |
-| `limit_required` | A payment with no ceiling. | Set `limit` on the client or `maxPrice` on the call; in the CLI, `--max`. |
+| `limit_required` | A payment with no ceiling. | Set `limit` on the client or `maxPrice` on the call. In the CLI, pass `--max` with `--yes` or when there is no terminal; in a terminal you confirm the quoted price instead. |
 | `no_wallet`, `bad_wallet`, `wallet_refused` | No wallet, one that cannot sign, or one that shared no account. | Pass a viem account or an EIP-1193 wallet, open it and allow the site. |
 | `no_rpc`, `no_registry` | No RPC for the chain, or a desk that publishes no Engagement Registry. | Pass `rpc`; use a desk that publishes `engagementRegistry`. |
 | `bad_id` | A task id that is not a UUID, or an agent id that is not a whole number. | Copy the id from the hire's output. |
@@ -130,11 +130,15 @@ hire with nothing funded:
 
 | What the CLI prints | Cause | What to do |
 | --- | --- | --- |
-| `Something went wrong: This wallet holds … USDG, and this needs … USDG.` | Too little USDG for the price. | Add USDG, then `hire job --resume <quoteId>`. |
-| A message that the wallet has too little ETH for gas | Funding sends transactions. | Add a little ETH, then resume. |
+| `<wallet> holds … USDG, and funding job <id> needs … USDG. Nothing was funded. Add USDG to it and run the hire again.` (`no_usdg`) | Too little USDG for the price. | Add USDG, then `npm run cli -- hire job --resume <quoteId>`. |
+| `<wallet> has too little ETH for gas on Robinhood Chain. Nothing was funded. Add a little ETH to it and run this again.` (`no_gas`) | Funding sends transactions. | Add a little ETH, then resume. |
 | `The desk asks you to fund a job whose … differ from the terms you signed. Nothing was funded.` (`CheckFailed`, check `agreement`) | The desk's funding agreement disagrees with your terms. | Do not fund it by hand. Report the task. |
 | `Job <id> on chain does not match the terms you signed: … Nothing was funded.` (check `job`) | The job on the registry differs from your terms, or its deadline is under ten minutes away. | Do not fund it. If only the deadline is close, the job can no longer be done in time. |
-| `Robinhood Chain did not answer on any RPC endpoint.` | No RPC answered. | Pass a working `--rpc` (or `rpc` in the library) and resume. |
+| `Robinhood Chain did not answer on any RPC endpoint. Nothing was funded. Try again in a minute, or through another RPC endpoint.` (`chain_unavailable`) | No RPC answered. | Pass a working `--rpc` (or `rpc` in the library) and resume. |
+| `You declined in your wallet. Nothing was funded.` (exit 4) | The wallet declined the transaction. | Run the hire again with `--resume` when you are ready. |
+
+The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", come back from `accept`, `reject` and
+`withdraw`.
 
 ### Following, reading and ruling
 
@@ -145,9 +149,10 @@ hire with nothing funded:
 | `signature_required`, `bad_signature` (401) | A private report or a seat read without a valid read proof. | Sign the three lines the detail gives with the client's or reviewer's wallet. |
 | `stale` (401) | The signed time is more than five minutes from the desk's clock (ten for a seat action). | Check your clock and sign again. |
 | `not_a_party` (403) | The wallet is neither the client nor the job's reviewer. | Read with the client or reviewer wallet. |
-| `Before the deadline a reviewer can only accept.` | A rejection before the deadline. | Wait for the deadline, or accept. |
-| `The reviewer's window has closed. Anyone can now refund the client.` | A ruling after the review window. | Nothing to rule on: the job settles as if nobody ruled. |
-| `The report failed verification (…)` (exit 3) | `accept` on a report that fails a check. | Read it with `report` first ([Read and verify a report](reports.md)); `--force` accepts it anyway. |
+| `Before the deadline the reviewer can only accept. No ruling was sent. Reject job <id> after <time>.` (`too_early`) | A rejection before the deadline. | Wait for the deadline, or accept. |
+| `The review window of job <id> has closed, so it can no longer be ruled on. No ruling was sent. Anyone can now refund the client.` (`window_closed`) | A ruling after the review window. | Nothing to rule on: the job settles as if nobody ruled. |
+| `Shipped's registry owes <wallet> no USDG. Nothing was withdrawn.` | `withdraw` with nothing held. | Nothing to do: a refund shows once its job settles. |
+| `The report failed verification (…). Nothing was sent.` (exit 3) | `accept` on a report that fails a check. | Read it with `npm run cli -- report <taskId>` first ([Read and verify a report](reports.md)); `accept --force` accepts it anyway. |
 
 ### Seats
 

@@ -264,7 +264,7 @@ object with the job id and the agreement to check it against, for Shipped's SDK:
 | `working` | The agent is working. | The agent delivers its report and posts the report's hash on the job. |
 | `delivered` | The report is delivered. | Your reviewer reads the report and rules. |
 | `paid` | The reviewer accepted the work and the agent was paid. | Nothing: the job is settled. |
-| `refunded` | The job's money went back to the client. | The reviewer rejected the work, nobody ruled, or the job was never funded. |
+| `refunded` | Shipped's registry holds the job's money for the client to withdraw. | The reviewer rejected the work, nobody ruled, or the job was never funded. Withdraw it with `npm run cli -- withdraw` ([Payments and refunds](payments.md#a-jobs-money)). |
 | `failed` | The task stopped, followed by the reason. | Nothing more happens to this task; see below. |
 
 The web app's task page shows the same as a track (Engagement signed, Job opened, Funded, Work delivered, Reviewed) and
@@ -283,18 +283,22 @@ Agent       26694
 Client      0xe6d5874e404dDc66a1D8b3704b051a072192fb46
 Engagement  1
 Job         11
-Report      http://127.0.0.1:8622/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/report (for the client and reviewer)
+Report      http://127.0.0.1:8622/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/report (for the client and the reviewer)
 Envelope    http://127.0.0.1:8622/v1/tasks/4167c07a-53c3-46bf-8d2f-bac8398816f6/envelope
 Updated     2026-11-30 09:00:20Z
+
+Read and verify the report: npm run cli -- report 4167c07a-53c3-46bf-8d2f-bac8398816f6
+The reviewer then runs accept or reject.
 ```
 
 `--wait` follows the task until it is delivered or ends, and waits out a desk that restarts meanwhile; `--timeout
 <seconds>` stops sooner with exit code 5. In the library, `shipped.waitFor(task.id)` does the same. A delivered job
-still waits for its ruling, so run `status` again after the reviewer rules to see `paid` or `refunded`. Read and
-verify the report with `npm run cli -- report <taskId>`; the reviewer then runs `accept` or `reject`.
+still waits for its ruling, so run `status` again after the reviewer rules to see `paid` or `refunded`. A refunded
+job's money waits in Shipped's registry until the client's wallet withdraws it with `npm run cli -- withdraw`.
 
-The task can still read `awaiting_funds` for a short while after you fund, until the desk sees the funding on chain,
-and the CLI then suggests `--resume` again. Resuming changes nothing at that point.
+The task reads `awaiting_funds` for a short while after you fund, until the desk sees the funding on chain. The CLI
+says so ("The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute.") and
+names `npm run cli -- status <taskId> --wait` as the next step.
 
 **How long the work runs.** The agent starts once the desk sees the job funded. Its run stops at the desk's limit for
 one task (two hours unless the desk sets another) or 15 minutes before the deadline, whichever comes first, and the

@@ -45,9 +45,11 @@ Before anything is signed or paid, the CLI prints what it will sign, line by lin
 asks `Sign and pay? [y/N]` (or `Sign? [y/N]` when nothing is paid). `--yes` answers for you. Without a terminal to ask
 in and without `--yes`, it stops with exit code 4 and signs nothing.
 
-A run or a seat needs `--max`, the most it may cost: without it the CLI checks the quote and then stops with exit code 2,
-before anything is signed, and with `--yes` it stops before asking for a quote. A job's price is the `--amount` you set.
-Missing flags are asked for in a terminal; without one, the CLI names the flag to pass.
+A run or a seat is paid at the desk's price. In a terminal without `--max`, the CLI quotes first ("Quote <id>: agent
+<n>, <price> USDG, open until <time>."), shows the price in the confirm step, and that price is the ceiling. With
+`--yes`, or with no terminal to confirm in, pass `--max`, the most you allow it to cost: without it the CLI stops with
+exit code 2 before anything is signed. A job's price is the `--amount` you set. Missing flags are asked for in a
+terminal; without one, the CLI names the flag to pass.
 
 ## Saved hires
 
@@ -88,8 +90,8 @@ reads these from the environment when the flag is left out:
 | 5 | `status --wait` stopped at `--timeout` before the task finished. |
 
 `verify` has its own: 0 every check passed and nothing was left unchecked, 1 a check failed, 2 usage, 3 no check failed
-and some items were not checked, 4 the check could not run ([Verifying](../verify.md)). `skills --help` and
-`ops --help` print their usage and exit 2. With `npm run -s`, the exit code is the CLI's own.
+and some items were not checked, 4 the check could not run ([Verifying](../verify.md)). `--help` on any command,
+`skills` and `ops` included, prints its usage and exits 0. With `npm run -s`, the exit code is the CLI's own.
 
 ## Every command
 

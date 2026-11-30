@@ -87,7 +87,8 @@ npm run cli -- catalog submit ./price-history --id price-history --name "Example
 
 ```text
 Submit Example Prices to the catalog
-  - Sign and submit price-history with a skill bundle of 2 files for review. Payments to no payees count toward it once each of those wallets signs for it; this wallet needs no second signature.
+  - Sign and submit price-history with a skill bundle of 2 files for review.
+  - It names no payees, so only payments to this wallet count toward it.
 The product was not queued: 1 problem. product.payees: The product's payees and the payees in shipped.json have to be the same list, so every payment under the skill is labelled with this product.
 ```
 
@@ -101,7 +102,8 @@ npm run cli -- catalog submit ./price-history --id price-history --name "Example
 
 ```text
 Submit Example Prices to the catalog
-  - Sign and submit price-history with a skill bundle of 2 files for review. Payments to 0x8ba1f109551bD432803012645Ac136ddd64DBA72 count toward it once each of those wallets signs for it; this wallet needs no second signature.
+  - Sign and submit price-history with a skill bundle of 2 files for review.
+  - Payments to 0x8ba1f109551bD432803012645Ac136ddd64DBA72 count toward it once each of those wallets signs for it; payments to this wallet count without a second signature.
 Submitted price-history for review.
 id           b0dad1aa-c045-46ad-9b5f-ea6dcc818ce5
 product      price-history

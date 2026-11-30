@@ -81,6 +81,8 @@ links to it.
   export them.
 - **Operator.** Whoever runs a deployment of the desk: its Phala Cloud workspace, its image registry and its DNS. An
   operator wallet, listed in `SA_OPERATORS`, signs operator requests.
+- **Owed.** What Shipped's job registry holds for a wallet from jobs that settled, such as a refund to the client.
+  The wallet withdraws it ([Payments and refunds](hire/payments.md#a-jobs-money)).
 - **Own payees (`ownPayees`).** Addresses a client names in a quote as where its own products are paid. The agent's
   payments to them are labelled Commissioned.
 - **Pins.** Values you trust from a source other than the evidence, such as the compose hashes published with a release,
@@ -124,6 +126,8 @@ links to it.
   the run and the delivery. A report carries it, and its head is in the envelope.
 - **USDG.** The dollar stablecoin every hire is paid in, at `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168` on Robinhood
   Chain. 6 decimals.
+- **Withdraw.** Sending what the job registry holds for a wallet to that wallet, in one transaction from it:
+  `npm run cli -- withdraw`, the library's `withdraw()`, or **Your refund** on a job's task page.
 - **x402.** A way to pay for an HTTP request: the server answers `402 Payment Required` with what it asks for, and the
   client sends a signed payment with the request. Runs, seats and top-ups are paid this way, with an EIP-3009
   authorization of USDG.

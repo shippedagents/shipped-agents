@@ -15,7 +15,7 @@ own, covered at the end.
 | `working` | The agent is working. | The agent |
 | `delivered` | The report is stored. Final for a run and for a seat's message; a job waits here for its reviewer. | The reviewer (a job) |
 | `paid` | The reviewer accepted the job and the agent was paid. | Nobody |
-| `refunded` | The job's money went back to the client: rejected, conceded, never funded, or no ruling. | Nobody |
+| `refunded` | A job's money is credited back to the client on Shipped's registry (rejected, conceded, never funded, or no ruling), or a run's or seat's payment went back to the wallet that paid. | The client withdraws a job's refund from the registry |
 | `ended` | A seat's month ended before it ran out. | Nobody |
 | `failed` | The task stopped. `error` says why. | An operator, for some failures |
 

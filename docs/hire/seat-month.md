@@ -212,10 +212,11 @@ const { task } = await shipped.takeSeat(
 ## Cancel the renewal
 
 Nothing renews by itself: a seat renews only when you pay a renewal quote. Cancelling takes back a renewal you already
-paid for: the month that has not started is cut at its start, its fee comes back in full (usage it paid for stays
-paid), its engagement ends, and its task ends with "Renewal cancelled by the client before the month started." The
-seat then ends with the month it is in. If you have paid no renewal, cancelling changes nothing but `renews`. You can
-still ask for a renewal quote afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is active.
+paid for: the month that has not started is cut at its start, its fee comes back in full (usage it paid for stays paid),
+its engagement ends, and its task ends with "Renewal cancelled by the client before the month started." The seat then
+ends with the month it is in. If you have paid no renewal, cancelling changes nothing but `renews`. You can still ask
+for a renewal quote afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is
+active.
 
 <!-- tabs -->
 
@@ -313,8 +314,8 @@ npm run cli -- seat delete-data 26697 --yes
 ```
 
 ```text
-Delete everything seat 26697 holds
-  - Sign to wipe seat 26697's notes, inbox, skills and secrets now. This cannot be undone.
+Delete seat 26697's data
+  - Sign to wipe what seat 26697 holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages. The seat keeps running, empty, until its month ends. This cannot be undone.
 {
   "deleted": true,
   "parts": [
