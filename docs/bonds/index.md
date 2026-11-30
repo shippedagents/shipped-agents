@@ -283,7 +283,15 @@ recompute the payout list from chain data, as described below. The
 [payout check in the app](https://app.shippedagents.com/payouts/verify) runs the quicker check in your browser: it
 reads the payout pool from the vault, downloads the manifest, and checks its hash, every claim proof and the totals.
 
-The same checks, in a few lines of viem, with Robinhood Chain's API, RPC and payout vault filled in:
+The same checks, in a few lines of viem, with Robinhood Chain's API, RPC and payout vault filled in. Install viem in an
+empty folder:
+
+```sh
+mkdir payout-check && cd payout-check && npm i viem
+```
+
+Save the code below there as `check.mjs` and run `node check.mjs`. The `.mjs` extension makes Node run the file as an
+ES module, which its top-level `await` needs.
 
 ```js
 import {
@@ -327,6 +335,14 @@ console.log("every proof reaches the root:", manifest.claims.every(({ account, a
 // 3. The amounts add up to the total the vault holds, which never exceeds what it was funded with.
 const sum = manifest.claims.reduce((total, { amount }) => total + BigInt(amount), 0n);
 console.log("amounts add up and stay within funding:", sum === pool.total && pool.total <= pool.funded);
+```
+
+With `deedId` set to `1n`, as above, it prints:
+
+```text
+manifest matches the vault: true
+every proof reaches the root: true
+amounts add up and stay within funding: true
 ```
 
 To recompute the payout list itself, replay the project's `Transfer` logs from its first block through the last block
