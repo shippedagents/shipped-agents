@@ -3,7 +3,13 @@
 // - relative links: to a page on the site when the target is one, otherwise to the file on GitHub;
 // - ```mermaid blocks: the SVG rendered ahead of time by scripts/diagrams.mjs (the build fails if one is missing);
 // - <!-- tabs --> ... <!-- /tabs -->: the #### headings between the markers become tabs;
-// - > [!NOTE] and the other GitHub alerts: asides.
+// - > [!NOTE] and the other GitHub alerts: asides;
+// - <a id="x"></a> on the line before a heading: the heading's id, for a section that keeps an address its title's slug
+//   would not give it;
+// - the first paragraph: the page's lead, set under the title.
+//
+// rehypeShipped then puts each table in a box that scrolls on its own when the table is wider than the page, and marks
+// long unbroken code in a cell (an address, a hash) so it may wrap anywhere while short names stay whole.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { visit } from "unist-util-visit";
@@ -74,6 +80,25 @@ function tabs(tree) {
   }
 }
 
+const ANCHOR = /^<a id="([\w-]+)"><\/a>$/;
+
+function anchors(tree) {
+  tree.children = tree.children.filter((node, i, all) => {
+    const id = node.type === "html" && ANCHOR.exec(node.value.trim())?.[1];
+    const next = all[i + 1];
+    if (!id || next?.type !== "heading") return true;
+    next.data = { ...next.data, hProperties: { ...next.data?.hProperties, id } };
+    return false;
+  });
+}
+
+/** A diagram wide enough that Mermaid's 14-unit labels show at 12 px or more; a narrower column scrolls it. */
+function figure(svg) {
+  const width = Number(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/.exec(svg)?.[1]);
+  if (!width) throw new Error("A diagram drawing has no viewBox. Run npm run diagrams in docs-site.");
+  return `<figure class="sa-diagram" style="--sa-diagram-width: ${Math.ceil((width * 12) / 14)}px">${svg}</figure>`;
+}
+
 export default function remarkShipped() {
   return (tree, file) => {
     const source = file.data.astro?.frontmatter?.source;
@@ -87,9 +112,26 @@ export default function remarkShipped() {
       if (node.lang !== "mermaid") return;
       const svg = diagramFile(node.value);
       if (!existsSync(svg)) throw new Error(`${source} has a diagram with no rendered SVG. Run npm run diagrams in docs-site.`);
-      parent.children[index] = { type: "html", value: `<figure class="sa-diagram">${readFileSync(svg, "utf8")}</figure>` };
+      parent.children[index] = { type: "html", value: figure(readFileSync(svg, "utf8")) };
     });
     tabs(tree);
+    anchors(tree);
+    const lead = tree.children[0];
+    if (lead?.type === "paragraph") lead.data = { ...lead.data, hProperties: { className: ["sa-lead"] } };
+  };
+}
+
+const textOf = (node) => (node.type === "text" ? node.value : (node.children ?? []).map(textOf).join(""));
+
+export function rehypeShipped() {
+  return (tree) => {
+    visit(tree, "element", (node, index, parent) => {
+      if (node.tagName === "code" && ["td", "th", "a"].includes(parent?.tagName) && /^\S{28,}$/.test(textOf(node))) {
+        node.properties.className = [...(node.properties.className ?? []), "sa-long"];
+      }
+      if (node.tagName !== "table" || parent?.properties?.className?.includes("sa-table")) return;
+      parent.children[index] = { type: "element", tagName: "div", properties: { className: ["sa-table"] }, children: [node] };
+    });
   };
 }
 

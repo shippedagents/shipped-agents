@@ -1,0 +1,10 @@
+---
+// The page in the app's docs layout: the reading column, and "On this page" to its right on wide screens. The
+// sidebar with the site's sections sits to the left, as the app's contents list does.
+const { toc } = Astro.locals.starlightRoute;
+---
+
+<div class:list={["sa-columns", { "sa-has-toc": toc }]}>
+  {toc && <aside class="sa-toc print:hidden"><slot name="right-sidebar" /></aside>}
+  <div class="main-pane"><slot /></div>
+</div>

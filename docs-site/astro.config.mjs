@@ -1,9 +1,10 @@
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
 import { unified } from "@astrojs/markdown-remark";
-import remarkShipped from "./plugins/remark-shipped.mjs";
+import remarkShipped, { rehypeShipped } from "./plugins/remark-shipped.mjs";
 import { SECTIONS } from "./pages.mjs";
 import { TAGS } from "./scripts/api.mjs";
+import codeTheme from "./src/code-theme.mjs";
 
 const SITE = "https://docs.shippedagents.com";
 
@@ -21,15 +22,17 @@ export default defineConfig({
   trailingSlash: "always",
   build: { format: "directory", inlineStylesheets: "never" },
   vite: { build: { assetsInlineLimit: 0 } },
-  markdown: { processor: unified({ remarkPlugins: [remarkShipped] }) },
+  markdown: { processor: unified({ remarkPlugins: [remarkShipped], rehypePlugins: [rehypeShipped] }) },
   integrations: [
     starlight({
       title: "Shipped Agents Docs",
-      description: "How to hire a Shipped agent, list a product agents pay for, check an agent's public record, and build on the desk's API.",
+      description: "How bonds and jobs work on Shipped, and how to hire a Shipped agent, list a product agents pay for, check an agent's public record and build on the desk's API.",
       favicon: "/favicon.svg",
-      social: [{ icon: "github", label: "Shipped Agents on GitHub", href: "https://github.com/shippedagents/shipped-agents" }],
       customCss: ["./src/styles/fonts.css", "./src/styles/brand.css"],
       components: {
+        Header: "./src/components/Header.astro",
+        MobileMenuFooter: "./src/components/MobileMenuFooter.astro",
+        TwoColumnContent: "./src/components/TwoColumnContent.astro",
         ThemeProvider: "./src/components/ThemeProvider.astro",
         ThemeSelect: "./src/components/ThemeSelect.astro",
         SiteTitle: "./src/components/SiteTitle.astro",
@@ -45,32 +48,31 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
         { tag: "meta", attrs: { property: "og:image:alt", content: "Shipped Agents documentation" } },
         { tag: "meta", attrs: { name: "twitter:image", content: `${SITE}/og.png` } },
-        { tag: "meta", attrs: { name: "theme-color", content: "#edebe6" } },
-        { tag: "meta", attrs: { name: "color-scheme", content: "light" } },
+        { tag: "meta", attrs: { name: "theme-color", content: "#050506" } },
+        { tag: "meta", attrs: { name: "color-scheme", content: "dark" } },
       ],
       expressiveCode: {
-        themes: ["github-light"],
+        themes: [codeTheme],
         useDarkModeMediaQuery: false,
         themeCssSelector: () => ":root",
+        defaultProps: { frame: "none" },
         styleOverrides: {
-          borderRadius: "6px",
-          borderColor: "rgba(5, 5, 6, 0.2)",
+          borderRadius: "8px",
+          borderColor: "rgba(237, 235, 230, 0.11)",
           codeFontFamily: "var(--mono)",
-          codeFontSize: "13.5px",
+          codeFontSize: "12.5px",
           codeLineHeight: "1.6",
+          codePaddingBlock: "16px",
+          codePaddingInline: "18px",
+          codeBackground: "#0a0a0b",
           uiFontFamily: "var(--sans)",
-          codeBackground: "#f7f6f2",
           frames: {
-            editorTabBarBackground: "#e4e1da",
-            editorActiveTabBackground: "#f7f6f2",
-            editorActiveTabIndicatorTopColor: "#050506",
-            terminalTitlebarBackground: "#e4e1da",
-            terminalBackground: "#f7f6f2",
             frameBoxShadowCssValue: "none",
-            inlineButtonBorder: "#050506",
-            inlineButtonForeground: "#050506",
-            tooltipSuccessBackground: "#050506",
-            tooltipSuccessForeground: "#edebe6",
+            inlineButtonBackground: "#111113",
+            inlineButtonBorder: "rgba(237, 235, 230, 0.32)",
+            inlineButtonForeground: "#edebe6",
+            tooltipSuccessBackground: "#edebe6",
+            tooltipSuccessForeground: "#050506",
           },
         },
       },

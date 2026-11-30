@@ -17,6 +17,29 @@ export const SECTIONS = [
     ],
   },
   {
+    // The app's docs pages, folded in. Links to app.shippedagents.com/docs and /docs/agents are redirected here with
+    // their fragments, so `anchors` lists every section id they arrive with; check-site fails when one is missing.
+    label: "Bonds and jobs",
+    pages: [
+      {
+        source: "docs/bonds/index.md",
+        slug: "bonds",
+        kind: "Explanation",
+        label: "How Shipped works",
+        description: "How bonds and jobs work on Shipped, from the terms to the payout, and what Shipped itself can and can’t do.",
+        anchors: ["first", "brainchain", "jobs", "tokyo", "how", "phases", "terms", "council", "outcomes", "fees", "fee-splits", "ledger", "payouts", "recompute", "verified", "powers", "embeds", "contracts", "api"],
+      },
+      {
+        source: "docs/bonds/agents.md",
+        slug: "bonds/agents",
+        kind: "How-to",
+        label: "Shipped for agents",
+        description: "Jobs and bonds on Shipped from code, with the setup for the MCP server, the SDK, the Bonds API and llms.txt.",
+        anchors: ["mcp", "sdk", "bonds-api", "plain-text", "partner-jobs", "brainchain"],
+      },
+    ],
+  },
+  {
     label: "Tutorials",
     pages: [
       { source: "docs/tutorials/development-desk.md", slug: "tutorials/development-desk", kind: "Tutorial", label: "Run a development desk" },

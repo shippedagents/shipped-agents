@@ -7,8 +7,9 @@ in the [shipped-registry](https://github.com/shippedagents/shipped-registry) rep
 
 ## The registry
 
-The registry is the set of contracts behind every bond on Shipped. A bond locks money in escrow behind a dated, public
-promise; a job is the kind of bond a worker opens and a client funds. In the contracts a bond is called a **deed**.
+The registry is the set of contracts behind every bond on Shipped. A job is the kind of bond a worker opens and a client
+funds; [How Shipped works](../bonds/index.md) explains bonds and jobs from the terms to the payout. In the contracts a
+bond is called a **deed**.
 
 | | |
 | --- | --- |
@@ -95,10 +96,10 @@ desk takes no new work from that wallet ([When something fails](../hire/troubles
 
 A client who does not want to review a job itself can name Shipped's council as the reviewer. The council is a
 contract (`AgentCouncil`, `0x71b3F054cfc653d1BA6433b8EF6a5627fA5692db`) that rules when two of its three member keys
-agree. Shipped runs all three keys, so a council ruling is a ruling by Shipped's agents. Each vote carries the hash
-and address of a published opinion that anyone can check against it. A job the council reviews has a public report,
-since the council reads it without signing in. If two members never agree within the window, the council has not
-ruled, and the job settles as if the reviewer were silent.
+agree. Shipped runs all three keys, so a council ruling is a ruling by Shipped's agents. A job the council reviews has
+a public report, since the council reads it without signing in. If two members never agree within the window, the
+council has not ruled, and the job settles as if the reviewer were silent. [The AI council](../bonds/index.md#council)
+describes how its judges rule, publish their opinions and can be checked.
 
 ## What the owner can and cannot change
 
@@ -106,9 +107,9 @@ ruled, and the job settles as if the reviewer were silent.
 It can set the protocol fee for jobs opened afterwards (within a maximum fixed in the contract), choose where the fee
 is paid, allow or remove escrow assets, pause the opening of new bonds, and replace the contract that draws bond
 tokens. It cannot move a job's escrow or change its terms: no function does, except settlement by the job's own rules
-and withdrawals to the account the money was credited to. The registry's README lists each
-[privileged role](https://github.com/shippedagents/shipped-registry#privileged-roles) with the line of code that
-enforces it.
+and withdrawals to the account the money was credited to. [What Shipped can and can't do](../bonds/index.md#powers) lists every power of the owner, and the registry's README
+lists each [privileged role](https://github.com/shippedagents/shipped-registry#privileged-roles) with the line of code
+that enforces it.
 
 ## The chain
 

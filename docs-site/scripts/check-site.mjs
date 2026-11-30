@@ -5,12 +5,15 @@
 // - nothing loads from another origin (scripts, styles, fonts, images, frames, CSS url()), so the site makes no
 //   third-party request;
 // - no inline script, <style> element, style attribute or event handler is left, so the content security policy can
-//   forbid them all.
+//   forbid them all;
+// - every section id a page lists in pages.mjs as `anchors` is on the built page, since links to the app's former
+//   docs pages are redirected there with those fragments.
 //
 //   node scripts/check-site.mjs        exit 1 on any problem
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fromHtml } from "hast-util-from-html";
+import { PAGES } from "../pages.mjs";
 
 const DIST = join(import.meta.dirname, "..", "dist");
 const SITE = "https://docs.shippedagents.com";
@@ -98,6 +101,13 @@ for (const file of files.filter((f) => f.endsWith(".css"))) {
   }
 }
 
+for (const page of PAGES.filter((p) => p.anchors)) {
+  const file = join(DIST, page.slug, "index.html");
+  const ids = pages.get(file)?.ids;
+  if (!ids) problems.push(`${page.slug}/: the page is missing.`);
+  else for (const id of page.anchors) if (!ids.has(id)) problems.push(`${page.slug}/index.html: no #${id}, which links to the app's former docs arrive with.`);
+}
+
 const expires = /^Expires: (.+)$/m.exec(readFileSync(join(DIST, ".well-known", "security.txt"), "utf8"))?.[1];
 if (!expires || Date.parse(expires) - Date.now() < 30 * 86_400_000) problems.push(".well-known/security.txt: Expires is missing or less than 30 days away; move it a year ahead.");
 
@@ -106,4 +116,5 @@ if (problems.length) {
   console.log(`\n${problems.length} problems in ${pages.size} pages.`);
   process.exit(1);
 }
-console.log(`check-site: ${pages.size} pages; every link, anchor and asset resolves, nothing loads from another origin, nothing inline.`);
+const kept = PAGES.reduce((n, p) => n + (p.anchors?.length ?? 0), 0);
+console.log(`check-site: ${pages.size} pages; every link, anchor and asset resolves, the ${kept} section ids old links arrive with exist, nothing loads from another origin, nothing inline.`);

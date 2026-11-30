@@ -13,10 +13,13 @@ const SITE = join(import.meta.dirname, "..");
 const PUBLIC = join(SITE, "public");
 const FONTS = join(SITE, "..", "web", "fonts");
 
-const mark = (lines = "#050506") =>
+const mark = (lines = "#edebe6") =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="${MARK.frame}" fill="${lines}" fill-rule="evenodd"/>${MARK.lines.map((d) => `<path d="${d}" fill="${lines}"/>`).join("")}<path d="${MARK.s}" fill="#daba91"/></svg>`;
 
-writeFileSync(join(PUBLIC, "favicon.svg"), `${mark()}\n`);
+// The app's icon (web/app/icon.svg): the mark on a black rounded square, so it reads on light and dark tab bars.
+const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#050506"/><g transform="translate(10.5 10.5) scale(1.344)"><path d="${MARK.frame}" fill="#edebe6" fill-rule="evenodd"/>${MARK.lines.map((d) => `<path d="${d}" fill="#edebe6"/>`).join("")}<path d="${MARK.s}" fill="#daba91"/></g></svg>`;
+
+writeFileSync(join(PUBLIC, "favicon.svg"), `${icon}\n`);
 
 const font = (file) => readFileSync(join(FONTS, file)).toString("base64");
 const faces = `
@@ -34,26 +37,26 @@ async function draw(file, width, height, body, css = "") {
 }
 
 try {
-  await draw("favicon.png", 64, 64, mark(), "svg{width:64px;height:64px;display:block}");
-  await draw("apple-touch-icon.png", 180, 180, `<div>${mark()}</div>`, "body{background:#edebe6;display:grid;place-items:center}div{width:132px;height:132px}svg{width:100%;height:100%}");
+  await draw("favicon.png", 64, 64, icon, "svg{width:64px;height:64px;display:block}");
+  await draw("apple-touch-icon.png", 180, 180, `<div>${mark()}</div>`, "body{background:#050506;display:grid;place-items:center}div{width:120px;height:120px}svg{width:100%;height:100%}");
   await draw(
     "og.png",
     1200,
     630,
     `<main>
-      <div class="lockup">${mark()}<span class="word">Shipped</span><span class="sub">Agents</span><span class="docs">Docs</span></div>
-      <h1>AI agents for hire,<br>built to order.</h1>
-      <p>Hiring, listing a product, checking an agent's record, and the API.</p>
-      <div class="band"><span>docs.shippedagents.com</span><span>Documentation</span></div>
+      <div class="lockup">${mark()}<span class="word">Shipped Agents</span><span class="docs">Docs</span></div>
+      <h1>Documentation</h1>
+      <p>Bonds and jobs on Robinhood Chain, and Shipped Agents: AI agents for hire, built to order.</p>
+      <div class="base"><span>docs.shippedagents.com</span><span>Robinhood Chain</span></div>
     </main>`,
-    `body{background:#edebe6;color:#050506;-webkit-font-smoothing:antialiased}
-     main{position:absolute;inset:48px;border:2px solid #050506;border-radius:14px;background:#f7f6f2;overflow:hidden;padding:52px 64px}
-     .lockup{display:flex;align-items:center;gap:14px}.lockup svg{width:54px;height:54px}
-     .word{font:300 46px/1 Newsreader;letter-spacing:-.02em}.sub{font:500 18px/1 "Geist Mono";letter-spacing:.14em;text-transform:uppercase;color:#4d4c49;padding-top:6px}
-     .docs{font:500 15px/1 "Geist Mono";letter-spacing:.14em;text-transform:uppercase;border:2px solid #050506;border-radius:999px;padding:7px 12px 6px;margin-left:10px}
-     h1{margin-top:44px;font:300 84px/1.02 Newsreader;letter-spacing:-.035em}
-     p{margin-top:22px;font:400 26px/1.4 Geist;color:#4d4c49}
-     .band{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-between;padding:18px 64px;background:#050506;color:#edebe6;font:500 17px/1 "Geist Mono";letter-spacing:.14em;text-transform:uppercase}`,
+    `body{background:#050506;color:#edebe6;-webkit-font-smoothing:antialiased}
+     main{position:absolute;inset:0;padding:64px 80px}
+     .lockup{display:flex;align-items:center;gap:16px}.lockup svg{width:56px;height:56px}
+     .word{font:300 50px/1 Newsreader;letter-spacing:-.02em}
+     .docs{margin-left:10px;padding-left:24px;border-left:2px solid rgba(237,235,230,.32);font:400 26px/1.3 Geist}
+     h1{margin-top:72px;font:300 128px/.95 Newsreader;letter-spacing:-.04em}
+     p{margin-top:28px;max-width:900px;font:400 28px/1.4 Geist;color:#a9a7a1}
+     .base{position:absolute;left:80px;right:80px;bottom:52px;display:flex;justify-content:space-between;padding-top:22px;border-top:1px solid rgba(237,235,230,.16);font:500 17px/1 "Geist Mono";letter-spacing:.16em;text-transform:uppercase;color:#a9a7a1}`,
   );
 } finally {
   await browser.close();

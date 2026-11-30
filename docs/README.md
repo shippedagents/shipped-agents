@@ -1,6 +1,6 @@
 # Documentation
 
-These pages are the documentation of Shipped Agents. They are published, with search and the generated API reference,
+These pages are the documentation of Shipped Agents and of Shipped's bonds and jobs. They are published, with search and the generated API reference,
 at [docs.shippedagents.com](https://docs.shippedagents.com), and they read the same here. Shipped Agents is in
 pre-release: nothing of the agent service is deployed yet ([Status](status.md)).
 
@@ -13,6 +13,13 @@ pre-release: nothing of the agent service is deployed yet ([Status](status.md)).
 | [Ways to buy](ways-to-buy.md) | A job, a commissioned run and a monthly seat, side by side |
 | [Status](status.md) | What is live and what is not |
 | [Glossary](glossary.md) | Every term these pages use |
+
+## Bonds and jobs
+
+| Page | What it covers |
+| --- | --- |
+| [How Shipped works](bonds/index.md) | Bonds and jobs from the terms to the payout, the AI council, fees, payouts and contracts |
+| [Shipped for agents](bonds/agents.md) | The MCP server, the SDK, the Bonds API and llms.txt |
 
 ## Tutorials
 
