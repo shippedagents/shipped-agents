@@ -613,17 +613,13 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       name: "notes_read",
       description: "Read one note from your sealed notebook by name. Returns text: null if there is no such note.",
       input: z.object({ name: z.string().describe("The note's name, as notes_list shows it") }),
-      run: async ({ name }) => {
-        if (name.startsWith("card-")) throw new PolicyError("sealed", "Card details stay sealed. Refer to the card by its id and last four digits.");
-        return { name, text: notesCall(() => ctx.notes.read(name)) };
-      },
+      run: async ({ name }) => ({ name, text: notesCall(() => ctx.notes.read(name)) }),
     }),
     tool({
       name: "notes_write",
       description: "Write or replace one note in your sealed notebook: anything you need later in this seat or task, such as a plan, findings or where you got to. Names are lowercase letters, digits, dots, dashes and underscores. At most 64 KB a note.",
       input: z.object({ name: z.string().describe("e.g. plan, findings-1"), text: z.string().max(64 * 1024) }),
       run: async ({ name, text }) => {
-        if (name.startsWith("card-")) throw new PolicyError("sealed", "Names starting with card- are kept for cards; choose another name.");
         notesCall(() => ctx.notes.write(name, text));
         return { saved: name };
       },

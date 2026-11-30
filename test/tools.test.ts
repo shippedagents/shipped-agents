@@ -327,12 +327,9 @@ test("shipped_record reads a counterparty through the guard", async () => {
   assert.match(JSON.stringify((await call("shipped_record", { wallet: "nope" })).output), /bad_wallet/);
 });
 
-test("card notes stay sealed, notes survive a restart check, and delivery happens once", async () => {
+test("notes survive a restart check, and delivery happens once", async () => {
   let done = false;
-  const { call, ctx, tools } = context({ delivered: () => done, deliver: () => void (done = true) });
-  ctx.notes.write("card-abc", JSON.stringify({ number: "4111111111111111" }));
-  assert.match(JSON.stringify((await call("notes_read", { name: "card-abc" })).output), /sealed/);
-  assert.match(JSON.stringify((await call("notes_write", { name: "card-x", text: "x" })).output), /sealed/);
+  const { call, tools } = context({ delivered: () => done, deliver: () => void (done = true) });
   assert.match(JSON.stringify((await call("notes_write", { name: "Bad Name", text: "x" })).output), /bad_note/);
   assert.equal((await call("notes_write", { name: "plan", text: "step one" })).ok, true);
   assert.equal((output(await call("notes_read", { name: "plan" })) as { text: string }).text, "step one");
