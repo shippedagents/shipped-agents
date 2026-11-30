@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical } from "@shippedcalls/sdk";
-import { CheckFailed, createClient, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions } from "../src/client.ts";
+import { CheckFailed, createClient, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire } from "../src/client.ts";
 import { checkAuthorization } from "../src/client/checks.ts";
 import { fakeDesk, recording, TILL } from "./fake-desk.ts";
 
@@ -311,4 +311,23 @@ test("signs and pays through an EIP-1193 wallet, as a browser does", async () =>
   assert.equal(task.state, "paying");
   assert.equal(desk.payments[0]!.authorization.from!.toLowerCase(), account.address.toLowerCase());
   assert.deepEqual(methods.filter((m) => m.startsWith("eth_sign")), ["eth_signTypedData_v4", "eth_signTypedData_v4"]);
+});
+
+test("a resumed hire that has a signature and no task id continues from the task the desk holds, even past its quote's end", async () => {
+  const desk = fakeDesk();
+  const { client, signer } = setup({}, desk);
+  let saved: Hire | null = null;
+  const { task } = await client.commissionRun(runOf(signer.address), { onProgress: (p) => p.step === "signed" && (saved = structuredClone(p.hire!)) });
+  assert.equal(saved!.taskId, null, "the hire was saved before the desk answered with the task");
+
+  const later = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, limit: "1000", now: () => saved!.quote.terms.validUntil - 60 });
+  const steps: string[] = [];
+  const again = await later.commissionRun(runOf(signer.address), { resume: saved!, onProgress: (p) => steps.push(p.step) });
+  assert.equal(again.task.id, task.id);
+  assert.equal(again.hire.taskId, task.id);
+  assert.deepEqual(steps, ["accepted"]);
+  assert.equal(desk.payments.length, 1, "nothing paid twice");
+
+  const unsigned = { ...saved!, signature: null };
+  await assert.rejects(later.commissionRun(runOf(signer.address), { resume: unsigned }), QuoteExpired, "an unsigned hire still needs an open quote");
 });

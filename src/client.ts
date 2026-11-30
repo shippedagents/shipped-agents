@@ -251,12 +251,22 @@ export function createClient(options: ClientOptions = {}) {
   async function begin(request: QuoteInput, resume: Hire | undefined, on?: (p: Progress) => void, signal?: AbortSignal): Promise<Hire> {
     if (resume) {
       if (resume.product !== request.product) throw new ShippedError("bad_resume", `The saved hire is a ${resume.product} and this call is for a ${request.product}.`);
-      return { ...resume, request };
+      const hire = { ...resume, request };
+      if (hire.signature && !hire.taskId) await adopt(hire, on, signal);
+      return hire;
     }
     const view = await quote(request, signal);
     const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
     on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${new Date(view.terms.validUntil * 1000).toISOString()}.`, hire });
     return hire;
+  }
+
+  /** A hire that stopped after signing may already be a task at the desk, even past its quote's end: it continues from that task. */
+  async function adopt(hire: Hire, on?: (p: Progress) => void, signal?: AbortSignal) {
+    const { task } = await api.get<{ task: TaskView | null }>(`/v1/quotes/${id(hire.quote.quoteId, "quote")}`, { signal });
+    if (!task) return;
+    hire.taskId = task.id;
+    on?.({ step: "accepted", detail: `The desk already holds task ${task.id} for this quote.`, hire, task });
   }
 
   async function sign(hire: Hire, s: Signer, typedData: ReturnType<typeof engagementTypedData>, on?: (p: Progress) => void) {
