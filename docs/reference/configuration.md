@@ -222,7 +222,7 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `FORK_RPC_URL` | Tooling, secret | none | A Robinhood Chain mainnet RPC to fork for npm run rehearse:fork, ops/smoke-desk.ts and the fork tests. | `ops/rehearse-fork.ts`, `ops/smoke-desk.ts` |
-| `ANVIL_BIN` | Tooling | none | anvil 1.5.x for the fork tooling. Both scripts default to ~/.foundry/versions/stable/anvil and print which they start. | `ops/anvil.ts` |
+| `ANVIL_BIN` | Tooling | none | The anvil the fork tooling starts; 1.5.1 is the version tested. Both scripts default to ~/.foundry/versions/stable/anvil and print which they start. | `ops/anvil.ts` |
 | `FORK_PORT` | Tooling | none | The local fork's port: 8611 for npm run rehearse:fork, 8621 for ops/smoke-desk.ts, whose desk takes the next port. | `ops/rehearse-fork.ts`, `ops/smoke-desk.ts` |
 | `SA_FORK_TEST` | Tooling | none | 1 runs the tests that need FORK_RPC_URL. | tests |
 | `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |

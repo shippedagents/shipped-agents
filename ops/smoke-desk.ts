@@ -3,7 +3,8 @@
 //
 //   FORK_RPC_URL=<Robinhood Chain mainnet RPC> node --disable-warning=ExperimentalWarning ops/smoke-desk.ts [--keep]
 //
-// FORK_RPC_URL is required and never printed. ANVIL_BIN must be anvil 1.5.x, as for ops/rehearse-fork.ts.
+// FORK_RPC_URL is required and never printed. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested
+// on a Robinhood Chain fork, and the script prints which anvil it starts.
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";

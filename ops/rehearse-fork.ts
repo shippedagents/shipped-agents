@@ -3,8 +3,8 @@
 //
 //   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts
 //
-// FORK_RPC_URL is the Robinhood Chain mainnet RPC to fork (required, never printed). ANVIL_BIN must be anvil 1.5.x:
-// 1.8.x forks Robinhood Chain but answers every eth_call on it with "Excess blob gas not set".
+// FORK_RPC_URL is the Robinhood Chain mainnet RPC to fork (required, never printed). ANVIL_BIN names the anvil to start;
+// CI pins 1.5.1, the version tested on a Robinhood Chain fork, and the script prints which anvil it starts.
 //
 // Scenarios: a job reviewed by a wallet, whose report only its parties read and whose on-chain evidence is the report's
 // envelope; a commissioned run paid into the till and released to revenue on delivery; a run that fails and is refunded
