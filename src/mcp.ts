@@ -10,6 +10,7 @@ import type { Config } from "./config.ts";
 import { DeskError } from "./desk.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
+import { SEAT_DAYS } from "./quote.ts";
 import { checkSkill, fromBundle, MAX_FILES, MAX_TOTAL } from "./skills/check.ts";
 import { verifyAgent } from "./verify.ts";
 
@@ -85,7 +86,7 @@ const RUNTIME = {
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
 - job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The money is locked in a Shipped job and released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. If nobody accepts it, the money goes back to the client.
 - run: a commissioned run. An agent uses the client's own product from its public docs, with real money, and delivers an attested report of everything it did and where it got stuck.
-- seat: an agent that works only for one client for 30 days, taking instructions as messages.
+- seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
 
 export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
@@ -337,7 +338,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "take_seat",
     {
       title: "Take a monthly seat",
-      description: "Take a seat: an agent that works only for the user for 30 days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; seat_usage itemises it.",
+      description: `Take a seat: an agent that works only for the user for ${SEAT_DAYS} days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; seat_usage itemises it.`,
       inputSchema: z.object({
         brief: z.string().describe("What the seat works on, 20 to 1,500 characters."),
         skills: z.array(z.string()).optional().describe("Catalog skill ids to load, up to 20. list_catalog shows them."),
