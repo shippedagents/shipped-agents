@@ -4,12 +4,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
 import { opsMain } from "../src/operator.ts";
 import { restore } from "../src/seal.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { spellings } from "./spellings.ts";
 
 let d: DeskWorld;
 let poolId: string;
@@ -44,6 +46,7 @@ test("operator routes need a fresh signature from an operator wallet, used once"
   const replay = await get("/v1/ops/tasks", headers);
   assert.equal(replay.status, 401);
   assert.equal(((await replay.json()) as { error: string }).error, "replayed");
+  for (const signature of spellings(headers["x-wallet-signature"] as Hex)) assert.ok([400, 401].includes((await get("/v1/ops/tasks", { ...headers, "x-wallet-signature": signature })).status), `taken again with the signature spelled ${signature}`);
   const stale = await signOperator(d.operator, { desk: d.config.publicUrl, method: "GET", path: "/v1/ops/tasks", now: Math.floor(Date.now() / 1000) - 300 });
   assert.equal((await get("/v1/ops/tasks", stale)).status, 401);
   const elsewhere = await signOperator(d.operator, { desk: "https://staging.example", method: "GET", path: "/v1/ops/tasks" });

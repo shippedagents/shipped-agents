@@ -11,7 +11,7 @@ import type { Holdings, Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Notebook } from "./notes.ts";
 import type { Holding } from "./runs.ts";
-import { HttpError, signatures } from "./skills/signed.ts";
+import { HttpError, signatures, signedKey } from "./skills/signed.ts";
 import { seatMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
 import type { Bill } from "./shapes.ts";
@@ -325,11 +325,13 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const body = parse(seatMessageBody, await bodyOf(c), "{ text, at, signature }");
       const { holding: h, period } = current(agentId);
       if (Math.abs(now() - body.at) > FRESH) throw new DeskError(401, "stale", "The signed time is more than ten minutes off. Sign again with the current time.");
-      if (!(await verifier(reads)({ address: getAddress(h.client as Address), message: seatMessage(agentId, body.at, messageHash(body.text)), signature: body.signature as `0x${string}` }))) {
+      const holder = getAddress(h.client as Address);
+      const message = seatMessage(agentId, body.at, messageHash(body.text));
+      if (!(await verifier(reads)({ address: holder, message, signature: body.signature as `0x${string}` }))) {
         throw new DeskError(401, "bad_signature", "The signature is not the seat client's over this message and time.");
       }
-      // The signature is the message's id, so a replayed message is refused by the unique key, and answered with the task.
-      const key = `msg:${hashJson(body.signature)}`;
+      // What was signed is the message's id, so a replay in any spelling of the signature is refused by the unique key, and answered with the task.
+      const key = `msg:${signedKey(holder, message)}`;
       const sent = store.tasks.forQuote(key);
       if (sent) return c.json({ error: "replayed", detail: `That message was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
       const warnings = admit(h, period);

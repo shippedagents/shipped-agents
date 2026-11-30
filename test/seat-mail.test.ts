@@ -7,6 +7,7 @@ import { MailError, type IncomingMail, type MailProvider } from "../src/email.ts
 import { contactsSchema, seatViewSchema } from "../src/hiring.ts";
 import { seatMessage } from "../src/seats.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { spellings } from "./spellings.ts";
 
 let d: DeskWorld;
 const provider: MailProvider = {
@@ -41,8 +42,13 @@ test("mail from a contact the client allowed wakes the seat through the webhook,
 
   const addresses = ["partner@example.com"];
   const at = now();
-  const allowed = await d.post(`/v1/seats/${agentId}/contacts`, { addresses, at, signature: await client.signMessage({ message: seatMessage(agentId, at, hashJson({ action: "contacts.allow", addresses })) }) });
+  const signature = await client.signMessage({ message: seatMessage(agentId, at, hashJson({ action: "contacts.allow", addresses })) });
+  const allowed = await d.post(`/v1/seats/${agentId}/contacts`, { addresses, at, signature });
   assert.equal(allowed.status, 200, await allowed.clone().text());
+  for (const spelled of spellings(signature)) {
+    const again = await d.post(`/v1/seats/${agentId}/contacts`, { addresses, at, signature: spelled });
+    assert.ok([401, 409, 400].includes(again.status), `the contacts were allowed again with the signature spelled ${spelled}`);
+  }
   assert.deepEqual(contactsSchema.extend({ added: z.number().int() }).parse(await allowed.json()).contacts.map((c) => [c.address, c.source]), [["partner@example.com", "client"]]);
 
   const mail: IncomingMail = {

@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getAddress, type Address, type PrivateKeyAccount } from "viem";
+import { getAddress, type Address, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { hashJson } from "@shippedcalls/sdk";
 import { signSeatRead } from "../src/access.ts";
@@ -17,6 +17,7 @@ import { catalogMessage } from "../src/skills/signed.ts";
 import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
 import { filesUnder } from "../src/seal.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { spellings } from "./spellings.ts";
 
 const DAY = 86_400;
 const SEAT = 3_000_000n;
@@ -131,6 +132,70 @@ test("messages go to the month they are sent in, are listed by page and read wit
   assert.equal(one.result?.summary, "Monday's thread, summarised.");
   assert.equal(one.source, "client");
   assert.equal((await read(client, agentId, `/v1/seats/${agentId}/messages?before=nonsense`)).status, 400);
+});
+
+test("every signed seat action takes effect once, however its signature is spelled", async () => {
+  const { client, agentId, holding } = await buy();
+  // From an address of its own, so its many requests leave the other tests' rate limit alone.
+  const call = (method: string, path: string, body: unknown) => d.request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, "198.51.100.23");
+  const once = async (method: string, path: string, body: Record<string, unknown> & { signature: Hex }, refusals = ["replayed", "bad_signature", "bad_request"]) => {
+    const first = await call(method, path, body);
+    assert.ok(first.ok, `${path}: ${await first.clone().text()}`);
+    for (const signature of spellings(body.signature)) {
+      const res = await call(method, path, { ...body, signature });
+      const { error } = (await res.json()) as { error: string };
+      assert.ok(refusals.includes(error), `${method} ${path} with the signature spelled ${signature}: ${res.status} ${error}`);
+    }
+  };
+  const signed = (action: unknown) => act(client, agentId, hashJson(action));
+  const base = `/v1/seats/${agentId}`;
+
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const bundle = toBundle(skillFiles("acme-notes", { publisher: owner.address }));
+  const product: ProductInput = { id: "acme-notes", name: "Acme Notes", description: "Acme Notes keeps meeting notes that agents can search.", site: "https://acme-notes.example.com", owner: owner.address, payees: [] };
+  const at = now();
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  d.catalog.approve(queued.id);
+
+  const upload = toBundle(skillFiles("partner-desk"));
+  await once("POST", `${base}/skills`, { bundle: upload, ...(await signed(upload)) });
+  await once("POST", `${base}/skills/catalog`, { product: "acme-notes", ...(await signed({ action: "skill.select", product: "acme-notes" })) });
+  const secret = { action: "secret.put", skill: "partner-desk", name: "PARTNER_API_KEY", value: "sk-live-0123456789" };
+  await once("PUT", `${base}/secrets/partner-desk/PARTNER_API_KEY`, { value: secret.value, ...(await signed(secret)) });
+  await once("POST", `${base}/secrets/list`, await signed({ action: "secret.list" }));
+  await once("POST", `${base}/secrets/partner-desk/PARTNER_API_KEY/delete`, await signed({ action: "secret.delete", skill: "partner-desk", name: "PARTNER_API_KEY" }));
+  await once("POST", `${base}/skills/partner-desk/remove`, await signed({ action: "skill.remove", name: "partner-desk" }));
+
+  const schedule = { text: "Every Monday morning, summarise new partner mail.", days: ["mon"], times: ["08:30"], timeZone: "UTC" };
+  await once("POST", `${base}/schedules`, { ...schedule, ...(await signed({ action: "schedule.add", ...schedule })) });
+  const [added] = schedulesSchema.parse(await (await read(client, agentId, `${base}/schedules`)).json()).schedules;
+  assert.ok(added);
+  await once("POST", `${base}/schedules/${added.id}/delete`, await signed({ action: "schedule.delete", id: added.id }), ["replayed", "bad_signature", "bad_request", "not_found"]);
+
+  await once("POST", `${base}/topups`, { model: "1000000", spend: "0", ...(await signed({ action: "usage.topup", model: "1000000", spend: "0" })) });
+  assert.equal(statementSchema.parse(await (await read(client, agentId, `${base}/usage`)).json()).topups.length, 1, "one top-up order");
+  await once("POST", `${base}/renewal/cancel`, await signed({ action: "renewal.cancel" }));
+  await once("POST", `${base}/data/delete`, await signed({ action: "data.delete" }));
+
+  const text = "Pay invoice 42 from the partner account.";
+  await once("POST", `${base}/messages`, { text, ...(await act(client, agentId, messageHash(text))) });
+  assert.equal(d.store.tasks.forAgent(agentId).filter((t) => t.brief === text).length, 1, "the message runs once");
+  assert.equal(holding().state, "active");
+});
+
+test("a quote is paid for only with its signature in the form the Engagement Registry accepts", async () => {
+  await d.addAgent("seat");
+  const client = await d.client(20_000_000n);
+  const q = await d.quote({ product: "seat", client: client.address, brief });
+  const signature = await d.sign(client, q);
+  const before = await d.balance(client.address);
+  for (const spelled of spellings(signature).filter((s) => s.toLowerCase() !== signature)) {
+    const res = await pay(client, `/v1/quotes/${q.quoteId}/pay`, { signature: spelled });
+    assert.ok([400, 401].includes(res.status), `paid with the signature spelled ${spelled}: ${res.status}`);
+  }
+  assert.equal(await d.balance(client.address), before, "nothing was charged");
+  const res = await pay(client, `/v1/quotes/${q.quoteId}/pay`, { signature });
+  assert.equal(res.status, 202, await res.clone().text());
 });
 
 test("usage warns at 80% of the month's allowance, refuses new messages at the cap, and a top-up raises it as credit", async () => {
