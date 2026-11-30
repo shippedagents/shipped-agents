@@ -52,8 +52,8 @@ configuration names Node and the CLI's file in your checkout. In the `mcpServers
       "command": "node",
       "args": ["<checkout>/src/bin/cli.ts", "mcp"],
       "env": {
-        "SHIPPED_AGENTS_URL": "http://127.0.0.1:8632",
-        "SHIPPED_AGENTS_RPC": "http://127.0.0.1:8631",
+        "SHIPPED_AGENTS_URL": "http://127.0.0.1:8642",
+        "SHIPPED_AGENTS_RPC": "http://127.0.0.1:8641",
         "SHIPPED_AGENTS_KEY": "0x...",
         "SHIPPED_AGENTS_MAX_SPEND": "5"
       }

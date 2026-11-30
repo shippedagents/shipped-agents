@@ -31,6 +31,9 @@ In a terminal of its own:
 `--block-time 2` mines a block every two seconds. The desk's indexer reads the registry 20 blocks behind the head, and
 without the flag a fork mines only when a transaction arrives.
 
+The fork takes port 8641 and the desk 8642, the pair every page of these docs uses. The scripts move both with
+`FORK_PORT`; here you start each one yourself, so to use other ports, change both numbers in every command below.
+
 ## Deploy the Engagement Registry
 
 Make a throwaway deployer wallet with `cast wallet new`, give it ETH on the fork, build the contract and deploy it:

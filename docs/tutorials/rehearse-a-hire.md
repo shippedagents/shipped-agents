@@ -48,8 +48,9 @@ npm run rehearse:fork
 ```
 
 If you downloaded anvil 1.5.1 into a folder of its own, also set `ANVIL_BIN=~/foundry-1.5.1/anvil`; the first line
-then names that path and ends "(from ANVIL_BIN)". The fork listens on port 8611, the desk on 8612 and the crash
-scenario's second desk on 8613; `FORK_PORT` moves all three.
+then names that path and ends "(from ANVIL_BIN)". The rehearsal keeps to ports of its own, so it can run while a
+scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612 and the crash scenario's second desk on
+8613. `FORK_PORT` moves all three.
 
 ```text
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)

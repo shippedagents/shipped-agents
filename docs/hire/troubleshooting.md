@@ -164,7 +164,8 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `not_a_party` (403) | The wallet is neither the client nor the job's reviewer. | Read with the client or reviewer wallet. |
 | `Before the deadline the reviewer can only accept. No ruling was sent. Reject job <id> after <time>.` (`too_early`) | A rejection before the deadline. | Wait for the deadline, or accept. |
 | `The review window of job <id> has closed, so it can no longer be ruled on. No ruling was sent. Anyone can now refund the client.` (`window_closed`) | A ruling after the review window. | Nothing to rule on: the job settles as if nobody ruled. |
-| `Shipped's registry owes <wallet> no USDG. Nothing was withdrawn.` | `withdraw` with nothing held. | Nothing to do: a refund shows once its job settles. |
+| `Shipped's registry holds no USDG for <wallet>. Nothing was sent.` (exit 0) | `withdraw` with nothing held. | Nothing to do: a refund shows once its job settles. |
+| `Shipped's registry owes <wallet> no USDG. Nothing was withdrawn.` (`nothing_owed`) | The balance was withdrawn between `withdraw`'s read and its transaction, by a second `withdraw` or a `withdrawFor` call. | Nothing to do: the money went to the same wallet. |
 | `The report failed verification (…). Nothing was sent.` (exit 3) | `accept` on a report that fails a check. | Read it with `npm run cli -- report <taskId>` first ([Read and verify a report](reports.md)); `accept --force` accepts it anyway. |
 
 ### Seats

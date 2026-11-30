@@ -27,10 +27,12 @@ a quote that makes the client its own reviewer.
 
 ## Read the report first
 
-The reviewer reads the report with its own wallet, which signs a read proof, and checks it the way the client does:
+The reviewer reads the report with its own wallet, which signs a read proof, and checks it the way the client does. On
+a development desk, whose reports carry no attestation, add `--allow-unattested`, as `accept` below does; without it
+the command ends "NOT VERIFIED: enclave failed. Do not rely on this report as delivered." and exits 3:
 
 ```sh
-SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report <taskId>
+SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report <taskId> --allow-unattested
 ```
 
 [Read and verify a report](reports.md) explains every check. Accepting runs the same checks again, and refuses a

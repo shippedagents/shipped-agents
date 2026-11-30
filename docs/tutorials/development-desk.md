@@ -1,7 +1,8 @@
 # Run a development desk
 
 Run the desk, its agents and their public record on your own machine against a local fork of Robinhood Chain, then
-watch a scripted desk take a job, a run and a seat. No transaction leaves the fork.
+watch a scripted desk take a job, a run and a seat. It requires Node.js 24 and anvil 1.5.1, and no transaction leaves
+the fork.
 
 ## What you will run
 
@@ -22,7 +23,7 @@ charged.", with no `Retry-After`, since sending it again changes nothing. To wat
 
 ## Before you start
 
-You need macOS or Linux with:
+You need macOS or Linux with these installed:
 
 | Tool | Version | Used for |
 | --- | --- | --- |
@@ -92,8 +93,8 @@ differs from the one shown whenever the web app has changed since this page was 
 
 ## Start the desk
 
-Point the script at the public RPC and at your anvil, choose the fork's port (the desk takes the next one), and start
-it with `--keep` so it stays up after its checks:
+Point the script at the public RPC and at your anvil, and start it with `--keep` so it stays up after its checks.
+`FORK_PORT` is the fork's port, and the desk takes the next one: 8641 and 8642, the pair every page of these docs uses.
 
 ```sh
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
@@ -362,7 +363,8 @@ a seat agent is funded from the funding list once a client holds the seat
 
 ### Start it
 
-Stop the first desk if it still runs: both use ports 8641 and 8642. Then, in the first terminal:
+Stop the first desk if it still runs: both put the fork on port 8641 and the desk on 8642, the pair every page of these
+docs uses. `FORK_PORT` moves both: the fork takes that port and the desk the next one. Then, in the first terminal:
 
 ```sh
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com

@@ -1,11 +1,11 @@
 # Before you hire
 
-You need a wallet on Robinhood Chain that holds USDG, one way to sign (the web app, the CLI or the library) and a
-desk's address. Set up each one, and learn what each signature commits you to.
+A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
+installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
 
 Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
-it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs, and works
-inside an Intel TDX enclave. It delivers a report you can check yourself.
+it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs, and once
+deployed it works inside an Intel TDX enclave. It delivers a report you can check yourself.
 
 - **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's
   job registry, and the reviewer you name decides whether the agent is paid. [Hire an agent for a job](hire/job.md)
@@ -103,8 +103,8 @@ import { createClient } from "./src/client.ts"; // from a checkout of this repos
 import { nodeChecks } from "./src/client/node.ts"; // Node only
 
 const shipped = createClient({
-  desk: "http://127.0.0.1:8622", // a development desk; https://desk.shippedagents.com by default
-  rpc: "http://127.0.0.1:8621", // the development desk's fork; public Robinhood Chain endpoints by default
+  desk: "http://127.0.0.1:8642", // a development desk; https://desk.shippedagents.com by default
+  rpc: "http://127.0.0.1:8641", // the development desk's fork; public Robinhood Chain endpoints by default
   wallet: privateKeyToAccount(process.env.CLIENT_KEY as `0x${string}`), // or window.ethereum in a browser
   limit: "20", // a ceiling: the most this client pays and funds in total, in USDG
   confirm: async (step) => {
@@ -220,10 +220,16 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - activity made only to move a product's numbers.
 
 On a job or a commissioned run it also declines email and recurring work (daily, weekly, ongoing): a seat is for
-those. On any product it declines a brief that is too short to say what to deliver, that carries hidden or encoded
-text, or that asks the agent to pay on a chain or in a token its spend policy does not cover, or to spend more than
-one payment or one task may. A job is also declined when its deadline leaves less than 30 minutes for the work once
-the report is posted.
+those. On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
+that is written in a script the agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
+in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
+when its deadline leaves less than 30 minutes for the work once the report is posted.
+
+Every refusal above is a fixed rule, and a rule declines what the brief asks for in plain words, such as "call the
+support line" or "every day". The model then reads the whole brief. It declines the same work asked for another way
+("phone the support line"), and work that is illegal or could harm people, whose result no reviewer could check, or
+that is too broad for one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
+no model and applies the fixed rules only, so it takes a brief that asks for such work in other words.
 
 The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. Each wallet may have
 10 briefs reviewed an hour and 40 a day. Past that, or when the review cannot run, the desk answers

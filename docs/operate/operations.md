@@ -528,14 +528,18 @@ npm run cli -- ops fail ef82a9dc-279c-48f3-8d36-3922f43c7ad6 The docs site was d
 | The task | What `fail` does |
 | --- | --- |
 | A run | Fails it; the till sends the payment back to the wallet that paid |
-| A job opened on Shipped's job registry | Concedes the job, which pays the client back on chain, then fails the task |
+| A job opened on Shipped's job registry, funded or not | Concedes the job: the registry credits the client everything the job holds (the agent's bond alone, if it was never funded) for the client to withdraw. Then fails the task |
 | A seat's month | Ends the seat as `end-seat` does, with the client's grace period |
 | A task still opening | Fails the opening; a run's or seat's payment goes back, and an engagement already recorded ends |
 
-The desk refuses while the payment is still settling (409 `paying`) and for a task that has already finished (409
-`finished`). The reason is written into the task, and the client sees it. A run of the task stops at once: every tool
-call after that answers `stopped`, and the run ends before its next model turn. Failing a seat's month also fails its
-messages still running, with the seat's end message.
+The reason is written into the task, and the client sees it. A run of the task stops at once: every tool call after
+that answers `stopped`, and the run ends before its next model turn. Failing a seat's month also fails its messages
+still running, with the seat's end message.
+
+The desk refuses while the payment is still settling (409 `paying`), and once the work is delivered or the task has
+ended (409 `finished`, such as "The task is already delivered."). A delivered job waits for its ruling, and no operator
+command changes where its money goes: the reviewer accepts or rejects it, or the client is refunded in full once the
+review window closes ([If nobody rules](../hire/review.md#if-nobody-rules)).
 
 ### Refund a payment
 
