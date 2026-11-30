@@ -121,9 +121,9 @@ const productInput = z.strictObject({
 export type ProductInput = z.infer<typeof productInput>;
 
 export const submitBody = signedBody.extend({ product: z.unknown(), bundle: z.unknown() });
-const deadline = z.number().int().positive();
-const signature = z.string().refine((v) => isHex(v), "hex");
-export const payeeBody = z.object({ owner: z.string(), deadline, signature });
+const deadline = z.number().int().positive().describe("Unix seconds: the last second the desk takes the statement.");
+const signature = z.string().refine((v) => isHex(v), "hex").describe("The payee wallet's EIP-712 signature.");
+export const payeeBody = z.object({ owner: z.string().describe("The wallet that lists the product."), deadline, signature });
 export const releaseBody = z.object({ deadline, signature });
 
 /** The hash a product's owner signs to submit or update it: `hashJson({ action: "catalog.submit", product, bundle })`. */
