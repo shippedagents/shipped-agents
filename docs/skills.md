@@ -235,6 +235,86 @@ Warnings do not stop a skill. The checker warns about:
 - `allowed-tools` names the runtime does not have;
 - fields Shipped Agents ignores.
 
+### Rule codes
+
+Each finding names its file, the line where the checker knows it (a front matter field, a manifest field, a JSON or
+YAML parse error, a link, a host or a secret the files mention), and the check that found it as a stable code in
+`rule`. `skills check` prints the address as `SKILL.md:12`; `--json` and the desk's refusals carry `rule` and `line` on
+each finding. The message text stays the one to read; the code is the one to match on.
+
+<!-- generated:skill-rules -->
+
+| Rule | Finding | What it checks |
+| --- | --- | --- |
+| `skill-file-count` | Problem | A skill has at most 200 files. |
+| `path-not-normal` | Problem | Each path stays inside the skill's folder and is in normal form. |
+| `path-hidden` | Problem | No hidden files or folders. |
+| `path-duplicate` | Problem | No two paths that differ only in capitals. |
+| `file-sealed` | Problem | On a seat, every file is one the desk sealed and can open. |
+| `file-symlink` | Problem | No symbolic links. |
+| `file-not-plain` | Problem | Only plain files. |
+| `file-too-large` | Problem | A file is at most 256 KB. |
+| `file-executable` | Problem | No file has its executable bit set. |
+| `file-type` | Problem | Only .md, .txt, .json, .yaml, .yml, .csv and .tsv files. |
+| `file-binary` | Problem | No file is a binary, a script or an archive, whatever its name. |
+| `file-not-utf8` | Problem | Every file is UTF-8 text. |
+| `skill-too-large` | Problem | A skill is at most 2 MB in all. |
+| `skill-md-missing` | Problem | SKILL.md is at the top level. |
+| `front-matter-missing` | Problem | SKILL.md starts with front matter. |
+| `front-matter-yaml` | Problem | The front matter is YAML this checker reads. |
+| `front-matter-required` | Problem | The front matter gives a name and a description. |
+| `front-matter-name` | Problem | The name is a skill name: lowercase letters, digits and single hyphens. |
+| `front-matter-name-markup` | Problem | The name holds no tags. |
+| `front-matter-description-length` | Problem | The description is at most 1024 characters. |
+| `front-matter-description-markup` | Problem | The description holds no tags. |
+| `front-matter-field-type` | Problem | license and compatibility are one line of text. |
+| `front-matter-field-length` | Problem | license and compatibility are 1 to 500 characters. |
+| `front-matter-metadata-shape` | Problem | metadata is a set of key: value lines. |
+| `front-matter-metadata-count` | Problem | metadata has at most 50 entries. |
+| `front-matter-metadata-type` | Problem | Each metadata value is text. |
+| `front-matter-metadata-size` | Problem | metadata keys are at most 64 characters and values at most 1024. |
+| `front-matter-allowed-tools` | Problem | allowed-tools is a list of tool names. |
+| `front-matter-allowed-tools-unknown` | Warning | allowed-tools names only tools Shipped Agents has. |
+| `front-matter-ignored` | Warning | The front matter holds only the fields Shipped Agents reads. |
+| `body-empty` | Problem | SKILL.md has instructions after its front matter. |
+| `body-lines` | Warning | SKILL.md is under 500 lines. |
+| `body-tokens` | Warning | SKILL.md is under about 5,000 tokens. |
+| `folder-name` | Warning | The folder is named after the skill. |
+| `manifest-missing` | Problem | shipped.json is at the top level. |
+| `manifest-json` | Problem | shipped.json is valid JSON, comments allowed. |
+| `manifest-name-mismatch` | Problem | shipped.json and SKILL.md give the same name. |
+| `manifest-not-object` | Problem | The manifest is a JSON object. |
+| `manifest-schema` | Problem | schema is a whole number. |
+| `manifest-schema-newer` | Problem | schema is one this version reads. |
+| `manifest-schema-old` | Warning | The manifest is in the current schema. |
+| `manifest-needs-schema` | Problem | Fields of the current schema come with schema 2. |
+| `manifest-unknown-field` | Problem | Every field is a manifest field. |
+| `manifest-name` | Problem | name is given, as text, and is a skill name. |
+| `manifest-version` | Problem | version is given, as text, and is a version. |
+| `manifest-list` | Problem | hosts, spend, payees, secrets and mcp are lists within their limits. |
+| `manifest-host` | Problem | Each host is a plain host name, listed once, without wildcards. |
+| `manifest-address` | Problem | Each payee, asset and publisher is a 0x address. |
+| `manifest-spend` | Problem | Each spend entry has chainId, asset, perCall and perJob, and nothing else. |
+| `manifest-spend-amount` | Problem | Spend amounts are whole numbers above zero, in the asset's smallest unit. |
+| `manifest-spend-order` | Problem | perCall is no more than perJob or perDay. |
+| `manifest-spend-duplicate` | Problem | Each chain and asset is listed once under spend. |
+| `manifest-payee` | Problem | Each payee is listed once, and none is the zero address. |
+| `manifest-payees-required` | Problem | A skill that spends names its payees. |
+| `manifest-secret` | Problem | Each secret is a name of capitals, digits and underscores, listed once. |
+| `manifest-secrets-need-hosts` | Problem | A skill with secrets names its hosts. |
+| `manifest-mcp` | Problem | Each MCP server has a name and a url, and nothing else, each listed once. |
+| `manifest-mcp-url` | Problem | Each MCP url is a plain https address on a public host listed under hosts. |
+| `manifest-mcp-secret` | Problem | An MCP server's secret is listed under secrets. |
+| `manifest-mcp-tools` | Problem | An MCP server's tools are tool names, listed once, none a built-in tool's. |
+| `manifest-limits` | Problem | limits holds requests only, a whole number from 1 to 10,000. |
+| `link-escape` | Problem | A link's percent-escapes decode. |
+| `link-outside` | Warning | Links stay inside the skill. |
+| `link-missing` | Warning | Each link points to a file in the skill. |
+| `host-undeclared` | Warning | Every host the files mention is declared in the manifest. |
+| `secret-undeclared` | Warning | Every secret the files use is listed in the manifest. |
+
+<!-- /generated:skill-rules -->
+
 ## How skills load
 
 | Who | Loads |

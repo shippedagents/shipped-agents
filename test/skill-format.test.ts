@@ -253,3 +253,33 @@ test("a skill that uses a secret its manifest does not list gets a warning", () 
   assert.equal(result.ok, true, problems(result));
   assert.deepEqual(result.warnings.map((w) => w.message), ["Uses the secret OTHER, which the manifest does not list under secrets. It will be refused."]);
 });
+
+test("findings name their rule, and their line where the checker knows it", async () => {
+  const pretty = `{\n  "schema": 2,\n  "name": "lookup",\n  "version": "1.0.0",\n  "hosts": ["https://api.example.com"],\n  "spend": [],\n  "payees": []\n}\n`;
+  const result = skill("name: lookup\ndescription: Looks prices up.\nmood: calm", "# Lookup\n\nCall https://other.example.com, then read [notes](notes.md).\n", [], pretty);
+  const by = (rule: string) => [...result.problems, ...result.warnings].find((f) => f.rule === rule);
+  assert.deepEqual([by("manifest-host")?.path, by("manifest-host")?.line], ["shipped.json", 5], "a manifest field's line");
+  assert.deepEqual([by("front-matter-ignored")?.path, by("front-matter-ignored")?.line], ["SKILL.md", 4], "a front matter field's line");
+  assert.equal(by("link-missing")?.line, 9, "a link's line");
+  const broken = checkSkill([file("SKILL.md", "---\nname: lookup\ndescription: Looks.\n---\n\n# Lookup\n"), file("shipped.json", `{\n  "schema": 2,\n  "name": "lookup"\n  "hosts": []\n}\n`)]);
+  assert.deepEqual([broken.problems[0]!.rule, broken.problems[0]!.line], ["manifest-json", 4], "a JSON parse position, where the engine names one");
+  const yaml = checkSkill([file("SKILL.md", "---\nname: lookup\n\tdescription: x\n---\n\n# L\n"), file("shipped.json", manifest())]);
+  assert.deepEqual([yaml.problems[0]!.rule, yaml.problems[0]!.line], ["front-matter-yaml", 3], "a YAML parse position");
+  const missing = checkSkill([file("SKILL.md", "---\nname: lookup\ndescription: Looks.\n---\n\n# Lookup\n")]);
+  assert.deepEqual(missing.problems.map((p) => [p.rule, p.line]), [["manifest-missing", undefined]], "a finding with no line has none");
+});
+
+test("every finding carries a rule code, and every code is unique, kebab-case and listed in the skills reference", async () => {
+  const { RULES } = await import("../src/skills/rules.ts");
+  const { readFileSync } = await import("node:fs");
+  const docs = readFileSync("docs/skills.md", "utf8");
+  for (const code of Object.keys(RULES)) {
+    assert.match(code, /^[a-z0-9]+(-[a-z0-9]+)*$/, code);
+    assert.match(docs, new RegExp(`\\| \`${code}\` \\|`), `${code} is in docs/skills.md`);
+  }
+  const results = [
+    skill("name: Lookup\ndescription: <b>x</b>\nlicense: 3\nmetadata: x\nallowed-tools: nope\nmood: calm", "", [file(".hidden", "x"), file("run.sh", "#!/bin/sh\n"), file("refs/a.md", "[x](../out.md) [y](missing.md) https://other.example.com {{secret:NOPE}}")], manifest({ name: "other", hosts: ["*.example.com"], extra: 1 })),
+    checkSkill([file("SKILL.md", "no front matter")]),
+  ];
+  for (const r of results) for (const f of [...r.problems, ...r.warnings]) assert.ok(f.rule && f.rule in RULES, `${f.path}: ${f.message} has a rule (${f.rule})`);
+});
