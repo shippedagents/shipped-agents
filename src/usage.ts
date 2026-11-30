@@ -239,14 +239,18 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   }
 
   /** Moves each top-up's money as far as its credit says: what was applied to revenue, and once closed the rest back. */
-  async function settle() {
+  function settle() {
     for (const t of all<TopupRow>("select * from seat_topups where state = 'paid' and settled = 0 order by created_at")) {
       const payment = till.forTask(`topup:${t.id}`).at(-1);
       if (!payment || payment.state !== "held") {
         if (payment && payment.state !== "pending") run("update seat_topups set settled = 1 where id = ?", t.id);
         continue;
       }
-      await till.toward(payment.task_id, BigInt(t.applied), t.closed === 1, t.closed ? "Top-up credit not used goes back." : "Top-up credit used against usage.").catch((error: Error) => log.warn("usage: top-up movement will be retried", { topup: t.id, error }));
+      try {
+        till.toward(payment.task_id, BigInt(t.applied), t.closed === 1, t.closed ? "Top-up credit not used goes back." : "Top-up credit used against usage.");
+      } catch (error) {
+        log.warn("usage: top-up movement will be retried", { topup: t.id, error });
+      }
     }
   }
 

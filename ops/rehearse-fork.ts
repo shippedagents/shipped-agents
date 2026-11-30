@@ -406,6 +406,7 @@ step(`usage: ${Number(statement.months[0]!.spend.charge) / 1e6} of ${Number(stat
 const firstEnd = app.store.seats.live(seatId)!.ends_at;
 await travel(firstEnd - nowS() - 6 * 86_400);
 await app.holdings.tick();
+await app.till.push();
 const instalments = (await app.till.forTask(app.desk.seatOf(seatId)!.id))[0]!;
 assert.ok(BigInt(instalments.released) > 0n, "the month's fee moves to revenue as it is used");
 const renewal = (await call("/v1/quotes", { product: "seat", client: holder.address, brief: "Answer our partner inbox and keep notes on every thread.", agentId: seatId })) as Quoted & { terms: { bill: { fee: string; total: string; usage: { spend: { label: string; amount: string }[]; due: string } } } };
@@ -442,7 +443,11 @@ assert.equal(left("select count(*) as n from tasks where parent in (select task_
 assert.equal(app.vault.list(seatId).length, 0);
 assert.equal(await reader.isEngaged(seatAgent.id, holder.address, BigInt(nowS())), false);
 assert.equal(app.store.agents.get(seatId)!.status, "idle");
-await until(async () => (await usdgOf(app.till.address)) === 0n, "both months' fees to reach revenue");
+await until(async () => {
+  await app.holdings.tick();
+  await app.till.push();
+  return (await usdgOf(app.till.address)) === 0n;
+}, "both months' fees to reach revenue");
 assert.equal(await usdgOf(revenue), 11_900_000n + 3_000_000n + 3_850_000n);
 step("grace ended: notes, memory, uploaded and picked skills, the secret and message contents wiped and checked on disk and in sqlite; both months' fees reached revenue");
 

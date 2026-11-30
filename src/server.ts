@@ -275,39 +275,48 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
 
 /**
  * The background loops: the desk reconciles with the chain and opens paid engagements, the pool keeps agents ready,
- * and the worker runs tasks on its own scheduler. The first desk pass runs at once, so a restart reconciles before it
- * waits; one part failing does not stop the others. `stop` resolves once the desk pass in flight and every worker step
- * in flight have finished.
+ * the till moves money it was told to move, and the worker runs tasks on its own scheduler. A till movement can wait
+ * minutes for its receipt, so the till has a loop of its own and the others never wait on it. The first passes run at
+ * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
+ * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
-  let current: Promise<void> | null = null;
-  const parts: [string, () => Promise<unknown>][] = [
-    ["desk", () => booted.desk.tick()],
-    ["seats", async () => {
-      booted.seats?.fire();
-      await booted.holdings?.tick();
-    }],
-    ["pool", () => booted.pool.keep()],
-  ];
-  const tick = (): Promise<void> => {
-    if (current) return current;
-    if (stopped) return Promise.resolve();
-    current = (async () => {
-      for (const [name, step] of parts) {
-        if (stopped) return;
-        try {
-          await step();
-        } catch (error) {
-          booted.log.error(`${name} loop failed`, { error });
-          booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+  const { till } = booted;
+  /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
+  const loop = (parts: [string, () => Promise<unknown>][]) => {
+    let current: Promise<void> | null = null;
+    return (): Promise<void> => {
+      if (current) return current;
+      if (stopped) return Promise.resolve();
+      current = (async () => {
+        for (const [name, step] of parts) {
+          if (stopped) return;
+          try {
+            await step();
+          } catch (error) {
+            booted.log.error(`${name} loop failed`, { error });
+            booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+          }
         }
-      }
-    })().finally(() => {
-      current = null;
-    });
-    return current;
+      })().finally(() => {
+        current = null;
+      });
+      return current;
+    };
   };
+  const passes = [
+    loop([
+      ["desk", () => booted.desk.tick()],
+      ["seats", async () => {
+        booted.seats?.fire();
+        await booted.holdings?.tick();
+      }],
+      ["pool", () => booted.pool.keep()],
+    ]),
+    ...(till ? [loop([["till", () => till.push()]])] : []),
+  ];
+  const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});
   const timer = setInterval(() => void tick(), every);
   void tick();
   booted.worker.start();
@@ -316,7 +325,7 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await Promise.all([current, booted.worker.stop()]);
+      await Promise.all([tick(), booted.worker.stop()]);
     },
   };
 }
