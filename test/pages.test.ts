@@ -405,7 +405,7 @@ test("a provider's terms URIs are links only when they are web addresses, and ev
   for (const path of [`/agents/${hostile}`, "/agents", "/agents/1", "/products/shop", "/agents/99"]) {
     const r = await app.request(path);
     const policy = r.headers.get("content-security-policy") ?? "";
-    assert.deepEqual(policy.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "form-action 'none'", "frame-ancestors 'none'", `style-src ${hash}`], path);
+    assert.deepEqual(policy.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "font-src 'self'", "form-action 'none'", "frame-ancestors 'none'", `style-src ${hash}`], path);
     assert.equal(r.headers.get("x-frame-options"), "DENY", path);
     assert.equal(r.headers.get("referrer-policy"), "no-referrer", path);
     assert.ok((await r.text()).includes(style), `${path} styles itself with the stylesheet the policy names`);

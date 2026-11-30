@@ -17,7 +17,7 @@ const span = (seconds: number) => (seconds % 86_400 === 0 ? plural(seconds / 86_
 
 function badge(agentId: string) {
   const size = Math.min(120, Math.floor(400 / ((agentId.length + 3) * 0.6)));
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#f4efe6"/><rect x="24" y="24" width="464" height="464" fill="none" stroke="#141414" stroke-width="6"/><path d="M24 150h464" stroke="#141414" stroke-width="3"/><g font-family="ui-monospace,Menlo,monospace" fill="#141414"><text x="56" y="106" font-size="28" letter-spacing="4">SHIPPED AGENTS</text><text x="56" y="340" font-size="${size}" font-weight="700">No.${agentId}</text></g></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#050506"/><rect x="24" y="24" width="464" height="464" fill="none" stroke="#edebe6" stroke-width="6"/><path d="M24 150h464" stroke="#edebe6" stroke-width="3"/><g font-family="'Geist Mono',ui-monospace,Menlo,monospace" fill="#edebe6"><text x="56" y="106" font-size="28" letter-spacing="4">SHIPPED AGENTS</text><text x="56" y="340" font-size="${size}" font-weight="700">No.${agentId}</text></g></svg>`;
   return `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
 }
 

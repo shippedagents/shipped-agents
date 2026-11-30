@@ -67,17 +67,17 @@ export function footerHtml() {
 
 /** The styles `headerHtml` and `footerHtml` need on a page without the app's stylesheet. */
 export const CHROME_CSS = `
-.sa-header{border-bottom:1px solid rgba(5,5,6,.24);background:#edebe6}
+.sa-header{border-bottom:1px solid rgba(237,235,230,.32);background:#050506}
 .sa-bar,.sa-footer-row{max-width:1180px;margin:0 auto;padding:12px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 22px}
-.sa-lockup{display:inline-flex;align-items:center;gap:8px;color:#050506;text-decoration:none}
-.sa-word{font-family:Newsreader,Georgia,serif;font-size:21px;letter-spacing:-.02em}
-.sa-sub{font-family:"Geist Mono",ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#4d4c49}
-.sa-mark-line{fill:#050506}.sa-mark-s{fill:#daba91}
+.sa-lockup{display:inline-flex;align-items:center;gap:9px;color:#edebe6;text-decoration:none}
+.sa-word{font-family:Newsreader,Georgia,serif;font-weight:300;font-size:21px;letter-spacing:-.02em}
+.sa-sub{font-family:"Geist Mono",ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#a9a7a1}
+.sa-mark-line{fill:#edebe6}.sa-mark-s{fill:#daba91}
 .sa-nav,.sa-footer nav{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px}
-.sa-nav-link,.sa-work{color:#050506;text-decoration:none}
-.sa-nav-link:hover,.sa-work:hover{text-decoration:underline;text-underline-offset:3px}
-.sa-nav-link[aria-current=page]{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:5px}
-.sa-nav-gap{width:1px;align-self:stretch;background:rgba(5,5,6,.24)}
-.sa-work{margin-left:auto;font-size:14px;font-weight:500}
-.sa-footer{border-top:1px solid rgba(5,5,6,.24);margin-top:64px;color:#4d4c49}
+.sa-nav-link,.sa-work{color:#a9a7a1;text-decoration:none}
+.sa-nav-link:hover,.sa-work:hover{color:#edebe6;text-decoration:underline;text-underline-offset:3px}
+.sa-nav-link[aria-current=page]{color:#edebe6;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:5px}
+.sa-nav-gap{width:1px;align-self:stretch;background:rgba(237,235,230,.32)}
+.sa-work{margin-left:auto;font-size:14px;font-weight:500;color:#edebe6}
+.sa-footer{border-top:1px solid rgba(237,235,230,.32);margin-top:64px;color:#a9a7a1}
 `;

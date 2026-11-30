@@ -27,6 +27,7 @@ test("registration follows ERC-8004 and names the Engagement Registry", () => {
   assert.equal(file.type, "https://eips.ethereum.org/EIPS/eip-8004#registration-v1");
   assert.equal(file.name, "Shipped Agent 12");
   assert.match(file.image, /^data:image\/svg\+xml;base64,/);
+  assert.match(Buffer.from(file.image.split(",")[1], "base64").toString(), /^<svg [^>]*><rect width="512" height="512" fill="#050506"\/>/, "the badge is drawn on black");
   assert.deepEqual(file.services.map((s: { name: string }) => s.name), ["web", "A2A", "MCP", "agentWallet"]);
   assert.equal(file.services[0].endpoint, "https://desk.shippedagents.com/agents/12");
   assert.equal(file.services[1].endpoint, "https://desk.shippedagents.com/.well-known/agent-card.json");

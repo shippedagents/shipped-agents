@@ -139,6 +139,6 @@ test("the hires export and the wallet list come from the desk's own records", as
   assert.doesNotMatch(page, /Related|ecosystem|blocked/i);
   assert.doesNotMatch(page, /independent|third-party|outside demand|growing|—|\bagents? count/i);
   assert.equal((await app.request("/numbers")).headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
-  assert.match((await app.request("/numbers")).headers.get("content-security-policy")!, /^default-src 'none'; style-src 'sha256-[A-Za-z0-9+/]+=*'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/);
+  assert.match((await app.request("/numbers")).headers.get("content-security-policy")!, /^default-src 'none'; style-src 'sha256-[A-Za-z0-9+/]+=*'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/);
   assert.equal(jobsRead, 0);
 });

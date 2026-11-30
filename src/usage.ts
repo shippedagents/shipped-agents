@@ -6,6 +6,7 @@ import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
+import { BRAND_CSS } from "./pages.ts";
 import type { Usage as RunUsage } from "./runs.ts";
 import type { Till } from "./settlement.ts";
 import type { Bill, UsageBill } from "./shapes.ts";
@@ -369,7 +370,14 @@ const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => ({ "
 const money = (units: string) => `${formatUnits(BigInt(units), 6)} USDG`;
 const date = (unix: number) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(unix * 1000));
 
-const PAGE_CSS = `*{box-sizing:border-box}body{margin:0;background:#faf9f6;color:#1c1b19;font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}main{max-width:760px;margin:0 auto;padding:40px 20px 64px}h1{font-size:28px;line-height:1.2;margin:0 0 8px}h2{font-size:18px;margin:36px 0 10px;padding-top:18px;border-top:1px solid #e7e4dc}p{margin:0 0 10px}.muted{color:#66645e}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid #ece9e2;vertical-align:top}th{font-weight:600;color:#66645e}td.n{text-align:right;font-variant-numeric:tabular-nums}.notice{padding:10px 12px;background:#fff6e5;border:1px solid #f1dfb8;border-radius:6px}@media (max-width:560px){main{padding:28px 16px 48px}h1{font-size:24px}}`;
+const PAGE_CSS = `${BRAND_CSS}
+main{max-width:calc(760px + 2 * var(--gutter))}
+h1{font-size:clamp(36px,5vw,52px);line-height:1.02}
+h2{font-size:26px;margin-top:48px}
+td.n{text-align:right;font-family:var(--mono);font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+th:not(:first-child){text-align:right}
+@media (max-width:560px){th,td{padding:9px 10px}th{white-space:normal}}
+`;
 
 /** The usage statement as a page the seat's holder reads in a browser. */
 export function statementPage(s: Statement, publicUrl: string): string {
