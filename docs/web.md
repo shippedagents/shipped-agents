@@ -10,7 +10,7 @@ the reader's own wallet.
 | Path | Page |
 | --- | --- |
 | `/` | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
-| `/hire` (`#product=job`, `run` or `seat`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
+| `/hire` (`#product=job`, `run` or `seat`, `&skills=<id>,<id>`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms, each with a label that fills in as you write |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
 | `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
@@ -31,8 +31,15 @@ The build's state, its checks, the request it becomes and the order line's figur
 - **Engagement**: a job, a commissioned run or a monthly seat, each with the desk's published price. A product the desk
   cannot take says why, and a renewal fixes the seat.
 - **Brief**: the brief, with a job's title or a run's docs address.
-- **Skills**: a seat's catalog picks, up to 20. A job or a run says why it takes none: the desk's shared agent reads any
-  listed skill when the brief needs it.
+- **Skills**: a seat's catalog picks, up to 20, from one line per product (name, publisher, description, and what it
+  reaches, spends, pays and needs), with search over name, publisher, description and hosts, filters that keep the
+  catalog's name order, a sheet per product read from its public bundle (`/v1/catalog/<id>/bundle`, read once per
+  version and kept while the page is open, checked in the page with the desk's own checker, its hash compared with
+  the listing's) and its review date from `/v1/catalog/<id>`. The loadout lists the chosen products in name order; the
+  reach sheet sums up their hosts, payees and labels, spend limits, secrets and tool servers, and is repeated under
+  Review and sign. Over 20 products, a product no longer listed, or two products asking for the same secret name are
+  said at the products that cause them. A job or a run says why it takes none: the desk's shared agent reads any listed
+  skill when the brief needs it.
 - **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
   report; a seat's month.
 - **Wallet**: what the agent may spend from its own wallet, per payment, per task and per day on each chain, from the

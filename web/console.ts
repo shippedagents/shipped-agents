@@ -65,6 +65,8 @@ export interface Context {
   config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork">;
   client: Address | null;
   now: number;
+  /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
+  listed?: readonly string[] | null;
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
@@ -80,7 +82,7 @@ const FIELDS: Record<StepKey, string[]> = {
 const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
 
 /** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
-export function problemsOf(build: Build, { config, client, now }: Context): Record<StepKey, Errors> {
+export function problemsOf(build: Build, { config, client, now, listed = null }: Context): Record<StepKey, Errors> {
   const all: Errors =
     build.product === "job"
       ? checkJob(jobForm(build), { config, client, now })
@@ -88,10 +90,12 @@ export function problemsOf(build: Build, { config, client, now }: Context): Reco
         ? checkRun(runForm(build), { client })
         : checkSeat({ brief: build.brief, skills: build.skills });
   const engagement: Errors = build.product === null ? { product: "Choose a job, a run or a seat." } : openFor(config, build.product) ? { product: openFor(config, build.product)! } : {};
+  const gone = listed ? build.skills.filter((id) => !listed.includes(id)) : [];
+  const skills: Errors = build.product !== "seat" ? {} : gone.length ? { skills: `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the catalog. Remove ${gone.length === 1 ? "it" : "them"} to ask for a quote.` } : pick(all, FIELDS.skills);
   return {
     engagement,
     brief: pick(all, FIELDS.brief),
-    skills: build.product === "seat" ? pick(all, FIELDS.skills) : {},
+    skills,
     terms: pick(all, FIELDS.terms),
     wallet: {},
     review: {},
@@ -215,3 +219,21 @@ export function spendLater(build: Build, config: Pick<DeskConfig, "caps" | "seat
 }
 
 export const SKILL_LIMIT = LIMITS.skills;
+
+const SKILL_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** What a console link carries in its fragment: the product and catalog skills. Never the brief. */
+export function linkOf(fragment: string): { product: Product | null; skills: string[] } {
+  const q = new URLSearchParams(fragment.replace(/^#/, ""));
+  const p = q.get("product");
+  const skills = (q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s));
+  return { product: p === "job" || p === "run" || p === "seat" ? p : null, skills: [...new Set(skills)] };
+}
+
+/** A link applied to a build: its product chosen and its skills added to the loadout, unless the build is quoted. */
+export function applyLink(build: Build, fragment: string): Build {
+  if (build.quoteId) return build;
+  const { product, skills } = linkOf(fragment);
+  if (!product && !skills.length) return build;
+  return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))] };
+}

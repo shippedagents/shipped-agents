@@ -868,6 +868,9 @@ const figureLine = (title: string, f: { totals: Total[]; payments: number; clien
  * payments behind each figure, and the catalog listing when the product is listed.
  * With no record (`totals: null`), the page points to the one that has it.
  */
+/** The web app's build sheet, opened on a monthly seat with this product's skill already chosen. */
+export const hireWith = (id: string) => `/hire#product=seat&skills=${encodeURIComponent(id)}`;
+
 export function productDocument(
   d: Omit<ProductData, "totals" | "payments" | "shown"> & { totals: ProductData["totals"] | null; payments: ProductData["payments"] | null; shown: Mark | null },
   addressLink: (value: string, label?: string) => string = (value, label = short(value)) => `<span class="mono" title="${escape(value)}">${escape(label)}</span>`,
@@ -902,7 +905,7 @@ export function productDocument(
 <dt>Payees</dt><dd>${listing.payees.map((a) => `<code>${escape(a)}</code> <span class="muted">${listing.provenPayees.includes(a) ? (a === listing.owner ? "The owner's wallet." : "Signed for this product.") : "Not signed for this product, so payments to it are not counted here."}</span>`).join("<br>") || "None"}</dd>
 <dt>Hosts</dt><dd>${listing.skill.hosts.map((h) => escape(h)).join(", ") || "None"}</dd>
 <dt>Skill hash</dt><dd><code>${escape(listing.skill.hash)}</code></dd>
-</dl><p><a href="/v1/catalog/${escape(d.id)}/bundle">The skill's files</a> are public, so anyone can check them against the hash.</p>${
+</dl><p><a href="/v1/catalog/${escape(d.id)}/bundle">The skill's files</a> are public, so anyone can check them against the hash.</p><p><a href="${escape(hireWith(d.id))}">Hire an agent with this skill</a>: a monthly seat with it already chosen, which you read in full before anything is signed.</p>${
         listing.versions.length
           ? table(
               "Approved versions, newest first",
