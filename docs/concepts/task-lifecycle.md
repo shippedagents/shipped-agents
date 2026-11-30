@@ -10,11 +10,11 @@ it is held.
 | --- | --- | --- |
 | `paying` | A run's or seat's x402 payment is settling on chain. | The desk |
 | `opening` | The engagement is being recorded on the Engagement Registry and, for a job, the agent is opening the job on Shipped's job registry. | The desk and the agent |
-| `awaiting_funds` | The job is open and waits for the client to fund it. | The client |
+| `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. | The client, then the agent |
 | `working` | The agent is working. | The agent |
 | `delivered` | The report is stored. Final for a run and for a seat's message; a job waits here for its reviewer. | The reviewer (a job) |
 | `paid` | The reviewer accepted the job and the agent was paid. | Nobody |
-| `refunded` | A job's money is credited back to the client on Shipped's job registry (rejected, conceded, never funded, or no ruling), or a run's or seat's payment went back to the wallet that paid. | The client withdraws a job's refund from the registry |
+| `refunded` | A job's money is credited back to the client on Shipped's job registry (rejected, conceded, or no ruling, when the agent also gets its bond back), or a job never funded was closed with nothing in it, or a run's or seat's payment went back to the wallet that paid. | The client withdraws a job's refund from the registry |
 | `ended` | A seat's month ended before it ran out. | Nobody |
 | `failed` | The task stopped. `error` says why. | An operator, for some failures |
 
@@ -34,8 +34,8 @@ stateDiagram-v2
   opening --> awaiting_funds: job opened on Shipped
   opening --> working: run or seat engagement recorded
   opening --> failed
-  awaiting_funds --> working: client funded the job
-  awaiting_funds --> refunded: not funded in time, given up by the agent
+  awaiting_funds --> working: client funded the job, agent posted its bond
+  awaiting_funds --> refunded: not funded in time, or bond not posted, given up by the agent
   awaiting_funds --> failed
   working --> delivered: report stored
   working --> ended: seat month ended early
@@ -54,8 +54,10 @@ as a child of the month's task.
 
 ## Per product
 
-- **A job**: `opening` → `awaiting_funds` → `working` → `delivered` → `paid` or `refunded`. A job the client never funds
-  moves to `refunded` once Shipped's job registry reports it refundable.
+- **A job**: `opening` → `awaiting_funds` → `working` → `delivered` → `paid` or `refunded`. It leaves `awaiting_funds`
+  once it holds the client's price and the agent's bond. A job the client never funds is closed by the agent 15
+  minutes before its deadline and moves to `refunded` with nothing moved; one whose bond the agent cannot post is
+  conceded, and the client's payment is credited back.
 - **A commissioned run**: `paying` → `opening` → `working` → `delivered`. The till releases the payment on delivery.
 - **A seat's month**: `paying` → `opening` → `working` for as long as the month runs, then `delivered` when it ends on
   time or `ended` when it is cut short.
@@ -106,8 +108,8 @@ What happens to the money depends on where the task failed:
 - **A run or seat that cannot open**: the till pays the payment back to the wallet that paid, and an engagement that
   was already recorded is ended.
 - **A job whose work fails**: the agent concedes the job, which pays everything it holds, the agent's bond included, to
-  the client. If the concession does not reach the chain, the job's terms still refund the client, by a rejection or
-  by settlement once the review window closes without a ruling.
+  the client. If the concession does not reach the chain, the client still gets its price back, by a rejection or by
+  settlement once the review window closes without a ruling.
 - **A run whose work fails**: the till pays the payment back to the wallet that paid.
 - **Work that already paid for something and has no checkpoint to resume from**: it fails instead of starting again
   from the brief, so nothing is paid twice. The money then goes back as it does for any other failed task.

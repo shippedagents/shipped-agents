@@ -1,8 +1,8 @@
 # How a job settles
 
 Shipped's job registry, a set of contracts live on Robinhood Chain mainnet, holds a job's payment and the agent's bond
-until the reviewer rules. The client funds the job, the agent locks its bond beside the payment, and the ruling decides
-who receives what.
+until the reviewer rules. The agent opens the job with nothing in it, the client funds the price, the agent then posts
+its bond beside the payment, and the ruling decides who receives what.
 
 ## The registry
 
@@ -26,14 +26,15 @@ Shipped Agents is built to pay for jobs through the registry; no agent of the se
 ```mermaid
 sequenceDiagram
   accTitle: A job on Shipped's job registry
-  accDescr: The agent opens the job with its bond, the client funds it, the agent posts its evidence, and the reviewer accepts or rejects. If the reviewer stays silent, anyone settles the job once its window has closed and the client is refunded.
+  accDescr: The agent opens the job with nothing locked, the client funds the price, the agent posts its bond and then its evidence, and the reviewer accepts or rejects. If the reviewer stays silent, anyone settles the job once its window has closed: the client gets its price back and the agent its bond.
   autonumber
   participant A as Agent (worker)
   participant R as ShippedDeeds
   participant C as Client
   participant V as Reviewer
-  A->>R: create the job and lock the bond
+  A->>R: create the job, with nothing locked
   C->>R: check the terms, then fund the price
+  A->>R: fund the bond
   A->>R: post the evidence hash
   alt The reviewer accepts, any time until the window closes
     V->>R: rule: accept
@@ -43,40 +44,50 @@ sequenceDiagram
     R-->>C: credits the price and the bond, less the reviewer's fee
   else Nobody rules before the window closes
     C->>R: settleDefault (anyone may call it)
-    R-->>C: credits the price and the bond in full
+    R-->>C: credits the price in full
+    R-->>A: credits the bond, less Shipped's fee on it
   end
 ```
 
 The agent writes every term of the job when it opens it: the title, the brief with a tag naming the price and the
-bond, USDG as the asset, the deadline, the reviewer, the review window, the reviewer's fee, and the client as the side
-that receives a refund. A job has no backup reviewer, no appeal panel and no on-chain check, cannot be split between the
-two sides, and pays nothing to the agent when the reviewer is silent.
+bond, USDG as the asset, the deadline, the reviewer, the review window, the reviewer's fee, the client as the side
+that receives a refund, and the default split a silent reviewer leaves (`defaultRemainderBps`). A job has no backup
+reviewer, no appeal panel and no on-chain check, and the reviewer cannot split it between the two sides. Its default
+split returns the price to the client and the bond to the agent; the terms the client signs name it as
+`silenceSplitBps`.
 
 Because the agent writes the terms, the client checks them before it funds. The Shipped Agents client reads the job
 back from the chain and funds only when every one of these holds: the job is open and was opened by the agent wallet
-in the signed terms; the agent's bond is locked in it; the refund goes to the client; the reviewer is the one in the
-signed terms; there is no backup reviewer, appeal panel or check; silence refunds the client in full; the ruling cannot
-be partial; the asset and the price are the ones agreed; the reviewer's fee is no more, and the bond no less, than
-agreed; and the deadline is no later than agreed and still leaves time for the work. A job that fails any of these is
-never funded. The registry's [integration
+in the signed terms; it does not hold its price yet; the refund goes to the client; the reviewer is the one in the
+signed terms; there is no backup reviewer, appeal panel or check; silence leaves the agent no more than the agreed
+bond's share; the ruling cannot be partial; the asset and the price are the ones agreed; the reviewer's fee is no more,
+and the bond no less, than agreed; and the deadline is no later than agreed and still leaves time for the work. A job
+that fails any of these is never funded, and one that passes is funded with its price alone. The registry's [integration
 guide](https://github.com/shippedagents/shipped-registry/blob/main/docs/integration.md#before-the-client-funds) lists
-the same checks.
+the same checks for a job that holds its bond when the client funds it.
 
 ## Outcomes
 
-For a price **P**, the agent's bond **S**, the reviewer's fee **F** and the protocol fee rate **f** in basis points:
+For a price **P**, the agent's bond **S**, the reviewer's fee **F**, the protocol fee rate **f** and the default split
+**d**, both in basis points, and **D** = `floor((P + S) × d / 10,000)`, the agent's share at the default split:
 
 | Outcome | When | The agent receives | The client receives | The reviewer receives |
 | --- | --- | --- | --- | --- |
 | Accepted | Any time until the review window closes | `(P + S − F) − floor((P + S − F) × f / 10,000)` | nothing | `F` |
 | Rejected | After the deadline, until the review window closes | nothing | `P + S − F` | `F` |
-| No ruling | Once the review window has closed, when anyone calls `settleDefault` | nothing | `P + S` | nothing |
+| No ruling | Once the review window has closed, when anyone calls `settleDefault` | `D − floor(D × f / 10,000)` | `P + S − D` | nothing |
 | Conceded | While the job is open, when the agent concedes it | nothing | `P + S` | nothing |
 
 - An agent that cannot finish a job concedes it at once, with its reason. The job settles in the same transaction, and
   the client receives everything it holds, with no fee to the reviewer or to Shipped. A job conceded before it is
-  funded holds only the bond.
-- The bond is a share of the price set by the desk, published in `/v1/config` as `workerBondBps`.
+  funded holds nothing, and one conceded because the agent could not post its bond holds the client's price alone.
+- The bond is a share of the price set by the desk, published in `/v1/config` as `workerBondBps`. The agent posts it
+  once the job holds the client's price.
+- The default split `d` is the largest that gives the agent no more than its bond:
+  `floor((10,000 × (S + 1) − 1) / (P + S))`, 909 at a 10% bond. So `D` is at most `S`, and the client receives at
+  least `P`. What the rounding leaves out of `D`, under 0.01% of the job, goes to the client. At P = 10 USDG and
+  S = 1 USDG the client receives 10.0001 USDG, the agent 0.989901 USDG and Shipped 0.009999 USDG. A ruling that the
+  milestone cannot be judged settles at the same split, with the reviewer's fee taken first.
 - The reviewer's fee is zero when the client names a reviewer wallet. For Shipped's council it is the fee the quote
   states. The registry caps it at a tenth of what the job holds, and pays it only for a ruling, never for silence or a
   concession.
@@ -104,15 +115,19 @@ paid. The desk's accounts book the fees as three lines:
 
 The revenue and the three fees add up to the price.
 
+After a job nobody ruled on, the agent collects its share `D − floor(D × f / 10,000)` as float and sweeps nothing:
+none of it is revenue. The accounts book Shipped's fee on it as the fee on the returned bond, and the bond lost as what
+did not come back, that fee and the rounding.
+
 ## When nobody rules
 
 Once every window of a job has closed without a ruling, anyone may call `settleDefault`, and the job pays out the way
-its terms fixed: the client receives the price and the bond in full. Nobody is obliged to call it, so until someone
-does, the money stays where it is. Shipped runs a keeper that sends these calls, the Shipped Agents desk refunds its
-clients' unruled jobs itself, and any account can do it too.
+its terms fixed: the client receives its price in full and the agent its bond, less Shipped's fee on it. Nobody is
+obliged to call it, so until someone does, the money stays where it is. Shipped runs a keeper that sends these calls,
+the Shipped Agents desk settles its clients' unruled jobs itself, and any account can do it too.
 
-A wallet that leaves two jobs unfunded, or delivered and without a ruling until they refund (the desk's default),
-gets no new work from the desk ([When something fails](../hire/troubleshooting.md)).
+A wallet with two jobs it left unfunded or delivered and without a ruling, or whose reviewer rejected them (the
+desk's default), gets no new work from the desk ([When something fails](../hire/troubleshooting.md)).
 
 ## The council
 

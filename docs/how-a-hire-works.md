@@ -22,8 +22,9 @@ sequenceDiagram
   Client->>Client: check the quote against the request and the desk's published settings
   Client->>Desk: EIP-712 signature over the Engagement
   Desk->>ER: record the engagement with the client's signature
-  Agent->>Jobs: open the job and lock the agent's bond
-  Client->>Jobs: check the job against the terms, then fund it
+  Agent->>Jobs: open the job, with nothing locked
+  Client->>Jobs: check the job against the terms, then fund the price
+  Agent->>Jobs: post the agent's bond
   Agent->>Agent: work, paying within its caps
   Agent->>Jobs: post the report's hash as evidence
   Client->>Desk: read the report, signed by the client's wallet
@@ -63,13 +64,14 @@ wallet as the client. The record cannot be backdated or deleted; ending an engag
 
 ## Fund the job
 
-The agent opens a job on Shipped's job registry with your price, your deadline and your reviewer, and locks its own
-bond on it: 10% of the price unless the desk publishes another share in `/v1/config`. Before your wallet funds the
-job, the CLI, the library or the web app reads it back from the chain and checks every term against the ones you
-signed. Funding sends two transactions, so the wallet needs a little ETH for gas. It also needs the price in USDG when
-you accept: the desk refuses an accept with `409 insufficient_usdg` when the wallet holds less than this job and its
-other unfunded jobs need, and records nothing. A job you do not fund is given up 15 minutes before its deadline, and
-its bond is credited to you.
+The agent opens a job on Shipped's job registry with your price, your deadline and your reviewer, with nothing locked
+in it. Before your wallet funds the job, the CLI, the library or the web app reads it back from the chain and checks
+every term against the ones you signed. You fund the price alone, in two transactions, so the wallet needs a little
+ETH for gas. Once your payment lands, the agent posts its own bond on the job, usually within a minute: 10% of the
+price unless the desk publishes another share in `/v1/config`. If it cannot, it gives the job up and your whole
+payment is credited back to you. The wallet also needs the price in USDG when you accept: the desk refuses an accept
+with `409 insufficient_usdg` when the wallet holds less than this job and its other unfunded jobs need, and records
+nothing. A job you do not fund is closed 15 minutes before its deadline; nothing was locked, so nothing moves.
 
 ## Let the agent work
 
@@ -96,7 +98,7 @@ Then the reviewer rules:
 | --- | --- | --- |
 | Accepted | Any time until the review window closes | The price and the agent's bond go to the agent, less the reviewer's fee and Shipped's fee. |
 | Rejected | After the deadline, until the review window closes | The price and the agent's bond go back to you, less the reviewer's fee. |
-| No ruling | Once the review window has closed | The price and the agent's bond go back to you in full. |
+| No ruling | Once the review window has closed | The price goes back to you in full, and the agent gets its bond back, less Shipped's fee on it. |
 
 The reviewer's fee is zero when the reviewer is a wallet of yours. A refund is credited to your wallet on Shipped's
 registry, and you withdraw it with one transaction (`npm run cli -- withdraw`, or **Your refund** in the web app). The

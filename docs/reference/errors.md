@@ -67,8 +67,8 @@ with `Retry-After`, the whole seconds until the next token.
   or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
   `429 too_many_open_quotes`, with `Retry-After: 600`. Accept one or let one expire; each lasts an hour.
-- **Silences**: a wallet that has left `silences` jobs unfunded, or delivered and left without a ruling, gets
-  `403 not_taking_work` at quote, accept and pay.
+- **Silences**: a wallet with `silences` jobs that it left unfunded or delivered and without a ruling, or that its
+  reviewer rejected, gets `403 not_taking_work` at quote, accept and pay.
 
 ```json
 { "error": "rate_limited", "detail": "Too many requests from this address. Try again in 40 seconds." }
@@ -165,7 +165,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_a_party` | Only … can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
-| `not_taking_work` | This wallet left … unfunded, or unreviewed after delivery, so the desk takes no new work from it. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_taking_work` | This wallet has … that it left unfunded or unreviewed after delivery, or that its reviewer rejected, so the desk takes no new work from it. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
 
 ### 404 Not found

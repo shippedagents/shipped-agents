@@ -186,12 +186,15 @@ and check it with Shipped's SDK, fund it. Returns `{ hire, task }`.
 The checks before signing compare the quote with your request and with the terms the desk serves at `termsHash`
 (which must hash to it), and the typed data with the desk's chain, registry and terms. The reviewer fee must be the
 council's fee as Shipped's SDK states it (zero for a reviewer wallet), the agent's bond at least the share of the
-price the desk publishes as `workerBondBps`, and the review window the desk's `reviewWindow`. Anything that differs throws `CheckFailed` naming the check, and nothing is signed. A quote with less than 60
+price the desk publishes as `workerBondBps`, the default split on silence exactly the one that returns the price to
+you and the bond to the agent (`silenceSplitBps`), and the review window the desk's `reviewWindow`. Anything that differs throws `CheckFailed` naming the check, and nothing is signed. A quote with less than 60
 seconds left throws `QuoteExpired`.
 
-Before funding, a job whose amount, reviewer, worker, deadline, reviewer fee or bond differs from the signed terms
-throws `CheckFailed` (`agreement`), and a job on chain that the SDK's check refuses throws `CheckFailed` (`job`). A job
-already funded on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
+Before funding, a job whose amount, reviewer, worker, deadline, reviewer fee, bond, bond timing or split on silence
+differs from the signed terms throws `CheckFailed` (`agreement`), and a job on chain that the check refuses throws
+`CheckFailed` (`job`). The check is the SDK's `checkJob`, except that a job without the agent's bond yet passes and a
+default split up to the agreed bond's share passes (`src/jobs.ts`). The client funds the price alone; the agent posts
+its bond once the payment lands. A job that already holds the price on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
 returns it as it is.
 
 Funding sends transactions, so the wallet needs USDG and a little ETH on Robinhood Chain. Errors from the chain or the

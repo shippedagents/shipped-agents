@@ -115,7 +115,7 @@ the messages under [Funding a job](#funding-a-job).
 | `bad_payees` | 400 | `ownPayees` lists the client itself. | Leave it out: the client always counts as its own. |
 | `bad_brief`, `bad_title` | 400 | On chain, the job's brief with its tag passes 2,048 bytes, or the title passes 96 bytes. | Shorten it: a multi-byte character takes more than one byte. |
 | `unknown_skills` | 400 | A seat names a skill the catalog does not list. | Pick from `/v1/catalog`, or upload your own once the seat is yours. |
-| `not_taking_work` | 403 | Two delivered jobs of this wallet's were refunded without a ruling. | The desk takes no new work from this wallet. Rule on delivered jobs before their review windows close. |
+| `not_taking_work` | 403 | Two jobs of this wallet's were left unfunded, delivered and left without a ruling, or rejected by its reviewer. | The desk takes no new work from this wallet. Fund the jobs you accept, and rule on delivered ones before their review windows close. |
 | `no_agent` | 503 | No agent is free. `Retry-After: 300`. | Ask again in a few minutes. |
 | `too_many_quotes`, `too_many_open_quotes`, `rate_limited` | 429 | A rate limit; see below. | Wait `Retry-After` seconds, or accept a quote you hold. |
 
@@ -229,7 +229,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
 | Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
 | Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
-| Silences per wallet | Jobs left unfunded, or delivered jobs left without a ruling | 2, then `not_taking_work` |
+| Silences per wallet | Jobs left unfunded, delivered jobs left without a ruling, and jobs the wallet's reviewer rejected | 2, then `not_taking_work` |
 | Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
 | Brief checks per network address | Model reviews at `POST /v1/briefs/check`, before any quote | A burst of 6, then one every five minutes; past it the fixed rules answer alone |
 | Brief checks per wallet | The same, for the wallet a check names, from anywhere | A burst of 6, then one every five minutes |

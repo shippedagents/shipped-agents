@@ -198,7 +198,7 @@ values. [How a hire works](how-a-hire-works.md) follows one hire from quote to r
 | Step | What it is | What it does |
 | --- | --- | --- |
 | Engagement | EIP-712 signature over an `Engagement` (agent, client, provider, start, end, terms hash, nonce, deadline) on the Engagement Registry | Your consent to the terms. The desk records it on chain, where the record names your wallet as the client. Moves no money. |
-| Job funding | Transactions through Shipped's job SDK: `jobs.check`, then `jobs.fund` | Locks the job's price in the job on Shipped's registry. Sends nothing if the job on chain differs from the terms. Needs ETH for gas. |
+| Job funding | A USDG approval, then `fund` on Shipped's job registry, after the job is checked against the terms | Locks the job's price in the job on Shipped's registry; the agent posts its bond after it. Sends nothing if the job on chain differs from the terms. Needs ETH for gas. |
 | x402 payment | EIP-712 signature over an EIP-3009 `TransferWithAuthorization` of USDG | Moves exactly the quoted price from your wallet to the desk's till, once. The till releases a run's payment on delivery and a seat's fee as the month is used, and pays it back to you when the work fails. |
 | Read proof | `personal_sign` over `Shipped Agents`, `Read task <id>` (or `Read seat <id>`), `At <unix seconds>` | Lets the client or reviewer read a private report, or a seat's holder read the seat, for five minutes. Grants nothing else. |
 | Seat action | `personal_sign` over `Shipped Agents seat <id>`, the time and a hash of the content | One instruction, skill, secret or setting. Each signature works once, within ten minutes of the time it names. |

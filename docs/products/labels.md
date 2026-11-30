@@ -41,7 +41,7 @@ A payment is **Commissioned** when it goes to:
 Every other payment is **Earned**. When the payee belongs to a catalog product, the payment names that product
 either way, which is how a product's page finds it.
 
-Bonds, sweeps and float carry no label. They are the agent's own money moving: the bond it locks on a job, the
+Bonds, sweeps and float carry no label. They are the agent's own money moving: the bond it posts on a job, the
 proceeds it sweeps to the desk's revenue wallet, and the float the desk's treasury funds it with. The ledger records
 `null` as their label.
 

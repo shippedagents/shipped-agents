@@ -124,7 +124,7 @@ server signs, it drops `accept_job`.
 
 ### `task_status`
 
-**Read a task.** Read a task's state and what happens next. States: paying (the payment is settling), opening (the engagement is being recorded), awaiting_funds (a job waits for the client to fund it), working, delivered (the report is ready), paid or refunded (how a job ended), ended (a seat ended early), failed (error says why). payment shows where a run's or seat's money is.
+**Read a task.** Read a task's state and what happens next. States: paying (the payment is settling), opening (the engagement is being recorded), awaiting_funds (a job waits for the client's payment, then the agent's bond), working, delivered (the report is ready), paid or refunded (how a job ended), ended (a seat ended early), failed (error says why). payment shows where a run's or seat's money is.
 
 Hints: readOnly.
 
@@ -177,7 +177,7 @@ No parameters.
 
 ### `accept_job`
 
-**Accept a job quote.** Accept a job quote with the client wallet's EIP-712 signature over its typedData. The engagement is recorded on Robinhood Chain and the agent opens the Shipped job. Returns the task and the agreement to check and fund with @shippedcalls/sdk: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement). Sending the same signature again returns the same task. Runs and seats are paid over x402 at the quote's next.pay URL instead.
+**Accept a job quote.** Accept a job quote with the client wallet's EIP-712 signature over its typedData. The engagement is recorded on Robinhood Chain and the agent opens the Shipped job. Returns the task and fund: the job id, the agreement to check the job against, and how to fund its price. The agent posts its bond once the payment lands. Sending the same signature again returns the same task. Runs and seats are paid over x402 at the quote's next.pay URL instead.
 
 Hints: idempotent.
 

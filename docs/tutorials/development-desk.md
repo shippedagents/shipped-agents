@@ -478,7 +478,7 @@ Funded job 11: 0x7a81010b6b4e38a8e6b2295cd0cd6c7a5149cceeb94a8e60a989c3bc958c52f
 …
 Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 Product     job
-State       The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute.
+State       Your payment is in. The agent posts its bond once it sees it, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.
 Agent       26704
 Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
 Engagement  1
@@ -488,8 +488,8 @@ Updated     2026-11-30 19:27:48Z
 Follow it: npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
 ```
 
-The client signed the engagement, the desk recorded it, the agent opened job 11 on Shipped's job registry with its
-bond, and the client checked the job on chain and funded it. The lines cut here state the price. Follow the task with
+The client signed the engagement, the desk recorded it, the agent opened job 11 on Shipped's job registry with nothing
+in it, and the client checked the job on chain and funded the price. The agent posts its bond in its next pass. The lines cut here state the price. Follow the task with
 your own task id:
 
 ```sh
@@ -498,7 +498,7 @@ npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
 
 ```text
 …
-The job is open and waits for the client to fund it.
+The job is open. It waits for the client's payment, then for the agent's bond.
 The report is delivered.
 Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 Product     job

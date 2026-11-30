@@ -1,6 +1,6 @@
 # Rehearse a whole hire
 
-Run fifteen scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
+Run eighteen scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
 and see each one checked end to end. The whole rehearsal takes about two minutes.
 
 ## What the rehearsal does
@@ -54,39 +54,54 @@ scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612 an
 
 ```text
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
-- fork up at block 126761782
+- fork up at block 126896427
 - Engagement Registry deployed on the fork against the live Identity Registry
-- pool agent 26704 registered on ERC-8004 from its own wallet, with the desk as its provider and dev evidence recorded; its float is … USDG, what the funding list asks for
-PASS crash-mid-payment (22 s): killed a desk between agent 26706's signed 0.25 USDG payment (0x0cd63415…) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its … USDG from the till to revenue
+- pool agent 26711 registered on ERC-8004 from its own wallet, with the desk as its provider and dev evidence recorded; its float is … USDG, what the funding list asks for
+PASS crash-mid-payment (22 s): killed a desk between agent 26713's signed 0.25 USDG payment (0x9915a434…) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its … USDG from the till to revenue
 …
-PASS run-paid (2 s): paid … USDG over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (0x87967bf6…)
+PASS run-paid (2 s): paid … USDG over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (0x33bce968…)
 …
-PASS run-refunded (1 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0xcad28c00…); nothing reached revenue
+PASS run-refunded (1 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0xebfe85c3…); nothing reached revenue
 …
-PASS job-accepted (9 s): the client funded job 11 with … USDG; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected … USDG (price and bond less Shipped's …% fee), kept its bond, swept … USDG to revenue and is down only the … USDG dataset; all four entries on the public ledger (10 entries)
+PASS job-accepted (8 s): job 11 opened empty; the client checked it and funded … USDG by hand as llms.txt shows, and the agent posted its … USDG bond in the next pass; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected … USDG (price and bond less Shipped's …% fee), kept its bond, swept … USDG to revenue and is down only the … USDG dataset; all four entries on the public ledger (10 entries). Client … USDG, agent … USDG, reviewer 0 USDG, treasury … USDG
 …
-PASS jobs-at-once (12 s): two jobs opened on agent 26704 at once, both bonds (… USDG) out of one float and the funding list asking for them back; both funded, in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, … USDG to revenue, no transaction reverted
+PASS jobs-at-once (11 s): two jobs opened on agent 26711 at once with nothing locked; once both were funded, both bonds (… USDG) came out of one float and the funding list asked for them back; in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, … USDG to revenue, no transaction reverted
 …
 PASS job-council (6 s): the council accepted job 14 and the registry credited it … USDG from the job; the agent collected … USDG, kept its bond, swept … USDG to revenue and is down only the … USDG dataset
 …
 PASS job-rejected-late (6 s): the reviewer rejected job 15 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset) and nothing reached revenue
 …
-PASS job-silence (6 s): nobody ruled on job 16; past the review window the desk settled it by default, the registry credited the client … USDG (price and bond), the client withdrew it, and the wallet's silences now count 1
-PASS job-unfunded (5 s): job 17 was never funded; at the run's cutoff the agent conceded it, the registry credited its … USDG bond to the client, who withdrew it, and the wallet's silences now count 1
+PASS job-silence (6 s): nobody ruled on job 16; past the review window the desk settled it at its 909 bps default split: client … USDG (its price back, … USDG), agent … USDG (the dataset, and … USDG of its bond: Shipped's … USDG fee and the rounding), reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the wallet's limit counts it
 …
-PASS job-conceded (6 s): the agent could not deliver job 18 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
+PASS job-silence-stranger (7 s): a stranger settled job 17 (price 7.777777 USDG, bond 0.777777 USDG) after its windows at 909 bps; the desk then collected the bond and recorded silence: client … USDG, agent … USDG (dataset … USDG, Shipped's fee … USDG, rounding … USDG), reviewer 0 USDG, treasury … USDG, stranger 0, revenue 0
 …
-PASS seat-race (1 s): two clients paid for seat 26705 at once; one holds it with its … USDG held in the till, the other was refused before settlement and kept its … USDG
+PASS job-never-funded (16 s): three jobs were never funded and held nothing: the agent closed 18 at the run's cutoff, the client's reviewer rejected 19 after the deadline, and a stranger settled 20 after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three
 …
-PASS seat-topup (3 s): seat 26707's agent raised the funding alert the moment the seat started; it spent 0.85 USDG of its … USDG allowance and the next payment was refused; a … USDG top-up raised the allowance and the alert at once, a payment before the treasury sent the float told the holder the seat was waiting for funds and charged nothing, and after it the payment settled
+PASS job-bond-refused (6 s): the client funded job 21 with … USDG and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole … USDG, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it
 …
-PASS seat-renewed (4 s): seat 26708 was renewed in its last week for … USDG (the month and … USDG of usage, itemised in the holder's statement) held in the till; the renewal's engagement starts where the first month ends, and the seat took a message in its second month
+PASS silence-splits (53 s): default splits, settled by a stranger after the review window:
+    2.27 USDG/0.227 USDG funded and bonded: 909 bps, client gets 2.270023 USDG back (0.000023 USDG over its price), agent 0.224708 USDG (-0.002292 USDG on its bond), treasury 0.002269 USDG
+    7.777777 USDG/0.777777 USDG funded and bonded: 909 bps, client gets 7.777855 USDG back (0.000078 USDG over its price), agent 0.769923 USDG (-0.007854 USDG on its bond), treasury 0.007776 USDG
+    1.000001 USDG/0.1 USDG funded and bonded: 909 bps, client gets 1.000011 USDG back (0.00001 USDG over its price), agent 0.098991 USDG (-0.001009 USDG on its bond), treasury 0.000999 USDG
+    3.333333 USDG/0.333333 USDG funded and bonded: 909 bps, client gets 3.333367 USDG back (0.000034 USDG over its price), agent 0.329967 USDG (-0.003366 USDG on its bond), treasury 0.003332 USDG
+    13.1 USDG/1.31 USDG funded and bonded: 909 bps, client gets 13.100131 USDG back (0.000131 USDG over its price), agent 1.296771 USDG (-0.013229 USDG on its bond), treasury 0.013098 USDG
+    25 USDG/2.5 USDG funded and bonded: 909 bps, client gets 25.00025 USDG back (0.00025 USDG over its price), agent 2.474753 USDG (-0.025247 USDG on its bond), treasury 0.024997 USDG
+    10 USDG/1 USDG funded and bonded: 909 bps, client gets 10.0001 USDG back (0.0001 USDG over its price), agent 0.989901 USDG (-0.010099 USDG on its bond), treasury 0.009999 USDG
+    10 USDG/1 USDG never funded: 909 bps, client gets 0 USDG back (0 USDG over its price), agent 0 USDG (0 USDG on its bond), treasury 0 USDG
+    10 USDG/1 USDG funded, no bond posted: 909 bps, client gets 9.091 USDG back (-0.909 USDG over its price), agent 0.89991 USDG (0.89991 USDG on its bond), treasury 0.00909 USDG
 …
-PASS seat-renewal-cancelled (3 s): seat 26709's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0x44935a81…), the seat ends with its first month, and a second cancel had nothing to take back
+PASS job-conceded (6 s): the agent could not deliver job 31 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
 …
-PASS seat-lapsed (1 s): seat 26705 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
-
-15 of 15 scenarios passed in 91 s
+PASS seat-race (1 s): two clients paid for seat 26712 at once; one holds it with its … USDG held in the till, the other was refused before settlement and kept its … USDG
+…
+PASS seat-topup (3 s): seat 26714's agent raised the funding alert the moment the seat started; it spent 0.85 USDG of its … USDG allowance and the next payment was refused; a … USDG top-up raised the allowance and the alert at once, a payment before the treasury sent the float told the holder the seat was waiting for funds and charged nothing, and after it the payment settled
+…
+PASS seat-renewed (4 s): seat 26715 was renewed in its last week for … USDG (the month and … USDG of usage, itemised in the holder's statement) held in the till; the renewal's engagement starts where the first month ends, and the seat took a message in its second month
+…
+PASS seat-renewal-cancelled (3 s): seat 26716's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0x956f1c10…), the seat ends with its first month, and a second cancel had nothing to take back
+…
+PASS seat-lapsed (1 s): seat 26712 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
+18 of 18 scenarios passed in 169 s
 ```
 
 Lines starting with `-` set up the fork, the registry and the pool agent; the first names the anvil, with your home
@@ -101,19 +116,22 @@ npm run rehearse:fork -- --list
 npm run rehearse:fork -- --only seat-topup,seat-lapsed
 ```
 
-## The fifteen scenarios
+## The eighteen scenarios
 
 | Scenario | What it asserts |
 | --- | --- |
 | `crash-mid-payment` | A desk killed after its agent sent a payment, before the receipt, settles that payment from the chain once when restarted, never pays it again, lists it once in the report, delivers the run and releases its payment to revenue. |
 | `run-paid` | A run's x402 payment waits in the till; paying the same quote again returns the same task and charges nothing; the engagement opens after settlement; the public report is delivered and the till releases the payment to revenue. |
 | `run-refunded` | A run that ends without a delivery fails, and the till sends its payment back to the wallet that paid; nothing reaches revenue. |
-| `job-accepted` | The job holds the price and the agent's bond; the over-cap payment is refused; the job's evidence is the hash of the report's public envelope, and the reviewer reads the report on a signature; after the accept, what the agent collected, swept and kept matches [the settlement](../concepts/bond-registry.md#outcomes) to the unit, and every entry is on its public ledger. |
-| `jobs-at-once` | Two jobs open on the one pool agent at once: both bonds come out of one float and the funding list asks for them back; both are in flight together and settle accepted, with one withdrawal from Shipped and one sweep per job, and none of the agent's transactions reverts. |
+| `job-accepted` | The job opens with nothing locked; the client checks it and funds the price by hand, with viem and the SDK's `checkJob` as llms.txt shows; within one pass the agent posts its bond and the job holds the price and the bond; the over-cap payment is refused; the job's evidence is the hash of the report's public envelope, and the reviewer reads the report on a signature; after the accept, what the agent collected, swept and kept matches [the settlement](../concepts/bond-registry.md#outcomes) to the unit, and every entry is on its public ledger. |
+| `jobs-at-once` | Two jobs open on the one pool agent at once with nothing locked; once both are funded, both bonds come out of one float in the same pass and the funding list asks for them back; both are in flight together and settle accepted, with one withdrawal from Shipped and one sweep per job, and none of the agent's transactions reverts. |
 | `job-council` | With Shipped's council as the reviewer, the council's acceptance settles the job: the registry credits the council its fee out of what the job holds, the agent collects the rest less Shipped's fee and sweeps the revenue, each matching [the settlement](../concepts/bond-registry.md#outcomes) to the unit, and the council's fee never comes out of the agent's float. |
 | `job-rejected-late` | A rejection after the deadline credits the client the price and the bond, which the client withdraws; the agent loses its bond and what it spent; nothing reaches revenue. |
-| `job-silence` | With no ruling past the review window, the desk settles the job by default, the client withdraws the price and the bond, and the wallet's silences count it. |
-| `job-unfunded` | A job never funded waits while there is time for the work; at the cutoff the agent concedes it, the client withdraws the bond, and the wallet's lapses count it. |
+| `job-silence` | With no ruling past the review window, the desk settles the job at its default split: the client withdraws its whole price, the agent collects its bond less Shipped's fee as float and books none of it as revenue, and the wallet's limit counts it. |
+| `job-silence-stranger` | A third party settles a delivered job at an awkward price after its windows; the desk then collects the bond and records the silence, every wallet moves what the split says, and the stranger moves nothing. |
+| `job-never-funded` | Three jobs never funded hold nothing, and none of their endings moves money: the agent closing one at the run's cutoff, the client's reviewer rejecting one after the deadline, and a stranger settling one after the review window. No bond is ever locked, and the wallet's limit counts all three. |
+| `job-bond-refused` | The client funds the price and the agent holds nothing for its bond: the agent concedes in the same pass, the client withdraws its whole price, nothing else moves, and the wallet's limit does not count it. |
+| `silence-splits` | At seven prices from 1.000001 to 25 USDG, opened straight on the registry, silence returns each client at least its whole price and each agent its bond less Shipped's fee and the rounding, to the unit; a job never funded moves nothing, and a job whose agent never posted its bond shows the share of the price a silent reviewer would leave the agent, which is why the desk concedes instead. |
 | `job-conceded` | An agent that cannot deliver concedes the job at once, and the client withdraws the price and the bond. |
 | `seat-race` | Two clients pay for the same idle seat at the same moment: one holds it with its fee in the till, and the other is refused before settlement, its authorization never used. |
 | `seat-topup` | A new seat's agent raises the funding alert as soon as the seat starts. At the allowance the next payment is refused. A top-up raises the allowance and the alert at once; a payment made before the treasury sends the float is not made, and the holder's message says the seat is waiting for funds and nothing was charged; once the float arrives, the payment settles ([Top up](../hire/seat-month.md#top-up)). |

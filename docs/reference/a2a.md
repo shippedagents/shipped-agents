@@ -165,7 +165,7 @@ open, the task asks you to fund it, with the job and the agreement to check as t
   "kind": "task",
   "id": "b4b94560-2157-413a-a02b-ac5dc2145308",
   "contextId": "…",
-  "status": { "state": "input-required", "message": { "…": "…", "parts": [{ "kind": "text", "text": "Job 13 is open. Check and fund it with @shippedcalls/sdk: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement); the funding artifact holds both." }] } },
+  "status": { "state": "input-required", "message": { "…": "…", "parts": [{ "kind": "text", "text": "Job 13 is open. Check it against the agreement and fund its price, as the funding artifact's how says; the agent posts its bond once your payment lands." }] } },
   "artifacts": [
     {
       "artifactId": "funding",
@@ -173,8 +173,8 @@ open, the task asks you to fund it, with the job and the agreement to check as t
       "description": "The Shipped job to fund and the agreement to check it against.",
       "parts": [{ "kind": "data", "data": {
         "jobId": "13",
-        "agreement": { "amount": "…", "reviewers": ["0x4f448092df95C0D83E347B6Dd3E5E5b0A6553420"], "worker": "0xf98746ba415C7D769B06554F6A0b7C0D5896FEA4", "notAfter": 1796320753, "maxReviewerFee": "…", "minWorkerBond": "…" },
-        "how": "Check and fund the job with the Shipped SDK: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement)."
+        "agreement": { "amount": "…", "reviewers": ["0x4f448092df95C0D83E347B6Dd3E5E5b0A6553420"], "worker": "0xf98746ba415C7D769B06554F6A0b7C0D5896FEA4", "notAfter": 1796320753, "maxReviewerFee": "…", "minWorkerBond": "…", "bondAfterFunding": true, "silenceReturnsBond": true },
+        "how": "Check the job on Shipped's job registry 0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F against the agreement, then fund its price alone: approve … USDG units to the registry and call fund(jobId, …). The agent posts its bond once your payment lands. The client library's hireJob and the CLI's hire job do both."
       } }]
     }
   ],
@@ -182,18 +182,12 @@ open, the task asks you to fund it, with the job and the agreement to check as t
 }
 ```
 
-Compare the agreement with the terms you signed, then fund the job from the client wallet with Shipped's SDK. The
-amounts arrive as strings; the SDK takes them as `bigint`:
-
-```ts
-import { createClient } from "@shippedcalls/sdk";
-
-const agreement = { ...fund.agreement, amount: BigInt(fund.agreement.amount), maxReviewerFee: BigInt(fund.agreement.maxReviewerFee), minWorkerBond: BigInt(fund.agreement.minWorkerBond) };
-const shipped = createClient({ account, chainId: 4663, maxJobFund: agreement.amount, rpc });
-const { ok, problems } = await shipped.jobs.check(fund.jobId, agreement);
-if (!ok) throw new Error(problems.map((p) => p.message).join(" "));
-await shipped.jobs.fund(fund.jobId, agreement);
-```
+Compare the agreement with the terms you signed, then fund the price from the client wallet. The job holds nothing
+yet: `bondAfterFunding` says you fund the price alone and the agent posts its bond once your payment lands, and
+`silenceReturnsBond` says that if nobody rules, the agent gets its bond back and you your price. The job script in
+[llms.txt](llms-txt.md) does it with viem: `checkJob` from `@shippedcalls/sdk` compares every other term, two checks of
+its own confirm the job holds no price yet and leaves the agent no more than its bond on silence, then it approves the
+price and calls `fund` on Shipped's registry. The amounts arrive as strings; convert them to `bigint`.
 
 Funding needs USDG and a little ETH for gas in the client wallet. These answers come from a
 [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), where a script plays the model. A
@@ -307,7 +301,7 @@ instructed over the seat API ([Take a seat and send it work](../hire/seat.md)).
 | --- | --- | --- |
 | `quote` | From the quote until it is signed | The quote: `quoteId`, `terms`, `termsHash`, `termsURI`, `typedData`, `next`. |
 | `payment` | After the signature on a run or seat, until it is paid | The x402 payment requirement: `x402Version`, `resource`, `accepts`. |
-| `funding` | While a job waits for funds | `jobId`, `agreement` (`amount`, `reviewers`, `worker`, `notAfter`, `maxReviewerFee`, `minWorkerBond`) and `how`. |
+| `funding` | While a job waits for funds | `jobId`, `agreement` (`amount`, `reviewers`, `worker`, `notAfter`, `maxReviewerFee`, `minWorkerBond`, `bondAfterFunding`, `silenceReturnsBond`) and `how`. |
 | `envelope` | Once the report is delivered | The report's public envelope (every hash the attestation covers, and the summary), then a text part with the report's address. A `parties` report is read with a [read signature](authentication.md#read-a-private-report). |
 
 A delivered job, in A2A 0.3, from a scripted development desk (the envelope cut to four fields):

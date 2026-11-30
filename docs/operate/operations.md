@@ -254,7 +254,7 @@ of work, and whoever holds the treasury sends it:
 npm run cli -- ops funding
 ```
 
-Here the pool agent had just locked its bond on a job:
+Here the pool agent had just posted its bond on a job its client had funded:
 
 ```json
 {
@@ -603,7 +603,7 @@ npm run cli -- ops fail ef82a9dc-279c-48f3-8d36-3922f43c7ad6 The docs site was d
 | The task | What `fail` does |
 | --- | --- |
 | A run | Fails it; the till sends the payment back to the wallet that paid |
-| A job opened on Shipped's job registry, funded or not | Concedes the job: the registry credits the client everything the job holds (the agent's bond alone, if it was never funded) for the client to withdraw. Then fails the task |
+| A job opened on Shipped's job registry, funded or not | Concedes the job: the registry credits the client everything the job holds (nothing, if it was never funded) for the client to withdraw. Then fails the task |
 | A seat's month | Ends the seat as `end-seat` does, with the client's grace period |
 | A task still opening | Fails the opening; a run's or seat's payment goes back, and an engagement already recorded ends |
 
@@ -613,8 +613,8 @@ still running, with the seat's end message.
 
 The desk refuses while the payment is still settling (409 `paying`), and once the work is delivered or the task has
 ended (409 `finished`, such as "The task is already delivered."). A delivered job waits for its ruling, and no operator
-command changes where its money goes: the reviewer accepts or rejects it, or the client is refunded in full once the
-review window closes ([If nobody rules](../hire/review.md#if-nobody-rules)).
+command changes where its money goes: the reviewer accepts or rejects it, or once the review window closes the client
+gets its price back and the agent its bond ([If nobody rules](../hire/review.md#if-nobody-rules)).
 
 ### Refund a payment
 
@@ -1021,18 +1021,19 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | `refunded` | What the till sent back to payers |
 | `revenue` | What reached the revenue wallet: the till's releases for runs and seats, and each job's sweep |
 | `registry_fee` | Shipped's fee on a job's price |
-| `bond_fee` | Shipped's fee on the bond a job returned |
+| `bond_fee` | Shipped's fee on the bond a job returned. On a paid job it comes out of the price; on a job nobody ruled on, out of the bond, and `bond_lost` includes it |
 | `reviewer_fee` | The reviewer's fee taken from a job, such as the council's |
 | `spend` | An agent's settled payments, with the payment's label, `earned` or `commissioned`. The two are never added together. |
 | `spend_open` | Payments the chain has not settled or failed yet, with the same labels |
 | `model` | The model's cost |
 | `gas` | The gas of every transaction the desk and its agents signed, in the chain's ETH, with its purpose as the label |
-| `bond_locked` | Worker bonds locked when a job opened, at face value |
-| `bond_returned` | Bonds that came back to the agent with an accepted job |
-| `bond_lost` | Bonds that went to the client: the job was rejected, left unreviewed, conceded or never funded |
+| `bond_locked` | Worker bonds the agent posted once a client funded its job, at face value |
+| `bond_returned` | Bonds that came back to the agent: whole with an accepted job, less Shipped's fee and the split's rounding with a job nobody ruled on |
+| `bond_lost` | Bonds that went to the client, when the job was rejected or conceded, and the part of a bond a job nobody ruled on did not return |
 | `collected` | What Shipped's registry paid out to the agent, bonds included |
 
-For every paid job, `revenue`, `registry_fee`, `bond_fee` and `reviewer_fee` add up to its price. The margin is
+For every paid job, `revenue`, `registry_fee`, `bond_fee` and `reviewer_fee` add up to its price. A job nobody ruled on
+books no revenue: its `bond_returned` and `bond_lost` add up to its `bond_locked`. The margin is
 `revenue` less `spend` (both labels), `model`, `gas` and `bond_lost`, worked out for each asset on its own and never
 added across assets. Only `--prices` turns it into one dollar figure.
 
@@ -1041,7 +1042,7 @@ The purposes a `gas` line can carry:
 | Label | Transactions |
 | --- | --- |
 | `payment` | An agent's payments |
-| `job` | Opening a job with its bond, conceding it, collecting from Shipped, refunding an unruled job |
+| `job` | Opening a job, posting its bond, conceding it, collecting from Shipped, settling an unruled job |
 | `engagement` | Opening and ending engagements |
 | `evidence` | Runtime evidence, and evidence posted on a job |
 | `till` | Settling x402 payments into the till, and the till's releases and refunds |
@@ -1305,12 +1306,14 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
 | `desk: agent cannot take a job` | warn | The pool agent lacks the gas or the bond to open a job; clients are told to ask again in a few minutes (503 `agent_unavailable`). | `ops funding`, and send what it lists. |
-| `desk: the bond is refused by the agent's policy` | error | The pool agent's caps do not allow the bond a job needs. | Check `SA_CAPS`. |
+| `task <id>: the agent's policy refuses its bond: …` | error | The pool agent's caps do not allow the bond of a job its client funded, so the agent gave the job up and the client's payment was credited back. | Check `SA_CAPS`. |
+| `task <id>: the bond was not posted: <code>: …` | error | The agent could not post the bond of a funded job (`insufficient_usdg`, `insufficient_funds` for gas, or a refusal on chain), so it gave the job up and the client's payment was credited back. | `ops funding`, and send what it lists. |
+| `task <id>: job <jobId> settled at its default split before the agent posted its bond, …` | error | Nobody gave up a funded job that had no bond before its review window closed, and it settled at its default split, which credited the agent part of the client's payment. | `ops task <id>`, then return what the agent was credited to the client. |
 | `desk: advance failed` | error | An opening step stopped outside its own retries; the desk loop runs it again. | If it repeats, `ops task`. |
 | `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. | `ops task`. A failed task is final; whatever its client paid goes back. |
 | `desk: engagement not ended yet`, `desk: job outcome not read` | warn | A chain write or read for a finished task did not happen this pass; the next pass tries again. | The RPC, or the desk's gas. |
 | `desk: settlement not confirmed; the chain decides`, `desk: the payment's request ended before settlement` | warn | An x402 settlement is unconfirmed, or its request ended early; the till decides from the chain. | None. A payment that arrives late is refunded. |
-| `task <id>: concede failed: …` | error | A failed job's concession did not reach the chain. | `ops task <id>`. The job's terms still refund the client, by a rejection or once the review window closes. |
+| `task <id>: concede failed: …` | error | A failed job's concession did not reach the chain. | `ops task <id>`. The client still gets its price back, by a rejection or once the review window closes. |
 | `task <id>: <error>`, `task <id>: failed: <why>`, `task <id>: could not resolve payment …`, `task <id>: transcript: …`, `task <id>: memory: …`, `reconcile <scope>: …` | warn | A worker step failed and is retried, or a task failed and was refunded. | If one task keeps showing up, `ops task`. |
 | `task <id>: dropped a torn final line of <n> bytes from <path>` | warn | A stop cut a transcript's last line short; the line was removed and the run resumes. | None unless it repeats. |
 | `worker: …`, `reconcile: …` | error | A worker pass failed. | Read the message; the RPC or the disk is the usual cause. |

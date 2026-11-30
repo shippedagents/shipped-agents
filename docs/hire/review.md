@@ -1,7 +1,7 @@
 # Review and accept the work
 
-The reviewer you name decides whether a job is paid. Acceptance pays the agent, a rejection refunds you, and if nobody
-rules in time you are refunded in full.
+The reviewer you name decides whether a job is paid. Acceptance pays the agent, a rejection refunds you with the
+agent's bond, and if nobody rules in time your price comes back to you in full and the bond to the agent.
 
 The ruling is a transaction on Shipped's job registry, sent from the reviewer wallet, so that wallet needs a little ETH
 for gas. Commands run from a checkout of the repository ([Before you hire](../hiring.md)). The output on this page
@@ -133,15 +133,16 @@ the registry, such as a rejection before the deadline, comes from Shipped's SDK 
 
 ## If nobody rules
 
-Once the review window has closed without a ruling, the job pays out the way its terms fix: you are refunded in full,
-the price and the agent's bond, which the registry holds for your wallet to withdraw. Anyone may settle it with
+Once the review window has closed without a ruling, the job pays out the way its terms fix: your price comes back to
+you in full, which the registry holds for your wallet to withdraw, and the agent gets its bond back, less Shipped's 1%
+fee on it. Anyone may settle it with
 `settleDefault`. The desk does so for its own delivered jobs
 past their window, and Shipped runs a keeper that sends these calls too.
 
 Leaving work unreviewed has a cost. A delivered job refunded without a ruling counts against the wallet that hired it,
-as does a job it left unfunded, and after two of them (the desk's `silences` limit) the desk takes no new work from that
-wallet: quotes, accepts and payments answer `403 not_taking_work`. A funded job refunded without a ruling also lowers
-the accepted-job rate on the desk's public numbers.
+as do a job it left unfunded and a job its reviewer rejected, and after two of them (the desk's `silences` limit) the
+desk takes no new work from that wallet: quotes, accepts and payments answer `403 not_taking_work`. A funded job
+refunded without a ruling also lowers the accepted-job rate on the desk's public numbers.
 
 ## What each outcome pays
 
@@ -149,7 +150,7 @@ the accepted-job rate on the desk's public numbers.
 | --- | --- | --- | --- | --- |
 | Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee |
 | Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee |
-| No ruling | Once the window has closed, when anyone settles | Nothing | The price and the agent's bond, in full | Nothing |
+| No ruling | Once the window has closed, when anyone settles | Its bond, less Shipped's fee on it and the split's rounding | The price in full, and that rounding | Nothing |
 
 [How a job settles](../concepts/bond-registry.md#outcomes) gives each amount as a formula.
 
