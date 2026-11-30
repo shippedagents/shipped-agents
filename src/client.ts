@@ -14,6 +14,7 @@ import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachabl
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
+import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { catalogMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
 
@@ -28,7 +29,7 @@ const HOME_CHAIN = 4663;
 
 /** What the confirm callback is shown before anything is signed or paid. */
 export interface Step {
-  kind: "hire" | "review" | "seat" | "secret" | "catalog";
+  kind: "hire" | "review" | "seat" | "secret" | "catalog" | "withdraw";
   /** One line: what this step does. */
   title: string;
   /** Exactly what will be signed and sent, one line each, with amounts. */
@@ -58,7 +59,7 @@ export interface Progress {
   task?: TaskView;
 }
 
-type Jobs = Pick<JobsClient, "get" | "check" | "fund" | "accept" | "reject">;
+type Jobs = Pick<JobsClient, "get" | "check" | "fund" | "accept" | "reject" | "owed" | "collect">;
 
 export interface AgentCheck {
   ok: boolean;
@@ -329,18 +330,19 @@ export function createClient(options: ClientOptions = {}) {
     ].filter(Boolean);
     if (differs.length) throw new CheckFailed("agreement", `The desk asks you to fund a job whose ${differs.join(", ")} differ from the terms you signed. Nothing was funded.`);
     if (!fund.jobId) throw new ShippedError("not_open", "The desk has not opened the job yet. Run the hire again to continue.");
-    const jobs = (options.jobs ?? defaultJobs)(s, price);
-    const onChain = await jobs.get(fund.jobId);
+    const jobId = fund.jobId;
+    const job = jobsFor(s, price);
+    const onChain = await job("fund", (j) => j.get(jobId), { jobId });
     if (onChain.funded) {
       onProgress?.({ step: "funded", detail: `Job ${fund.jobId} is already funded.`, hire });
       return { hire, task: await getTask(hire.taskId, signal) };
     }
-    const { ok, problems } = await jobs.check(fund.jobId, agreement);
+    const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
     const refund = charge(price, price, `funding job ${fund.jobId}`);
     onProgress?.({ step: "funding", detail: `Funding job ${fund.jobId} with ${formatUsdg(price)} USDG.`, hire });
     try {
-      const sent = await jobs.fund(fund.jobId, agreement, { maxFund: price });
+      const sent = await job("fund", (j) => j.fund(jobId, agreement, { maxFund: price }), { jobId });
       hire.funded = sent.tx.hash;
     } catch (error) {
       refund();
@@ -363,9 +365,19 @@ export function createClient(options: ClientOptions = {}) {
     };
   }
 
-  function defaultJobs(s: Signer, maxFund: bigint): Jobs {
+  /** Calls Shipped's jobs client for this wallet, with any error the SDK raises turned into this client's own. */
+  function jobsFor(s: Signer, maxFund: bigint) {
     const rpc = typeof options.rpc === "string" ? options.rpc : options.rpc ? [...options.rpc] : undefined;
-    return createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(s.transport ? { transport: s.transport } : options.transport ? { transport: options.transport } : { rpc }) }).jobs;
+    const own = s.transport ? watched(s.transport) : null;
+    const jobs = options.jobs ? options.jobs(s, maxFund) : createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(own ? { transport: own.transport } : options.transport ? { transport: options.transport } : { rpc }) }).jobs;
+    return async <T>(step: JobStep, work: (jobs: Jobs) => Promise<T>, about: { jobId?: string | null; deadline?: number | null } = {}): Promise<T> => {
+      own?.take();
+      try {
+        return await work(jobs);
+      } catch (error) {
+        throw jobError(error, { step, address: s.address, ...about, refusal: own?.take() });
+      }
+    };
   }
 
   interface PayOptions extends HireOptions {
@@ -586,19 +598,55 @@ export function createClient(options: ClientOptions = {}) {
     if (reviewer === "council") throw new ShippedError("council_reviews", `Shipped's council reviews job ${task.jobId}. It rules on its own; there is nothing for you to send.`);
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
     if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}). Read it with report, and pass force to accept it anyway.`);
-    const jobs = (options.jobs ?? defaultJobs)(s, 0n);
-    const job = await jobs.get(task.jobId);
-    if (["paid", "partly_paid", "refunded", "ruled"].includes(job.state)) return { jobId: task.jobId, state: job.state, tx: null, verdict: result.verdict };
+    const jobId = task.jobId;
+    const job = jobsFor(s, 0n);
+    const about = { jobId, deadline: terms.deadline };
+    const onChain = await job("rule", (j) => j.get(jobId), about);
+    if (["paid", "partly_paid", "refunded", "ruled"].includes(onChain.state)) return { jobId, state: onChain.state, tx: null, verdict: result.verdict };
     const amount = BigInt(terms.price.amount);
+    const bond = BigInt(terms.review?.workerBond ?? "0");
+    const fee = BigInt(terms.review?.reviewerFee ?? "0");
     await confirmed({
       kind: "review",
-      title: `${decision === "accept" ? "Accept" : "Reject"} job ${task.jobId}`,
-      lines: [decision === "accept" ? `Accept the work on job ${task.jobId}: ${formatUsdg(amount)} USDG is released to the agent, less Shipped's fee.` : `Reject the work on job ${task.jobId}: ${formatUsdg(amount)} USDG goes back to the client ${terms.client}.`, `Reason, on the record: ${reason || "none given"}`, "This sends a transaction from the reviewer wallet and needs a little ETH for gas."],
+      title: `${decision === "accept" ? "Accept" : "Reject"} job ${jobId}`,
+      lines: [
+        decision === "accept"
+          ? `Accept the work on job ${jobId}: ${formatUsdg(amount)} USDG is released to the agent, less Shipped's fee.`
+          : `Reject the work on job ${jobId}: Shipped's registry credits ${formatUsdg(amount + bond - fee)} USDG to the client ${terms.client}, the price and the agent's bond${fee > 0n ? " less the reviewer's fee" : ""}. The client withdraws it from the registry.`,
+        `Reason, on the record: ${reason || "none given"}`,
+        "This sends a transaction from the reviewer wallet and needs a little ETH for gas.",
+      ],
       pays: 0n,
-      details: { jobId: task.jobId, taskId, decision, reason, verdict: result.verdict },
+      details: { jobId, taskId, decision, reason, verdict: result.verdict },
     });
-    const tx = decision === "accept" ? await jobs.accept(task.jobId, reason || undefined) : await jobs.reject(task.jobId, reason);
-    return { jobId: task.jobId, state: decision === "accept" ? "paid" : "refunded", tx: tx.tx.hash, verdict: result.verdict };
+    const tx = await job("rule", (j) => (decision === "accept" ? j.accept(jobId, reason || undefined) : j.reject(jobId, reason)), about);
+    return { jobId, state: decision === "accept" ? "paid" : "refunded", tx: tx.tx.hash, verdict: result.verdict };
+  }
+
+  /** USDG, in base units, that Shipped's job registry holds for this wallet: refunds and other payouts of settled jobs. */
+  async function owed(): Promise<bigint> {
+    const s = await wallet();
+    return BigInt(await jobsFor(s, 0n)("read", (j) => j.owed()));
+  }
+
+  /**
+   * Withdraws to this wallet what Shipped's job registry holds for it, after the confirm callback is shown the amount.
+   * With nothing owed, nothing is sent and `tx` is null.
+   */
+  async function withdraw(): Promise<{ amount: bigint; tx: Hash | null }> {
+    const s = await wallet();
+    const job = jobsFor(s, 0n);
+    const amount = BigInt(await job("read", (j) => j.owed()));
+    if (amount === 0n) return { amount, tx: null };
+    await confirmed({
+      kind: "withdraw",
+      title: `Withdraw ${formatUsdg(amount)} USDG from Shipped's registry`,
+      lines: [`Shipped's job registry holds ${formatUsdg(amount)} USDG for ${s.address} from jobs that settled.`, `Send all of it to ${s.address}. This sends a transaction from that wallet and needs a little ETH for gas.`],
+      pays: 0n,
+      details: { amount: amount.toString(), to: s.address },
+    });
+    const { tx } = await job("withdraw", (j) => j.collect());
+    return { amount, tx: tx.hash as Hash };
   }
 
   /** A seat or catalog action signed by the wallet: the message names the target, the time and the content's hash. */
@@ -800,8 +848,10 @@ export function createClient(options: ClientOptions = {}) {
     readRaw,
     /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),
-    /** Rejects a delivered job as its reviewer wallet, which refunds the client. */
+    /** Rejects a delivered job as its reviewer wallet. Shipped's registry credits the client, who withdraws it with `withdraw`. */
     reject: (taskId: string, reason: string, opts: { allowUnattested?: boolean } = {}) => rule("reject", taskId, reason, opts),
+    owed,
+    withdraw,
     seat,
     catalog,
     agents,
