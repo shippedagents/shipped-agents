@@ -7,10 +7,11 @@
 //   FORK_RPC_URL=<Robinhood Chain mainnet RPC> npm run desk:scripted [-- --check]
 //
 // It deploys the Engagement Registry on the fork, plays treasury (sends the desk and its agents what /v1/ops/funding
-// lists), funds a client and a reviewer wallet with fresh keys, and writes them with the desk's address to
-// ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits. ANVIL_BIN names the
-// anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641) is the fork's port and the
-// desk's is the next one.
+// lists), funds a client and a reviewer wallet with fresh keys, and writes them with the desk's address and the
+// stand-in shop's to ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits.
+// ANVIL_BIN names the anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641) is the
+// fork's port and the desk's is the next one. An RPC that refuses or does not answer while the fork starts stops it
+// within a minute, with one line that says so.
 //
 // With SA_RPC_URL set it starts no fork and reads every setting from the environment, as src/bin/desk.ts does: that is
 // how ops/smoke-desk.ts --scripted and the rehearsal's crash scenario start it. SCRIPTED_SHOP then names the wallet the
@@ -20,7 +21,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
@@ -28,9 +29,8 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { logger } from "../src/log.ts";
-import { anvilBin } from "./anvil.ts";
-import { scriptedWork } from "./scripted.ts";
+import { anvilBin, forkFailed, startFork } from "./anvil.ts";
+import { deskLog, scriptedWork } from "./scripted.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
@@ -50,8 +50,9 @@ process.env.SA_PAY_CHAINS ??= "";
 if (process.env.SA_RPC_URL) {
   const config = loadConfig({ ...process.env, SA_DEV: "1" });
   const shop = process.env.SCRIPTED_SHOP ? getAddress(process.env.SCRIPTED_SHOP) : privateKeyToAccount(generatePrivateKey()).address;
-  await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), scripted: scriptedWork(shop) });
+  await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: deskLog(), scripted: scriptedWork(shop) });
 } else {
+  process.on("uncaughtException", forkFailed);
   await ownFork();
 }
 
@@ -70,21 +71,12 @@ async function ownFork() {
 
   const bin = anvilBin();
   step(bin.line);
-  const anvil = spawn(bin.path, ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+  const anvil = await startFork(bin.path, upstream, port);
   const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-scripted-"));
   process.on("exit", () => {
     anvil.kill("SIGTERM");
     rmSync(dataDir, { recursive: true, force: true });
   });
-  for (let i = 0; ; i++) {
-    try {
-      await pub.getChainId();
-      break;
-    } catch {
-      if (i > 240) throw new Error("anvil did not start");
-      await wait(500);
-    }
-  }
 
   const fund = async (to: Address, eth: string, usdg: string) => {
     if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
@@ -116,8 +108,7 @@ async function ownFork() {
     SA_OPERATORS: operator.address,
     SA_IDLE_SEATS: process.env.SA_IDLE_SEATS ?? "1",
   });
-  // The desk's own log lines, without one per request or per treasury pass.
-  const log = logger({ write: (line) => void (/"msg":"(ops: )?request"/.test(line) ? undefined : process.stdout.write(`${line}\n`)) });
+  const log = deskLog();
   const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
 
   // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list. A seat agent
@@ -166,7 +157,7 @@ async function ownFork() {
   await fund(privateKeyToAccount(reviewer).address, "0.05", "0");
   mkdirSync(OUT, { recursive: true });
   const envFile = join(OUT, "scripted-desk.env");
-  const vars = { SHIPPED_AGENTS_URL: API, SHIPPED_AGENTS_RPC: LOCAL, SHIPPED_AGENTS_REGISTRY: registry, SHIPPED_AGENTS_KEY: client, REVIEWER_KEY: reviewer, REVIEWER: privateKeyToAccount(reviewer).address, SA_OPERATOR_KEY: operatorKey };
+  const vars = { SHIPPED_AGENTS_URL: API, SHIPPED_AGENTS_RPC: LOCAL, SHIPPED_AGENTS_REGISTRY: registry, SHIPPED_AGENTS_KEY: client, CLIENT: privateKeyToAccount(client).address, REVIEWER_KEY: reviewer, REVIEWER: privateKeyToAccount(reviewer).address, SHOP: shop, SA_OPERATOR_KEY: operatorKey };
   writeFileSync(envFile, `${Object.entries(vars).map(([k, v]) => `export ${k}=${v}`).join("\n")}\n`, { mode: 0o600 });
 
   console.log(`
@@ -175,9 +166,10 @@ Scripted development desk: a script plays the model, so the work in every report
   fork      ${LOCAL}  (Robinhood Chain mainnet, forked at block ${deployed.blockNumber})
   registry  ${registry}
   agents    pool agent ${ready.pool}${ready.seat ? `, seat agent ${ready.seat}` : ""}
-  client    ${privateKeyToAccount(client).address}  100 USDG and gas on the fork
+  client    ${vars.CLIENT}  100 USDG and gas on the fork
   reviewer  ${vars.REVIEWER}  gas on the fork
-Load the desk's address and both wallets into a shell with:  . ${relative(process.cwd(), envFile) || envFile}
+  shop      ${shop}  the stand-in shop every canned task pays
+Load the desk's address, both wallets and the shop's address into a shell with:  . ${relative(process.cwd(), envFile) || envFile}
 Ctrl-C stops the desk and the fork.
 `);
 
@@ -200,7 +192,8 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
   };
   const expect = (run: { status: number | null; out: string }, codes: number[], what: string) => assert.ok(codes.includes(run.status ?? -1), `${what}: exit ${run.status}`);
   const row = (out: string, name: string, what: string) => {
-    const value = out.match(new RegExp(`^${name}\\s+(\\S+)`, "m"))?.[1];
+    // The table row, not a progress line such as "Task <id>: The payment is being settled."
+    const value = out.match(new RegExp(`^${name}\\s+([^\\s:]+)(?=\\s|$)`, "m"))?.[1];
     assert.ok(value, `${what}: no ${name} row in the output`);
     return value;
   };
@@ -211,8 +204,13 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
     expect(await cli(["status", jobTask, "--wait", "--timeout", "300"]), [0], "status --wait");
     expect(await cli(["report", jobTask, "--allow-unattested"]), [0], "report");
     expect(await cli(["accept", jobTask, "--reason", "Canned, as the scripted desk says.", "--allow-unattested", "--yes"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! }), [0], "accept");
-    const run = await cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--max", "5", "--yes", "--wait"]);
+    assert.equal(vars.CLIENT, privateKeyToAccount(vars.SHIPPED_AGENTS_KEY as Hex).address, "CLIENT is the client wallet's address");
+    // The stand-in shop is the reader's own product here, so the run's canned payment to it is Commissioned.
+    const run = await cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--payee", vars.SHOP!, "--max", "5", "--yes", "--wait"]);
     expect(run, [0], "hire run");
+    const runReport = await cli(["report", row(run.out, "Task", "hire run"), "--allow-unattested"]);
+    expect(runReport, [0], "report on the run");
+    assert.match(runReport.out, new RegExp(`units to ${vars.SHOP}  commissioned`, "i"), "the run's payment to the shop is Commissioned");
     const seat = await cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", "5", "--yes", "--wait"]);
     expect(seat, [0], "hire seat");
     const seatId = row(seat.out, "Agent", "hire seat");

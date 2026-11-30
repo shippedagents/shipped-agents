@@ -17,8 +17,23 @@ holds.
 
 ## Set up
 
-You need Foundry (`cast`), `curl`, `jq` 1.7 or later, `shasum`, `xxd` and `openssl`. For Intel's check, install Phala's
-quote verifier with Rust's `cargo`:
+You need Foundry (`cast`), `curl`, `jq` 1.7 or later, `shasum`, `xxd` and `openssl`. The steps call `cast` by name. If
+the only Foundry you have is the one [Run a development desk](../tutorials/development-desk.md#before-you-start)
+downloads into `~/foundry-1.5.1`, which holds `cast` next to `anvil`, put that folder first on your path in the shell
+you use here:
+
+```sh
+export PATH="$HOME/foundry-1.5.1:$PATH"
+cast --version
+```
+
+```text
+cast Version: 1.5.1-v1.5.1
+Commit SHA: b0a9dd9ceda36f63e2326ce530c10e6916f4b8a2
+…
+```
+
+For Intel's check, install Phala's quote verifier with Rust's `cargo`:
 
 ```sh
 cargo install dcap-qvl-cli

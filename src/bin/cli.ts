@@ -193,7 +193,7 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     case "refunded":
       return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
     case "failed":
-      return task.product === "job" && task.jobId ? `If the job was funded, its money goes back to the client through Shipped's registry. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
+      return task.product === "job" && task.jobId ? `The job was given up on Shipped, so its registry holds the agent's bond for the client, and the price too if the job was funded. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
     default:
       return null;
   }
@@ -382,11 +382,9 @@ async function report(argv: string[], ctx: Context): Promise<number> {
   if (values.help || positionals.length !== 1) return help(io, "report", values.help ? EXIT.ok : EXIT.usage);
   const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
   const result = await client.report(positionals[0]!, { allowUnattested: values["allow-unattested"] === true });
-  if (values.out) {
-    writeFileSync(values.out, result.raw);
-    io.err(`Saved the report, byte for byte as served, to ${values.out}.`);
-  }
+  if (values.out) writeFileSync(values.out, result.raw);
   if (values.json) json(io, { verdict: result.verdict, report: result.report, envelope: result.envelope, task: result.task });
+  else if (values.out) io.out(`Saved the report, byte for byte as served, to ${values.out}. Verdict: ${verdictLine(result.task.id, result.verdict).split(":")[0]}.`);
   else printReport(io, result);
   return result.verdict.ok ? EXIT.ok : EXIT.check;
 }
@@ -407,9 +405,10 @@ async function rule(decision: "accept" | "reject", argv: string[], ctx: Context)
   if (decision === "reject" && !reason) throw new Usage("Pass --reason: the agent and the record see why the work was rejected.");
   const client = await clientFor(values, ctx, { needsWallet: true });
   const accepting = () =>
-    client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch((error: unknown) => {
+    client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch(async (error: unknown) => {
       if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
       const failed = /\(([^)]+)\)/.exec(error.message)?.[1] ?? "a check";
+      if (failed === "enclave" && (await client.config()).runtime === "dev") throw new CheckFailed("report", `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with ${CLI} report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`);
       throw new CheckFailed("report", `The report failed verification (${failed}). Nothing was sent. Read it with ${CLI} report ${taskId}; to accept it anyway, run accept again with --force.`);
     });
   const result = decision === "accept" ? await accepting() : await client.reject(taskId, reason!);
@@ -731,7 +730,8 @@ Fetches the report and checks it: against its public envelope, the job's evidenc
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
 client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails.
 
-  --out <file>          Save the report exactly as served, so its hash can be checked again.
+  --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
+                        with the verdict in place of the report.
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:
@@ -757,8 +757,10 @@ Example:
     summary: "Reject a delivered job, as its reviewer wallet. The client is refunded.",
     usage: `Usage: ${CLI} reject <taskId> --reason <text>
 
-Verifies the report first. Rejecting credits the client on Shipped's registry with the price and the agent's bond;
-the client withdraws it with ${CLI} withdraw. Sends a transaction from the reviewer wallet, which needs a
+Reads the report's terms first, and sends nothing unless they match the report and this wallet is the job's reviewer.
+The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no
+--force or --allow-unattested. Rejecting credits the client on Shipped's registry with the price and the agent's
+bond; the client withdraws it with ${CLI} withdraw. Sends a transaction from the reviewer wallet, which needs a
 little ETH for gas. A job can be rejected only after its deadline.
 
   --reason <text>       Why, on the job's public record. The agent sees it too.

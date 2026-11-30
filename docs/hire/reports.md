@@ -225,25 +225,27 @@ library, `force: true`; in the web app, the "I read the failed checks and accept
 
 ## Save the report exactly as served
 
-`--out` writes the report byte for byte, so anyone can hash it again later:
+`--out` writes the report byte for byte, so anyone can hash it again later, and prints one line with the verdict.
+From a run on a scripted desk:
 
 ```sh
-npm run cli -- report 32df570d-c580-4ae2-ba4d-882893f4078d --out report.json
+npm run cli -- report f0c4ad62-b4fd-410e-bf53-6366ba20e7b9 --out report.json --allow-unattested
 ```
 
 ```text
-Saved the report, byte for byte as served, to report.json.
-…
+Saved the report, byte for byte as served, to report.json. Verdict: NOT FULLY CHECKED.
 ```
 
 Its keccak256 is the envelope's `reportHash`:
 
 ```sh
 node --input-type=module -e 'import { keccak256 } from "viem"; import { readFileSync } from "node:fs"; console.log(keccak256(readFileSync("report.json")))'
+curl -s "$DESK/v1/tasks/f0c4ad62-b4fd-410e-bf53-6366ba20e7b9/envelope" | python3 -c 'import json, sys; print(json.load(sys.stdin)["reportHash"])'
 ```
 
 ```text
-0xff465adf4c3d1549c17e5467ca54b29ff6fdc784d5c9a7e600015ab52bd2273b
+0xc59aed4327e6f74a9a0794ccc373cc988f7f314238ed3c3d0e2cf8e1a4e0eb13
+0xc59aed4327e6f74a9a0794ccc373cc988f7f314238ed3c3d0e2cf8e1a4e0eb13
 ```
 
 In the library the same bytes are `raw`, with `envelopeRaw` beside them; in the web app, **Download the report**. Who

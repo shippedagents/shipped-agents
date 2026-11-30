@@ -116,16 +116,17 @@ On a development desk the signature is accepted, and the accept then stops at th
 key a development desk does not have:
 
 ```text
-digest    0xba719b846c561c77d187823e9ab27e6d6a8e096981fdd965bcfea169ad2e9fc3
-signature 0xc63d8a4e…c20c991b (65 bytes)
+digest    0x921b07d3def57beed1cdb1c1712ec19134fc94ace62a59f80ad8911d2562ac2f
+signature 0x5d563994…a38d4d1c (65 bytes)
 503 {
   error: 'screening_unavailable',
   detail: 'This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged.'
 }
 ```
 
-On a desk that takes the brief, the same program prints `201 awaiting_funds`. The desk checks the signature before
-anything else, so a signature from any wallet but the quote's client is refused first:
+On a desk that takes the brief, such as a scripted development desk, the same program prints `201 awaiting_funds`
+([Watch a refund on your own machine](../hire/payments.md#watch-a-refund-on-your-own-machine) runs it there). The desk
+checks the signature before anything else, so a signature from any wallet but the quote's client is refused first:
 
 ```text
 401 {"error":"bad_signature","detail":"The signature is not the client's over this quote. Sign typedData exactly as the quote returned it, with the client wallet."}
@@ -146,15 +147,15 @@ needs USDG and no ETH. [Payments and refunds](../hire/payments.md#x402-payments)
 
 `POST /v1/quotes/{quoteId}/pay` with `{ "signature" }` and no payment answers `402` with a `PAYMENT-REQUIRED` header:
 base64 of a JSON payment requirement. Decoded, with the amount (the quoted price in USDG base units) cut. It comes from
-a development desk set to take every brief, since a desk without a model key stops at the brief review before it asks
-for payment:
+a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), since a desk without a model
+key stops at the brief review before it asks for payment:
 
 ```json
 {
   "x402Version": 2,
   "error": "Payment required",
   "resource": {
-    "url": "http://127.0.0.1:8632/v1/quotes/ca397bbc-56a3-4374-981a-286e93cd1126/pay",
+    "url": "http://127.0.0.1:8642/v1/quotes/c60d0236-be84-4617-8416-49914232cc86/pay",
     "description": "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
     "mimeType": "application/json"
   },
@@ -164,7 +165,7 @@ for payment:
       "network": "eip155:4663",
       "amount": "…",
       "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
-      "payTo": "0x40C23aCb7C3aDB3F92917b0D80060E6B75c1889F",
+      "payTo": "0x6B47EC29297d643971Cef30fEe4CA9857046590A",
       "maxTimeoutSeconds": 300,
       "extra": { "name": "Global Dollar", "version": "1" }
     }
@@ -205,16 +206,16 @@ x402 client sent it:
   "x402Version": 2,
   "payload": {
     "authorization": {
-      "from": "0xFFf1cD144Ac07Df9457c6A6a91dBc52fC588526e",
-      "to": "0x40C23aCb7C3aDB3F92917b0D80060E6B75c1889F",
+      "from": "0xD02AB896bb9AB940Ed061c459A6Ef2fa9E865535",
+      "to": "0x6B47EC29297d643971Cef30fEe4CA9857046590A",
       "value": "…",
       "validAfter": "0",
-      "validBefore": "1796029475",
-      "nonce": "0x717e8dc5d85fc6ae44df83195cfed6f8397b7e7624d8fa6768a25d031cc42958"
+      "validBefore": "1796061885",
+      "nonce": "0x82487a5b931e64ef846ca4903f2f346cf7ef7c4e75d5eb05c291e5f038be1b93"
     },
-    "signature": "0xb24357d3…18beb71c"
+    "signature": "0xfb6b660b…464be51b"
   },
-  "resource": { "url": "http://127.0.0.1:8632/v1/quotes/ca397bbc-56a3-4374-981a-286e93cd1126/pay", "…": "…" },
+  "resource": { "url": "http://127.0.0.1:8642/v1/quotes/c60d0236-be84-4617-8416-49914232cc86/pay", "…": "…" },
   "accepted": { "scheme": "exact", "network": "eip155:4663", "…": "the option from accepts, as offered" }
 }
 ```
@@ -224,9 +225,9 @@ The desk answers `202` with the task and a `PAYMENT-RESPONSE` header, base64 of 
 ```json
 {
   "success": true,
-  "transaction": "0x3c090e0ca398054f983c286f3e0bbddc2a9d92f15f7797a3dc376ef4b7d23572",
+  "transaction": "0x7cbf358f6745c8832602b896821bd059ab19708b9f775ed35d6b20aecc30b6b5",
   "network": "eip155:4663",
-  "payer": "0xFFf1cD144Ac07Df9457c6A6a91dBc52fC588526e"
+  "payer": "0xD02AB896bb9AB940Ed061c459A6Ef2fa9E865535"
 }
 ```
 
@@ -353,7 +354,7 @@ dropped. Shipped's SDK exports it, as the import below shows.
 
 The hash covers the values the desk stores, after its defaults: send every field of a schedule (`days` defaults to all
 seven, `timeZone` to `UTC`), and a top-up's `model` and `spend` as strings of USDG base units (`"0"` when left out). A
-read and two actions, each action sent twice, against a seat on a development desk set to take every brief:
+read and two actions, each action sent twice, against a seat on a scripted development desk:
 
 ```ts
 import { createHash } from "node:crypto";
@@ -394,8 +395,8 @@ for (const attempt of ["first", "again"]) {
 
 ```text
 read 200 active
-message (first) 202 {"taskId":"f22afd6e-5da1-4a19-bc0a-58489c8bbeab","status":"http://127.0.0.1:8632/v1/seats/26697/messages/f22afd6e-5da1-4a19-bc0a-58489c8bbeab","warnings":[]}
-message (again) 409 {"error":"replayed","detail":"That message was already sent. Follow it at http://127.0.0.1:8632/v1/seats/26697/messages/f22afd6e-5da1-4a19-bc0a-58489c8bbeab.","
+message (first) 202 {"taskId":"78600db9-93cf-4531-ac1d-82962c075bee","status":"http://127.0.0.1:8642/v1/seats/26705/messages/78600db9-93cf-4531-ac1d-82962c075bee","warnings":[]}
+message (again) 409 {"error":"replayed","detail":"That message was already sent. Follow it at http://127.0.0.1:8642/v1/seats/26705/messages/78600db9-93cf-4531-ac1d-82962c075bee.","
 secrets (first) 200 {"secrets":[]}
 secrets (again) 409 {"error":"replayed","detail":"This signed request was already used. Sign it again."}
 ```

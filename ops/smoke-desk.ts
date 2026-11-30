@@ -7,7 +7,8 @@
 // model, so /ready passes and says so.
 //
 // FORK_RPC_URL is required and never printed. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested
-// on a Robinhood Chain fork, and the script prints which anvil it starts.
+// on a Robinhood Chain fork, and the script prints which anvil it starts. An RPC that refuses or does not answer while
+// the fork starts stops it within a minute, with one line that says so.
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
@@ -19,7 +20,7 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin } from "./anvil.ts";
+import { anvilBin, forkFailed, startFork } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
@@ -38,8 +39,9 @@ const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { t
 const step = (message: string) => console.log(`- ${message}`);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+process.on("uncaughtException", forkFailed);
 step(ANVIL.line);
-const anvil = spawn(ANVIL.path, ["--fork-url", upstream, "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+const anvil = await startFork(ANVIL.path, upstream, PORT);
 const children = [anvil];
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
 process.on("exit", () => {
@@ -48,15 +50,6 @@ process.on("exit", () => {
 });
 // Ctrl-C ends a --keep run; exiting through process.exit runs the cleanup above.
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(signal === "SIGINT" ? 130 : 143));
-for (let i = 0; ; i++) {
-  try {
-    await pub.getChainId();
-    break;
-  } catch {
-    if (i > 240) throw new Error("anvil did not start");
-    await wait(500);
-  }
-}
 
 const fund = async (to: Address, eth: string, usdg: string) => {
   await test.setBalance({ address: to, value: parseEther(eth) });
