@@ -520,7 +520,7 @@ export type ContactSource = "client" | "named" | "sent" | "wrote";
 /** Who mail may start a run for: people the client allowed, and people the seat has already written to. */
 const WAKERS: ContactSource[] = ["client", "named", "sent"];
 
-/** What the seats owner gets when mail should start a run of the seat. */
+/** What `seats.wake` receives when mail is to start a run of the seat. */
 export interface Wake {
   thread: string;
   message: string;
@@ -591,7 +591,7 @@ export interface MailOptions {
   settings?: EmailSettings;
   /** The client who holds a seat now, or null. Mail to any other holding's address is dropped. */
   holder: (agentId: string) => string | null;
-  /** Called when mail should start a run of the seat; the seats owner decides how. Errors are logged, never fatal. */
+  /** Called when mail is to start a run of the seat; `seats.wake` decides how. Errors are logged, never fatal. */
   onMail?: (holding: Holding, wake: Wake) => Promise<void> | void;
   log?: Note;
   now?: () => number;

@@ -18,14 +18,14 @@ export const MAX_BODY_TOKENS = 5000;
 const TEXT = new Set([".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".tsv"]);
 const CODE = new Set([".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".go", ".rs", ".exe", ".so", ".dylib", ".dll", ".bin", ".wasm", ".jar", ".bat", ".ps1", ".cmd"]);
 const MAGIC: [string, number[]][] = [
-  ["ELF binary", [0x7f, 0x45, 0x4c, 0x46]],
-  ["Mach-O binary", [0xcf, 0xfa, 0xed, 0xfe]],
-  ["Mach-O binary", [0xce, 0xfa, 0xed, 0xfe]],
-  ["Mach-O universal binary", [0xca, 0xfe, 0xba, 0xbe]],
-  ["Windows executable", [0x4d, 0x5a]],
-  ["WebAssembly module", [0x00, 0x61, 0x73, 0x6d]],
-  ["script", [0x23, 0x21]],
-  ["zip archive", [0x50, 0x4b, 0x03, 0x04]],
+  ["an ELF binary", [0x7f, 0x45, 0x4c, 0x46]],
+  ["a Mach-O binary", [0xcf, 0xfa, 0xed, 0xfe]],
+  ["a Mach-O binary", [0xce, 0xfa, 0xed, 0xfe]],
+  ["a Mach-O universal binary", [0xca, 0xfe, 0xba, 0xbe]],
+  ["a Windows executable", [0x4d, 0x5a]],
+  ["a WebAssembly module", [0x00, 0x61, 0x73, 0x6d]],
+  ["a script", [0x23, 0x21]],
+  ["a zip archive", [0x50, 0x4b, 0x03, 0x04]],
 ];
 
 const XML_TAG = /<\/?[A-Za-z][A-Za-z0-9:_-]*(\s[^<>]*)?\/?>/;
@@ -308,7 +308,7 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
     const ext = posix.extname(path).toLowerCase();
     if (!TEXT.has(ext)) problems.push({ path, message: refusedType(path, ext) });
     const magic = MAGIC.find(([, sig]) => sig.every((byte, i) => bytes[i] === byte));
-    if (magic) problems.push({ path, message: `This file is a ${magic[0]}. Skills hold text only.` });
+    if (magic) problems.push({ path, message: `This file is ${magic[0]}. Skills hold text only.` });
     const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     if (bytes.includes(0) || decoded.includes("�")) problems.push({ path, message: "Files have to be UTF-8 text. Save it as UTF-8." });
     else texts.set(path, decoded);

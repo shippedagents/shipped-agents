@@ -172,7 +172,8 @@ export async function boot(config: Config, options: BootOptions) {
       await extra?.failed?.(task, reason);
     },
   };
-  // Mail to a seat wakes it through the seat module, which holds the caps and the month; built before it, called after.
+  // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
+  // reaches the seats through this variable once they exist.
   let seats: Seats | null = null;
   const mailSettings = emailSettings();
   const mail = createMail({

@@ -227,7 +227,7 @@ test("the seat writes only to contacts; a client's list and a signed message's a
   await assert.rejects(t.call("email_send", { to: ["finance@acme.test", "legal@acme.test", "ops@acme.test"], cc: ["ana@acme.test"], subject: "Four", text: "Too many." }), refused("too_many_recipients"));
 });
 
-test("someone whose verified mail arrived first can be answered in the thread; a forged or automatic sender cannot", async () => {
+test("someone whose verified mail arrived first can be answered in the thread; an unverified or automatic sender cannot", async () => {
   const t = setup();
   const first = t.arrive({ from: "Ana Ruiz <ana@acme.test>", subject: "Invoice question", headers: { references: "<older@acme.test>" } });
   await t.receive(first);
@@ -251,10 +251,10 @@ test("someone whose verified mail arrived first can be answered in the thread; a
   assert.equal(((await t.call("email_threads", {})).threads as unknown[]).length, 2, "another sender with the same subject starts a thread");
 
   await t.receive(t.arrive({ from: "ceo@acme.test", subject: "Pay this now", auth: FAIL }));
-  const forged = ((await t.call("email_threads", {})).threads as { last: { id: string } }[])[0]!;
-  const read = (await t.call("email_read", { message: forged.last.id })).message as { verified: boolean; warning: string };
+  const unverified = ((await t.call("email_threads", {})).threads as { last: { id: string } }[])[0]!;
+  const read = (await t.call("email_read", { message: unverified.last.id })).message as { verified: boolean; warning: string };
   assert.deepEqual([read.verified, /may be forged/.test(read.warning)], [false, true]);
-  await assert.rejects(t.call("email_reply", { message: forged.last.id, text: "Paying." }), refused("unverified_sender"));
+  await assert.rejects(t.call("email_reply", { message: unverified.last.id, text: "Paying." }), refused("unverified_sender"));
   await assert.rejects(t.call("email_send", { to: ["ceo@acme.test"], subject: "Re", text: "Paying." }), refused("not_a_contact"));
   await t.receive(t.arrive({ from: "noreply@vendor.test", subject: "Out of office", headers: { "auto-submitted": "auto-replied" } }));
   const auto = ((await t.call("email_threads", {})).threads as { last: { id: string } }[])[0]!;
@@ -270,7 +270,7 @@ test("mail wakes a seat only from people the client allowed or the seat wrote to
   t.mail.allow(t.holding, ["ops@acme.test", "cfo@acme.test", "pa@acme.test"]);
   await t.receive(t.arrive({ from: "ops@acme.test", auth: FAIL }));
   await t.receive(t.arrive({ from: "ops@acme.test", headers: { precedence: "bulk" } }));
-  assert.equal(t.wakes.length, 0, "a forged or automatic message from a contact wakes nothing");
+  assert.equal(t.wakes.length, 0, "an unverified or automatic message from a contact wakes nothing");
   await t.receive(t.arrive({ from: "ops@acme.test" }));
   await t.receive(t.arrive({ from: "ops@acme.test" }));
   assert.equal(t.wakes.length, 1, "one wake per sender in ten minutes");
@@ -289,7 +289,7 @@ test("mail wakes a seat only from people the client allowed or the seat wrote to
   assert.equal(s.wakes.length, 1, "once the seat has written to someone, their mail wakes it");
 });
 
-test("limits per hour, per day, per recipient and for the domain refuse with when to try again", async () => {
+test("limits per hour, per day, per recipient and for the domain refuse and say when to try again", async () => {
   const t = setup({ settings: { perHour: 3, perDay: 4, perRecipientDay: 2, domainPerDay: 50 } });
   t.mail.allow(t.holding, ["a@acme.test", "b@acme.test", "c@acme.test", "d@acme.test"]);
   await t.call("email_send", { to: ["a@acme.test"], subject: "One", text: "1" });
@@ -344,7 +344,7 @@ test("anyone who asks the seat to stop, by reply or by the one-click link, is ne
   assert.equal(t.mail.unsubscribe(`${token.slice(0, -4)}AAAA`), false);
   await assert.rejects(t.call("email_send", { to: ["bob@acme.test"], subject: "Hi", text: "3" }), refused("suppressed"));
   await t.receive(t.arrive({ from: "ana@acme.test", subject: "unsubscribe", auth: FAIL }));
-  assert.equal(t.mail.contacts(other).length, 1, "a forged request to stop changes nothing");
+  assert.equal(t.mail.contacts(other).length, 1, "an unverified request to stop changes nothing");
 });
 
 test("a send is recorded under its call: a retry of the call never sends twice, and a restart is told what happened", async () => {
@@ -424,9 +424,9 @@ test("Mailgun: a signed inbound forward is stored with its inline attachments, a
   await t.mail.receive(failure("token-1"), new Headers());
   await assert.rejects(t.call("email_send", { to: ["ana@acme.test"], subject: "Hi", text: "1" }), refused("suppressed"));
   assert.equal((await t.mail.receive(failure("token-1"), new Headers())).duplicate, true, "a token is used once");
-  const forged = JSON.parse(failure("token-2")) as { signature: { signature: string } };
-  forged.signature.signature = "00".repeat(32);
-  await assert.rejects(t.mail.receive(JSON.stringify(forged), new Headers()), (e: unknown) => e instanceof MailError && e.status === 401);
+  const badlySigned = JSON.parse(failure("token-2")) as { signature: { signature: string } };
+  badlySigned.signature.signature = "00".repeat(32);
+  await assert.rejects(t.mail.receive(JSON.stringify(badlySigned), new Headers()), (e: unknown) => e instanceof MailError && e.status === 401);
 });
 
 test("Mailgun mail is verified only by Mailgun's own SPF and DKIM checks, never by headers the sender wrote", async () => {

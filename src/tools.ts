@@ -590,7 +590,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     }),
     tool({
       name: "shipped_record",
-      description: "Read a wallet's public record on Shipped: how many bonds and jobs it opened, delivered, partly delivered or did not ship, the amounts in USD, and its latest deeds. Use it to judge a counterparty (a seller, a payee, another agent) before relying on or paying it.",
+      description: "Read a wallet's public record on Shipped: how many bonds and jobs it opened, delivered, partly delivered or did not ship, the amounts in USD, and its latest bonds and jobs (latestDeeds). Use it to judge a counterparty (a seller, a payee, another agent) before relying on or paying it.",
       input: z.object({ wallet: z.string().describe("The wallet's address, 0x and 40 hex characters") }),
       run: async ({ wallet }) => {
         if (!isAddress(wallet, { strict: false })) throw new ToolError("bad_wallet", "That is not an address: use 0x and 40 hex characters.");

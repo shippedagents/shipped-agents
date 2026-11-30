@@ -136,7 +136,7 @@ function agentTools(account: PrivateKeyAccount, book: Ledger, dir: string, trans
 test("every pinned signing domain matches its token, and a client pointed at the wrong chain is caught", async () => {
   assert.deepEqual(await verifyDomains(chains), []);
   const crossed: Chains = { ...chains, networks: new Map([[4663, chains.networks!.get(4663)!], [BASE, { ...chains.networks!.get(BASE)!, reads: reads(4663) }]]) };
-  assert.deepEqual(await verifyDomains(crossed), ["USDC on Base signs under another domain than USD Coin version 2."]);
+  assert.deepEqual(await verifyDomains(crossed), ["USDC on Base does not sign under the USD Coin version 2 domain."]);
 });
 
 test("one account's sends on two chains keep separate, gap-free nonces", async () => {

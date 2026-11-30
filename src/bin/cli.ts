@@ -658,7 +658,8 @@ with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
-  --payee <0x..>        An address your own products are paid at. Repeat for more.
+  --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
+                        Commissioned. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
   --wait                Follow the task until it is delivered or ends.
 
@@ -681,7 +682,8 @@ fails. Missing flags are asked for in a terminal.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
                         terminal you confirm the quoted price instead.
   --visibility <who>    public (the default for a run) or parties.
-  --payee <0x..>        An address your product is paid at. Repeat for more.
+  --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
+                        Commissioned. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
   --wait                Follow the task until the report is delivered.
 
@@ -703,7 +705,8 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
   --visibility <who>    parties (the default for a seat: only you read its reports) or public.
-  --payee <0x..>        An address your own products are paid at. Repeat for more.
+  --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
+                        Commissioned. Repeat for more.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
   --wait                Wait until the seat is active.
 
@@ -732,7 +735,7 @@ client and reviewer may read is fetched with the wallet's signature. Exits 3 whe
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.
-  --allow-unattested    Accept a report from a development runtime, with a warning.
+  --allow-unattested    Let a report from a development runtime pass, with a warning.
 
 Example:
   ${CLI} report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json`,
@@ -877,7 +880,7 @@ Check the public record, from public data only
   verify agent <agentId>    An agent's identity, provider and runtime evidence, against the chain and Intel.
   verify ledger <agentId>   An agent's public ledger, against its attested checkpoints and the chain.
   verify numbers            The public numbers, recomputed from the chain and the desk's exports.
-  --pins <file> supplies the values the rest is checked against. verify --help lists every flag.
+  --pins <file> supplies the values these checks compare against. verify --help lists every flag.
 
 Write a skill before you upload it
   skills init <dir>         Start a skill in a new folder named after it.
@@ -896,7 +899,7 @@ Run ${CLI} <command> --help for its flags and an example.
 ${COMMON_HELP}
 
 Exit codes:
-  0  Done. For report, every check made passed.
+  0  Done. For report, every check passed, or the only failure is one --allow-unattested allows.
   1  The desk or the chain refused, or could not be reached. The message says what to do.
   2  A flag or argument needs changing.
   3  A check failed: the CLI refused to sign or pay, or a report did not verify.

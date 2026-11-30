@@ -647,7 +647,7 @@ const creatorSchema = z.object({
   usd: z.record(z.string(), z.string()),
 });
 
-/** An agent wallet's record on Shipped. The jobs it opened as worker are deeds it created. */
+/** An agent wallet's record on Shipped. The API lists the jobs it opened as worker under `deeds`. */
 export type ShippedRecord = z.infer<typeof creatorSchema> & { wallet: Address; fetchedAt: number };
 
 /**

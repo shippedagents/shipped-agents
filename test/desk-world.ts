@@ -75,9 +75,9 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     await testClient.increaseTime({ seconds });
     await testClient.mine({ blocks: 1 });
   };
-  /** Moves the desk's clock and the chain's together, so a month can pass in a test. */
   const real = Date.now.bind(Date);
   let offset = 0;
+  /** Moves the desk's clock and the chain's together, so a month can pass in a test. */
   const travel = async (seconds: number) => {
     offset += seconds * 1000;
     Date.now = () => real() + offset;

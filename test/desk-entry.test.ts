@@ -101,7 +101,7 @@ test("a development desk hands the web app its own local node, also on a fork of
   assert.deepEqual(webRpc(dev({ SA_CHAIN_ID: "4663", SA_RPC_URL: "https://rpc.example/key-abc" })), [...RPC_URLS], "a remote endpoint, which can carry a key, is never handed out");
   assert.deepEqual(webRpc(loadConfig({ ...DEV_PRICES, SA_CHAIN_ID: "4663", SA_RPC_URL: "http://127.0.0.1:8611" })), [...RPC_URLS], "outside development only public endpoints");
   assert.equal(dev({}).host, "127.0.0.1");
-  assert.equal(loadConfig({ ...DEV_PRICES }).host, undefined, "a release listens on every interface");
+  assert.equal(loadConfig({ ...DEV_PRICES }).host, undefined, "outside development the desk listens on every interface");
   assert.equal(dev({ SA_HOST: "0.0.0.0" }).host, "0.0.0.0");
   assert.throws(() => dev({ SA_HOST: "everywhere" }), /SA_HOST is an IP address/);
 });

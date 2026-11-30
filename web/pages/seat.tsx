@@ -183,7 +183,7 @@ export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
         </nav>
         <header class="page-head">
           <h1 tabIndex={-1}>Seat {agentId}</h1>
-          <p class="lede">The console opens for the wallet that holds this seat. Opening it signs a message that proves which wallet you are for five minutes. It grants nothing else and moves no money.</p>
+          <p class="lede">The console opens for the wallet that holds this seat. To open it, your wallet signs a message that proves which wallet you are; the proof lasts five minutes. It grants nothing else and moves no money.</p>
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>
           {notHolder ? (
@@ -390,7 +390,7 @@ function MessagesTab() {
   return (
     <>
       <form class="composer" onSubmit={send}>
-        <Field id="seat-message" label="Send the seat a message" hint="Each message becomes a task of its own. The agent reads it with its memory of your earlier messages, its notes and its skills, so write it to stand on its own." count={{ n: length, max: 10_000 }}>
+        <Field id="seat-message" label="Send the seat a message" hint="Each message becomes a task of its own. The agent reads it with its notes, its skills and the latest part of your earlier messages, so write each one to stand on its own." count={{ n: length, max: 10_000 }}>
           <textarea {...described("seat-message", { hint: true })} value={text} onInput={(e) => setText(e.currentTarget.value)} rows={4} disabled={closed} placeholder="Draft replies to the three newest partner threads." />
         </Field>
         {sendError !== null &&
@@ -613,7 +613,7 @@ function BillingTab() {
         {(seat.state === "active" || seat.state === "grace") && !endedEarly(seat) ? (
           <>
             <p class="muted">
-              {seat.renews ? "A renewal you paid for starts when this month ends. Nothing renews by itself after it." : "Nothing renews by itself. To keep the seat, pay a renewal quote."} Renewal opens {span(config.seats.renewWindow)} before the month ends, and stays open while the seat is in grace. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.
+              {seat.renews ? "A renewal you paid for starts when this month ends. Nothing renews by itself after it." : "Nothing renews by itself. To keep the seat, pay a renewal quote."} Renewal opens {span(config.seats.renewWindow)} before the month ends, and stays open after it ends until the seat's data is wiped. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.
             </p>
             <div class="btn-row">
               <A href={href.hire("seat", agentId)} class="btn btn-solid">
@@ -845,7 +845,7 @@ function DeleteTab() {
           <ul class="legend" style={{ marginTop: 0 }}>
             {result.parts.map((p) => (
               <li key={p.name}>
-                {p.name}: {p.clean ? "wiped" : "not yet, Shipped is told and retries"}
+                {p.name}: {p.clean ? "wiped" : "not wiped yet; the desk logged it for its operator, and releasing the seat wipes it again"}
               </li>
             ))}
           </ul>

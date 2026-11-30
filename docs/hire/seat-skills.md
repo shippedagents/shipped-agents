@@ -265,7 +265,7 @@ A value that breaks the rules is refused before it is stored, with what to chang
 ```text
 A secret is at least 8 characters.
 A secret is printable ASCII on one line, with no spaces at either end, as an API key is.
-A secret's name is capital letters, digits and underscores, starting with a letter and at most 64 long, such as ACME_API_KEY.
+A secret's name is capital letters, digits and underscores, starts with a letter and is at most 64 characters, such as ACME_API_KEY.
 ```
 
 #### Library

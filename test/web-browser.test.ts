@@ -28,7 +28,7 @@ after(async () => {
 
 /** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
 const it = (name: string, run: () => Promise<void>) =>
-  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache", timeout: 120_000 }, async () => {
+  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache (npx playwright-core install chromium)", timeout: 120_000 }, async () => {
     try {
       await run();
     } catch (error) {
@@ -47,13 +47,13 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   const { page, problems, context } = await world.open({ wallet: client });
   await fillJob(page, { reviewer: reviewer.account.address });
   const quoteId = await getQuote(page);
-  assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}, its record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
+  assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}'s record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
 
   await page.getByRole("button", { name: "Review what you sign" }).click();
   await heading(page, "Review what you sign");
   await page.getByText("The engagement your wallet signs, as typed data").click();
   assert.match(await page.locator("pre.raw").first().textContent() ?? "", /"primaryType": "Engagement"/);
-  await page.getByRole("button", { name: "Sign in your wallet" }).click();
+  await page.getByRole("button", { name: "Sign with your wallet" }).click();
   const id = await taskId(page);
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.tasks.get(id)!.state, "working");
@@ -132,7 +132,7 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await reaches(world, id, "working");
   await page.getByRole("link", { name: "Open the seat console" }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Sign and open the console" }).click();
-  await page.getByText("The agent reads it with its memory of your earlier messages, its notes and its skills, so write it to stand on its own.").waitFor();
+  await page.getByText("The agent reads it with its notes, its skills and the latest part of your earlier messages, so write each one to stand on its own.").waitFor();
   await page.getByLabel("Send the seat a message").fill("Draft replies to the three newest partner threads.");
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
@@ -219,7 +219,7 @@ it("seat console states: renew while the seat can continue, take back only a pai
   assert.match((await lede.textContent()) ?? "", /^This month ends .*\. Nothing renews by itself: the seat continues only if you pay a renewal quote\.$/);
   await renew.waitFor();
   assert.equal(await cancel.count(), 0, "nothing paid, nothing to take back");
-  await page.getByText("Nothing renews by itself. To keep the seat, pay a renewal quote. Renewal opens 7 days before the month ends, and stays open while the seat is in grace. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.").waitFor();
+  await page.getByText("Nothing renews by itself. To keep the seat, pay a renewal quote. Renewal opens 7 days before the month ends, and stays open after it ends until the seat's data is wiped. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.").waitFor();
 
   await show({ renews: true });
   assert.match((await lede.textContent()) ?? "", /, including the renewal you paid for\. Nothing renews by itself after that\.$/);
@@ -260,7 +260,7 @@ it("seat skills: an upload and a catalog pick load and come off again, and folde
   writeFileSync(join(refused.dir, "fetch.sh"), "#!/bin/sh\ncurl https://prices.example.com\n");
   await page.locator("#seat-skill-folder").setInputFiles(refused.dir);
   await page.getByText("Nothing was sent. Fix each problem below in the folder, then choose it again.").waitFor();
-  assert.equal(await page.getByRole("list", { name: "Files and findings" }).getByRole("listitem").filter({ hasText: "fetch.sh" }).locator(".pill").textContent(), "Refused");
+  assert.equal(await page.getByRole("list", { name: "Files, problems and warnings" }).getByRole("listitem").filter({ hasText: "fetch.sh" }).locator(".pill").textContent(), "Refused");
   assert.equal(await page.getByRole("button", { name: /^Sign and upload/ }).count(), 0);
   assert.deepEqual(skills().uploads, []);
 
@@ -436,7 +436,7 @@ it("seat schedules: none at first, one added with its next run and deleted, and 
   await context.close();
 });
 
-it("seat usage and billing: the statement from the first bill on, a top-up paid, and top-ups, an early renewal and a cancel with nothing paid ahead refused with nothing changed", async () => {
+it("seat usage and billing: the statement from the first bill on and a paid top-up; top-ups out of range, an early renewal and a cancel with nothing paid ahead are refused and change nothing", async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
   const { id, seatId } = await openSeat(world, page);
@@ -505,7 +505,7 @@ it("seat usage and billing: the statement from the first bill on, a top-up paid,
   await context.close();
 });
 
-it("the top strip of a scripted desk says its work is canned, and a development desk's that reports are not attested", async () => {
+it("the top strip says a development desk's reports are not attested, and a scripted desk's work is canned", async () => {
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/`);
   await heading(page, "Hire an agent");
@@ -627,7 +627,7 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await context.close();
 });
 
-it("a submission closed before review is stamped by why it closed", async () => {
+it("a submission closed before review says why it closed", async () => {
   const { submission } = await listProduct(world, "closed-prices");
   const { page, context } = await world.open();
   const closed = (reason: string) => world.store.db.prepare("update catalog_submissions set state = 'cancelled', reason = ? where id = ?").run(reason, submission);

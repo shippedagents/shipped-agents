@@ -1,9 +1,7 @@
 name: Docs
 
-# Builds docs.shippedagents.com from docs/ and checks it: the generated references match the code, every diagram is
-# drawn, the copy has none of the banned constructions and no unknown word, the built site has no broken link or
-# anchor, no inline code and no request to another origin (the build itself checks this, as it does on the host), and
-# in Chromium, under the site's real headers, axe finds no accessibility violation and nothing breaks the policy.
+# Builds docs.shippedagents.com from docs/ and checks it; each step below names one check. The build itself checks for
+# inline code and requests to another origin, here and on the host.
 on:
   push:
     branches: [main]
@@ -73,18 +71,19 @@ jobs:
       - name: Every diagram is drawn
         working-directory: docs-site
         run: node scripts/diagrams.mjs --check
-      - name: Copy
+      - name: Check the copy against the public copy standard
         working-directory: docs-site
         run: node scripts/check-copy.mjs
-      - name: Build, then links, anchors, origins and inline code in the built site
+      - name: Build the site and check its links, anchors, origins and inline code
         working-directory: docs-site
         run: npm run build
-      - name: Spelling, against the project's word list (after the build, which writes the API reference)
+      # Runs after the build, which writes the API reference.
+      - name: Check spelling against the project's word list
         working-directory: docs-site
         run: npm run spell
       - name: Install the Chromium that playwright-core expects
         working-directory: docs-site
         run: npx playwright-core install --with-deps chromium
-      - name: Accessibility (axe, WCAG 2.2 AA) and the policy, at desktop and phone widths, under headers.json
+      - name: Check accessibility (axe, WCAG 2.2 AA) and the content security policy at desktop and phone widths
         working-directory: docs-site
         run: node scripts/check-a11y.mjs

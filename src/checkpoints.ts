@@ -110,7 +110,7 @@ export function brokenAt(entries: readonly PublicEntry[], agentId: string): { at
     if (entry.agentId !== agentId) return fail(`Entry ${i} belongs to agent ${entry.agentId}.`);
     if (entry.seq !== i) return fail(`Entry ${i} has seq ${entry.seq}.`);
     if (entry.prev !== prev) return fail(`Entry ${i} does not follow from the entry before it.`);
-    if (hashJson(draft) !== hash) return fail(`Entry ${i} does not hash to its hash.`);
+    if (hashJson(draft) !== hash) return fail(`Entry ${i} does not hash to the hash it states.`);
     if (!Number.isInteger(entry.at) || entry.at <= 0) return fail(`Entry ${i} has no time.`);
     if (entry.type === "authorized") {
       if (!/^\d+$/.test(entry.amount)) return fail(`Entry ${i} has an amount that is not a whole number.`);
@@ -234,7 +234,7 @@ export function checkCheckpoint(raw: string, expected: { chainId: number; identi
   else open.push({ name: "checkpoint_compose", ok: false, detail: "The agent has no current runtime record to compare the quoting runtime's compose with." });
   const app = runtime("app-id");
   if (expected.appId) add("checkpoint_app", app !== null && app === lower(expected.appId), `The quoting runtime is app ${app ?? "none"}.`);
-  else open.push({ name: "checkpoint_app", ok: false, detail: "The agent's evidence names no app id to compare the quoting runtime's with." });
+  else open.push({ name: "checkpoint_app", ok: false, detail: "The agent's evidence names no app id to compare the quoting runtime's app id with." });
   return { checkpoint: doc, checks, open };
 }
 

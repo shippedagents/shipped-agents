@@ -158,11 +158,11 @@ export type GasBook = ReturnType<typeof gasBook>;
  * What the accounts book, each in its own asset and never converted:
  *
  * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers.
- * - revenue: what reached the revenue wallet: the till's releases for runs and seats, and each job's sweep, which is
- *   what the registry paid for the job less the bond it returned, so net of every fee the registry took: registry_fee,
- *   Shipped's fee on the job's share of the price; bond_fee, Shipped's fee on the returned bond; reviewer_fee, the
- *   worker's part of a reviewer's fee, such as the council's. Revenue and the three fees add up to the job's share of
- *   the price.
+ * - revenue: what reached the revenue wallet. That is the till's releases for runs and seats, and each job's sweep,
+ *   which is what the registry paid for the job less the bond it returned, net of every fee the registry took.
+ * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
+ *   the worker's part of a reviewer's fee, such as the council's. Revenue and these three fees add up to the job's
+ *   share of the price.
  * - spend (by label: earned, commissioned, unmarked) and spend_open: an agent's settled payments, and the payments the
  *   chain has not settled or failed yet.
  * - model: the model's cost, in US dollars. gas: by purpose, in the chain's ETH.

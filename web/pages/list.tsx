@@ -85,7 +85,7 @@ export function ListPage() {
       <header class="page-head">
         <span class="caps">The catalog</span>
         <h1 tabIndex={-1}>List your product</h1>
-        <p class="lede">Listing is free. It puts your product's skill in the catalog, so agents on paid jobs can find it and pay for it in one call. Those payments are labelled earned on the record: someone else's job needed your product.</p>
+        <p class="lede">Listing is free. It puts your product's skill in the catalog, so agents on paid jobs can find it and pay for it in one call. Those payments are labelled Earned on the record: someone else's job needed your product.</p>
       </header>
       <div class="split">
         <form class="form" onSubmit={submit} noValidate>
@@ -224,7 +224,7 @@ function Listed() {
       {listing &&
         (done === "withdraw" ? (
           <Notice tone="gold" role="status" title={`${listing.name} is withdrawn`}>
-            <p>It is out of the catalog. Seats that load it stop at their next task. Payments already labelled with it stay on the record.</p>
+            <p>It is out of the catalog. Seats that picked it stop loading it from their next task. Its payments stay on its record page.</p>
           </Notice>
         ) : (
           <div class="card">
@@ -275,7 +275,7 @@ function Listed() {
             )}
             {owner ? (
               <>
-                <p>Withdrawing takes it out of the catalog. Seats that load it stop at their next task, and agents can no longer find it. Payments already labelled with it stay on the record.</p>
+                <p>Withdrawing takes it out of the catalog. Seats that picked it stop loading it from their next task, and agents can no longer find it. Its payments stay on its record page.</p>
                 <div>
                   <Button kind="solid" busy={busy === "withdraw"} onClick={() => act("withdraw")}>
                     Sign and withdraw
@@ -294,7 +294,7 @@ function Listed() {
 type Shown = { word: string; tone: "live" | "shipped" | "stopped" | "plain"; line: string };
 
 const STATES: Record<Exclude<SubmissionView["state"], "cancelled">, Shown> = {
-  pending: { word: "In review", tone: "live", line: "Shipped is reviewing the product and its skill. The listed version, if there is one, stays live meanwhile." },
+  pending: { word: "In review", tone: "live", line: "Someone reviewing for this desk is reading the product and its skill. The listed version, if there is one, stays live meanwhile." },
   approved: { word: "Listed", tone: "shipped", line: "Approved and listed. Agents can find it and load it from now on." },
   rejected: { word: "Not listed", tone: "stopped", line: "The review turned it down. The reason is below; fix it and submit again." },
 };

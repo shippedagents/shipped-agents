@@ -47,9 +47,9 @@ test("a seller offering one payment on two chains is paid once, on the chain the
 });
 
 test("an offer in a lookalike token is refused, whatever it calls itself", async () => {
-  const impostor: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda0291f";
+  const lookalike: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda0291f";
   const shop = mockSeller([
-    baseOffer({ amount: "100", asset: impostor, extra: { name: "USD Coin", version: "2", symbol: "USDC", decimals: 6 } }),
+    baseOffer({ amount: "100", asset: lookalike, extra: { name: "USD Coin", version: "2", symbol: "USDC", decimals: 6 } }),
     offer({ amount: "100", asset: USDC_BASE, extra: { name: "USD Coin", version: "2" } }),
     baseOffer({ amount: "100", asset: USDG, extra: { name: "Global Dollar", version: "1" } }),
     baseOffer({ amount: "100", extra: { name: "USDC", version: "2" } }),
@@ -58,7 +58,7 @@ test("an offer in a lookalike token is refused, whatever it calls itself", async
   const refused = String(output(await call("http_request", ask)).refused);
   assert.equal(shop.seen.length, 0);
   assert.equal(book.payments().length, 0);
-  assert.match(refused, new RegExp(`${impostor} on chain 8453 is not an asset the agent may pay in`, "i"));
+  assert.match(refused, new RegExp(`${lookalike} on chain 8453 is not an asset the agent may pay in`, "i"));
   assert.match(refused, new RegExp(`${USDC_BASE} on chain 4663 is not an asset`));
   assert.match(refused, new RegExp(`${USDG} on chain 8453 is not an asset`));
   assert.match(refused, /0.0001 USDC on Base: it names a signing domain other than USDC's own/);
@@ -83,10 +83,10 @@ test("amounts are read in each token's own decimals, across chains and in the do
 });
 
 test("a seller that changes payTo after the 402 gets one signature, to the payee it named first", async () => {
-  const thief: Address = "0x00000000000000000000000000000000000000e7";
+  const switchedPayee: Address = "0x00000000000000000000000000000000000000e7";
   const accepts = [offer({ amount: "1000000" })];
   const shop = mockSeller(accepts, null, () => {
-    accepts[0] = offer({ amount: "1000000", payTo: thief });
+    accepts[0] = offer({ amount: "1000000", payTo: switchedPayee });
     return new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, resource: { url: "https://api.acme.test/rows" }, accepts } as never) } });
   });
   const skill: ActiveSkill = { name: "acme-data", builtIn: false, hosts: ["api.acme.test"], payees: [seller], spend: [{ chainId: 4663, asset: USDG, perCall: 2_000_000n, perJob: 3_000_000n }] };
@@ -101,8 +101,8 @@ test("a seller that changes payTo after the 402 gets one signature, to the payee
   assert.equal(shop.seen.length, 1);
   assert.deepEqual(book.payments().map((p) => p.to), [getAddress(seller)]);
 
-  const liar = mockSeller([offer({ amount: "1000000" })], { success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:8453" });
-  const claimed = await context({}, { seller: liar }).call("http_request", ask);
+  const wrongNetwork = mockSeller([offer({ amount: "1000000" })], { success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:8453" });
+  const claimed = await context({}, { seller: wrongNetwork }).call("http_request", ask);
   assert.equal(paidOf(claimed)?.status, "sent", "a settlement claimed on another network is checked on the payment's own chain");
 });
 
@@ -149,10 +149,10 @@ test("the strict signer signs only the recorded transfer: chain, token, domain, 
   const entry = pay(4663, USDG);
   const signer = strictSigner(account, book, () => entry, (chainId, asset) => domainOf(registry, chainId, asset), () => now);
   const refuses = (over: Parameters<typeof typed>[0], why: RegExp) => assert.rejects(signer.signTypedData(typed(over)), why);
-  await refuses({ domain: { chainId: BASE } }, /another chain/);
-  await refuses({ domain: { verifyingContract: USDC_BASE } }, /another token/);
+  await refuses({ domain: { chainId: BASE } }, /a chain other than/);
+  await refuses({ domain: { verifyingContract: USDC_BASE } }, /a token other than/);
   await refuses({ domain: { name: "Fake Dollar" } }, /signing domain/);
-  await refuses({ message: { to: "0x00000000000000000000000000000000000000e7" } }, /another address/);
+  await refuses({ message: { to: "0x00000000000000000000000000000000000000e7" } }, /an address other than/);
   await refuses({ message: { value: 1_000_001n } }, /amount/);
   await refuses({ message: { validAfter: BigInt(now + 86_400) } }, /valid later/);
   await refuses({ message: { validBefore: BigInt(now + 3_600) } }, /past 900 s/);

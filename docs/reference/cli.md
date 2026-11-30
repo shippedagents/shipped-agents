@@ -81,7 +81,7 @@ reads these from the environment when the flag is left out:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Done. For `report`, every check made passed. |
+| 0 | Done. For `report`, every check passed, or the only failure is one `--allow-unattested` allows. |
 | 1 | The desk or the chain refused, or could not be reached. The message says what to do. |
 | 2 | A flag or argument needs changing. |
 | 3 | A check failed: the CLI refused to sign or pay, or a report did not verify. |
@@ -125,7 +125,7 @@ Check the public record, from public data only
   verify agent <agentId>    An agent's identity, provider and runtime evidence, against the chain and Intel.
   verify ledger <agentId>   An agent's public ledger, against its attested checkpoints and the chain.
   verify numbers            The public numbers, recomputed from the chain and the desk's exports.
-  --pins <file> supplies the values the rest is checked against. verify --help lists every flag.
+  --pins <file> supplies the values these checks compare against. verify --help lists every flag.
 
 Write a skill before you upload it
   skills init <dir>         Start a skill in a new folder named after it.
@@ -144,7 +144,7 @@ Run npm run cli -- <command> --help for its flags and an example.
 Every command also takes the options under Output and settings, above.
 
 Exit codes:
-  0  Done. For report, every check made passed.
+  0  Done. For report, every check passed, or the only failure is one --allow-unattested allows.
   1  The desk or the chain refused, or could not be reached. The message says what to do.
   2  A flag or argument needs changing.
   3  A check failed: the CLI refused to sign or pay, or a report did not verify.
@@ -168,7 +168,8 @@ with npm run cli -- withdraw. Missing flags are asked for in a terminal.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
-  --payee <0x..>        An address your own products are paid at. Repeat for more.
+  --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
+                        Commissioned. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
   --wait                Follow the task until it is delivered or ends.
 
@@ -192,7 +193,8 @@ fails. Missing flags are asked for in a terminal.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
                         terminal you confirm the quoted price instead.
   --visibility <who>    public (the default for a run) or parties.
-  --payee <0x..>        An address your product is paid at. Repeat for more.
+  --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
+                        Commissioned. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
   --wait                Follow the task until the report is delivered.
 
@@ -215,7 +217,8 @@ the unused part comes back to you. Then run the seat with npm run cli -- seat.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
   --visibility <who>    parties (the default for a seat: only you read its reports) or public.
-  --payee <0x..>        An address your own products are paid at. Repeat for more.
+  --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
+                        Commissioned. Repeat for more.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
   --wait                Wait until the seat is active.
 
@@ -246,7 +249,7 @@ client and reviewer may read is fetched with the wallet's signature. Exits 3 whe
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.
-  --allow-unattested    Accept a report from a development runtime, with a warning.
+  --allow-unattested    Let a report from a development runtime pass, with a warning.
 
 Example:
   npm run cli -- report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json
@@ -377,6 +380,10 @@ Every command reads public data only: Robinhood Chain, the Engagement Registry, 
 public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or
 SHIPPED_AGENTS_RPC), --desk <url> (default https://desk.shippedagents.com, or SHIPPED_AGENTS_URL), --json. --max-age is the
 oldest runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it.
+--pins <file> is a JSON file of the values published with each release that the evidence is checked against
+(composeHashes, appIds, kmsIds, osImages, boot). --allow-unattested accepts evidence and checkpoints from a
+development runtime and lists them as not checked. --chain-rpc gives an endpoint for another chain agents pay on;
+repeat it for more.
 
 Exit codes: 0 every check passed and nothing was left unchecked; 1 a check failed; 2 usage; 3 no check failed and
 some items were not checked; 4 the check could not run.
@@ -432,10 +439,10 @@ Commands:
 backup writes the sealed archive to <file> and keeps it only once it has arrived whole. restore sends one to a desk that
 waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
 
-funding --batch writes one Safe Transaction Builder file per chain that tops every wallet up to its floor, named
-<file> with the chain id before the extension, and prints what each one moves. Nothing is sent: load each file into
-the Safe in SA_TREASURY on that chain and sign it there once it shows the same Safe and transfers, with no warning
-that the file was changed.
+funding --batch writes one Safe Transaction Builder file per chain, named <file> with the chain id before the
+extension, and prints what each one moves. Each file tops every wallet on its chain up to its floor. Nothing is sent:
+load each file into the Safe in SA_TREASURY on that chain and sign it there once it shows the same Safe and transfers,
+with no warning that the file was changed.
 
 accounts covers the current UTC month unless a period is given; t is unix seconds or a date. --csv and --json write
 every task of the period to <file>; without them the answer lists the newest tasks, up to --limit (100). Amounts

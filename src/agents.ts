@@ -26,7 +26,10 @@ export interface Agent {
 export const MIN_GAS = 50_000_000_000_000n;
 export const REATTEST_AFTER = 20 * 86_400;
 
-/** Evidence older than REATTEST_AFTER, or written by other code than the CVM runs now (an upgrade), is renewed. */
+/**
+ * Evidence older than REATTEST_AFTER, or written by code other than what the CVM runs now (after an upgrade), is
+ * renewed.
+ */
 export function staleEvidence(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)): boolean {
   const doc = JSON.parse(evidence) as { createdAt: number; composeHash?: string };
   if (doc.createdAt < now - REATTEST_AFTER) return true;
@@ -130,7 +133,10 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     return load(store.agents.get(id)!);
   }
 
-  /** An agent registered and not finished, new or cut short: its URI, the desk as provider, then its evidence. */
+  /**
+   * Finishes a registered agent, new or cut short: sets its URI, names the desk as its provider, then records its
+   * evidence.
+   */
   async function finish(row: AgentRow) {
     const agentId = BigInt(row.agent_id);
     const account = keys.load(row.key_name);
@@ -192,7 +198,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     },
     /** Agents whose attestation keeps failing: since when, and the last error. */
     failing: () => [...failing].map(([agentId, { since, error }]) => ({ agentId, since, error })),
-    /** Wallets waiting for gas from the treasury, as [address, kind]. */
+    /** Wallets waiting for gas from the treasury, as { wallet, kind }. */
     waiting: () => store.pending.list().map((p) => ({ wallet: p.wallet as Address, kind: p.kind })),
     /**
      * Keeps one pool agent and `idleSeats` free seat agents. A wallet without gas waits; it is reported by `waiting`
@@ -203,8 +209,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
         if (row.status === "retired") continue;
         try {
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
-          // Readers reject evidence after 30 days, and evidence that names other code than the CVM runs, so both
-          // renew; so does evidence whose hash never reached the registry.
+          // Readers reject evidence older than 30 days or naming code other than what the CVM runs, so either is
+          // renewed, as is evidence whose hash never reached the registry.
           else if (staleEvidence(row.evidence, enclave.composeHash) || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address);
           failing.delete(row.agent_id);
         } catch (error) {

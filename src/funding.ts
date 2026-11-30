@@ -34,9 +34,9 @@ export interface Need {
  * gas only on chains where the registry says they send transactions, at that chain's `minGas`; on Base they buy by
  * signed authorizations and need none.
  *
- * On every other chain agents pay on, each dollar stablecoin the caps allow there is held at one payment at its
- * per-payment cap, so an agent can make a purchase there: by the pool agent, and by a held seat agent up to what it
- * may still spend. `extra` adds needs other modules know, such as the card wallet's.
+ * On every other chain agents pay on, the pool agent holds one payment's worth of each dollar stablecoin the caps allow
+ * there (its per-payment cap), so it can make a purchase there; a held seat agent holds the same, up to what it may
+ * still spend. `extra` adds needs other modules know, such as the card wallet's.
  */
 export async function fundingNeeds({ config, chains, pool, desk, store, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
   const needs: Need[] = [...extra];

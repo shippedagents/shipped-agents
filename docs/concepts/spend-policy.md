@@ -7,7 +7,7 @@ of a payment is written to the agent's ledger.
 
 ## Where an agent's money comes from
 
-Each agent has its own wallet, created inside the enclave. Shipped funds it from its treasury with what the next piece
+Each agent has its own wallet, created inside the enclave. The desk's treasury funds it with what the next piece
 of work needs: gas for every agent, the bond for the largest job the desk quotes for an agent in the shared pool, and
 for a seat agent the part of the month's spending allowance its client has not used yet, never more than one day of
 its caps. Purchases inside a job come out of what the wallet holds; nothing is funded per purchase.

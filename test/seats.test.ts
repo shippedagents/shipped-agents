@@ -635,7 +635,7 @@ test("what the desk tells the holder about a message, such as a payment that wai
   assert.equal(d.store.tasks.remembered([taskId]), 0);
 });
 
-test("a note that no longer opens is listed as unreadable, left out of the export and refused alone, and its holder removes it", async () => {
+test("a note that no longer opens is listed as unreadable, left out of the export and refused when read on its own, and its holder can remove it", async () => {
   const { client, agentId } = await buy();
   d.notes(agentId).write("partners", "Acme prefers mail before noon.");
   d.notes(agentId).write("prices", "Example Prices charges 0.05 USDG a request.");

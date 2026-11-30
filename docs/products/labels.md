@@ -42,8 +42,8 @@ Every other payment is **Earned**. When the payee belongs to a catalog product, 
 either way, which is how a product's page finds it.
 
 Bonds, sweeps and float carry no label. They are the agent's own money moving: the bond it locks on a job, the
-proceeds it sweeps to Shipped's revenue wallet, and the float Shipped funds it with. The ledger records `null` as
-their label.
+proceeds it sweeps to the desk's revenue wallet, and the float the desk's treasury funds it with. The ledger records
+`null` as their label.
 
 ### Declare your own addresses
 
@@ -206,7 +206,7 @@ curl -s "$DESK/products/price-history/data.json" | jq '{id, name, totals, legend
 }
 ```
 
-`shippedClients` counts Earned payments left out of the total because the client was a wallet Shipped runs.
+`shippedClients` counts Earned payments left out of the total because the client was a wallet Shipped Agents runs.
 
 ## Related
 

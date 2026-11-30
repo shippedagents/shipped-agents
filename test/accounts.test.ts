@@ -334,7 +334,7 @@ test("every figure of a desk that ran a job, a run, a refunded run and a seat mo
     ["payment", "settled", units("1.5").toString()],
   ]);
 
-  // Model cost: what the metered turns of the two runs cost, in dollars.
+  // Model cost: what the metered turns of the run and both jobs cost, in dollars.
   const nanos = (d.store.db.prepare("select coalesce(sum(cost_nanos), 0) as n from run_usage").get() as { n: number }).n;
   assert.ok(nanos > 0);
   assert.equal(sum(t, "model"), BigInt(nanos));
@@ -352,7 +352,6 @@ test("every figure of a desk that ran a job, a run, a refunded run and a seat mo
   assert.deepEqual(accounts.report(period, {}, { prices: pricesOf("USDG=1") }).converted, { usd: null, missing: ["ETH"] }, "no dollar figure without a price for every asset");
   assert.equal(accounts.report(period).converted, null);
 
-  // A task's own margin, and the filters.
   assert.deepEqual((task(ids.refunded).margin as Line[]).map((l) => l.symbol), ["ETH"], "a refunded run earned nothing and cost its gas");
   const runs = accounts.report(period, { product: "run" });
   assert.deepEqual(runs.tasks.map((x) => x.taskId).sort(), [ids.run, ids.refunded].sort());

@@ -150,7 +150,7 @@ test("an agent without the v1 API, a compose that does not hash, or unmeasured s
 
 const simulator = process.env.DSTACK_SIMULATOR_ENDPOINT;
 
-test("the TDX path against dstack's simulator", { skip: simulator ? false : "set DSTACK_SIMULATOR_ENDPOINT to a dstack 0.6 simulator socket (docs/enclave.md) to run this" }, async () => {
+test("against dstack's simulator, keys are stable, the quote carries the report data and the event log replays to its RTMRs", { skip: simulator ? false : "set DSTACK_SIMULATOR_ENDPOINT to a dstack 0.6 simulator socket (docs/enclave.md) to run this" }, async () => {
   const { DstackClient } = await import("@phala/dstack-sdk");
   const client = new DstackClient(simulator);
   const version = await client.version();

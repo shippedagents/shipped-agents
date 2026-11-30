@@ -1,7 +1,10 @@
 import type { BetaMCPToolset, BetaRequestMCPServerURLDefinition } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { Skill } from "./load.ts";
 
-/** The MCP connector beta. `mcp-client-2026-09-15` adds pinned tool listings; this request shape needs neither. */
+/**
+ * The MCP connector beta. The later `mcp-client-2026-09-15` adds pinned tool listings, which this request shape does
+ * not use.
+ */
 export const MCP_BETA = "mcp-client-2025-11-20";
 
 /** One MCP server a loaded skill declares. */

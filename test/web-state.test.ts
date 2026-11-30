@@ -176,7 +176,7 @@ test("markdown: no raw HTML, only safe links, images kept as references", () => 
 test("markdown: a 100,000-character report of unclosed markers reads in time linear in its length", () => {
   const SIZE = 100_000;
   const fill = (unit: string) => unit.repeat(Math.ceil(SIZE / unit.length)).slice(0, SIZE);
-  // Each of these took seconds to tens of seconds when every opener scanned to the end of the text for its closer.
+  // Each input defeats a parser that scans to the end of the text for every opener's closer.
   for (const unit of ["[", "[a", "*a ", "_a ", "**a ", "~~a ", "[a](", "[a](x(", "[*a _b ", "http://%", "https://a.example/" + ")".repeat(50)]) {
     const started = performance.now();
     const blocks = parse(fill(unit));

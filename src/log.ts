@@ -15,8 +15,8 @@ const URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi;
 const BLOB = /0x[0-9a-fA-F]{80,}/g;
 
 /**
- * RPC URLs carry API keys and errors from viem quote them, so every URL in a log line is cut to its scheme and host
- * marker. Long hex blobs are dropped: a log needs tx hashes and addresses, never signatures or payloads.
+ * RPC URLs carry API keys and errors from viem quote them, so every URL in a log line is cut down to its scheme. Long
+ * hex blobs are dropped: a log needs tx hashes and addresses, never signatures or payloads.
  */
 export function scrub(text: string): string {
   return text.replace(URL, (match) => `${match.split("://")[0]}://[redacted]`).replace(BLOB, "0x[redacted]");

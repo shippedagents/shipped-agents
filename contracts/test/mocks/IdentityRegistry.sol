@@ -2,9 +2,9 @@
 pragma solidity ^0.8.24;
 
 /// @dev Answers the four reads the Engagement Registry makes the way the ERC-8004 Identity Registry on Robinhood Chain
-///      does: `ownerOf` and `getApproved` revert for an agent that does not exist, `getAgentWallet` returns zero for
-///      one, and a transfer clears the approval and the wallet. `burn`, `setDown` and `takeOver` stand in for what an
-///      upgrade of that proxy could do.
+/// does: `ownerOf` and `getApproved` revert for an agent that does not exist, `getAgentWallet` returns zero for one,
+/// and a transfer clears the approval and the wallet. `burn`, `setDown` and `setOverrideOwner` stand in for what an
+/// upgrade of that proxy could do.
 contract IdentityRegistry {
     error ERC721NonexistentToken(uint256 tokenId);
     error Unavailable();
@@ -15,13 +15,13 @@ contract IdentityRegistry {
     mapping(address => mapping(address => bool)) private _operators;
     uint256 public count;
     bool public down;
-    address public usurper;
+    address public overrideOwner;
 
     function ownerOf(uint256 agentId) public view returns (address owner) {
         if (down) revert Unavailable();
         owner = _owners[agentId];
         if (owner == address(0)) revert ERC721NonexistentToken(agentId);
-        if (usurper != address(0)) return usurper;
+        if (overrideOwner != address(0)) return overrideOwner;
     }
 
     function getApproved(uint256 agentId) external view returns (address) {
@@ -31,7 +31,7 @@ contract IdentityRegistry {
 
     function isApprovedForAll(address owner, address operator) external view returns (bool) {
         if (down) revert Unavailable();
-        if (usurper != address(0)) return operator == usurper;
+        if (overrideOwner != address(0)) return operator == overrideOwner;
         return _operators[owner][operator];
     }
 
@@ -74,7 +74,7 @@ contract IdentityRegistry {
         down = down_;
     }
 
-    function takeOver(address usurper_) external {
-        usurper = usurper_;
+    function setOverrideOwner(address overrideOwner_) external {
+        overrideOwner = overrideOwner_;
     }
 }

@@ -66,7 +66,7 @@ test("the scripted review declines what the rules decline and takes the rest, wi
   assert.equal((await screen(terms("Sign up from the public docs, make a first paid call and note where a new customer gets stuck."))).decision, "take");
 });
 
-test("a scripted desk is refused outside development mode, and the release cannot reach one", async () => {
+test("a scripted desk is refused outside development mode, and no release file can turn development mode on", async () => {
   const released = loadConfig(local({ SA_DEV: "0", SA_BLOCKED_PAYEES: "" }));
   assert.equal(released.dev, false);
   await assert.rejects(openDesk(released, { logger: silent, scripted: scriptedWork(shop) }), /A scripted desk runs only in development mode \(SA_DEV=1\)/);
@@ -97,7 +97,7 @@ test("a scripted desk is refused outside development mode, and the release canno
   assert.deepEqual(imports, []);
 });
 
-test("the scripted entry refuses development mode off, and its startup line says the work is scripted", async () => {
+test("the scripted entry refuses to start with development mode off, and its startup line says the work is scripted", async () => {
   const entry = join(root, "ops", "scripted-desk.ts");
   const refused = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", entry], { cwd: root, env: { PATH: process.env.PATH, SA_DEV: "0", SA_RPC_URL: w.url }, encoding: "utf8" });
   assert.equal(refused.status, 2);

@@ -212,7 +212,7 @@ export function context(overrides: Partial<ToolContext> = {}, options: WorldOpti
 
 export const output = (result: { output: unknown }) => result.output as Record<string, unknown>;
 
-/** Whether `value` is written in plain text in any file under `dir`. */
+/** The files under `dir` that hold `value` in plain text. */
 export function onDisk(dir: string, value: string): string[] {
   const hits: string[] = [];
   const walk = (at: string) => {

@@ -223,7 +223,10 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     return last ? last.owner !== null && same(last.owner, owner) : same(payee, owner);
   }
 
-  /** Payees that count toward another product, listed now or before. A payee nobody proved holds no product's place. */
+  /**
+   * Payees that count toward another product, listed now or before. A payee that does not count toward its product
+   * leaves it free for another.
+   */
   function takenPayees(except: string): Map<string, string> {
     const taken = new Map<string, string>();
     for (const row of all<{ product: string; payees: string; owner: string }>("select s.product, s.payees, p.owner from catalog_submissions s join catalog_products p on p.id = s.product where s.state = 'approved' and s.product != ?", except)) {
@@ -240,7 +243,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     try {
       entries = fromBundle(bundle);
     } catch {
-      throw new CatalogError(400, "bad_bundle", "The bundle is { files: [{ path, content }] } with each file's content in base64. skills pack writes it.");
+      throw new CatalogError(400, "bad_bundle", "The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it.");
     }
     const checked = checkSkill(entries);
     problems.push(...checked.problems);
@@ -477,7 +480,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const bundle = JSON.parse(row.bundle) as Bundle;
       const input: ProductInput = { id: row.product, name: row.name, description: row.description, site: row.site, owner: row.owner, payees: list(row.payees) };
       const { checked, problems } = review(input, bundle);
-      if (problems.length > 0) throw new CatalogError(422, "refused", `It no longer passes: ${problems[0]!.path}: ${problems[0]!.message}`, problems);
+      if (problems.length > 0) throw new CatalogError(422, "refused", `The submission no longer passes review. ${problems[0]!.path}: ${problems[0]!.message}`, problems);
       if (checked.hash !== row.skill_hash) throw new CatalogError(409, "changed", "The stored bundle does not match its hash.");
       const at = now();
       const version = (one<{ v: number | null }>("select max(version) as v from catalog_submissions where product = ?", row.product)!.v ?? 0) + 1;
@@ -591,7 +594,7 @@ export function mountCatalog(app: Hono, { catalog, requireOperator }: CatalogRou
   app.get("/v1/catalog/:id/bundle", (c) => {
     const version = c.req.query("version");
     const bundle = catalog.bundle(c.req.param("id"), version && /^\d+$/.test(version) ? Number(version) : undefined);
-    return bundle ? c.json(bundle) : c.json({ error: "not_found", detail: "No listed version has that id." }, 404);
+    return bundle ? c.json(bundle) : c.json({ error: "not_found", detail: "No listed product has that id and version." }, 404);
   });
   app.post("/v1/catalog/:id/withdraw", async (c) => {
     try {
@@ -660,8 +663,8 @@ ${items.length ? `<ul class="products">${items.join("")}</ul>` : "<p class=\"mut
 }
 
 /**
- * A listed product's page without the record's totals, which `/products/:id` serves with the same layout. The catalog's
- * `/catalog/:id` should redirect there; until it does, this page links to it.
+ * A listed product's page without the record's totals. `/products/:id` serves the same layout with them, and this page
+ * links there.
  */
 export function productPage(p: ProductDetail): string {
   return productDocument({ id: p.id, name: p.name, listing: p, totals: null, payments: null, shown: null, legend: [] });

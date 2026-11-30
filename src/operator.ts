@@ -33,7 +33,7 @@ export const taskQuery = z.strictObject({
   product: z.enum(["job", "run", "seat"]).optional(),
   client: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
   agent: z.string().regex(/^\d+$/).optional(),
-  before: z.string().regex(/^\d+:[0-9a-f-]{36}$/i, "Pass the next value the page before ended with.").optional(),
+  before: z.string().regex(/^\d+:[0-9a-f-]{36}$/i, "Pass the next value from the previous page.").optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 export const accountsQuery = z.strictObject({
@@ -361,10 +361,10 @@ Commands:
 backup writes the sealed archive to <file> and keeps it only once it has arrived whole. restore sends one to a desk that
 waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
 
-funding --batch writes one Safe Transaction Builder file per chain that tops every wallet up to its floor, named
-<file> with the chain id before the extension, and prints what each one moves. Nothing is sent: load each file into
-the Safe in SA_TREASURY on that chain and sign it there once it shows the same Safe and transfers, with no warning
-that the file was changed.
+funding --batch writes one Safe Transaction Builder file per chain, named <file> with the chain id before the
+extension, and prints what each one moves. Each file tops every wallet on its chain up to its floor. Nothing is sent:
+load each file into the Safe in SA_TREASURY on that chain and sign it there once it shows the same Safe and transfers,
+with no warning that the file was changed.
 
 accounts covers the current UTC month unless a period is given; t is unix seconds or a date. --csv and --json write
 every task of the period to <file>; without them the answer lists the newest tasks, up to --limit (100). Amounts

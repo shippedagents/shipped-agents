@@ -23,9 +23,9 @@ in the payer's favour. [Payments and refunds](payments.md) follows every movemen
 ## Usage and allowances
 
 A seat's usage is what its work cost: the model's cost for the seat's runs, and what the agent paid from its wallet,
-which Shipped funds. Spending is counted in dollar stablecoins at one dollar a token; anything else the agent pays is
-listed and not billed. A charge is the cost plus the desk's handling fee, published in basis points at `/v1/config` as
-`seats.markupBps` and rounded up to a whole unit.
+which the desk's treasury funds. Spending is counted in dollar stablecoins at one dollar a token; anything else the
+agent pays is listed and not billed. A charge is the cost plus the desk's handling fee, published in basis points at
+`/v1/config` as `seats.markupBps` and rounded up to a whole unit.
 
 Each month has two allowances, published at `/v1/config` as `seats.modelCap` and `seats.spendCap` in USDG units, and
 raised by the top-ups paid during that month:

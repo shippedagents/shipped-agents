@@ -90,7 +90,7 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_CHAINS` | Desk, measured | none | Extra chains and tokens for the chain registry, as JSON (src/chains.ts). | `src/chains.ts` |
 | `SA_PAY_CHAINS` | Desk, measured | none | Chain ids agents may pay on, comma-separated. Every chain in the registry when unset; empty means the home chain only. | `src/chains.ts`, `ops/rehearse-fork.ts`, `ops/scripted-desk.ts` |
-| `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id, such as Base. | `src/chains.ts` |
+| `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id (8453 is Base). | `src/chains.ts` |
 | `SA_RECEIPT_TIMEOUT_MS` | Desk, measured | `180000` | How long the desk waits for a transaction's receipt, in milliseconds. | `src/chain.ts` |
 | `SA_TX_STUCK_MS` | Desk, measured | `45000` | How long a transaction may sit unmined before it is sent again at a higher price, in milliseconds. | `src/chain.ts` |
 
@@ -193,14 +193,14 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. | `src/config.ts` |
 | `SA_METRICS_TOKEN_SHA256` | Desk, measured | none | The sha256, in hex, of a bearer token that also reads /metrics, for a scraper that cannot sign each request. Keep the token itself with the scraper: it reads the metrics and nothing else. | `src/config.ts` |
-| `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. A release sets it, and SA_PROXY_PROTOCOL, for the ingress its compose template puts in front of the desk. | `src/config.ts` |
+| `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies trusted to name the client, as addresses or CIDR ranges. When it is empty, the socket address is the client. A release sets it, and SA_PROXY_PROTOCOL, for the ingress its compose template puts in front of the desk. | `src/config.ts` |
 | `SA_CLIENT_IP_HEADER` | Desk, measured | `x-forwarded-for` | The forwarded header a trusted proxy names the client in. | `src/config.ts` |
 | `SA_PROXY_PROTOCOL` | Desk, measured | `0` | 1 when the trusted proxies open each connection with a PROXY protocol v2 header naming the client, as haproxy's send-proxy-v2 does: the header is then required from them, and SA_CLIENT_IP_HEADER is not read. | `src/config.ts` |
 | `SA_CORS_ORIGINS` | Desk, measured | `*` | Origins allowed to call the public API from a browser, comma-separated; * allows any. | `src/config.ts` |
 | `SA_LIMITS` | Desk, measured | none | Rate limits as JSON; each field given replaces its default in DEFAULT_LIMITS (src/config.ts). | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
-| `SA_RESTORE` | Desk, measured | `0` | 1: on an empty data directory, wait for an operator to send a backup (ops restore) before making any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
-| `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where each alert is also sent, as JSON signed with SA_ALERT_WEBHOOK_SECRET (https outside development). Unset: alerts go only to the log, /ready and ops alerts. | `src/config.ts` |
+| `SA_RESTORE` | Desk, measured | `0` | 1 makes a desk with an empty data directory wait for an operator to send a backup (ops restore) before it makes any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
+| `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where each alert is also sent, as JSON signed with SA_ALERT_WEBHOOK_SECRET (https outside development). When it is unset, alerts go only to the log, /ready and ops alerts. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_SECRET` | Desk, secret | none | The shared secret, at least 32 characters, that signs each event sent to SA_ALERT_WEBHOOK_URL. | `src/config.ts`, `src/evidence.ts` |
 
 ### Client, CLI and local MCP server

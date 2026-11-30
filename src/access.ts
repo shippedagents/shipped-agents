@@ -19,7 +19,10 @@ export const OPERATOR_WINDOW = 60;
 
 export { readMessage, seatReadMessage };
 
-/** The sha256 of a request body, in hex, as an operator signs it. A body too large to hold, a backup, is hashed as it streams. */
+/**
+ * The sha256 of a request body, in hex, as an operator signs it. A body too large to hold in memory, such as a backup,
+ * is hashed as it streams in.
+ */
 export const bodyDigest = (body: string | Uint8Array) => createHash("sha256").update(body).digest("hex");
 
 export const operatorMessage = ({ desk, method, path, at, nonce, digest }: { desk: string; method: string; path: string; at: number; nonce: string; digest: string }) =>

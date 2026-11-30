@@ -42,7 +42,7 @@ export interface SkillSet {
 
 export type SkillSource = (task: TaskRow, terms: Terms) => SkillSet;
 
-// The fields of a deed the sweep needs: Shipped's fee and the share the ruling paid the worker.
+// A job as Shipped's job registry stores it; the sweep reads its fee and the share the ruling paid the worker.
 const deedAbi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
   "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
@@ -164,10 +164,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   let timer: NodeJS.Timeout | null = null;
 
   /**
-   * Shipped's registry gives the agent no way out of an unfunded job that keeps its bond: conceding credits the bond to
-   * the client at once, and settling after the review window does the same later. So once the run could no longer
-   * start, the agent concedes: the job cannot be funded for work that will not be done, and the wallet's limits count
-   * it now rather than after the review window.
+   * Shipped's registry gives the agent no way out of an unfunded job that keeps its bond. Conceding credits the bond to
+   * the client at once; settling after the review window does the same later. So once the run can no longer start, the
+   * agent concedes. Nobody can then fund the job for work that will not be done, and the wallet's limits count it now,
+   * not after the review window.
    */
   async function watchFunding(task: TaskRow, agent: Agent) {
     const job = await agent.shipped.jobs.get(task.job_id!);

@@ -186,7 +186,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   } else {
     end = ctx.seat ? Number(ctx.seat.end) : now + QUOTE_TTL + SEAT_DAYS * DAY;
   }
-  if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client; the client itself is always its own.");
+  if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   const quoteId = randomUUID();
   const terms: Terms = {

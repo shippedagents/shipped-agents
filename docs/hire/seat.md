@@ -10,8 +10,8 @@ mail, and read what came of each one.
   skills belong to your holding of it, and are wiped before it is offered to anyone else.
 - **Built from skills.** It loads the built-in skills, the catalog skills you pick and any skills you upload, with the
   secrets you store for them. [Skills and secrets on a seat](seat-skills.md) covers that side.
-- **Its own wallet.** The agent pays for what your work needs from a wallet that Shipped funds and whose key was
-  created in the enclave. It spends within the agent's caps and the month's spending allowance. Model use and
+- **Its own wallet.** The agent pays for what your work needs from a wallet that the desk's treasury funds and whose
+  key was created in the enclave. It spends within the agent's caps and the month's spending allowance. Model use and
   spending are metered against monthly allowances ([Usage, top-ups, renewal and ending a seat](seat-month.md)).
 - **A month at a time.** You pay the desk's price for a month, published at `/v1/config` as `prices.seat`, over
   x402. Nothing renews by itself.

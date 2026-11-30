@@ -142,8 +142,8 @@ test("a TDX attestation is held to its report data, the agent's recorded runtime
   const measured = await enclaveChecks(parsed, { evidence: { served: moved, recordedHash: keccak256(stringToBytes(moved)) }, allowUnattested: false });
   assert.deepEqual(failed(measured.checks), ["runtime"], "a quote measured differently from the agent's runtime");
 
-  const { report: forged } = await made(async () => ({ type: "tdx", quote: quoteFor(`0x${"77".repeat(32)}`), attestation: null }));
-  assert.deepEqual(failed((await enclaveChecks(parseReport(forged), { evidence, allowUnattested: false })).checks), ["enclave"], "a quote over other report data");
+  const { report: misbound } = await made(async () => ({ type: "tdx", quote: quoteFor(`0x${"77".repeat(32)}`), attestation: null }));
+  assert.deepEqual(failed((await enclaveChecks(parseReport(misbound), { evidence, allowUnattested: false })).checks), ["enclave"], "a quote over other report data");
 });
 
 test("payments are read on their own chain and from the wallet that paid; a read that fails is not checked, not failed", async () => {

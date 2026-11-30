@@ -45,7 +45,7 @@ service ([llms.txt, skill.md and the machine files](llms-txt.md)).
 | --- | --- | --- |
 | `SendMessage` | `message/send` | A quote request starts a task; a message on a task carries the signature or the payment. |
 | `GetTask` | `tasks/get` | Reads a task by its id. |
-| `CancelTask` | `tasks/cancel` | Always refused for an existing task: a hire is not cancelled here. |
+| `CancelTask` | `tasks/cancel` | Always refused for an existing task: hires cannot be cancelled. |
 
 The dialects differ in form only:
 
@@ -353,7 +353,7 @@ Verify the report before you rely on it: `npm run cli -- report <shippedTaskId>`
 | `-32601` | 200 | This endpoint serves SendMessage, GetTask and CancelTask (A2A 1.0), and message/send, tasks/get and tasks/cancel (A2A 0.3). | Any other method, including streaming ones. |
 | `-32602` | 200 | params.message needs a parts array. | |
 | `-32001` | 200 | No task has that id. | `GetTask` with an unknown id, or a quote id this process no longer holds. A message on an unknown task id adds "Start with a quote request." |
-| `-32002` | 200 | A hire is not cancelled here. An unsigned quote lapses; a paid run or seat that fails is refunded on its own. | `CancelTask` on any existing task. |
+| `-32002` | 200 | Hires cannot be cancelled. An unsigned quote lapses, and a paid run or seat that fails is refunded on its own. | `CancelTask` on any existing task. |
 | `-32603` | 200 | Something went wrong on our side. | |
 
 A rate-limited request is answered by the desk itself, before JSON-RPC: HTTP `429` with

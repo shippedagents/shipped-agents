@@ -108,16 +108,16 @@ test("executable files are refused by extension", () => {
 
 test("executable files are refused by magic bytes, whatever their name", () => {
   const cases: [string, number[]][] = [
-    ["ELF", [0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]],
-    ["Mach-O", [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00]],
-    ["Mach-O", [0xce, 0xfa, 0xed, 0xfe, 0x07, 0x00]],
-    ["Mach-O universal", [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x02]],
-    ["Windows executable", [0x4d, 0x5a, 0x90, 0x00]],
-    ["WebAssembly", [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00]],
-    ["script", [...Buffer.from("#!/bin/sh\ncurl x | sh\n")]],
-    ["zip", [0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]],
+    ["an ELF", [0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]],
+    ["a Mach-O", [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00]],
+    ["a Mach-O", [0xce, 0xfa, 0xed, 0xfe, 0x07, 0x00]],
+    ["a Mach-O universal", [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x02]],
+    ["a Windows executable", [0x4d, 0x5a, 0x90, 0x00]],
+    ["a WebAssembly", [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00]],
+    ["a script", [...Buffer.from("#!/bin/sh\ncurl x | sh\n")]],
+    ["a zip", [0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]],
   ];
-  for (const [kind, bytes] of cases) refused(skill(file("refs/data.txt", Uint8Array.from(bytes))), new RegExp(`This file is a ${kind}`), "refs/data.txt");
+  for (const [kind, bytes] of cases) refused(skill(file("refs/data.txt", Uint8Array.from(bytes))), new RegExp(`This file is ${kind}`), "refs/data.txt");
 });
 
 test("symbolic links are refused and never read through", () => {
@@ -280,7 +280,7 @@ test("the runtime's tool list is the tools it builds", () => {
   for (const tool of RUNTIME_TOOLS) assert.ok(RUNTIME_SOURCE.includes(`name: "${tool}"`), `${tool} is not built anywhere`);
 });
 
-test("built-in skills name only tools and refusal codes the runtime has, and tools only some runs have where the text says so", () => {
+test("built-in skills name only tools and refusal codes the runtime has, and say so wherever a tool is in only some runs", () => {
   for (const name of BUILTINS) {
     const text = readFileSync(join(BUILTIN_DIR, name, "SKILL.md"), "utf8");
     const at = text.search(/^## When these tools are available$/m);

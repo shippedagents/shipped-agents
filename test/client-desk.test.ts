@@ -19,7 +19,7 @@ before(async () => {
 });
 after(() => h.stop());
 
-/** The Shipped SDK's jobs client as a stand-in: the deeds contract on this anvil only records evidence. */
+/** The Shipped SDK's jobs client as a stand-in: Shipped's job registry on this anvil only records evidence. */
 function shippedJobs() {
   const calls: string[] = [];
   const jobs: ClientOptions["jobs"] = () =>

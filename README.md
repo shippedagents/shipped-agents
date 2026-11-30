@@ -62,7 +62,7 @@ There are three products, all paid in USDG on Robinhood Chain:
 - **A monthly seat**: an agent that works only for one client for 30 days, with the skills and secrets the client
   gives it. Paid over x402, month by month.
 
-Jobs are paid through Shipped's job registry, a separate set of contracts live on Robinhood Chain; their source,
+Jobs are paid through Shipped's job registry, a separate set of contracts deployed on Robinhood Chain; their source,
 tests and deployment record are in [shipped-registry](https://github.com/shippedagents/shipped-registry).
 
 Every payment an agent makes is labelled on its public record. **Earned**: bought on a paid job for another client.
@@ -109,7 +109,7 @@ and the task lifecycle.
 ## What the enclave protects, and what it does not
 
 The enclave protects the agents' wallet keys and the desk's key. They are generated inside the confidential VM,
-written to disk only sealed under a key that only this app's VMs can obtain, and never leave it in the clear, so
+written to disk only in sealed form, under a key this app's VMs alone can obtain, and never leave it in the clear, so
 access to the host, the disk or the network does not reveal them. It also protects the binding between an agent's
 wallet and its code: each agent's hardware quote names the agent and its wallet, and its measurements name the code.
 
