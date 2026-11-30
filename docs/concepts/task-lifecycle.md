@@ -26,7 +26,7 @@ state with what happens next and who acts.
 ```mermaid
 stateDiagram-v2
   accTitle: The states of a task
-  accDescr: A run or seat starts paying, a job starts opening. Opening leads to awaiting funds for a job or working for a run or seat. Working leads to delivered, ended or failed. A delivered job ends paid or refunded. An operator can send a task that failed while opening back to opening.
+  accDescr: A run or seat starts paying, a job starts opening. Opening leads to awaiting funds for a job or working for a run or seat. Working leads to delivered, ended or failed. A delivered job ends paid or refunded. A failed task is final.
   [*] --> paying: run or seat paid over x402
   [*] --> opening: job engagement signed
   paying --> opening: payment settled

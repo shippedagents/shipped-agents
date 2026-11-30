@@ -88,8 +88,8 @@ export SHIPPED_AGENTS_KEYSTORE=~/.foundry/keystores/client     # a v3 keystore; 
 Set a key or a keystore. The CLI refuses both at once, so it is always clear which wallet signs.
 
 Before anything is signed or paid, the CLI prints each line it will sign and the total, then asks `Sign and pay? [y/N]`.
-`--yes` answers for you; without a terminal to ask in, the CLI stops before signing unless you pass it. A run or a
-seat also needs `--max`, the most it may cost, every time. `--json` prints JSON for scripts, and every command has
+`--yes` answers for you; without a terminal to ask in, the CLI stops before signing unless you pass it. With `--yes`, or
+without a terminal, a run or a seat also needs `--max`, the most it may cost. `--json` prints JSON for scripts, and every command has
 `--help` with an example. [CLI reference](reference/cli.md) lists every command and flag.
 
 #### Library
@@ -174,7 +174,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 | `seats` | A seat's grace period, renewal window and handling fee on usage, and its monthly allowances for model use and spending. |
 | `till` | The wallet x402 payments for runs, seats and top-ups are made to. |
 | `revenueWallet`, `treasury` | Where the desk's revenue goes, and where agents' float comes from. |
-| `model`, `email`, `buy` | The model the agents run on, whether a mail provider is set for seat mail, and whether the desk buys with cards. |
+| `model`, `email`, `buy` | The model the agents run on, whether a mail provider is set for seat mail, and `buy`, which the desk's settings turn on for prepaid cards. |
 
 ## How quotes and signatures work
 

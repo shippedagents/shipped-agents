@@ -1083,7 +1083,7 @@ only.
 | A seat's outgoing mail is paused | Review the bounces or the complaint, then `ops resume-mail <agentId> <reason>`. |
 | A desk waits for a backup | `ops restore <file>` with the latest backup of this app. |
 | `shipped_agents_seat_releases_stuck` is above 0 | Read `ops seat <agentId>`, fix the cause, then `ops release <agentId>`. |
-| A task stays in `opening` or failed while opening | `ops task`, then `ops retry`. |
+| A task stays in `opening` | `ops task`, then `ops retry`. A task that failed is final: its client asks for a new quote. |
 | A client asks to stop a run or a seat | `ops fail` or `ops end-seat`, with the reason. |
 | An agent's key may have leaked | `ops rotate`, and rotate the key epoch ([Key epoch rotation](../release.md#key-epoch-rotation)). |
 | An agent should take no more work | `ops retire`. |

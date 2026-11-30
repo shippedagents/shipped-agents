@@ -158,7 +158,7 @@ The contract's rules, invariants and security notes are in [Engagement Registry]
 
 Every hire is a task that moves through `paying` or `opening`, then `awaiting_funds` for a job, `working`,
 `delivered`, and for a job `paid` or `refunded`. A seat's task whose month ends before the work does is `ended`. A
-task that stops is `failed` and keeps the reason; an operator's retry sends one that failed while opening back to
-`opening`. The store refuses any move not in `MOVES` in `src/store.ts`. A seat also has a lifecycle for its month: active, grace, releasing and
+task that stops is `failed` and keeps the reason. A failed task is final: what was paid goes back, and the client asks
+for a new quote. The store refuses any move not in `MOVES` in `src/store.ts`. A seat also has a lifecycle for its month: active, grace, releasing and
 released, ending with a checked wipe of everything the seat held. [The task lifecycle](concepts/task-lifecycle.md)
 has the full state diagram, the time limits and what happens on failure.

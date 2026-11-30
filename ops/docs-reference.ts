@@ -313,13 +313,26 @@ const THROWN: [RegExp, (m: RegExpMatchArray) => { status: number; code: string; 
   [/json\(\{ error: "([a-z_]+)", detail: (?=([\s\S]{0,300}?) \}(?:, (\d{3}))?\))/g, (m) => ({ status: Number(m[3] ?? 200), code: m[1]!, raw: m[2]! })],
 ];
 
-/** The pre-flight checks of Shipped's SDK, which a job quote answers with as 400 (src/quote.ts turns them into QuoteError). */
+/** The words src/quote.ts's registryRefusal answers each SDK refusal it rewrites with, by code. */
+function deskWording(): Map<string, string> {
+  const text = readFileSync(at("src/quote.ts"), "utf8");
+  const start = text.indexOf("function registryRefusal(");
+  if (start < 0) throw new Error("ops/docs-reference.ts: registryRefusal is no longer in src/quote.ts. Update deskWording.");
+  const body = text.slice(start, text.indexOf("\n}\n", start));
+  return new Map([...body.matchAll(/case "([a-z_]+)":\s*return new QuoteError\(error\.code,\s*(?=([\s\S]{0,400}))/g)].map((m) => [m[1]!, detailOf(m[2]!)]));
+}
+
+/**
+ * The pre-flight checks of Shipped's SDK, which a job quote answers with as 400. src/quote.ts rewords most of them for
+ * this product's parties, and a caller receives those words; the rest pass through as the SDK wrote them.
+ */
 function sdkFailures(): Failure[] {
   const file = "node_modules/@shippedcalls/sdk/src/jobs.ts";
   const text = readFileSync(at(file), "utf8");
   const start = text.indexOf("export function jobTerms(");
   const body = text.slice(start, text.indexOf("\nexport function", start + 1));
-  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: detailOf(m[1]!), file: "Shipped's SDK, job terms", reach: "http" as const }));
+  const desk = deskWording();
+  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: desk.get(m[2]!) ?? detailOf(m[1]!), file: "Shipped's SDK, job terms", reach: "http" as const }));
 }
 
 function failures(): Failure[] {

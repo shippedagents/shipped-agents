@@ -36,7 +36,8 @@ The **Kind** column says where a setting comes from in a release:
 
 `GET /v1/config` serves the settings clients rely on: the chain, the public address, the runtime (`dev` or `tdx`), the
 Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps, the
-model, whether a mail provider is set and whether card buying is on, and the seat settings. Mail shows as on only when
+model, whether seat mail is on, `buy` (true when `SA_BUY_SELLER_URL` is set; agents buy prepaid cards only when
+`SA_CARD_SELLER` is set too), and the seat settings. Mail shows as on only when
 its provider, key, webhook secret and domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
 webhook secrets and the blocked payees are never served or logged.
 
@@ -175,7 +176,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_BUY_SELLER_URL` | Desk, measured | none | When set, /v1/config reports that the desk sells prepaid cards (`buy: true`). | `src/config.ts` |
+| `SA_BUY_SELLER_URL` | Desk, measured | none | When set, /v1/config reports `buy: true`. Agents buy prepaid cards only when SA_CARD_SELLER is set too. | `src/config.ts` |
 | `SA_CARD_SELLER` | Desk, measured | none | laso is the one seller supported. | `src/buy.ts` |
 | `SA_CARD_LASO_URL` | Desk, measured | `https://laso.finance` | The card seller's address. | `src/buy.ts` |
 | `SA_CARD_LASO_PAY_TO` | Desk, measured | `0x3291e96b3bff7ed56e3ca8364273c5b4654b2b37` | The card seller's payee, pinned to Laso's by default; `any` takes whatever its 402 names. | `src/buy.ts` |

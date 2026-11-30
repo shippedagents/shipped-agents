@@ -80,8 +80,8 @@ commit and compare. [The web app](../web.md) lists every header.
 ## The contracts
 
 The Engagement Registry has no owner, no upgrade path and no payable function. Its rules are covered by specification,
-fuzz, security and stateful invariant tests, and the suite was checked by breaking the contract on purpose in eighteen
-ways: each break made at least one test fail. Its security notes cover replay, signature malleability, contract
+fuzz, security and stateful invariant tests, and `contracts/mutation-test.sh` checks the suite by making 43 deliberate
+changes to the contract, one at a time: each one makes at least one test fail. Its security notes cover replay, signature malleability, contract
 signers, unbounded lists and the upgradeable Identity Registry it reads ([Engagement
 Registry](../../contracts/README.md#security-notes)). It is not deployed on any mainnet yet.
 
