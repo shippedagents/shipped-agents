@@ -9,6 +9,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import type { AgentPool } from "./agents.ts";
+import type { Attention } from "./alerts.ts";
 import { USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
 import type { Config } from "./config.ts";
@@ -56,6 +57,8 @@ export interface OpsDeps {
   backup?: () => Promise<ReadableStream<Uint8Array>>;
   /** Seat mail: a pause after bounces or a complaint, and lifting it. */
   mail?: Pick<Mail, "paused" | "resume">;
+  /** What needs a person, as the last pass found it. */
+  alerts?: Pick<Attention, "list">;
   log: Logger;
 }
 
@@ -77,7 +80,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, log }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const view = (task: TaskRow) => taskView(task, sources);
@@ -261,6 +264,11 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
 
   app.get("/funding", async (c) => c.json({ needs: await funding() }));
 
+  app.get("/alerts", (c) => {
+    if (!alerts) throw new DeskError(503, "unavailable", "Alerts are not available on this desk.");
+    return c.json(alerts.list());
+  });
+
   app.get("/accounts", async (c) => {
     const q = parse(accountsQuery, c.req.query());
     const balance = (address: Address) => chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
@@ -305,6 +313,7 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   funding
+  alerts
   accounts [--task taskId] [--limit n]
   usage [--from unix] [--to unix]
   seats
@@ -354,6 +363,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     retire: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/retire`, { reason: reason() }] : null),
     attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
     funding: () => ["GET", "/v1/ops/funding"],
+    alerts: () => ["GET", "/v1/ops/alerts"],
     accounts: () => ["GET", `/v1/ops/accounts${query(["task", "limit"])}`],
     usage: () => ["GET", `/v1/ops/usage${query(["from", "to"])}`],
     seats: () => ["GET", "/v1/ops/seats"],

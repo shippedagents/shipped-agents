@@ -46,6 +46,8 @@ export interface Config {
   shutdownGrace: number;
   /** With an empty data directory, wait for an operator to send a backup before making any key. */
   restore: boolean;
+  /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
+  alerts: { webhook: string | null; secret: string | null };
   seats: SeatSettings;
 }
 
@@ -184,7 +186,8 @@ const list = (value: string | undefined): Address[] =>
  *   ranges trusted to name the client; empty means the socket address is the client), SA_CLIENT_IP_HEADER
  *   (x-forwarded-for), SA_PROXY_PROTOCOL (0; 1 when the trusted proxies send a PROXY protocol v2 header instead),
  *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds), SA_RESTORE (0; 1 waits for
- *   a backup before the first start on an empty data directory).
+ *   a backup before the first start on an empty data directory), SA_ALERT_WEBHOOK_URL and SA_ALERT_WEBHOOK_SECRET (where
+ *   what needs a person is also sent, signed).
  *
  * Read by the modules that use them: SA_CHAINS, SA_PAY_CHAINS and SA_RPC_URL_<id> (never printed) in chains.ts;
  * SA_CAPS_TOTAL and SA_DOLLAR_ASSETS in policy.ts; SA_CARD_SELLER, SA_CARD_LASO_URL, SA_CARD_LASO_PAY_TO, SA_CARD_MAX,
@@ -197,8 +200,8 @@ const list = (value: string | undefined): Address[] =>
  *
  * In a TDX release every setting but the secrets is written into the measured compose (ops/release-compose.ts) and the
  * desk refuses to boot otherwise. Secrets, from encrypted variables only: SA_ANTHROPIC_API_KEY, SA_RPC_URL and each
- * SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET, and the blocked payees (SA_BLOCKED_PAYEES or
- * BLOCKED_PAYEES). Everything else here is measured.
+ * SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET, SA_ALERT_WEBHOOK_SECRET, and the blocked payees
+ * (SA_BLOCKED_PAYEES or BLOCKED_PAYEES). Everything else here is measured.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const caps: AssetRule[] = env.SA_CAPS
@@ -234,6 +237,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (metricsToken !== null && !/^[0-9a-f]{64}$/i.test(metricsToken)) throw new Error("SA_METRICS_TOKEN_SHA256 is the sha256 of the scraper's token, 64 hex characters.");
   const host = env.SA_HOST || (dev ? "127.0.0.1" : undefined);
   if (host !== undefined && isIP(host) === 0) throw new Error("SA_HOST is an IP address to listen on, such as 127.0.0.1 or 0.0.0.0.");
+  const webhook = env.SA_ALERT_WEBHOOK_URL || null;
+  const webhookSecret = env.SA_ALERT_WEBHOOK_SECRET || null;
+  if (webhook !== null && !(URL.canParse(webhook) && (webhook.startsWith("https://") || (dev && webhook.startsWith("http://"))))) throw new Error("SA_ALERT_WEBHOOK_URL is an https URL.");
+  if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   return {
@@ -267,6 +274,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     limits: limits(env.SA_LIMITS),
     shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),
     restore: restore === "1",
+    alerts: { webhook, secret: webhookSecret },
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600),
       renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600),

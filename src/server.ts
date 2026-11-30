@@ -4,6 +4,7 @@ import { getAddress, type Address, type LocalAccount, type Transport } from "vie
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
 import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
+import { attention, type Attention } from "./alerts.ts";
 import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
@@ -203,6 +204,8 @@ export async function boot(config: Config, options: BootOptions) {
   const lifecycle: Lifecycle = { draining: false, inflight: 0 };
   /** Checks other modules add, such as the indexer's lag. */
   const probes = new Map<string, Probe>();
+  const funding = async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), log });
 
   async function ready(): Promise<Readiness> {
     const checks: Readiness["checks"] = settingChecks(config);
@@ -224,6 +227,9 @@ export async function boot(config: Config, options: BootOptions) {
       run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
+    const { alerts: open, checkedAt } = alerts.list();
+    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts.
+    checks.attention = checkedAt === null ? { ok: true, detail: "Not checked yet." } : open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
     return { ok: Object.values(checks).every((c) => c.ok), checks };
   }
 
@@ -244,7 +250,7 @@ export async function boot(config: Config, options: BootOptions) {
     ];
   }
 
-  const booted = { ...parts, worker, seats, lifecycle, probes };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts };
   const views = options.views(booted);
   const app = createApi({
     config,
@@ -263,7 +269,7 @@ export async function boot(config: Config, options: BootOptions) {
     facilitator,
     limits,
     auth,
-    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail },
+    ops: { pool, books, funding, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail, alerts },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -283,9 +289,9 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; alerts?: Pick<Attention, "loop" | "pass">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
-  const { till } = booted;
+  const { till, alerts } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
   const loop = (parts: [string, () => Promise<unknown>][]) => {
     let current: Promise<void> | null = null;
@@ -297,9 +303,11 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
           if (stopped) return;
           try {
             await step();
+            alerts?.loop(name);
           } catch (error) {
             booted.log.error(`${name} loop failed`, { error });
             booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+            alerts?.loop(name, error);
           }
         }
       })().finally(() => {
@@ -318,6 +326,7 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
       ["pool", () => booted.pool.keep()],
     ]),
     ...(till ? [loop([["till", () => till.push()]])] : []),
+    ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];
   const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});
   const timer = setInterval(() => void tick(), every);

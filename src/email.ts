@@ -1079,6 +1079,9 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
 
     paused: (holding: Holding) => one<{ reason: string; at: number }>("select reason, at from mail_paused where seat = ?", holdingKey(holding)) ?? null,
 
+    /** Every seat whose sending is paused, oldest pause first. */
+    pauses: () => all<{ seat: string; reason: string; at: number }>("select seat, reason, at from mail_paused order by at").map((p) => ({ agentId: p.seat.split(":")[0]!, reason: p.reason, at: p.at })),
+
     /** An operator lifts a pause after reviewing the bounces or the complaint. */
     resume: (holding: Holding) => Number(run("delete from mail_paused where seat = ?", holdingKey(holding)).changes) === 1,
 

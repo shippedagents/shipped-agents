@@ -63,6 +63,13 @@ test("/ready reports the indexer's lag against a fresh head", async () => {
   assert.deepEqual(await indexer(), { ok: true, detail: "25 blocks behind the head." });
 });
 
+test("/ready names the kinds of what needs a person once the alerts pass has run", async () => {
+  const attention = async () => ((await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> }).checks.attention;
+  assert.deepEqual(await attention(), { ok: true, detail: "Not checked yet." });
+  await desk.booted.alerts.pass();
+  assert.deepEqual(await attention(), { ok: false, detail: "Needs a person: funding." }, "the desk's new wallet has no gas yet");
+});
+
 test("a checkpoint that fails is logged as an error on the desk's own log", async () => {
   mkdirSync(join(dir, "data", "ledgers"), { recursive: true });
   writeFileSync(join(dir, "data", "ledgers", "77.jsonl"), "not a ledger entry\n");

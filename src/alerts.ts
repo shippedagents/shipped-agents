@@ -1,0 +1,131 @@
+import { createHmac } from "node:crypto";
+import type { AgentPool } from "./agents.ts";
+import type { Config } from "./config.ts";
+import type { Mail } from "./email.ts";
+import type { Need } from "./funding.ts";
+import type { Logger } from "./log.ts";
+import type { Till } from "./settlement.ts";
+import type { Store } from "./store.ts";
+
+export type AlertKind = "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing";
+
+/** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
+export interface Alert {
+  kind: AlertKind;
+  key: string;
+  detail: string;
+  since: number;
+}
+
+/** Passes of one loop that fail in a row before it needs a person: a minute at the loops' pace. */
+const LOOP_FAILURES = 4;
+/** How long a decided till movement may go without reaching the chain. */
+const MOVEMENT_STUCK = 1_800;
+/** How long an agent's attestation may keep failing. */
+const ATTESTATION_FAILING = 600;
+/** Funding needs read the chain for every wallet, so they are read at most this often. */
+const FUNDING_EVERY = 600;
+/** Webhook events kept for another try while the receiver is down. */
+const PENDING = 100;
+
+/**
+ * The one place that decides what needs a person: stuck seat releases, a loop that keeps failing, till movements that
+ * do not reach the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.
+ * Each pass compares what holds now with what held before: a new condition is logged at warn and a resolved one at
+ * info, and both go to the webhook when one is set, as JSON signed with the shared secret.
+ */
+export function attention({ config, store, till, mail, pool, funding, indexer, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
+  config: Pick<Config, "publicUrl" | "alerts">;
+  store: Store;
+  till: Pick<Till, "stuck">;
+  mail: Pick<Mail, "pauses">;
+  pool: Pick<AgentPool, "failing">;
+  funding: () => Promise<Need[]>;
+  /** The indexer's lag check, once the record is mounted. */
+  indexer?: () => Promise<{ ok: boolean; detail: string }>;
+  log: Logger;
+  send?: typeof fetch;
+  now?: () => number;
+}) {
+  const loops = new Map<string, { failures: number; since: number; error: string }>();
+  let raised = new Map<string, Alert>();
+  let needs: { at: number; list: Need[] } | null = null;
+  let checkedAt: number | null = null;
+  const pending: string[] = [];
+
+  async function current(): Promise<Alert[]> {
+    const at = now();
+    const alerts: Alert[] = [];
+    for (const [name, loop] of loops) {
+      if (loop.failures >= LOOP_FAILURES) alerts.push({ kind: "loop_failing", key: `loop:${name}`, detail: `The ${name} loop failed ${loop.failures} passes in a row: ${loop.error}`, since: loop.since });
+    }
+    for (const h of store.seats.inState("releasing").filter((h) => h.wipe_attempts >= 3)) {
+      alerts.push({ kind: "release_stuck", key: `seat:${h.agent_id}`, detail: `Seat ${h.agent_id}'s release failed ${h.wipe_attempts} times: ${h.wipe_error ?? "no reason recorded"}`, since: h.updated_at });
+    }
+    for (const { payment, error } of till.stuck(at - MOVEMENT_STUCK)) {
+      alerts.push({ kind: "movement_stuck", key: `payment:${payment.id}`, detail: `The ${payment.want} of task ${payment.task_id}'s payment has not reached the chain${error ? `: ${error}` : "."}`, since: payment.updated_at });
+    }
+    for (const p of mail.pauses()) alerts.push({ kind: "mail_paused", key: `mail:${p.agentId}`, detail: `Sending from seat ${p.agentId} is paused because ${p.reason}.`, since: p.at });
+    for (const f of pool.failing()) {
+      if (at - f.since >= ATTESTATION_FAILING) alerts.push({ kind: "attestation_failing", key: `agent:${f.agentId}`, detail: `Agent ${f.agentId}'s evidence has not been renewed or recorded: ${f.error}`, since: f.since });
+    }
+    if (!needs || at - needs.at >= FUNDING_EVERY) {
+      const prior = needs?.list ?? [];
+      needs = { at, list: await funding().catch((error: Error) => (log.warn("alerts: funding needs not read", { error }), prior)) };
+    }
+    for (const n of needs.list) {
+      const key = `funding:${n.chain}:${n.token}:${n.address}`;
+      alerts.push({ kind: "funding", key, detail: n.amount === null ? `${n.why}: its ${n.token} on ${n.chain} could not be read.` : `${n.why}: send ${n.amount} ${n.token} on ${n.chain} to ${n.address}.`, since: raised.get(key)?.since ?? needs.at });
+    }
+    const lag = await indexer?.().catch(() => ({ ok: false, detail: "The indexer's lag could not be read." }));
+    if (lag && !lag.ok) alerts.push({ kind: "indexer_lag", key: "indexer", detail: lag.detail, since: raised.get("indexer")?.since ?? at });
+    return alerts;
+  }
+
+  const sign = (body: string, at: number) => createHmac("sha256", config.alerts.secret!).update(`${at}.${body}`).digest("hex");
+
+  async function deliver() {
+    while (pending.length) {
+      const body = pending[0]!;
+      const at = now();
+      try {
+        const res = await send(config.alerts.webhook!, { method: "POST", headers: { "content-type": "application/json", "x-shipped-agents-signature": `t=${at},v1=${sign(body, at)}` }, body, redirect: "error", signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) throw new Error(`The webhook answered ${res.status}.`);
+      } catch (error) {
+        log.warn("alerts: webhook not delivered", { pending: pending.length, error });
+        return;
+      }
+      pending.shift();
+    }
+  }
+
+  function event(state: "raised" | "cleared", alert: Alert) {
+    if (state === "raised") log.warn(`alert: ${alert.kind}`, { key: alert.key, detail: alert.detail, since: alert.since });
+    else log.info(`alert cleared: ${alert.kind}`, { key: alert.key });
+    if (!config.alerts.webhook) return;
+    if (pending.length >= PENDING) log.warn("alerts: webhook events dropped while it was down", { dropped: pending.splice(0, pending.length - PENDING + 1).length });
+    pending.push(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
+  }
+
+  return {
+    /** What one loop pass did: failures in a row raise `loop_failing`; a pass that works clears it. */
+    loop(name: string, error?: unknown) {
+      if (error === undefined) return void loops.delete(name);
+      const prior = loops.get(name);
+      loops.set(name, { failures: (prior?.failures ?? 0) + 1, since: prior?.since ?? now(), error: ((error as Error).message ?? String(error)).slice(0, 300) });
+    },
+    /** One pass: what needs a person now, against what did before. */
+    async pass() {
+      const next = new Map((await current()).map((a) => [a.key, a]));
+      for (const [key, alert] of next) if (!raised.has(key)) event("raised", alert);
+      for (const [key, alert] of raised) if (!next.has(key)) event("cleared", alert);
+      raised = next;
+      checkedAt = now();
+      await deliver();
+    },
+    /** What needed a person at the last pass. */
+    list: () => ({ alerts: [...raised.values()], checkedAt }),
+  };
+}
+
+export type Attention = ReturnType<typeof attention>;

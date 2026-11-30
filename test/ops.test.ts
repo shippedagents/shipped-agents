@@ -294,6 +294,19 @@ test("seat and usage views for the operator, and a wallet rotation that waits fo
   assert.equal((await post("/v1/ops/seats/999/end", { reason: "No such seat." })).status, 404);
 });
 
+test("an operator reads what needs a person, as the last alerts pass found it", async () => {
+  for (let i = 0; i < 4; i++) d.alerts.loop("pool", new Error("The registry's binding for agent 3 is not the one computed."));
+  await d.alerts.pass();
+  const { alerts, checkedAt } = (await (await get("/v1/ops/alerts")).json()) as { alerts: { kind: string; key: string; detail: string }[]; checkedAt: number };
+  assert.ok(checkedAt > 0);
+  assert.deepEqual(alerts.map((a) => [a.kind, a.key]), [["loop_failing", "loop:pool"]]);
+  assert.match(alerts[0]!.detail, /The pool loop failed 4 passes in a row: The registry's binding/);
+  assert.ok(d.lines.some((l) => l.includes('"level":"warn"') && l.includes('"msg":"alert: loop_failing"')));
+  d.alerts.loop("pool");
+  await d.alerts.pass();
+  assert.deepEqual(((await (await get("/v1/ops/alerts")).json()) as { alerts: unknown[] }).alerts, []);
+});
+
 test("evidence is renewed when it is old or names other code than the CVM runs", () => {
   const now = 1_900_000_000;
   const doc = (createdAt: number, composeHash = "0xaa") => JSON.stringify({ createdAt, composeHash });

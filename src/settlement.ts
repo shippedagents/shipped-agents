@@ -365,6 +365,9 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
 
     drive,
 
+    /** Decided movements that have not reached the chain since `before` (unix seconds), with the last send error. */
+    stuck: (before: number) => all<PaymentRow>("select * from till_payments where state = 'held' and want is not null and updated_at < ? order by updated_at", before).map((payment) => ({ payment, error: live(payment.id)?.error ?? null })),
+
     /**
      * Decides a task's payment's next step toward `release` in all to revenue and, when `final`, the rest back to the
      * payer: a seat's fee as its month is used, or what is left of it when the month is cut short. `push` moves it;

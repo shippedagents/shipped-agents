@@ -1,0 +1,110 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { attention, type Alert } from "../src/alerts.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import type { Need } from "../src/funding.ts";
+import { logger } from "../src/log.ts";
+import type { PaymentRow } from "../src/settlement.ts";
+import { openStore } from "../src/store.ts";
+
+const SECRET = "s".repeat(40);
+const NOW = 1_900_000_000;
+
+function setup({ webhook = "https://alerts.example/hook" as string | null } = {}) {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sa-alerts-")));
+  const lines: { level: string; msg: string; key?: string }[] = [];
+  const sent: { body: string; signature: string }[] = [];
+  const state = {
+    clock: NOW,
+    stuck: [] as { payment: PaymentRow; error: string | null }[],
+    pauses: [] as { agentId: string; reason: string; at: number }[],
+    failing: [] as { agentId: string; since: number; error: string }[],
+    needs: [] as Need[],
+    indexer: { ok: true, detail: "20 blocks behind the head." },
+    receiver: "up" as "up" | "down",
+  };
+  const alerts = attention({
+    config: { publicUrl: "https://desk.test", alerts: { webhook, secret: webhook ? SECRET : null } },
+    store,
+    till: { stuck: () => state.stuck },
+    mail: { pauses: () => state.pauses },
+    pool: { failing: () => state.failing },
+    funding: async () => state.needs,
+    indexer: async () => state.indexer,
+    log: logger({ write: (line) => void lines.push(JSON.parse(line)) }),
+    send: (async (_url: string, init: RequestInit) => {
+      if (state.receiver === "down") throw new Error("connection refused");
+      sent.push({ body: String(init.body), signature: (init.headers as Record<string, string>)["x-shipped-agents-signature"]! });
+      return new Response(null, { status: 204 });
+    }) as typeof fetch,
+    now: () => state.clock,
+  });
+  return { store, alerts, lines, sent, state };
+}
+
+const kinds = (list: Alert[]) => list.map((a) => a.kind).sort();
+
+test("each condition that needs a person is raised once, logged, and cleared once it no longer holds", async () => {
+  const { store, alerts, lines, state } = setup({ webhook: null });
+  for (let i = 0; i < 3; i++) alerts.loop("desk", new Error("rpc down"));
+  store.seats.add({ id: "h1", agent_id: "12", client: "0x00000000000000000000000000000000000000c1", opened_at: NOW, ends_at: NOW, billed_through: NOW });
+  store.seats.set("h1", { state: "releasing", wipe_attempts: 3, wipe_error: "notes: 2 notes" });
+  state.stuck = [{ payment: { id: "p1", task_id: "t1", want: "refund", updated_at: NOW - 3_600 } as PaymentRow, error: "reverted" }];
+  state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW - 60 }];
+  state.failing = [{ agentId: "7", since: NOW - 900, error: "out of gas" }, { agentId: "8", since: NOW - 60, error: "timeout" }];
+  state.needs = [{ address: "0x00000000000000000000000000000000000000d1", amount: "0.0001", token: "ETH", chain: "Robinhood Chain", why: "desk: opens engagements" }];
+  state.indexer = { ok: false, detail: "700 blocks behind the head." };
+
+  assert.deepEqual(alerts.list(), { alerts: [], checkedAt: null });
+  await alerts.pass();
+  assert.deepEqual(kinds(alerts.list().alerts), ["attestation_failing", "funding", "indexer_lag", "mail_paused", "movement_stuck", "release_stuck"], "three failed passes are not yet a failing loop; a minute-old attestation failure waits");
+  const byKind = Object.fromEntries(alerts.list().alerts.map((a) => [a.kind, a.detail]));
+  assert.equal(byKind.funding, "desk: opens engagements: send 0.0001 ETH on Robinhood Chain to 0x00000000000000000000000000000000000000d1.");
+  assert.equal(byKind.movement_stuck, "The refund of task t1's payment has not reached the chain: reverted");
+  assert.equal(lines.filter((l) => l.level === "warn" && l.msg.startsWith("alert: ")).length, 6);
+
+  alerts.loop("desk", new Error("rpc down"));
+  await alerts.pass();
+  assert.ok(kinds(alerts.list().alerts).includes("loop_failing"));
+  assert.equal(lines.filter((l) => l.msg === "alert: funding").length, 1, "a condition that holds is not raised again");
+
+  alerts.loop("desk");
+  state.pauses = [];
+  state.indexer = { ok: true, detail: "20 blocks behind the head." };
+  await alerts.pass();
+  assert.deepEqual(lines.filter((l) => l.msg.startsWith("alert cleared: ")).map((l) => [l.level, l.msg]).sort(), [["info", "alert cleared: indexer_lag"], ["info", "alert cleared: loop_failing"], ["info", "alert cleared: mail_paused"]]);
+});
+
+test("the webhook gets each event as JSON signed with the shared secret, and what it missed while down", async () => {
+  const { alerts, lines, sent, state } = setup();
+  state.pauses = [{ agentId: "12", reason: "a recipient marked its mail as spam", at: NOW }];
+  state.receiver = "down";
+  await alerts.pass();
+  assert.equal(sent.length, 0);
+  assert.ok(lines.some((l) => l.level === "warn" && l.msg === "alerts: webhook not delivered"));
+
+  state.receiver = "up";
+  state.pauses = [];
+  state.clock += 15;
+  await alerts.pass();
+  assert.deepEqual(sent.map((s) => (JSON.parse(s.body) as { event: string }).event), ["raised", "cleared"], "the missed event goes first");
+  for (const { body, signature } of sent) {
+    const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(signature)!;
+    assert.equal(v1, createHmac("sha256", SECRET).update(`${t}.${body}`).digest("hex"));
+  }
+  const raised = JSON.parse(sent[0]!.body) as { alert: Alert; desk: string };
+  assert.deepEqual([raised.alert.kind, raised.alert.key, raised.desk], ["mail_paused", "mail:12", "https://desk.test"]);
+});
+
+test("a webhook is an https URL with a shared secret of at least 32 characters", () => {
+  const load = (env: Record<string, string>) => () => loadConfig({ ...DEV_PRICES, ...env });
+  assert.throws(load({ SA_ALERT_WEBHOOK_URL: "https://alerts.example/hook" }), /needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters/);
+  assert.throws(load({ SA_ALERT_WEBHOOK_URL: "https://alerts.example/hook", SA_ALERT_WEBHOOK_SECRET: "short" }), /at least 32 characters/);
+  assert.throws(load({ SA_ALERT_WEBHOOK_URL: "http://alerts.example/hook", SA_ALERT_WEBHOOK_SECRET: SECRET }), /an https URL/);
+  assert.deepEqual(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_ALERT_WEBHOOK_URL: "http://127.0.0.1:9000/hook", SA_ALERT_WEBHOOK_SECRET: SECRET }).alerts, { webhook: "http://127.0.0.1:9000/hook", secret: SECRET }, "plain http in development");
+  assert.deepEqual(loadConfig({ ...DEV_PRICES }).alerts, { webhook: null, secret: null });
+});
