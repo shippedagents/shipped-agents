@@ -105,6 +105,12 @@ test("a changed event, compose, binding or attribute is caught", () => {
     doc.attestation = null;
   });
   assert.deepEqual(failed(bare), ["attestation"]);
+
+  const vm = edit(served.v1, (doc) => {
+    doc.vmConfig = doc.vmConfig!.replace(/"cpu_count":\s*\d+/, '"cpu_count":64');
+  });
+  assert.notEqual(vm, served.v1);
+  assert.deepEqual(failed(vm), ["attestation"], "the VM configuration RTMR0 is computed from is the one dstack attested");
 });
 
 test("v2 events need their canonical preimage and v1 names may not hide a colon", () => {
