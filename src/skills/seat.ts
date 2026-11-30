@@ -258,8 +258,10 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
         "select * from skill_record where id in (select max(id) from skill_record where agent_id = ? and action not in ('used', 'released') group by source, name) order by source, name",
         agentId,
       );
+      // A pick whose publisher withdrew it stays in the history and leaves what loads now.
+      const loads = new Set(selections(agentId).filter((s) => catalog.skillAt(s.product, s.version)).map((s) => s.product));
       const current = latest
-        .filter((r) => r.action !== "removed" && (r.source === "built-in" || r.id > release))
+        .filter((r) => r.action !== "removed" && (r.source === "built-in" || r.id > release) && (r.source !== "catalog" || loads.has(r.name)))
         .map(({ at, source, name, version, hash, product_version }) => ({ at, source, name, version, hash, productVersion: product_version }));
       return { current, history };
     },

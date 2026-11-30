@@ -102,6 +102,8 @@ test("a pick stays on the version picked until the client moves it, and a withdr
   const loaded = skills.load(seat, null);
   assert.doesNotMatch(loaded.prompt, /VERSION-TWO/);
   assert.deepEqual(loaded.skipped, [{ name: "acme", reason: "Its publisher withdrew it from the catalog, so it no longer loads." }]);
+  assert.deepEqual(skills.record("7").current.filter((r) => r.source === "catalog"), [], "what the seat loads now leaves it out");
+  assert.equal(skills.record("7").history[0]!.name, "acme", "its history stays");
   assert.throws(() => skills.select("7", "acme"), (e: unknown) => e instanceof SeatSkillError && e.code === "not_listed");
 });
 
