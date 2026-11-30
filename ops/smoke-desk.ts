@@ -6,7 +6,7 @@
 // FORK_RPC_URL is required and never printed. ANVIL_BIN must be anvil 1.5.x, as for ops/rehearse-fork.ts.
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseEther, parseUnits, type Address } from "viem";
@@ -34,7 +34,13 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const anvil = spawn(ANVIL, ["--fork-url", upstream, "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
 const children = [anvil];
-process.on("exit", () => children.forEach((c) => c.kill("SIGTERM")));
+const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
+process.on("exit", () => {
+  children.forEach((c) => c.kill("SIGTERM"));
+  rmSync(dataDir, { recursive: true, force: true });
+});
+// Ctrl-C ends a --keep run; exiting through process.exit runs the cleanup above.
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(signal === "SIGINT" ? 130 : 143));
 for (let i = 0; ; i++) {
   try {
     await pub.getChainId();
@@ -59,7 +65,6 @@ const deploy = await pub.waitForTransactionReceipt({ hash: await createWalletCli
 const registry = deploy.contractAddress!;
 step("registry deployed on the fork");
 
-const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
 const operator = privateKeyToAccount(generatePrivateKey());
 const desk = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/desk.ts"], {
   cwd: join(import.meta.dirname, ".."),
@@ -85,14 +90,23 @@ const get = async (path: string, headers: Record<string, string> = {}) => {
   return { status: res.status, type: res.headers.get("content-type") ?? "", text: await res.text() };
 };
 
+/** The first agent the agents page lists whose record says it takes jobs and runs: with an idle seat, both kinds are listed. */
+async function poolAgent(): Promise<string | null> {
+  const ids = [...new Set([...(await get("/agents")).text.matchAll(/\/agents\/(\d+)/g)].map((m) => m[1]!))];
+  for (const id of ids) {
+    const record = await get(`/agents/${id}/data.json`);
+    if (record.status === 200 && (JSON.parse(record.text) as { service: { kind: string } | null }).service?.kind === "pool") return id;
+  }
+  return null;
+}
+
 let agentId: string | null = null;
 for (let round = 0; round < 40 && !agentId; round++) {
   const { needs } = JSON.parse((await get("/v1/ops/funding", await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }))).text) as { needs: { address: Address; amount: string | null; token: string }[] };
   for (const need of needs) await fund(need.address, need.token === "ETH" ? "0.01" : "0", need.token === "USDG" ? (need.amount ?? "0") : "0");
   // The indexer reads the registry 20 blocks behind the head, and the fork only mines when something is sent.
   await test.mine({ blocks: 25 });
-  const index = await get("/agents");
-  agentId = /\/agents\/(\d+)/.exec(index.text)?.[1] ?? null;
+  agentId = await poolAgent();
   if (!agentId) await wait(5_000);
 }
 assert.ok(agentId, `no agent appeared:\n${logs}`);
