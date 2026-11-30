@@ -366,7 +366,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const agentId = c.req.param("agentId");
       const body = parse(contactsBody, await bodyOf(c), "{ addresses, at, signature }");
       const h = current(agentId).holding;
-      if (!mail?.enabled) throw new DeskError(503, "mail_off", "This desk does not send or receive mail yet, so a seat keeps no contacts.");
+      if (!mail?.enabled) throw new DeskError(503, "mail_off", "This desk does not send or receive mail, so a seat keeps no contacts.");
       await act(agentId, h, body, hashJson({ action: "contacts.allow", addresses: body.addresses }));
       const added = mail.allow(holdingOf(h), body.addresses);
       return c.json({ added, contacts: mail.contacts(holdingOf(h)) });

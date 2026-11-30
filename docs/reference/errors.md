@@ -82,7 +82,7 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 
 | Limit | Applies to | Burst | Refill |
 | --- | --- | --- | --- |
-| `ip` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes count apart, with the same numbers | 120 | 120 a minute |
+| `ip` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes have a bucket of their own, with the same numbers | 120 | 120 a minute |
 | `quoteIp` | Quotes from one network address, on top of `ip` | 20 | 0.5 a minute |
 | `quoteClient` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | 10 | 0.5 a minute |
 | `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
@@ -108,7 +108,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `above_maximum` | A job pays at most … USDG for now. | `POST /v1/quotes` |
+| `above_maximum` | A job pays at most … USDG. | `POST /v1/quotes` |
 | `bad_amount` | A job's amount is USDG units, as a bigint above zero. (and 2 more) | `POST /v1/quotes` |
 | `bad_backup` | Varies. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `bad_brief` | The brief is too long for Shipped's registry once the link to its terms is added. Shorten it. | `POST /v1/quotes` |
@@ -266,7 +266,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. | Signed requests: private reports, seat reads, `/v1/ops` |
-| `mail_off` | This desk does not send or receive mail yet, so a seat keeps no contacts. | `/v1/seats` |
+| `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | No seat is free right now. Ask again in a few minutes. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |

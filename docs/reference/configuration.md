@@ -60,7 +60,7 @@ dollars.
 | `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts`, `ops/scripted-desk.ts` |
-| `SA_PCCS_URL` | Desk, measured | none | The PCCS that Intel collateral is read from for TDX quote checks. Phala's when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |
+| `SA_PCCS_URL` | Desk, measured | none | The PCCS (Intel's provisioning certificate caching service) that TDX quote checks read Intel's collateral from. Phala's when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |
 | `SA_WEB_DIR` | Desk, measured | `web/dist` | Where the desk finds the web app build (node ops/build-web.ts). | `src/bin/desk.ts`, `ops/scripted-desk.ts` |
 
 ### Record and money
@@ -78,10 +78,10 @@ dollars.
 | `SA_WORKER_BOND_BPS` | Desk, measured | `1000` | The agent's bond on a job, in basis points of its price. | `src/config.ts` |
 | `SA_REVIEW_WINDOW` | Desk, measured | `259200` | How long a reviewer has after a job's deadline, in seconds. | `src/config.ts` |
 | `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. | `src/config.ts` |
-| `SA_CAPS_TOTAL` | Desk, measured | Set per desk | A dollar total across chains, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
+| `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
 | `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat. | `src/config.ts`, `ops/scripted-desk.ts` |
-| `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. BLOCKED_PAYEES is read too. Outside development mode the desk does not boot without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
+| `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
 
 ### Chains agents pay on
 
@@ -97,7 +97,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief screen use. Work is refused without it. | `src/config.ts`, `src/evidence.ts` |
+| `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief review use. Work is refused without it. | `src/config.ts`, `src/evidence.ts` |
 | `SA_MODEL` | Desk, measured | `claude-opus-5-5` | The model the agents run on. | `src/config.ts` |
 | `SA_EFFORT` | Desk, measured | `high` | The model's effort: low, medium, high, xhigh or max. | `src/config.ts` |
 | `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take. | `src/config.ts` |
@@ -113,7 +113,7 @@ dollars.
 | `SA_WORKERS` | Desk, measured | `4` | How many model runs go at once, across every agent. | `src/worker.ts` |
 | `SA_TASK_MAX_SECONDS` | Desk, measured | `7200` | The longest one task may run, in seconds. | `src/worker.ts` |
 | `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's deadline its run is cut, to leave time to post the report, in seconds. | `src/worker.ts` |
-| `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How often a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
+| `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How many times a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
 
 ### Brief screening
 
@@ -159,7 +159,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_EMAIL_PROVIDER` | Desk, measured | none | resend or mailgun. | `src/config.ts`, `src/email.ts` |
+| `SA_EMAIL_PROVIDER` | Desk, measured | none | The mail provider: resend or mailgun. | `src/config.ts`, `src/email.ts` |
 | `SA_EMAIL_API_KEY` | Desk, secret | none | The mail provider's API key. | `src/config.ts`, `src/email.ts`, `src/evidence.ts` |
 | `SA_EMAIL_WEBHOOK_SECRET` | Desk, secret | none | The provider's webhook signing secret. | `src/config.ts`, `src/email.ts`, `src/evidence.ts` |
 | `SA_EMAIL_DOMAIN` | Desk, measured | none | The domain seats receive and send mail on, such as mail.example.com. Mail is off without one. | `src/config.ts`, `src/email.ts` |
@@ -177,7 +177,7 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_BUY_SELLER_URL` | Desk, measured | none | When set, /v1/config reports `buy: true`. Agents buy prepaid cards only when SA_CARD_SELLER is set too. | `src/config.ts` |
-| `SA_CARD_SELLER` | Desk, measured | none | laso is the one seller supported. | `src/buy.ts` |
+| `SA_CARD_SELLER` | Desk, measured | none | The card seller: laso, the only one supported. | `src/buy.ts` |
 | `SA_CARD_LASO_URL` | Desk, measured | `https://laso.finance` | The card seller's address. | `src/buy.ts` |
 | `SA_CARD_LASO_PAY_TO` | Desk, measured | `0x3291e96b3bff7ed56e3ca8364273c5b4654b2b37` | The card seller's payee, pinned to Laso's by default; `any` takes whatever its 402 names. | `src/buy.ts` |
 | `SA_CARD_MAX` | Desk, measured | Set per desk | The most one prepaid card may hold, in dollars. | `src/buy.ts` |
@@ -196,10 +196,10 @@ dollars.
 | `SA_CLIENT_IP_HEADER` | Desk, measured | `x-forwarded-for` | The forwarded header a trusted proxy names the client in. | `src/config.ts` |
 | `SA_PROXY_PROTOCOL` | Desk, measured | `0` | 1 when the trusted proxies open each connection with a PROXY protocol v2 header naming the client, as haproxy's send-proxy-v2 does: the header is then required from them, and SA_CLIENT_IP_HEADER is not read. | `src/config.ts` |
 | `SA_CORS_ORIGINS` | Desk, measured | `*` | Origins allowed to call the public API from a browser, comma-separated; * allows any. | `src/config.ts` |
-| `SA_LIMITS` | Desk, measured | none | Rate limits as JSON over DEFAULT_LIMITS in src/config.ts. | `src/config.ts` |
+| `SA_LIMITS` | Desk, measured | none | Rate limits as JSON; each field given replaces its default in DEFAULT_LIMITS (src/config.ts). | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
 | `SA_RESTORE` | Desk, measured | `0` | 1: on an empty data directory, wait for an operator to send a backup (ops restore) before making any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
-| `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where what needs a person is also sent, as JSON, each event signed with SA_ALERT_WEBHOOK_SECRET (https outside development). Unset: the events go to the log, /ready and ops alerts only. | `src/config.ts` |
+| `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where each alert is also sent, as JSON signed with SA_ALERT_WEBHOOK_SECRET (https outside development). Unset: alerts go only to the log, /ready and ops alerts. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_SECRET` | Desk, secret | none | The shared secret, at least 32 characters, that signs each event sent to SA_ALERT_WEBHOOK_URL. | `src/config.ts`, `src/evidence.ts` |
 
 ### Client, CLI and local MCP server

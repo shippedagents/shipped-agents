@@ -149,7 +149,7 @@ export const ROUTES: Route[] = [
     tag: "seats",
     params: { agentId },
     body: contactsBody,
-    responses: { 200: { description: "How many were added, and the contacts now.", schema: contactsSchema.extend({ added: z.number().int() }) }, ...holderAct, 503: problem("This desk has no mail yet.") },
+    responses: { 200: { description: "How many were added, and the contacts now.", schema: contactsSchema.extend({ added: z.number().int() }) }, ...holderAct, 503: problem("This desk has no mail.") },
   },
   { method: "get", path: "/v1/seats/:agentId/schedules", summary: "Recurring instructions and when each runs next.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "Schedules and their limits.", schema: schedulesSchema }, ...holderRead } },
   {

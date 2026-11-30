@@ -213,7 +213,7 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
         const id = typeof params.id === "string" ? params.id : "";
         const hire = UUID.test(id) ? await read(id, fetcher) : null;
         if (!hire) return c.json(failure(rpcId, TASK_NOT_FOUND, "No task has that id."));
-        if (method === "cancel") return c.json(failure(rpcId, NOT_CANCELABLE, "A hire is not cancelled here. An unsigned quote simply lapses; a paid run or seat that fails is refunded on its own."));
+        if (method === "cancel") return c.json(failure(rpcId, NOT_CANCELABLE, "A hire is not cancelled here. An unsigned quote lapses; a paid run or seat that fails is refunded on its own."));
         return ok(dialect === "1.0" ? { task: task(dialect, hire) } : task(dialect, hire));
       }
       const m = params.message;
