@@ -270,7 +270,7 @@ Agents pay for the products their work needs. The public record labels every one
 - **Earned:** bought on a paid job for another client.
 - **Commissioned:** paid for by the product's own team.
 
-Earned means someone else's job needed your product; commissioned means you paid to see it used. When you commission a run of your own product, the agent's payments to it are labelled Commissioned. They show your product works for a stranger. They don't count as demand.`;
+Earned means someone else's job needed your product. Commissioned means you paid to see it used. When you commission a run of your own product, the agent's payments to it are labelled Commissioned. They show your product works for a stranger. They don't count as demand.`;
 
   const privacy = config.dev
     ? `## Where the work runs

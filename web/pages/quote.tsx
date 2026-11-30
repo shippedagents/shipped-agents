@@ -20,7 +20,7 @@ export function termsFields(terms: Terms, { termsHash, termsURI }: { termsHash: 
       k: "Agent",
       v: (
         <a href={href.agent(terms.agentId)} target="_blank" rel="noopener">
-          Agent {terms.agentId}, its record
+          Agent {terms.agentId}'s record
         </a>
       ),
     },
@@ -125,7 +125,7 @@ export function QuotePage({ quoteId }: { quoteId: string }) {
       <div class="wrap page">
         <header class="page-head">
           <h1 tabIndex={-1}>This quote is not in this browser</h1>
-          <p class="lede">A quote is kept in the browser that asked for it, and this one has no record of quote {short(quoteId)}. Nothing was signed with it here.</p>
+          <p class="lede">A quote is kept in the browser that asked for it, and this browser has no record of quote {short(quoteId)}. Nothing was signed with it here.</p>
         </header>
         <div class="btn-row">
           <A href={href.hire("job")} class="btn btn-solid">
@@ -285,7 +285,7 @@ export function QuotePage({ quoteId }: { quoteId: string }) {
               ) : wrongWallet ? (
                 <Notice title="This quote is for another wallet">
                   <p>
-                    It names <span class="addr">{hire.request.client}</span> as the client, and your wallet is on <span class="addr">{wallet.account}</span>. Switch accounts in your wallet, or ask for a new quote from this one.
+                    It names <span class="addr">{hire.request.client}</span> as the client, and your wallet is using <span class="addr">{wallet.account}</span>. Switch accounts in your wallet, or ask for a new quote from this one.
                   </p>
                 </Notice>
               ) : !onChain ? (
@@ -386,7 +386,7 @@ function ReviewStep({ hire, step, steps, onAnswer }: { hire: Hire; step: Step; s
       </Disclosure>
       <div class="btn-row">
         <Button kind="solid" size="lg" onClick={() => onAnswer(true)}>
-          {terms.product === "job" ? "Sign in your wallet" : `Sign and pay ${usdg(terms.price.amount)}`}
+          {terms.product === "job" ? "Sign with your wallet" : `Sign and pay ${usdg(terms.price.amount)}`}
         </Button>
         <Button kind="quiet" onClick={() => onAnswer(false)}>
           Back to the quote

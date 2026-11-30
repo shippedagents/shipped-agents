@@ -20,10 +20,10 @@ export function walletCode(error: unknown): number | null {
 
 const WALLET: Record<number, Pick<Problem, "title" | "detail">> = {
   4001: { title: "You declined in your wallet", detail: "Nothing was signed or paid. Try again when you are ready." },
-  4100: { title: "The wallet has not allowed this site", detail: "Open your wallet, connect it to this site, then try again." },
+  4100: { title: "Your wallet has not allowed this site", detail: "Open your wallet, connect it to this site, then try again." },
   4200: { title: "Your wallet cannot do this step", detail: "It does not support the request this step needs. Try another wallet." },
   4900: { title: "Your wallet is disconnected", detail: "Open your wallet and reconnect it, then try again." },
-  4901: { title: "Your wallet is not connected to this chain", detail: "Switch your wallet to the chain shown above, then try again." },
+  4901: { title: "Your wallet is not connected to this chain", detail: "Switch your wallet to the desk's chain, then try again." },
   [-32002]: { title: "Your wallet has a request waiting", detail: "Open your wallet and answer the request that is already open." },
   [-32603]: { title: "Your wallet reported an error", detail: "Nothing was signed. Check the wallet is unlocked and on the right chain, then try again." },
 };
@@ -34,7 +34,7 @@ const DESK: Record<string, Pick<Problem, "title" | "detail">> = {
   seat_taken: { title: "Someone took this seat first", detail: "Nothing was charged. Ask for a new quote and another seat is offered if one is free." },
   quote_used: { title: "This quote was already used", detail: "Ask for a new quote. Nothing more was charged." },
   quote_expired: { title: "This quote has expired", detail: "Quotes are open for an hour. Ask for a new one; nothing was signed or charged." },
-  not_taking_work: { title: "This wallet gets no new quotes", detail: "Two jobs delivered to it were left unreviewed until they refunded it. Review your open deliveries to hire again." },
+  not_taking_work: { title: "This wallet gets no new quotes", detail: "Jobs this wallet left unfunded, or left unreviewed after delivery, reached this desk's limit, so the desk takes no new work from it." },
   no_wallet: { title: "Connect a wallet first", detail: "This step needs a wallet to sign." },
 };
 
@@ -46,7 +46,7 @@ export function problemOf(error: unknown): Problem {
   if (code !== null && WALLET[code]) return { kind: code === 4001 ? "declined" : "wallet", ...WALLET[code]!, wait: null, code: `wallet_${code}` };
   if (error instanceof QuoteExpired) return { kind: "expired", ...DESK.quote_expired!, wait: null, code: error.code };
   if (error instanceof CheckFailed) return { kind: "check", title: "A check failed, so nothing was signed", detail: error.message, wait: null, code: error.check };
-  if (error instanceof OverLimit) return { kind: "check", title: "Over the most you set", detail: error.message, wait: null, code: error.code };
+  if (error instanceof OverLimit) return { kind: "check", title: "Over your limit", detail: error.message, wait: null, code: error.code };
   if (error instanceof RateLimited) return { kind: "busy", title: "Too many requests", detail: `The desk asked to wait${error.retryAfter ? ` ${error.retryAfter} seconds` : ""} before trying again. Nothing was charged.`, wait: error.retryAfter, code: error.code };
   if (error instanceof DeskRefusal) {
     const known = DESK[error.code];

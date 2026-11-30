@@ -92,7 +92,7 @@ function WalletButton() {
       );
     }
     return (
-      <Button size="sm" class="wallet-chip" onClick={() => void connect()} aria-label={`Wallet ${wallet.account}, connected. Manage`}>
+      <Button size="sm" class="wallet-chip" onClick={() => void connect()} aria-label={`Manage wallet ${wallet.account}, connected`}>
         <span class="dot" aria-hidden="true" />
         <span class="mono">{short(wallet.account)}</span>
       </Button>
@@ -126,7 +126,7 @@ function Header({ route }: { route: Route }) {
       <div class="wrap header-row">
         <A href="/" class="sa-lockup">
           <Lockup />
-          <span class="visually-hidden">, start</span>
+          <span class="visually-hidden">, home</span>
         </A>
         <nav class="header-nav" aria-label="Main">
           {PRODUCT_NAV.map((l) => link(l))}
@@ -164,7 +164,7 @@ function Footer() {
   return (
     <footer class="site-footer">
       <div class="wrap footer-row">
-        <a href="/" class="sa-lockup" aria-label={`${SITE.name}, start`}>
+        <a href="/" class="sa-lockup" aria-label={`${SITE.name}, home`}>
           <Lockup size={20} />
         </a>
         <nav aria-label="Footer">
@@ -244,7 +244,7 @@ function WalletDialog({ open, onClose, onConnected }: { open: boolean; onClose: 
             </div>
           )}
           {error !== null && <ProblemNotice error={error} />}
-          <p class="field-hint">Wallets on a phone that connect by QR code are not supported here yet. Use the desk's command line or MCP server from a computer instead.</p>
+          <p class="field-hint">Wallets on a phone that connect by QR code are not supported. From a computer, use the desk's command line or MCP server instead.</p>
         </div>
       )}
     </Dialog>
@@ -343,7 +343,7 @@ export function Root({ origin, config, settings, wallets }: { origin: string; co
   return (
     <Ctx.Provider value={app}>
       <a class="skip" href="#main">
-        Skip to the page
+        Skip to main content
       </a>
       <Header route={route} />
       <main id="main">

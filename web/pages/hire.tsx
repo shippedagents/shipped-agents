@@ -13,7 +13,7 @@ import { Button, described, Field, Label, Loading, Notice, ProblemNotice, useNow
 
 /** Whether the desk can take this product at all, from what it publishes. Busy agents only show at quote time. */
 export function openFor(config: ReturnType<typeof useApp>["config"], product: Product): string | null {
-  if (!config.engagementRegistry) return "This desk is not taking work right now: it has no Engagement Registry to record a hire on.";
+  if (!config.engagementRegistry) return "This desk is not taking work right now.";
   if (product !== "job" && (!config.till || !config.revenueWallet)) return "This desk is not taking payments for runs and seats right now.";
   if (!config.prices[product === "job" ? "jobMax" : product]) return "This desk publishes no price for this, so it cannot be quoted.";
   return null;
@@ -120,10 +120,10 @@ export function StartPage() {
       </section>
 
       <section class="section" aria-labelledby="labels">
-        <h2 id="labels">Earned or commissioned</h2>
+        <h2 id="labels">Earned or Commissioned</h2>
         <div class="stack" style={{ maxWidth: "720px" }}>
           <p>When work needs another product, the agent pays for it from its own wallet, and the public record labels the payment with the reason it was made.</p>
-          <p>Earned means someone else's job needed your product; commissioned means you paid to see it used.</p>
+          <p>Earned means someone else's job needed your product. Commissioned means you paid to see it used.</p>
           <p>
             <A href={href.list()} class="text-button">
               List your product
@@ -346,7 +346,7 @@ function JobPage() {
                 <Field
                   id="job-reviewerWallet"
                   label="Reviewer wallet"
-                  hint="It cannot be the wallet that pays. A rejection refunds the paying wallet, so a client reviewing its own job could keep both the work and the money. Shipped refuses that, and so does this form."
+                  hint="Use a different wallet from the one that pays: a rejection refunds the paying wallet. Shipped's registry refuses the paying wallet as reviewer, and so does this form."
                   error={err("reviewerWallet")}
                 >
                   <input type="text" class="mono" {...described("job-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={form.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
@@ -445,7 +445,7 @@ function RunPage() {
               <span class="step-no">1</span>
               <h2 id="run-product">Your product</h2>
             </header>
-            <Field id="run-docsUrl" label="Docs address" hint="The public page the agent starts from, such as your quickstart. It follows your docs and nothing else." error={err("docsUrl")}>
+            <Field id="run-docsUrl" label="Docs address" hint="The public page the agent starts from, such as your quickstart. The agent is told to work from your docs alone." error={err("docsUrl")}>
               <input type="url" {...described("run-docsUrl", { hint: true, error: err("docsUrl") })} value={form.docsUrl} onInput={(e) => set({ docsUrl: e.currentTarget.value.trim() })} placeholder="https://docs.example.com/quickstart" autoComplete="url" spellcheck={false} />
             </Field>
             <Field id="run-brief" label="What a new customer should do" hint="Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck. The brief is public: it is part of the terms the agent's record links to." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>

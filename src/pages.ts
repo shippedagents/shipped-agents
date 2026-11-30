@@ -243,7 +243,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The mark and wordmark the web app's header carries, linking to the desk's home. */
-export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, start">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
+export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, home">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
 
 /** The record's one stylesheet and frame: catalog, agent, product and numbers pages all use it. */
 export function layout(title: string, body: string) {

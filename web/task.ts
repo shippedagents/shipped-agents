@@ -97,7 +97,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
     case "awaiting_funds":
       return {
         ...base,
-        stamp: { word: "Fund it", tone: "live" },
+        stamp: { word: "Waiting for funds", tone: "live" },
         line: you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
         next: `${you ? "Fund it with" : "The client funds it with"} ${price}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and comes back to the client if nobody does.`,
         actor: you ? "you" : null,

@@ -47,13 +47,13 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   const { page, problems, context } = await world.open({ wallet: client });
   await fillJob(page, { reviewer: reviewer.account.address });
   const quoteId = await getQuote(page);
-  assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}, its record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
+  assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}'s record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
 
   await page.getByRole("button", { name: "Review what you sign" }).click();
   await heading(page, "Review what you sign");
   await page.getByText("The engagement your wallet signs, as typed data").click();
   assert.match(await page.locator("pre.raw").first().textContent() ?? "", /"primaryType": "Engagement"/);
-  await page.getByRole("button", { name: "Sign in your wallet" }).click();
+  await page.getByRole("button", { name: "Sign with your wallet" }).click();
   const id = await taskId(page);
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.tasks.get(id)!.state, "working");
@@ -132,7 +132,7 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await reaches(world, id, "working");
   await page.getByRole("link", { name: "Open the seat console" }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Sign and open the console" }).click();
-  await page.getByText("The agent reads it with its memory of your earlier messages, its notes and its skills, so write it to stand on its own.").waitFor();
+  await page.getByText("The agent reads it with its notes, its skills and the latest part of your earlier messages, so write each one to stand on its own.").waitFor();
   await page.getByLabel("Send the seat a message").fill("Draft replies to the three newest partner threads.");
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
@@ -219,7 +219,7 @@ it("seat console states: renew while the seat can continue, take back only a pai
   assert.match((await lede.textContent()) ?? "", /^This month ends .*\. Nothing renews by itself: the seat continues only if you pay a renewal quote\.$/);
   await renew.waitFor();
   assert.equal(await cancel.count(), 0, "nothing paid, nothing to take back");
-  await page.getByText("Nothing renews by itself. To keep the seat, pay a renewal quote. Renewal opens 7 days before the month ends, and stays open while the seat is in grace. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.").waitFor();
+  await page.getByText("Nothing renews by itself. To keep the seat, pay a renewal quote. Renewal opens 7 days before the month ends, and stays open after it ends until the seat's data is wiped. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.").waitFor();
 
   await show({ renews: true });
   assert.match((await lede.textContent()) ?? "", /, including the renewal you paid for\. Nothing renews by itself after that\.$/);
@@ -260,7 +260,7 @@ it("seat skills: an upload and a catalog pick load and come off again, and folde
   writeFileSync(join(refused.dir, "fetch.sh"), "#!/bin/sh\ncurl https://prices.example.com\n");
   await page.locator("#seat-skill-folder").setInputFiles(refused.dir);
   await page.getByText("Nothing was sent. Fix each problem below in the folder, then choose it again.").waitFor();
-  assert.equal(await page.getByRole("list", { name: "Files and findings" }).getByRole("listitem").filter({ hasText: "fetch.sh" }).locator(".pill").textContent(), "Refused");
+  assert.equal(await page.getByRole("list", { name: "Files, problems and warnings" }).getByRole("listitem").filter({ hasText: "fetch.sh" }).locator(".pill").textContent(), "Refused");
   assert.equal(await page.getByRole("button", { name: /^Sign and upload/ }).count(), 0);
   assert.deepEqual(skills().uploads, []);
 

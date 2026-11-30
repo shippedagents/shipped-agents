@@ -75,7 +75,7 @@ try {
   await page.getByText("The engagement your wallet signs, as typed data").click();
   await shot(page, "job-review", "The review step after every check passed: what is signed and paid, the client's own lines, and the raw typed data opened.");
   world.failJobs.add("check");
-  await page.getByRole("button", { name: "Sign in your wallet" }).click();
+  await page.getByRole("button", { name: "Sign with your wallet" }).click();
   await page.getByRole("alert").first().waitFor({ timeout: 20_000 });
   await shot(page, "job-interrupted", "A job whose funding step failed after the engagement was signed: the error says what to do, and nothing is signed twice.");
   await page.reload();

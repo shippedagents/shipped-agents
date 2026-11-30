@@ -103,7 +103,7 @@ export function checkRun(form: RunForm, { client }: { client: Address | null }):
     try {
       parsed = new URL(url);
     } catch {
-      errors.docsUrl = "This is not a web address. It looks like https://docs.example.com.";
+      errors.docsUrl = "This is not a web address. A web address looks like https://docs.example.com.";
     }
     if (parsed && parsed.protocol !== "https:") errors.docsUrl = "The docs need an https:// address.";
   }
