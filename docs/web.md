@@ -22,8 +22,22 @@ the reader's own wallet.
 `web/routes.ts` is the one table of these paths. The router uses it, and the build writes its Hono patterns into
 the build's manifest, so the desk answers exactly these paths with the app and nothing else: `/v1/*`, `/agents`,
 `/catalog`, `/products`, `/numbers` and `/seats/<id>/usage` stay the desk's. Links to the record pages are plain
-links; `web/chrome.ts` exports `headerHtml`, `footerHtml` and `CHROME_CSS` for those pages, so both share one
-header and footer.
+links.
+
+## Design
+
+The app and every page the desk renders itself (the agents index, agent and product pages, `/numbers`, `/catalog`,
+their 404 pages and the usage statement) share the documentation's black design, dark only, with no theme switch.
+`index.html` declares `color-scheme: dark` and `theme-color: #050506`. The app's icon is the documentation's favicon,
+the mark on a black tile, and the badge image in each agent's ERC-8004 registration file is drawn on black.
+
+The record pages draw their own header in `src/pages.ts`: the mark and the name Shipped Agents, linking to `/`, then
+Agents, Catalog and Numbers. The usage statement carries the mark and the name alone. The mark's drawing is in
+`src/mark.ts`, which `web/chrome.ts` re-exports for the app, so every page shows the same mark.
+
+A raw block (the typed data and the terms on the review step, a report's work log and envelope), or a code block or
+table in a report, is a keyboard stop named for screen readers when it scrolls (`tabindex="0"`, `role="region"`, an
+`aria-label`). One that fits stays out of the tab order.
 
 ## Build
 
@@ -49,8 +63,8 @@ the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-stat
 own answers and the packed bundle to the CLI's.
 
 The script is about 1.1 MB minified and 250 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
-parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The styles are 30 KB (6 KB brotli) and the
-fonts 450 KB (190 KB brotli).
+parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The styles are 35 KB (6.8 KB brotli) and
+the fonts 450 KB (190 KB brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.
@@ -58,9 +72,14 @@ copyright notices and the licence are in `web/fonts/OFL.txt`.
 ## Serving
 
 `src/webapp.ts` exports `mountWebapp(app, { dir, rpc, publicUrl })`. It reads the build into memory, answers the
-manifest's routes with `index.html`, serves `/web/*` with a year's immutable caching (brotli or gzip when the browser
-asks), and `/web/settings.json` with the RPC endpoints the page reads the chain through
+manifest's routes with `index.html`, serves the hashed files under `/web/*` with a year's immutable caching (brotli or
+gzip when the browser asks), and `/web/settings.json` with the RPC endpoints the page reads the chain through
 ([below](#run-it-against-a-development-desk)). Without a build it mounts nothing and returns false.
+
+Each font is also served under its name without the hash, `/web/fonts/<name>.ttf` (`newsreader-300`, `geist-400`,
+`geist-500`, `geist-mono-400`, `geist-mono-500`), with `cache-control: public, max-age=86400`. The record pages'
+stylesheet loads the fonts by those names. A desk without the web build serves neither, and the record pages fall back
+to system fonts.
 
 Every page carries:
 
@@ -79,9 +98,9 @@ a link the reader opens on purpose. A bare web address longer than 2,048 charact
 
 The record pages the desk renders itself (`/agents`, `/agents/<id>`, `/products/<id>`, `/numbers`, `/catalog` and their
 JSON) share the web app's origin and carry their own policy: `default-src 'none'`, the one inline stylesheet by its
-hash, `base-uri 'none'`, `form-action 'none'` and `frame-ancestors 'none'`, with `X-Frame-Options: DENY`,
-`Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` ([The public
-record](verify/public-record.md#caching-cors-and-limits)).
+hash, `font-src 'self'` for the web app's fonts, `base-uri 'none'`, `form-action 'none'` and `frame-ancestors 'none'`,
+with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`
+([The public record](verify/public-record.md#caching-cors-and-limits)).
 
 ## Wallets
 

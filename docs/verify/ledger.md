@@ -11,25 +11,23 @@ From a checkout of the repository, where `npm run cli --` starts the command lin
 npm run cli -- verify ledger <agentId>
 ```
 
-A desk with no model key takes no work, so its agents' ledgers stay empty. The example below ran against a development
-desk on a local fork whose pool agent had done one job and one commissioned run, with a scripted model in place of
-Claude and every brief taken, as in [Rehearse a whole hire](../tutorials/rehearse-a-hire.md). That desk answered on
-port 8672 and its fork on 8671; a desk from [Run a development desk](../tutorials/development-desk.md) answers on 8642,
-with its fork on 8641 and a registry address of its own. Lines for the job's bond, the money the agent collected and
-the revenue it sent on are cut (`…`) because their amounts follow from the price.
+A desk with no model key takes no work, so its agents' ledgers stay empty. The example below ran against a
+[scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) whose pool agent had done three
+jobs, one of them accepted, and two commissioned runs; the second run named the canned purchase's payee as the client's
+own, so that purchase is Commissioned. The variables are the ones on [verify agent](agent.md#run-it). Lines for the
+jobs' bonds, the money the agent collected and the revenue it sent on are cut (`…`) because their amounts follow from
+the price.
 
 ```sh
-export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
-export SHIPPED_AGENTS_REGISTRY=0x37a08b8F0F977C6DFaAa03FE1866b9367E405c73
-npm run cli -- verify ledger 26695 --allow-unattested
+npm run cli -- verify ledger 26704 --allow-unattested
 ```
 
 ```text
-Ledger of agent 26695 on chain 4663
+Ledger of agent 26704 on chain 4663
 
-Entries      16
-Head         0x1860ff7a016373d29064015b867352b1bc8094535729c1bdd13a639afa2f8c89
-Checkpoint   16 entries, not attested, made 2026-11-30T09:03:58Z
+Entries      26
+Head         0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
+Checkpoint   26 entries, not attested, made 2026-11-30T15:13:34Z
 Agent        runtime evidence passed, 2 items not checked
 
 Not checked (2)
@@ -38,25 +36,28 @@ Not checked (2)
 
 Passed (9)
   ok    agent_runtime          The agent's runtime evidence passed, with 2 items not checked.
-  ok    export                 Downloaded 16 entries, each in canonical form.
-  ok    chain                  Every entry follows from the one before it, from entry 0 to entry 15.
-  ok    checkpoint_history     Every one of the 2 checkpoints names a head this export has.
-  ok    checkpoint_format      Checkpoint over 16 entries.
-  ok    checkpoint_subject     It is for agent 26695 on chain 4663.
+  ok    export                 Downloaded 26 entries, each in canonical form.
+  ok    chain                  Every entry follows from the one before it, from entry 0 to entry 25.
+  ok    checkpoint_history     Every one of the 6 checkpoints names a head this export has.
+  ok    checkpoint_format      Checkpoint over 26 entries.
+  ok    checkpoint_subject     It is for agent 26704 of the Identity Registry 0x8004A169FB4a3325136EB29fA0ceB6D2e539a432 on chain 4663.
   ok    checkpoint_data        Its 32 bytes follow from the agent, the entry count and the heads it states.
-  ok    checkpoint_head        The latest checkpoint covers 16 entries and its head is the export's head after them.
-  ok    transactions           Each of the 6 settled entries matches its transaction on chain.
+  ok    checkpoint_head        The latest checkpoint covers 26 entries and its head is the export's head after them.
+  ok    transactions           Each of the 10 settled entries matches its transaction on chain.
 
-Settled entries (6)
+Settled entries (10)
 …
-  ok    #2     earned                250000  0x037eFB361312e63830934F89BFA794D4b7a926E0  0xc2e12e27075f3700f22ccd6829a6281b1465b9a5c402eebb293ac6734a73f5bd
-  ok    #5     commissioned          100000  0x8fAb67a5e9638fAA14F74862C116C517Bd916a23  0xbac52de8d3978320a7aa93a2d2dd6d821f86ac27b4e7fd47cdbc8cb2e89a9960
+  ok    #2     earned                250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32
+  ok    #5     earned                250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0xdf90b4aa3f472bc3569ca07e04b1680aa94637322d609b1d5f47e84c733a31e4
 …
-  ok    #13    commissioned          100000  0x8fAb67a5e9638fAA14F74862C116C517Bd916a23  0xd56d783a965011477995a5675232e4622a479400392a73c1dc1ae5433a267544
+  ok    #15    earned                250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0x46017de90bf30cdf58bbf1164b9eec96df39380d566ff637c3bb5b2dcb4cd718
+  ok    #18    commissioned          250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0x00eda75dca7bfedb6ea3265727444df32f51ebbf29ee1ccbe46d4ac8c5d90ade
+…
+  ok    #23    earned                250000  0xa3c04a648D4410Bf1C444630BA89CddE1638651D  0x2c62b10e2e21ad56ef3693d422780c269a0bddfa8125fa19c16e7c57fd38ace1
 
 Totals of settled purchases, by label (never added together)
-  earned        0.25 USDG on chain 4663
-  commissioned  0.2 USDG on chain 4663
+  earned        1 USDG on chain 4663
+  commissioned  0.25 USDG on chain 4663
 
 NOT FULLY CHECKED: no check failed, and 2 items were not checked: agent_unchecked, checkpoint_attested. Each says above what would check it.
 ```
@@ -84,12 +85,12 @@ never add the two labels together.
 | Line | Passes when | Fails when |
 | --- | --- | --- |
 | `agent_runtime` | The agent's evidence had no failed check | It failed; run `verify agent` for why. A checkpoint is worth only what the runtime that signed it is worth |
-| `export` | Both files downloaded, and every line of the export is one entry in canonical JSON | A file did not answer, the checkpoint list is malformed, or a line was reformatted or is not JSON. The run stops |
+| `export` | Both files downloaded, and every line of the export is one entry in canonical JSON | A file answered with an error, the checkpoint list is malformed, or a line was reformatted or is not JSON. A 404 means the desk does not run the agent: "The desk at … does not run agent …, so it publishes no ledger for it." The run stops. A desk that cannot be reached stops the command with exit 4 instead ([Exit codes](../verify.md#exit-codes)) |
 | `chain` | Every entry recomputes and follows from the one before (below) | An entry was edited, removed, reordered or inserted, or is malformed. The run stops |
 | `checkpoint_history` | Every checkpoint ever published names a head the export has after that many entries | An entry an earlier checkpoint covered was changed later |
 | `checkpoint` | Appears only as a failure | No checkpoint has been published for this ledger |
 | `checkpoint_format` | The latest checkpoint is a ledger checkpoint document | It is something else |
-| `checkpoint_subject` | It names this agent id and this chain (the Identity Registry it names is hashed into `data` but not compared) | It is about another agent or chain |
+| `checkpoint_subject` | It names this agent id, the agent's Identity Registry and this chain | It is about another agent, registry or chain |
 | `checkpoint_data` | Its 32 bytes follow from the count and heads it states | Its numbers were changed |
 | `checkpoint_attested` | Appears only as a failure | It comes from a development runtime |
 | `checkpoint_quote` | The quote parses as a TDX quote | It does not |
@@ -134,13 +135,13 @@ The export is UTF-8, one entry per line in canonical JSON, each line ending in a
 a payment and its two outcomes:
 
 ```sh
-curl -s $DESK/agents/26695/ledger.jsonl | sed -n 3,5p
+curl -s $DESK/agents/26704/ledger.jsonl | sed -n 3,5p
 ```
 
 ```jsonl
-{"agentId":"26695","amount":"250000","asset":"0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168","at":1796029372,"card":false,"chainId":4663,"client":"0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2","hash":"0x2a53ea4a05d79b16d03893a8798515500328a43fffe40ad84cf463bd41257959","kind":"payment","label":"earned","payee":"0x037eFB361312e63830934F89BFA794D4b7a926E0","prev":"0x181b6d1fb248e409636e604314b6155816ef1bc5bf93c4ba4b1035857fd671b3","product":null,"purpose":"0x8648eef72d33a010cd0ac65e7c887509903c456f81e08f5041d5e9db1b5fd9e7","scope":"0x9fae3fe78d5bef146d7ce0ebaebba0771b9544b3fe5556d150cbf0b2706368e6","seq":2,"type":"authorized","via":null}
-{"agentId":"26695","at":1796029372,"hash":"0xfe91fcf268317b539e98cdee5d7b9a94e29094464a3d31d1385f1357a55af598","prev":"0x2a53ea4a05d79b16d03893a8798515500328a43fffe40ad84cf463bd41257959","ref":2,"seq":3,"tx":"0xc2e12e27075f3700f22ccd6829a6281b1465b9a5c402eebb293ac6734a73f5bd","type":"sent"}
-{"agentId":"26695","at":1796029372,"hash":"0xfd50942c9b79c4531d79e8873a45b5b354abe9d6baaec61db0036d08819fe479","prev":"0xfe91fcf268317b539e98cdee5d7b9a94e29094464a3d31d1385f1357a55af598","ref":2,"seq":4,"tx":"0xc2e12e27075f3700f22ccd6829a6281b1465b9a5c402eebb293ac6734a73f5bd","type":"settled"}
+{"agentId":"26704","amount":"250000","asset":"0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168","at":1796051399,"card":false,"chainId":4663,"client":"0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C","hash":"0x0b6cc5d79784b18f6e3fe3902d323c8d0b23286114419c3681d701bb5021bc39","kind":"payment","label":"earned","payee":"0xa3c04a648D4410Bf1C444630BA89CddE1638651D","prev":"0x767255b348a182ab38d17add7b5972b234a734ebdd6b031f679f5f6253afa316","product":null,"purpose":"0x334f01065abdb7e3335049d90f30c6fdec663b16bf39acdf412620b7bf99f9d3","scope":"0xa8d44c020695cde032635936a0bb82b57bc17c141de772ed4a48150c0c134f2f","seq":2,"type":"authorized","via":null}
+{"agentId":"26704","at":1796051399,"hash":"0x526b58c9688bbd371877d3b9e894807400d392a96cc43a9b0496c29cc6390957","prev":"0x0b6cc5d79784b18f6e3fe3902d323c8d0b23286114419c3681d701bb5021bc39","ref":2,"seq":3,"tx":"0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32","type":"sent"}
+{"agentId":"26704","at":1796051399,"hash":"0xc45aae03f86700dfdae4fe56a371a993e1e4c673f4eb2045fdf37f84fc86235f","prev":"0x526b58c9688bbd371877d3b9e894807400d392a96cc43a9b0496c29cc6390957","ref":2,"seq":4,"tx":"0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32","type":"settled"}
 ```
 
 ### Fields
@@ -220,7 +221,7 @@ quote.
 | Field | Meaning |
 | --- | --- |
 | `format` | `shipped-agents/ledger-checkpoint/v1` |
-| `chainId`, `identityRegistry`, `agentId` | The agent the checkpoint is about. `checkpoint_subject` compares `chainId` and `agentId` |
+| `chainId`, `identityRegistry`, `agentId` | The agent the checkpoint is about. `checkpoint_subject` compares all three |
 | `count` | How many entries it covers |
 | `head` | The public ledger's hash after `count` entries, or 32 zero bytes for none |
 | `ledgerHead` | The private ledger's hash after the same entries, the value delivered reports name |
@@ -236,43 +237,43 @@ a checkpoint's bytes from meaning anything else.
 `/agents/<agentId>/checkpoints.json` lists every checkpoint with the latest document in full:
 
 ```sh
-curl -s $DESK/agents/26695/checkpoints.json | jq '{agentId, chainId, registry, fromBlock, count, head, checkpoints: [.checkpoints[-1]], latest}'
+curl -s $DESK/agents/26704/checkpoints.json | jq '{agentId, chainId, registry, fromBlock, count, head, checkpoints: [.checkpoints[-1]], latest}'
 ```
 
 ```json
 {
-  "agentId": "26695",
+  "agentId": "26704",
   "chainId": 4663,
-  "registry": "0x37a08b8F0F977C6DFaAa03FE1866b9367E405c73",
-  "fromBlock": "126400550",
-  "count": 16,
-  "head": "0x1860ff7a016373d29064015b867352b1bc8094535729c1bdd13a639afa2f8c89",
+  "registry": "0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F",
+  "fromBlock": "126611006",
+  "count": 26,
+  "head": "0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa",
   "checkpoints": [
     {
-      "n": 1,
-      "count": 16,
-      "head": "0x1860ff7a016373d29064015b867352b1bc8094535729c1bdd13a639afa2f8c89",
-      "ledgerHead": "0x4a7322dc2d77b72d4a7093473639cc64e1770534337f4cdb9e206e0f04b7a640",
-      "at": 1796029438,
+      "n": 5,
+      "count": 26,
+      "head": "0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa",
+      "ledgerHead": "0x2dfa46cec0750002636b569934bb09ae86c5732c9de4dfe2655ef4ca3ca814e8",
+      "at": 1796051614,
       "reason": "delivery",
       "type": "dev"
     }
   ],
   "latest": {
-    "agentId": "26695",
-    "at": 1796029438,
+    "agentId": "26704",
+    "at": 1796051614,
     "attestation": {
       "attestation": null,
       "quote": null,
       "type": "dev"
     },
     "chainId": 4663,
-    "count": 16,
-    "data": "0x27ee36a79939b3b295a02093ee08437f0f7d787ef9f36c0cdcdd50cb5f742eaf",
+    "count": 26,
+    "data": "0x3ae2e9ee73d5094692d898e5d5d52b596459020a2397482f53417ed5949ac212",
     "format": "shipped-agents/ledger-checkpoint/v1",
-    "head": "0x1860ff7a016373d29064015b867352b1bc8094535729c1bdd13a639afa2f8c89",
+    "head": "0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa",
     "identityRegistry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
-    "ledgerHead": "0x4a7322dc2d77b72d4a7093473639cc64e1770534337f4cdb9e206e0f04b7a640",
+    "ledgerHead": "0x2dfa46cec0750002636b569934bb09ae86c5732c9de4dfe2655ef4ca3ca814e8",
     "reason": "delivery"
   }
 }
@@ -304,8 +305,9 @@ It cannot show:
 Checkpoints from a development desk are of type `dev`, with no quote. `checkpoint_attested` fails without
 `--allow-unattested` and is listed as not checked with it, so the best result is exit 3.
 
-Entries written after the latest checkpoint are listed as `unattested_tail`. Earlier on the same agent, before its
-commissioned run, the latest checkpoint was the job's delivery, and the job's payout and sweep came after it:
+Entries written after the latest checkpoint are listed as `unattested_tail`. Earlier on the same agent, right after
+[the tour](../tutorials/development-desk.md#check-the-record), the latest checkpoint was the first run's delivery, and
+the accepted job's payout and sweep came after it:
 
 ```text
 Not checked (3)
@@ -316,4 +318,18 @@ Not checked (3)
 
 Until a new agent's first checkpoint, made at the desk's first pass after it registers, `verify ledger` fails
 `checkpoint` ("No checkpoint has been published for this ledger."), and `verify numbers` fails `ledgers` for the same
-reason.
+reason. On the same desk, seconds after a seat was taken and the desk set up a new idle seat agent:
+
+```text
+Failed (1)
+  FAIL  ledgers                  The ledger of agent 26706 failed (checkpoint); its payments count toward nothing here.
+…
+Ledgers (3)
+  --    agent 26704
+  --    agent 26705
+  FAIL  agent 26706: checkpoint
+…
+FAILED: ledgers
+```
+
+Half a minute later, once the agent's first checkpoint was published, the same command passed `ledgers`.

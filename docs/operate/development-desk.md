@@ -246,7 +246,7 @@ rm -rf data contracts/deployments/local-4663.json
 | `SA_REGISTRY_FROM_BLOCK` | the deploy block | Where the indexer starts reading the registry's events. Default 0. |
 | `SA_REVENUE_WALLET` | any address you hold | Where released payments and swept revenue go. x402 payments are off without it. |
 | `SA_OPERATORS` | your operator's address | Wallets whose signatures open `/v1/ops` and `/metrics`, comma-separated. Without it both answer 404. |
-| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps their payments on the fork, though `/v1/config` still lists the other chains' caps; unset adds Base. |
+| `SA_PAY_CHAINS` | empty | Chains agents pay on besides Robinhood Chain. Empty keeps their payments on the fork, and `/v1/config` lists only Robinhood Chain's caps; unset adds Base. |
 
 Settings left unset here keep their defaults: the chain id (4663), the data folder (`./data`), one idle seat agent,
 the treasury (none), the caps and the seat settings. [Configuration](../reference/configuration.md) lists every one.
@@ -271,9 +271,18 @@ Quotes, signatures, x402 payments, the till, the agents' spend policy and the le
 
 ### The model key
 
-Without `SA_ANTHROPIC_API_KEY` the desk serves every page and answers quotes, and `/ready` fails `model`. Accepting a
-job or paying for a run or a seat is refused with 503 `screening_unavailable`, and nothing is charged: every brief is
-screened by the model first. [Rehearse a whole hire](../tutorials/rehearse-a-hire.md) shows work without a key.
+Without `SA_ANTHROPIC_API_KEY` the desk serves every page and answers quotes, and says it takes no work. `/v1/config`
+has `"takesWork": false`, and `/ready` fails `model` with "SA_ANTHROPIC_API_KEY is not set: the desk cannot review
+briefs or run agents, so it takes no work." Accepting a job or paying for a run or a seat is refused with 503
+`screening_unavailable`, since every brief is reviewed by the model first:
+
+```json
+{"error":"screening_unavailable","detail":"This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged."}
+```
+
+The answer carries no `Retry-After`, because asking again changes nothing. Only the brief rules, which decline what
+never fits, run before it; the per-wallet review limits come after.
+[Rehearse a whole hire](../tutorials/rehearse-a-hire.md) shows work without a key.
 
 ### Mail
 
@@ -336,7 +345,7 @@ otherwise, with each check's result:
 | `rpc` | the chain answers with its block number within 5 seconds |
 | `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY` |
 | `agent` | a pool agent that is not retired has recorded evidence |
-| `model` | `SA_ANTHROPIC_API_KEY` is set |
+| `model` | `SA_ANTHROPIC_API_KEY` is set; otherwise its detail says the desk takes no work |
 | `payments` | always; its detail says whether x402 is on and names the till |
 | `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |
 | `attention` | nothing needs a person: "Nothing needs a person.", or "Not checked yet." before the alerts loop's first pass. Otherwise it fails with the kinds only, such as "Needs a person: funding."; `ops alerts` has the details ([Alerts](operations.md#alerts)) |
@@ -362,6 +371,7 @@ Neither route is rate limited or logged per request.
 | `ops` exits 2: "SA_OPERATOR_KEY must hold the operator wallet's private key" | No operator key in the environment | `export SA_OPERATOR_KEY=0x...` |
 | `ops`: `not_an_operator` | The key is not one the desk lists | Add its address to `SA_OPERATORS` and restart |
 | `ops`: `not_found`, "Not found." | `SA_OPERATORS` is empty | Set it and restart |
+| `No anvil runs at <path> (<source>). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested.` from `npm run smoke:desk` or `npm run rehearse:fork` | `ANVIL_BIN`, or `~/.foundry/versions/stable/anvil` while it is unset, is not an anvil that runs. Both scripts print the anvil they start before the fork | `export ANVIL_BIN=$HOME/foundry-1.5.1/anvil` |
 | Calls on the fork fail with "Excess blob gas not set" | anvil 1.8.1 answers calls on the forked block that way until it mines a block of its own | Wait for a block (`--block-time 2` mines one every two seconds), or use anvil 1.5.1, the version CI runs |
 
 Outside development mode the desk checks its configuration and its enclave before it starts. [When the desk does not

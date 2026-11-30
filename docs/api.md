@@ -415,7 +415,7 @@ Answers:
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` This desk has no mail yet.
+- `503` This desk has no mail.
 
 ### `GET /v1/seats/{agentId}/schedules`
 

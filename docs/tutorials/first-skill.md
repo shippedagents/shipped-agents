@@ -22,17 +22,20 @@ at the end. [Skills](../skills.md) is the reference for every field used here.
 
 You need Node 24 and a checkout of [shippedagents/shipped-agents](https://github.com/shippedagents/shipped-agents)
 with `npm ci` run in it. Nothing is published to npm, so the command line runs from the checkout as
-`npm run -s cli --` (the `-s` keeps npm's own lines out of the output), and the skill's folder sits in the checkout's
-root while you work on it. Work from there:
+`npm run -s cli --` (the `-s` keeps npm's own lines out of the output). npm finds the checkout's script from any folder
+inside it, and the paths you pass are read from the folder you are in. Start in the checkout:
 
 ```sh
 cd shipped-agents
 ```
 
+A skill folder outside the checkout works too: run the same commands as `npm --prefix <checkout> run -s cli -- …`.
+
 ## Start the folder
 
 ```sh
 npm run -s cli -- skills init price-history
+cd price-history
 ```
 
 ```text
@@ -44,11 +47,11 @@ Next: write the steps in SKILL.md, fill in shipped.json, then run npm run cli --
 
 The folder's name becomes the skill's name, so it has to be lowercase letters, digits and single hyphens. `init`
 writes a `SKILL.md` to fill in and a `shipped.json` with a comment on every field, and it refuses a folder that
-already exists and is not empty.
+already exists and is not empty. The rest of the tutorial runs from inside the folder, so the commands name it `.`.
 
 ## Write SKILL.md
 
-Open `price-history/SKILL.md` and replace everything in it with this:
+Open `SKILL.md` and replace everything in it with this:
 
 ```markdown
 ---
@@ -107,7 +110,7 @@ The parts that matter most:
 Check what you have so far:
 
 ```sh
-npm run -s cli -- skills check price-history
+npm run -s cli -- skills check .
 ```
 
 ```text
@@ -126,7 +129,7 @@ agent's calls there would be refused. A warning never stops a skill. The next st
 
 ## Fill in shipped.json
 
-Open `price-history/shipped.json` and replace everything in it with this:
+Open `shipped.json` and replace everything in it with this:
 
 ```jsonc
 {
@@ -176,7 +179,7 @@ The file may carry `//` and `/* */` comments.
 ## Check it
 
 ```sh
-npm run -s cli -- skills check price-history
+npm run -s cli -- skills check .
 ```
 
 ```text
@@ -206,7 +209,7 @@ A common mistake is to write a host as a URL. In `shipped.json`, change the `hos
 Check again:
 
 ```sh
-npm run -s cli -- skills check price-history
+npm run -s cli -- skills check .
 echo $?
 ```
 
@@ -225,24 +228,24 @@ or submitted to the catalog, and a desk skips it when it loads. Put the line bac
   "hosts": ["prices.example.com"],
 ```
 
-and run `npm run -s cli -- skills check price-history` once more. It passes with the same hash as before, since the
-files are back to the same bytes.
+and check once more. It passes with the same hash as before, since the files are back to the same bytes.
 
 ## Pack it
 
 A seat installs a skill from a bundle: one JSON file holding every file of the skill, each in base64.
 
 ```sh
-npm run -s cli -- skills pack price-history --out price-history.skill.json
+npm run -s cli -- skills pack . --out ../price-history.skill.json
 ```
 
 ```text
-Wrote price-history.skill.json: price-history 0.1.0, 2 files.
+Wrote ../price-history.skill.json: price-history 0.1.0, 2 files.
 skill hash   0xdccde7aaaa64d5333f0bda093543c483a551fe5deaa9aa800b4e3a11630a593b
 bundle hash  0x7d26e7c4f184b367d83330b5f693afda5d5b9a998617929b56bac6674627d00b
 The skill hash is what a seat's record shows. The bundle hash is what a seat's client signs to install it.
 ```
 
+The bundle goes next to the folder, since any file inside the folder becomes part of the skill and changes its hash.
 `pack` checks the skill first and writes nothing when it is refused. The two hashes serve different readers:
 
 - The **skill hash** covers each file's path and SHA-256. It is what a seat's public record and the catalog show,
@@ -253,7 +256,7 @@ The skill hash is what a seat's record shows. The bundle hash is what a seat's c
 `skills hash` prints the skill hash on its own, for scripts:
 
 ```sh
-npm run -s cli -- skills hash price-history
+npm run -s cli -- skills hash .
 ```
 
 ```text
@@ -267,8 +270,8 @@ npm run -s cli -- skills hash price-history
 ## Where to go next
 
 - Install the skill on a seat you hold, and give it secrets when a skill needs them: [Skills and secrets on a
-  seat](../hire/seat-skills.md). `npm run -s cli -- seat skills <agentId> install ./price-history` checks and packs the
-  folder for you.
+  seat](../hire/seat-skills.md). From the skill folder, `npm run -s cli -- seat skills <agentId> install .` checks
+  and packs it for you.
 - List it in the catalog so agents on other clients' paid work can find and pay for your product: [List your
   product](../products/list.md).
 - Compare it with [the price-history example](../../examples/price-history), which adds a reference file the agent

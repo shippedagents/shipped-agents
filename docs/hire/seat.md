@@ -17,8 +17,8 @@ mail, and read what came of each one.
   x402. Nothing renews by itself.
 
 Commands run from a checkout of the repository ([Before you hire](../hiring.md) sets it up). The output on this page
-comes from a development desk with a scripted model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)), where
-`26697` is the seat's agent id, so use your own seat's; [Status](../status.md) says what is live.
+comes from a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), where a script plays
+the model and `26705` is the seat's agent id, so use your own seat's; [Status](../status.md) says what is live.
 
 ## Take a seat
 
@@ -53,34 +53,42 @@ no field for `ownPayees` or `visibility`.
 
 ```sh
 npm run cli -- hire seat --brief "Track daily closes for the tokens and stocks we name, and keep a note for each one." \
-  --skill price-history --payee 0xedda1C9735Fae3c299D7684f701a632bE74AEd47 --max 10 --yes
+  --max 10 --yes --wait   # --max is a ceiling: the most this seat may cost
 ```
 
 ```text
 …
 The quote matches your request, its terms and the desk's published facts.
 
-Hire agent 26697: Monthly seat
-  - Sign the engagement for a 30-day seat with agent 26697 (EIP-712, recorded on the Engagement Registry 0x88bdb01dC30E4cF0395B84D23fd347e6404bED6d on chain 4663).
+Hire agent 26705: Monthly seat
+  - Sign the engagement for a 30-day seat with agent 26705 (EIP-712, recorded on the Engagement Registry 0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F on chain 4663).
   - Pay … USDG over x402 into the desk's till …. The till releases the month's fee to the desk in steps as the month passes. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.
 …
 Signed the engagement.
 …
-Task 40a4129e-d2a8-4dbe-934d-0e88635a6d3e: The payment is being settled.
+Task 86be4524-9b02-4bec-9071-010a49f389f8: The payment is being settled.
+The payment settled, and the engagement is being recorded.
+The seat is active.
 …
-Task     40a4129e-d2a8-4dbe-934d-0e88635a6d3e
-Product  seat
-State    The payment is being settled.
-Agent    26697
-Client   0x23bee46971C598bF80D8EEB512df27fA4681A26E
+Task        86be4524-9b02-4bec-9071-010a49f389f8
+Product     seat
+State       The seat is active.
+Agent       26705
+Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
+Engagement  3
 …
+Updated     2026-11-30 15:11:10Z
+
+Send it work: npm run cli -- seat message 26705 "<instruction>"
+Its month, inbox and limits: npm run cli -- seat status 26705
 ```
 
-The price and the till's address are cut here. `--skill` repeats for each catalog product, `--payee` for each of your
-own addresses, and `--visibility public` makes the reports public. Without `--max`, in a terminal, the CLI quotes
-first and shows the price, and that price is the ceiling you confirm; with `--yes`, which signs without asking, or with
-no terminal, pass `--max`, the most you allow the seat to cost. `--wait` waits until the seat is active. If the command
-stops partway, run it again with `--resume <quoteId>`: nothing is paid twice.
+The price, the till's address and the payment are cut here. `--skill` adds a catalog product and repeats for each one,
+`--payee` names one of your own addresses and repeats too, and `--visibility public` makes the reports public. Without
+`--max`, in a terminal, the CLI quotes first and shows the price, and that price is the ceiling you confirm; with
+`--yes`, which signs without asking, or with no terminal, pass `--max`, the most you allow the seat to cost. `--wait`
+waits until the seat is active. If the command stops partway, run it again with `--resume <quoteId>`: nothing is paid
+twice.
 
 #### Library
 
@@ -132,21 +140,23 @@ refresh**. [Signatures and authentication](../reference/authentication.md#seats)
 Open **Your seats** at `/seats`, or **Open a seat by its number** with the seat's agent id, and choose **Sign and open
 the console**. The console's tabs are **Messages**, **Skills**, **Secrets**, **Mail contacts**, **Schedules**, **Usage
 and billing**, **Notes** and **Delete data**, under a header with the seat's state and the month's model use and
-spending.
+spending. A line under the seat's number says when the month ends and that nothing renews by itself; once you have
+paid a renewal, the date the seat is paid through; in grace, until when your data is kept and whether the seat can
+still be renewed.
 
 #### CLI
 
 ```sh
-npm run -s cli -- seat status 26697 | jq '{state, since, endsAt, graceUntil, renews, endedBy, inbox, next}'
+npm run -s cli -- seat status 26705 | jq '{state, since, endsAt, graceUntil, renews, endedBy, inbox, next}'
 ```
 
 ```json
 {
   "state": "active",
-  "since": 1796030689,
-  "endsAt": 1798626289,
+  "since": 1796051469,
+  "endsAt": 1798647070,
   "graceUntil": null,
-  "renews": true,
+  "renews": false,
   "endedBy": null,
   "inbox": null,
   "next": null
@@ -154,8 +164,10 @@ npm run -s cli -- seat status 26697 | jq '{state, since, endsAt, graceUntil, ren
 ```
 
 The full answer adds each month (`periods`, with its engagement, fee and what the till released or refunded), the
-month's `usage` against its allowances, top-up `credit` and the desk's `notices`. `renews` turns false once you
-cancel; it does not mean a payment is scheduled, since a seat renews only when you pay a renewal quote. `inbox` is null on a desk without mail.
+month's `usage` against its allowances, top-up `credit` and the desk's `notices`. `renews` is true only while a paid
+month follows the current one, so a new seat shows false. Nothing renews by itself: a seat continues only when you pay
+a renewal quote. `next` says what to do as the month nears its end or once the seat is in grace. `inbox` is null on a
+desk without mail.
 
 #### Library
 
@@ -168,7 +180,7 @@ const seat = await shipped.seat.status(seatId);
 | State | What it means | What you can do |
 | --- | --- | --- |
 | `active` | A paid month covers now. | Everything on this page. |
-| `grace` | The last paid month ended, or an operator ended the seat. Messages wait and your data is kept, for seven days unless the desk publishes another `seats.grace` in `/v1/config`. | Read, export, delete schedules, delete data, cancel a renewal, renew (unless an operator ended it). |
+| `grace` | The last paid month ended, or an operator ended the seat early. It takes no new messages, and your data is kept for seven days unless the desk publishes another `seats.grace` in `/v1/config`. | Read, export, delete schedules, delete data, renew (unless the seat was ended early). |
 | `releasing` | Grace is over. The seat's data is being wiped and checked. | Nothing: reads answer `no_seat`. |
 | `released` | The agent is idle again, for the next client. | Take a new seat. |
 
@@ -192,14 +204,14 @@ message, newest first, with **Working**, **Done** or **Stopped**.
 #### CLI
 
 ```sh
-npm run cli -- seat message 26697 "Get TSLA's daily closes for October from Example Prices and keep them in a note." --yes
+npm run cli -- seat message 26705 "Get TSLA's daily closes for October from Example Prices and keep them in a note." --yes
 ```
 
 ```text
-Message seat 26697
-  - Sign and send this message to seat 26697: Get TSLA's daily closes for October from Example Prices and keep them in a note.
-Sent. Task 132467d3-17d4-4b06-98bb-f513bb1fdf0a.
-Read what came of it: npm run cli -- seat results 26697
+Message seat 26705
+  - Sign and send this message to seat 26705: Get TSLA's daily closes for October from Example Prices and keep them in a note.
+Sent. Task f256d80d-69be-4a1d-a9ee-b504ce049124.
+Read what came of it: npm run cli -- seat results 26705
 ```
 
 `--file <path>` reads the message from a file, and `-` in place of the text reads standard input. Without `--yes` and
@@ -222,7 +234,7 @@ naming the share used, and the seat's notices keep one copy of it. A top-up rais
 | Refusal | Why | What to do |
 | --- | --- | --- |
 | 404 `no_seat` | No client holds a seat with that id. | Check the agent id. |
-| 410 `seat_ended` | The month is over and the seat is in grace. | Renew it ([Renew](seat-month.md#renew)). |
+| 410 `seat_ended` | The seat is in grace: its month is over, or it was ended early. The answer says which, and the date its data is kept until. | After a month that ran out, renew it ([Renew](seat-month.md#renew)). A seat ended early cannot be renewed: take what you need from it, then take a new seat. |
 | 410 `seat_released` | The seat has ended and is being released. | Take a new seat. |
 | 409 `not_started` | Between months: the next paid month starts later. The answer names the date. | Wait for it. |
 | 409 `usage_cap` | An allowance for the month is used up. | Top up, or wait for the next month. |
@@ -236,7 +248,9 @@ action, and sending it again is refused as `replayed`. To repeat one, sign it ag
 
 Each message's result holds the agent's `summary`, the full `body`, where it got `stuck`, and the `payments` it made,
 each with its label (`mark`), product, amount and transaction. Messages come newest first; `source` says whether you
-sent it (`client`), a schedule did (`schedule`) or mail woke the seat (`mail`).
+sent it (`client`), a schedule did (`schedule`) or mail woke the seat (`mail`). `notice` is null unless the desk has
+something to tell you about how the message ran, such as a payment that waited for funds
+([Top up](seat-month.md#top-up)); the console shows it under the message.
 
 <!-- tabs -->
 
@@ -247,41 +261,42 @@ The **Messages** tab lists every message with its result; **Show the whole resul
 #### CLI
 
 ```sh
-npm run -s cli -- seat results 26697 132467d3-17d4-4b06-98bb-f513bb1fdf0a | jq '{id, state, source, error, summary: .result.summary, payments: [.result.payments[] | {mark, product, amount, status}]}'
+npm run -s cli -- seat results 26705 f256d80d-69be-4a1d-a9ee-b504ce049124 | jq '{id, state, source, error, summary: .result.summary, payments: [.result.payments[] | {mark, product, amount, status}]}'
 ```
 
 ```json
 {
-  "id": "132467d3-17d4-4b06-98bb-f513bb1fdf0a",
+  "id": "f256d80d-69be-4a1d-a9ee-b504ce049124",
   "state": "delivered",
   "source": "client",
   "error": null,
-  "summary": "Done: Get TSLA's daily closes for October from Example Prices and keep them in a note.",
+  "summary": "Canned seat message from a scripted development desk: one note, one payment, this report.",
   "payments": [
     {
       "mark": "earned",
-      "product": "price-history",
-      "amount": "50000",
+      "product": null,
+      "amount": "250000",
       "status": "settled"
     }
   ]
 }
 ```
 
-The development desk ran a scripted model, so the summary echoes the message. Without a task id, `seat results
-26697` lists the messages a page at a time: `--limit` takes 1 to 100 (20 by default), and `--before` takes the `next`
+On the scripted desk every summary says the work was canned, and the payment is the canned purchase from the seat
+agent's own wallet, booked to no catalog product. Without a task id, `seat results
+26705` lists the messages a page at a time: `--limit` takes 1 to 100 (20 by default), and `--before` takes the `next`
 cursor from the page before.
 
 ```sh
-npm run -s cli -- seat results 26697 --limit 1 | jq '{ids: [.messages[].id], next}'
+npm run -s cli -- seat results 26705 --limit 1 | jq '{ids: [.messages[].id], next}'
 ```
 
 ```json
 {
   "ids": [
-    "302ca25b-f232-4206-aade-95b842881239"
+    "f256d80d-69be-4a1d-a9ee-b504ce049124"
   ],
-  "next": "MTc5NjAzMDY5ODozMDJjYTI1Yi1mMjMyLTQyMDYtYWFkZS05NWI4NDI4ODEyMzk"
+  "next": "MTc5NjA1MTQ3NzpmMjU2ZDgwZC02OWJlLTRhMWQtYTllZS1iNTA0Y2UwNDkxMjQ"
 }
 ```
 
@@ -325,8 +340,8 @@ Each due time has one outcome, which the schedule's `recent` list keeps (the las
 | `cap` | Skipped: allowance used | An allowance for the month is used up. |
 | `paused` | Skipped: paused | No paid month covers the time. |
 
-Schedules run only while the seat is active. The CLI lists them; adding and deleting them is in the web app and the
-library.
+Schedules run only while the seat is active. Adding one needs an active seat; deleting one works in grace too. The
+CLI lists them; adding and deleting them is in the web app and the library.
 
 <!-- tabs -->
 
@@ -339,7 +354,7 @@ delete**.
 #### CLI
 
 ```sh
-npm run cli -- seat schedules 26697
+npm run cli -- seat schedules 26705
 ```
 
 ```json
@@ -368,7 +383,7 @@ console.log(schedule);
 
 ```text
 {
-  id: '6a3792af-f4b6-44c6-b4b4-ad548173bc0f',
+  id: 'c1bba82b-d939-43ec-aa6a-a750cb12dc0a',
   text: "Get yesterday's closes for TSLA and AAPL and add them to their notes.",
   days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ],
   times: [ '08:30' ],
@@ -430,13 +445,15 @@ messages and schedules work as usual.
 #### Web app
 
 On the **Mail contacts** tab, enter addresses in **Allow addresses**, at most 50 at a time, and choose **Sign and
-allow**. A sender who wrote first shows **Allow**, which makes it a contact that can wake the seat.
+allow**. A sender who wrote first shows **Allow**, which makes it a contact that can wake the seat. On a desk without
+mail the tab opens on **This desk has no mail**, "Seat inboxes are not switched on here, so contacts cannot be
+added. Messages and schedules work as usual.", with no form and nothing to sign.
 
 #### CLI
 
 ```sh
-npm run cli -- seat contacts 26697
-npm run cli -- seat contacts 26697 add partner@example.com --yes
+npm run cli -- seat contacts 26705
+npm run cli -- seat contacts 26705 add partner@example.com --yes
 ```
 
 ```text
@@ -444,12 +461,12 @@ npm run cli -- seat contacts 26697 add partner@example.com --yes
   "contacts": []
 }
 
-Add contacts to seat 26697
-  - Sign to let seat 26697 write to, and be woken by, partner@example.com.
-This desk does not send or receive mail yet, so a seat keeps no contacts.
+Add contacts to seat 26705
+  - Sign to let seat 26705 write to, and be woken by, partner@example.com.
+This desk does not send or receive mail, so a seat keeps no contacts.
 ```
 
-That desk had no mail. No command removes a contact.
+That desk has no mail, so the second command signed nothing and exited with 1. No command removes a contact.
 
 #### Library
 
@@ -475,19 +492,21 @@ The **Notes** tab lists the notes. **Export all notes** downloads them as `seat-
 #### CLI
 
 ```sh
-npm run cli -- seat notes 26697
-npm run cli -- seat notes 26697 closes-tsla
-npm run cli -- seat notes 26697 --export --out notebook.md
+npm run cli -- seat notes 26705
+npm run cli -- seat notes 26705 scripted
+npm run cli -- seat notes 26705 --export --out notebook.md
 ```
 
 ```text
-closes-tsla  51 bytes
-# closes-tsla
+scripted  99 bytes
+# scripted
 
-TSLA daily closes for October, from Example Prices.
+Last seat message: Get TSLA's daily closes for October from Example Prices and keep them in a note.
 
 Saved to notebook.md.
 ```
+
+The scripted desk's agent keeps one note, `scripted`, with the last message it was sent.
 
 The exported file starts with the seat, the wallet it was exported for and the date, lists the notes, then holds each
 one under its own heading.
@@ -500,7 +519,18 @@ const note = await shipped.seat.notes.read(seatId, "closes-tsla");
 const notebook = await shipped.seat.notes.export(seatId);
 ```
 
+Each entry in `notes` is `{ name, bytes, url }`, where `url` is the note's download address, and
+`shipped.seat.notes.remove(seatId, name)` removes one.
+
 <!-- /tabs -->
+
+A note whose stored copy can no longer be opened is listed with `bytes: null` and `unreadable: true`, and `seat notes`
+prints `<name>  cannot be opened: remove it in the seat console, and the agent can write it again`. Reading it answers
+409 `note_unreadable`, "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it
+again.", and the export leaves it out and names it: "Left out because their stored copies can no longer be opened: …".
+The console's **Notes** tab shows **Remove it** beside such a note. The library's `seat.notes.remove` and
+`POST /v1/seats/<agentId>/notes/<name>/delete`, signed as every seat action is, remove any note; the CLI has no command
+for it.
 
 Notes are wiped when the seat is released, or at once when you delete the seat's data ([Delete the seat's data
 now](seat-month.md#delete-the-seats-data-now)). Export them first if you want to keep them.

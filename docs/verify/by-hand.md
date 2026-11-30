@@ -8,9 +8,9 @@ Each step below runs one check that takes a computation, with the output it prin
 check needs another tool: `attestation` reads dstack's MessagePack attestation, which dstack's own `dstack-verifier`
 decodes.
 
-The desk steps ran against a development desk on a local fork of Robinhood Chain, on the ports [Run a development
-desk](../tutorials/development-desk.md) uses (fork 8641, desk 8642), with a scripted model in place of Claude so that
-its agent 26699 could do one job and one commissioned run. No desk is deployed yet ([Status](../status.md)), and a
+The desk steps ran against a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) on a
+local fork of Robinhood Chain (fork 8641, desk 8642), the one [verify ledger](ledger.md#run-it) reads, whose agent
+26704 had done three jobs and two commissioned runs. No desk is deployed yet ([Status](../status.md)), and a
 development desk has no TDX quotes, so the quote steps ran on the evidence recorded from dstack's simulator that the
 repository keeps in [test/fixtures/dstack](../../test/fixtures/dstack). Each loop prints nothing when every check
 holds.
@@ -31,8 +31,8 @@ this address and never one the desk names.
 ```sh
 DESK=http://127.0.0.1:8642
 RPC=http://127.0.0.1:8641
-REGISTRY=0x6fA1778a833D7c202Bd4fAFb57948632b4b144Fd
-ID=26699
+REGISTRY=0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F
+ID=26704
 ```
 
 `cast logs` sends one request for the whole block range it is given. If your endpoint refuses a range that wide, split
@@ -50,9 +50,9 @@ cast call $REGISTRY 'runtimeOf(uint256)(string,bytes32,bytes32,bytes32,uint64)' 
 ```text
 "dev"
 0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
-0x3cc36d0876633c83eaf567a401e5b5ac6e9a891e607254872041a0c5d8de8633
-0x63e5d7050069894191e75131bf16184616432424aa6dc2e7b53dbbae9214a6d2
-1796037250 [1.796e9]
+0x48d855f8a92b3128df64d335a0d42d9681df6c2392ba356ddeef414efb295ec7
+0xa9e5adb0311fc4a5a0d1df9ce8e8f349533d47154acbbc3bfecd9bd9340b72a7
+1796051326 [1.796e9]
 ```
 
 All zeros means there is no current record: none was set, or the provider or the wallet changed since. The document's
@@ -71,9 +71,9 @@ cast logs --rpc-url $RPC --address $REGISTRY --from-block $((AT - 20)) --to-bloc
 ```text
 "dev"
 0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
-"http://127.0.0.1:8642/agents/26699/evidence.json"
-0x3cc36d0876633c83eaf567a401e5b5ac6e9a891e607254872041a0c5d8de8633
-0x63e5d7050069894191e75131bf16184616432424aa6dc2e7b53dbbae9214a6d2
+"http://127.0.0.1:8642/agents/26704/evidence.json"
+0x48d855f8a92b3128df64d335a0d42d9681df6c2392ba356ddeef414efb295ec7
+0xa9e5adb0311fc4a5a0d1df9ce8e8f349533d47154acbbc3bfecd9bd9340b72a7
 ```
 
 Download the document from that address and hash the exact bytes; the result is the third value `runtimeOf` returned.
@@ -88,7 +88,7 @@ jq -j .appCompose evidence.json | shasum -a 256
 ```
 
 ```text
-0x3cc36d0876633c83eaf567a401e5b5ac6e9a891e607254872041a0c5d8de8633
+0x48d855f8a92b3128df64d335a0d42d9681df6c2392ba356ddeef414efb295ec7
 0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
 cce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe  -
 ```
@@ -105,9 +105,9 @@ jq -r .binding evidence.json
 ```
 
 ```text
-0x63e5d7050069894191e75131bf16184616432424aa6dc2e7b53dbbae9214a6d2
-0x63e5d7050069894191e75131bf16184616432424aa6dc2e7b53dbbae9214a6d2
-0x63e5d7050069894191e75131bf16184616432424aa6dc2e7b53dbbae9214a6d2
+0xa9e5adb0311fc4a5a0d1df9ce8e8f349533d47154acbbc3bfecd9bd9340b72a7
+0xa9e5adb0311fc4a5a0d1df9ce8e8f349533d47154acbbc3bfecd9bd9340b72a7
+0xa9e5adb0311fc4a5a0d1df9ce8e8f349533d47154acbbc3bfecd9bd9340b72a7
 ```
 
 To check every agent the desk lists at once, this loop reads each page of the list (50 agents to a page) and prints a
@@ -367,7 +367,7 @@ echo $prev
 ```
 
 ```text
-0xdbfd6b40f6835aae46af425ce9781bc051f90e4f7a91d6250f5143dd759c8043
+0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
 ```
 
 Only the final head printed: no line broke. With one amount changed in a copy of the export (`250000` to `250001` on
@@ -375,7 +375,7 @@ line 3), the same loop prints the break before the head:
 
 ```text
 hash breaks at 2
-0xdbfd6b40f6835aae46af425ce9781bc051f90e4f7a91d6250f5143dd759c8043
+0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
 ```
 
 `jq -cS` matches the canonical form for the values a public ledger holds (whole numbers, booleans, `null`, ASCII
@@ -417,10 +417,10 @@ jq -r .head checkpoint.json
 ```
 
 ```text
-0x4b632e799ef07d7c80874ba1fcd212832caae1abf0a4a6915b85bcdb114ec682
-0x4b632e799ef07d7c80874ba1fcd212832caae1abf0a4a6915b85bcdb114ec682
-0xdbfd6b40f6835aae46af425ce9781bc051f90e4f7a91d6250f5143dd759c8043
-0xdbfd6b40f6835aae46af425ce9781bc051f90e4f7a91d6250f5143dd759c8043
+0x3ae2e9ee73d5094692d898e5d5d52b596459020a2397482f53417ed5949ac212
+0x3ae2e9ee73d5094692d898e5d5d52b596459020a2397482f53417ed5949ac212
+0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
+0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
 ```
 
 Every earlier checkpoint has to name a head the export has, and one over no entries names 32 zero bytes. This loop
@@ -435,8 +435,8 @@ jq -c '.checkpoints[] | [.n, .count, .head]' checkpoints.json | while read -r c;
 done
 ```
 
-It printed nothing, for three checkpoints: one over no entries, made when the agent was new, and one after each
-delivery.
+It printed nothing, for six checkpoints: one over no entries, made when the agent was new, and one after each of its
+five deliveries.
 
 On a TDX checkpoint, `.attestation.quote` is checked as the evidence's quote is above, with two differences: the
 report data is the checkpoint's `data` followed by the `shipped-agents/deliverable` tag, and the event log to replay is
@@ -457,10 +457,10 @@ cast receipt $TX --rpc-url $RPC --json | jq -c '.status, (.logs[] | select(.topi
 ```
 
 ```text
-{"agentId":"26699","at":1796037308,"hash":"0xb76515ab4fc8961cb1746adbfc93001beebf7434f41b98fff1cb2a272dc7f5ff","prev":"0x08176acd1dc7a753b59cf99a4fe5d8aabceb3f333733af99c1171bdd6ab47567","ref":2,"seq":4,"tx":"0x4c0857fcf86e071fe4096715cc0da402c5a393ed84b49a658e111834a3b19e41","type":"settled"}
-{"asset":"0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168","payee":"0xf2c304B95565b5DaCb94Beb96b27040F9475a76B","amount":"250000"}
+{"agentId":"26704","at":1796051399,"hash":"0xc45aae03f86700dfdae4fe56a371a993e1e4c673f4eb2045fdf37f84fc86235f","prev":"0x526b58c9688bbd371877d3b9e894807400d392a96cc43a9b0496c29cc6390957","ref":2,"seq":4,"tx":"0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32","type":"settled"}
+{"asset":"0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168","payee":"0xa3c04a648D4410Bf1C444630BA89CddE1638651D","amount":"250000"}
 "0x1"
-{"address":"0x5fc5360d0400a0fd4f2af552add042d716f1d168","from":"0x000000000000000000000000421dcc2ccb99ede58f0acd6c77d6c7db00ce790d","to":"0x000000000000000000000000f2c304b95565b5dacb94beb96b27040f9475a76b","amount":"0x000000000000000000000000000000000000000000000000000000000003d090"}
+{"address":"0x5fc5360d0400a0fd4f2af552add042d716f1d168","from":"0x000000000000000000000000f6214ad3ec260c456987415a89a7488b5bdf2542","to":"0x000000000000000000000000a3c04a648d4410bf1c444630ba89cdde1638651d","amount":"0x000000000000000000000000000000000000000000000000000000000003d090"}
 ```
 
 `0x3d090` is 250000 (`cast to-dec`). Each transfer log backs one entry only. For an ETH payment (`asset` is the zero
@@ -474,7 +474,7 @@ cast call $IDENTITY 'getAgentWallet(uint256)(address)' $ID --rpc-url $RPC
 ```
 
 ```text
-0x421dcC2ccB99eDE58F0ACD6C77D6C7DB00Ce790D
+0xf6214aD3ec260C456987415A89a7488b5BdF2542
 ```
 
 An earlier wallet of the agent counts too. Every wallet the agent has had is in the Identity Registry's `MetadataSet`
@@ -488,7 +488,7 @@ cast logs --rpc-url $RPC --address $IDENTITY --from-block $FROM \
 ```
 
 ```text
-0x421dcc2ccb99ede58f0acd6c77d6c7db00ce790d
+0xf6214ad3ec260c456987415a89a7488b5bdf2542
 ```
 
 A card purchase is sent from the card wallet its entry names in `via`, and a `float` entry records money the agent
@@ -517,17 +517,20 @@ cast logs --rpc-url $RPC --address $REGISTRY --from-block $FROM \
 ```
 
 ```text
-["0x38C257D5274431cB7dc52D2E2ddD1f8A9d6C75ED"]
-{"engagementId":"0x0000000000000000000000000000000000000000000000000000000000000001","agentId":"0x000000000000000000000000000000000000000000000000000000000000684b","client":"0x0000000000000000000000006a3ea6e517dba00898a4cf5502a8a94926f21959","provider":"0x00000000000000000000000038c257d5274431cb7dc52d2e2ddd1f8a9d6c75ed"}
-{"engagementId":"0x0000000000000000000000000000000000000000000000000000000000000002","agentId":"0x000000000000000000000000000000000000000000000000000000000000684b","client":"0x0000000000000000000000006a3ea6e517dba00898a4cf5502a8a94926f21959","provider":"0x00000000000000000000000038c257d5274431cb7dc52d2e2ddd1f8a9d6c75ed"}
+["0x903A58265692Bc7067d47171195365A28484Fe7c"]
+{"engagementId":"0x0000000000000000000000000000000000000000000000000000000000000001","agentId":"0x0000000000000000000000000000000000000000000000000000000000006850","client":"0x0000000000000000000000004aeaae928ca597c2ba1a42d124c48ad20cc2de3c","provider":"0x000000000000000000000000903a58265692bc7067d47171195365a28484fe7c"}
+{"engagementId":"0x0000000000000000000000000000000000000000000000000000000000000002","agentId":"0x0000000000000000000000000000000000000000000000000000000000006850","client":"0x0000000000000000000000004aeaae928ca597c2ba1a42d124c48ad20cc2de3c","provider":"0x000000000000000000000000903a58265692bc7067d47171195365a28484fe7c"}
+{"engagementId":"0x0000000000000000000000000000000000000000000000000000000000000003","agentId":"0x0000000000000000000000000000000000000000000000000000000000006851","client":"0x0000000000000000000000004aeaae928ca597c2ba1a42d124c48ad20cc2de3c","provider":"0x000000000000000000000000903a58265692bc7067d47171195365a28484fe7c"}
+…
+{"engagementId":"0x0000000000000000000000000000000000000000000000000000000000000006","agentId":"0x0000000000000000000000000000000000000000000000000000000000006850","client":"0x0000000000000000000000001683f8960e02d927978d10a6afb02540b32dfbfa","provider":"0x000000000000000000000000903a58265692bc7067d47171195365a28484fe7c"}
 ```
 
 The registry check printed nothing: the numbers name the registry set at the start. When `getEngagement(1)` reverts,
 no engagement exists yet and there are no hires.
 
-Keep the engagements whose provider is in `providers`: they are the hires, and `/numbers/hires.json` has to list
-exactly these, with the same agent (`0x684b` is 26699), client and provider. Every USDG transfer out of the till has to
-be a refund or a release the hires export lists:
+Keep the engagements whose provider is in `providers`: they are the hires, and `/numbers/hires.json` has to list exactly
+these, with the same agent (`0x6850` is 26704, `0x6851` the seat agent 26705), client and provider. Every USDG transfer
+out of the till has to be a refund or a release the hires export lists:
 
 ```sh
 cast logs --rpc-url $RPC --address 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168 --from-block $FROM \
@@ -536,8 +539,10 @@ curl -s $DESK/numbers/hires.json | jq -c '.hires[] | select(.payment) | .moves[]
 ```
 
 ```text
-{"tx":"0xe8efede2c92ab36a3ea1f59de8fef65eabcffb6752d7b381395f32c7254dba21","to":"0x0000000000000000000000004641827843606cc22a7cb53d1e2e1d619e853aaa"}
-{"kind":"release","to":"0x4641827843606cc22a7cB53D1E2e1D619e853aAA","tx":"0xe8efede2c92ab36a3ea1f59de8fef65eabcffb6752d7b381395f32c7254dba21"}
+{"tx":"0x86c5b1bcf35df5fb5f6bb6e2a674c516b54bd5cf8f935dd62b442f0bd9cc0baf","to":"0x000000000000000000000000c9d63038fb411de641dc9231599052d1d9903209"}
+{"tx":"0x7c88d2f4aa77cb75b35cbbc5c2ed67bad84e6a154335879bc355c1dd677a7ae1","to":"0x000000000000000000000000c9d63038fb411de641dc9231599052d1d9903209"}
+{"kind":"release","to":"0xC9D63038Fb411De641dC9231599052D1d9903209","tx":"0x86c5b1bcf35df5fb5f6bb6e2a674c516b54bd5cf8f935dd62b442f0bd9cc0baf"}
+{"kind":"release","to":"0xC9D63038Fb411De641dC9231599052D1d9903209","tx":"0x7c88d2f4aa77cb75b35cbbc5c2ed67bad84e6a154335879bc355c1dd677a7ae1"}
 ```
 
 Each payment into the till is checked the same way as a settled payment: its `tx` moves the listed amount of the price's
@@ -559,12 +564,14 @@ cast call $DEEDS "$SIG" 11 --rpc-url $RPC --json | jq -c '.[0] | {creator: .[0],
 ```
 
 ```text
-{"creator":"0x421dcC2ccB99eDE58F0ACD6C77D6C7DB00Ce790D","status":4,"ruling":1,"remainderBps":10000,"ruledBy":"0x790e9b696B6FFa222f0E257B70Cb335ed177318A","refundTo":"0x6a3ea6E517dBa00898A4cf5502a8A94926F21959","amount":"…"}
+{"creator":"0xf6214aD3ec260C456987415A89a7488b5BdF2542","status":4,"ruling":1,"remainderBps":10000,"ruledBy":"0xF40Ba87aAB94fA1210A881a8d35dD93eb4973597","refundTo":"0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C","amount":"…"}
 ```
 
 The amount is cut here, since it is the job's price. The job id is the hire's `job.id` in `/numbers/hires.json`.
-`verify numbers` checks that the deed exists and that `refundTo` is the hire's client; compare the creator with the
-hire's `agentWallet` yourself (here both are `0x421dcC2ccB99eDE58F0ACD6C77D6C7DB00Ce790D`).
+`verify numbers` checks that the deed exists, that `refundTo` is the hire's client, and that the creator is a wallet
+the hire's agent had: the hire's `agentWallet` or one its `MetadataSet` events set (the `cast logs` query in
+[A settled payment](#a-settled-payment), from the block the numbers start at). Here the creator is the hire's
+`agentWallet`, `0xf6214aD3ec260C456987415A89a7488b5BdF2542`.
 [verify numbers](numbers.md#the-figures-and-their-methods) explains how each outcome counts.
 
 ## The remaining checks
@@ -578,7 +585,7 @@ These checks compare one value with another, with the commands above or one `cas
 | `format`, `subject` | The document's `format` is `shipped-agents/runtime-evidence/v1`, its `chainId` is 4663, and its `identityRegistry`, `agentId` and `agentWallet` are `$IDENTITY`, `$ID` and `$WALLET` |
 | `attested` | `type` is `tdx` and the document has a quote |
 | `allowed`, `app_pinned`, `kms_pinned`, `os_pinned`, `boot_pinned` | The measured compose hash, app id, key provider id, OS image and MRTD with RTMR0 to RTMR2 are among the values you trust ([Pins and where each value comes from](evidence.md#pins-and-where-each-value-comes-from)) |
-| `checkpoint_format`, `checkpoint_subject` | The latest checkpoint's `format` is `shipped-agents/ledger-checkpoint/v1`, `count` is a whole number, `head` and `ledgerHead` are 32 bytes of lowercase hex, `chainId` is 4663 and `agentId` is `$ID` |
+| `checkpoint_format`, `checkpoint_subject` | The latest checkpoint's `format` is `shipped-agents/ledger-checkpoint/v1`, `count` is a whole number, `head` and `ledgerHead` are 32 bytes of lowercase hex, `chainId` is 4663, `identityRegistry` is `$IDENTITY` and `agentId` is `$ID` |
 | `chain` (numbers) | `cast chain-id --rpc-url $RPC` is the numbers' `chainId` |
 | `ledgers_complete`, `ledgers` | Every agent hired on chain has an entry in the numbers' `ledgers`, and each of those ledgers passes the ledger steps above |
 | The figures | Recomputed from the hires, the jobs and the ledgers with the methods in [verify numbers](numbers.md#the-figures-and-their-methods), they equal each figure's `value` in `/numbers.json` |

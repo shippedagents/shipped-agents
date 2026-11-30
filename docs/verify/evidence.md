@@ -61,7 +61,7 @@ reformat it before hashing.
 | `instanceId` | hex or null | The CVM instance id, as dstack reports it | `null` |
 | `osImageHash` | hex or null | The dstack OS image hash, as dstack reports it | `null` |
 | `appCompose` | string | dstack's app compose, verbatim: the docker compose file with the image digest and every setting, and the CVM's flags | `{"runner":"dev","note":"not a trusted execution environment"}` |
-| `vmConfig` | string or null | The VM configuration dstack booted with (CPU count, memory, OS image), needed to recompute RTMR0. Not compared with the attestation; to compute RTMR0, read `config` from the attestation itself | `null` |
+| `vmConfig` | string or null | The VM configuration dstack booted with (CPU count, memory, OS image), needed to recompute RTMR0. When present, `attestation` requires it to be the `config` in dstack's attestation | `null` |
 | `quote` | hex or null | The raw TDX quote | `null` |
 | `eventLog` | array | The full event log: boot events for RTMR0 to RTMR2 and dstack's runtime events for RTMR3 | `[]` |
 | `attestation` | hex or null | dstack's v1 attestation (MessagePack) that `quote`, `eventLog` and `vmConfig` were taken from | `null` |
@@ -144,7 +144,7 @@ supply is listed separately as not checked, never as passed.
 | `quote` | A TDX quote this code can read | Version 4 or 5, attestation key type 2 (ECDSA P-256), TEE type `0x81`; a v5 body must be a TD 1.0, 1.5 or 1.5ex report |
 | `report_data` | The quote was made for this agent and wallet | The report data is `binding` followed by the `shipped-agents/binding` tag |
 | `td_attributes` | Nothing outside the TD can read or move its state | Debug (bit 0), profiling (bits 4 to 6), migration (bit 29) and service TDs (bit 17) are off, SEPT_VE_DISABLE (bit 28) is on, and a TD 1.5 report binds no service TD |
-| `attestation` | The quote and log are the ones dstack attested | The quote, event log and report data equal those inside dstack's attestation |
+| `attestation` | The quote, log and VM configuration are the ones dstack attested | The quote, event log and report data equal those inside dstack's attestation, and `vmConfig`, when present, is its `config` |
 | `event_log` | Every runtime event follows from its content | Each runtime event's digest recomputes as above, only in RTMR3, and RTMR3 holds no other type |
 | `boot_log` | The boot log is the one the quote measured | Replaying the log gives the quote's RTMR0, RTMR1 and RTMR2 |
 | `rtmr3` | The runtime log is the one the quote measured | Replaying the log gives the quote's RTMR3 |
@@ -190,7 +190,7 @@ ok    compose            sha256 of the app compose is the measurement on chain.
 ok    quote              A TDX v4 quote with a td10 report.
 ok    report_data        The quote's report data is the binding.
 ok    td_attributes      The TD runs without debug, profiling, migration or service TDs.
-ok    attestation        The quote, event log and report data are the ones in dstack's attestation.
+ok    attestation        The quote, event log, report data and VM configuration are the ones in dstack's attestation.
 ok    event_log          Every runtime event's digest follows from its name and payload.
 ok    boot_log           Replaying the boot events gives the quote's RTMR0, RTMR1 and RTMR2.
 ok    rtmr3              Replaying the runtime events gives the quote's RTMR3.
