@@ -62,6 +62,11 @@ test("a desk with no model key says in /ready and /v1/config that it takes no wo
   assert.equal(((await (await desk.booted.app.request("/v1/config")).json()) as { takesWork: boolean }).takesWork, false);
 });
 
+test("/v1/config lists caps only for the chains the agents pay on", async () => {
+  const { caps } = (await (await desk.booted.app.request("/v1/config")).json()) as { caps: { chainId: number }[] };
+  assert.deepEqual(caps.filter((c) => c.chainId !== 31337), [], "SA_PAY_CHAINS is empty, so nothing on Base or any other chain");
+});
+
 test("/ready reports the indexer's lag against a fresh head", async () => {
   const indexer = async () => ((await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> }).checks.indexer;
   assert.deepEqual(await indexer(), { ok: true, detail: "20 blocks behind the head." });

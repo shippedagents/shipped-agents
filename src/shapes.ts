@@ -207,7 +207,7 @@ export const configSchema = z.strictObject({
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
   reviewWindow: z.number().int(),
-  caps: z.array(capSchema).describe("Per asset and chain: the most one payment, one task and one day may spend, in the asset's smallest unit."),
+  caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
   takesWork: z.boolean().describe("False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."),
   email: z.boolean(),

@@ -290,7 +290,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return c.body(metrics.render(gauges()), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
   });
   app.get("/openapi.json", (c) => c.json(openapi(config)));
-  app.get("/v1/config", (c) => c.json(configSchema.parse({ ...publicView(config), till: getAddress(till.address) })));
+  // Caps for a chain the agents do not pay on (not in SA_PAY_CHAINS, or with no RPC) would promise spending that never happens.
+  const paysOn = (chainId: number) => chains.networks?.has(chainId) ?? chainId === config.chainId;
+  app.get("/v1/config", (c) => {
+    const view = publicView(config);
+    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), till: getAddress(till.address) }));
+  });
 
   app.post("/v1/quotes", async (c) => {
     const body = await c.req.json().catch(() => {

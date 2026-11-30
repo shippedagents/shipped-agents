@@ -443,7 +443,7 @@
                         ],
                         "additionalProperties": false
                       },
-                      "description": "Per asset and chain: the most one payment, one task and one day may spend, in the asset's smallest unit."
+                      "description": "Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."
                     },
                     "model": {
                       "type": "string"
