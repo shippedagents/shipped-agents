@@ -7,6 +7,7 @@ import { registerExactEvmScheme as registerFacilitator } from "@x402/evm/exact/f
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { x402ResourceServer } from "@x402/hono";
 import type { Chains } from "./chain.ts";
+import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 
 export const networkOf = (chainId: number) => `eip155:${chainId}` as const;
@@ -32,7 +33,8 @@ export function localFacilitator(chains: Chains, account: LocalAccount): Facilit
   const facilitator = registerFacilitator(new x402Facilitator(), { signer, networks: networkOf(chains.chain.id) });
   return {
     verify: (payload, requirements) => facilitator.verify(payload, requirements),
-    settle: (payload, requirements) => facilitator.settle(payload, requirements),
+    // The task is found from the payment's settlement transaction when the accounts are read.
+    settle: (payload, requirements) => spending({ purpose: "till" }, () => facilitator.settle(payload, requirements)),
     getSupported: async () => facilitator.getSupported() as SupportedResponse,
   };
 }

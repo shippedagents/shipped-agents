@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { createAdaptorServer, type ServerType } from "@hono/node-server";
 import { getAddress, type Address, type LocalAccount, type Transport } from "viem";
+import { gasBook, type GasBook } from "./accounts.ts";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
 import { attention, type Attention } from "./alerts.ts";
@@ -8,7 +9,7 @@ import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type W
 import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
-import { connect, DEEDS, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
+import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
@@ -58,6 +59,7 @@ export interface Parts {
   seatSkills: SeatSkills;
   usage: SeatUsage;
   holdings: Holdings;
+  gas: GasBook;
 }
 
 export interface BootOptions {
@@ -133,6 +135,8 @@ export async function boot(config: Config, options: BootOptions) {
   const mismatched = await verifyDomains(chains);
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
+  const gas = gasBook(store.db, { log });
+  meterSends(gas.meter);
   const policy = policyOf(config.caps, config.blocked ?? []);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log });
@@ -149,7 +153,7 @@ export async function boot(config: Config, options: BootOptions) {
   const wipers: Wiper[] = [];
   const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: seatSkills, wipers, log });
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
-  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings };
+  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings, gas };
   const { margin, maxSeconds } = workerSettings();
   const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message, level = "info") => log[level](message) }).screen;
   // The alerts are built further down; by the time a seat starts they exist.
@@ -191,7 +195,7 @@ export async function boot(config: Config, options: BootOptions) {
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
-  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, ...(options.net ? { net: options.net } : {}) });
+  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, ...(options.net ? { net: options.net } : {}) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer);
@@ -214,6 +218,8 @@ export async function boot(config: Config, options: BootOptions) {
   /** Checks other modules add, such as the indexer's lag. */
   const probes = new Map<string, Probe>();
   const funding = async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] });
+  /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
+  const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), log });
 
   async function ready(): Promise<Readiness> {
@@ -278,7 +284,7 @@ export async function boot(config: Config, options: BootOptions) {
     facilitator,
     limits,
     auth,
-    ops: { pool, books, funding, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail, alerts },
+    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail, alerts },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -299,7 +305,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; alerts?: Pick<Attention, "loop" | "pass">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -334,6 +340,7 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
         await booted.holdings?.tick();
       }],
       ["pool", () => booted.pool.keep()],
+      ...(booted.gas && booted.chains ? [["gas", () => booted.gas!.reconcile(booted.chains!)] as [string, () => Promise<unknown>]] : []),
     ]),
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),

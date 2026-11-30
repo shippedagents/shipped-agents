@@ -2,6 +2,7 @@ import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccoun
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
 import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
+import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { evidenceHashOf } from "./evidence.ts";
@@ -70,7 +71,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
     store.agents.setEvidence(agentId.toString(), served);
     const hash = evidenceHashOf(served);
-    await deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash);
+    await spending({ purpose: "evidence", agentId: agentId.toString() }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
     recorded.set(agentId.toString(), hash);
     return hash;
   }
@@ -118,14 +119,14 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
       store.pending.registering(pending.key_name, Number(await chains.reads.getBlockNumber()));
       const account = keys.load(pending.key_name);
       // The URI names the registration file by id, which only exists after registering; `finish` sets it.
-      ({ agentId } = await registerAgent(sender(chains.reads, chains.writer(account), account), IDENTITY_REGISTRY, ""));
+      ({ agentId } = await spending({ purpose: "registration" }, () => registerAgent(sender(chains.reads, chains.writer(account), account), IDENTITY_REGISTRY, "")));
     }
     const id = agentId.toString();
     store.tx(() => {
       store.agents.add({ agent_id: id, wallet: pending.wallet, key_name: pending.key_name, kind: pending.kind, status: "idle" });
       store.pending.remove(pending.key_name);
     });
-    await finish(store.agents.get(id)!);
+    await spending({ purpose: "registration", agentId: id }, () => finish(store.agents.get(id)!));
     return load(store.agents.get(id)!);
   }
 
@@ -161,7 +162,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const at = Math.floor(Date.now() / 1000);
     store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
     const pending = store.db.prepare("select from_key, successor from wallet_rotations where agent_id = ?").get(agentId) as { from_key: string; successor: string };
-    const rotation = await rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [USDG], attest });
+    const rotation = await spending({ purpose: "rotation", agentId }, () => rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [USDG], attest }));
     store.tx(() => {
       store.agents.rekey(agentId, rotation.to, rotation.keyName);
       store.db.prepare("delete from wallet_rotations where agent_id = ?").run(agentId);
@@ -201,7 +202,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
       for (const row of store.agents.list()) {
         if (row.status === "retired") continue;
         try {
-          if (!row.evidence) await finish(row);
+          if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
           // Readers reject evidence after 30 days, and evidence that names other code than the CVM runs, so both
           // renew; so does evidence whose hash never reached the registry.
           else if (staleEvidence(row.evidence, enclave.composeHash) || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address);

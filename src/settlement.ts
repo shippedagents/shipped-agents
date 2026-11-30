@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { concat, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, parseSignature, toHex, type Address, type Hash, type Hex, type LocalAccount, type PublicClient } from "viem";
 import { z } from "zod";
 import { LOG_SPAN } from "./chain.ts";
+import { spending } from "./gas.ts";
 import { DeskError } from "./errors.ts";
 import type { Logger } from "./log.ts";
 
@@ -271,8 +272,9 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     }
     const { r, s, v, yParity } = parseSignature(move.signature as Hex);
     let hash: Hash;
+    const payment = get(move.payment_id);
     try {
-      hash = await submit({ address: asset, abi: tokenAbi, functionName: "transferWithAuthorization", args: [till.address, move.to_address, BigInt(move.value), 0n, BigInt(move.valid_before), move.nonce, Number(v ?? BigInt(yParity + 27)), r, s] });
+      hash = await spending({ purpose: "till", taskId: payment?.task_id ?? null }, () => submit({ address: asset, abi: tokenAbi, functionName: "transferWithAuthorization", args: [till.address, move.to_address, BigInt(move.value), 0n, BigInt(move.valid_before), move.nonce, Number(v ?? BigInt(yParity + 27)), r, s] }));
     } catch (error) {
       // An earlier send of this same authorization may have landed while this one was being prepared.
       if (await landed(move)) return;
