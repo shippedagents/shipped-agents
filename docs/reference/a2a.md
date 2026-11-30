@@ -15,7 +15,7 @@ The desk publishes its card at `GET /.well-known/agent-card.json`. From a develo
     { "url": "http://127.0.0.1:8632/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" },
     { "url": "http://127.0.0.1:8632/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "0.3" }
   ],
-  "provider": { "organization": "Shipped", "url": "https://shippedagents.com" },
+  "provider": { "organization": "Shipped Agents", "url": "https://shippedagents.com" },
   "version": "0.1.0",
   "documentationUrl": "http://127.0.0.1:8632/llms.txt",
   "capabilities": { "streaming": false, "pushNotifications": false, "extendedAgentCard": false },

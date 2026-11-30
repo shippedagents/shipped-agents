@@ -42,18 +42,17 @@ async function settled(page) {
  *  the fonts and gives the page's script up to two seconds to settle before it counts. */
 const stops = async (page) => {
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForFunction(() => [...document.querySelectorAll(".sl-markdown-content table, .sa-diagram")].every((box) => !box.getClientRects().length || (box.scrollWidth > box.clientWidth + 1) === box.hasAttribute("tabindex")), null, { timeout: 2000 }).catch(() => {});
-  return page.evaluate(() => {
-    const out = [];
-    for (const box of document.querySelectorAll(".sl-markdown-content table, .sa-diagram")) {
-      if (!box.getClientRects().length) continue;
-      const scrolls = box.scrollWidth > box.clientWidth + 1;
-      const kind = box.tagName === "TABLE" ? "a table" : "a diagram";
-      if (scrolls && box.tabIndex !== 0) out.push(`${kind} scrolls sideways and is not a keyboard stop`);
-      if (!scrolls && box.hasAttribute("tabindex")) out.push(`${kind} that does not scroll is a keyboard stop`);
-    }
-    return out;
-  });
+  const measure = () =>
+    [...document.querySelectorAll(".sl-markdown-content .sa-table, .sa-diagram")]
+      .filter((box) => box.getClientRects().length)
+      .map((box) => {
+        const target = box.classList.contains("sa-table") ? box.querySelector("table") : box;
+        return { kind: target.tagName === "TABLE" ? "a table" : "a diagram", scrolls: box.scrollWidth > box.clientWidth + 1, stop: target.tabIndex === 0 && target.hasAttribute("tabindex") };
+      });
+  await page.waitForFunction(`(${measure})().every((b) => b.scrolls === b.stop)`, null, { timeout: 2000 }).catch(() => {});
+  return page.evaluate(`(${measure})()`).then((boxes) =>
+    boxes.flatMap((b) => (b.scrolls && !b.stop ? [`${b.kind} scrolls sideways and is not a keyboard stop`] : !b.scrolls && b.stop ? [`${b.kind} that does not scroll is a keyboard stop`] : [])),
+  );
 };
 
 async function smoke(page, base, problems) {

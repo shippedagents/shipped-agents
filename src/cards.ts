@@ -72,7 +72,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
       { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
       { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "0.3" },
     ],
-    provider: { organization: "Shipped", url: "https://shippedagents.com" },
+    provider: { organization: "Shipped Agents", url: "https://shippedagents.com" },
     version: pkg.version,
     documentationUrl: `${base}/llms.txt`,
     capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },

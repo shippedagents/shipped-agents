@@ -24,7 +24,7 @@ const ERRORS = [
   ["bare claim", /\b(trustless|enterprise-grade|institutional-grade|production-ready|risk-free|bank-grade|military-grade)\b/gi],
   ["internal vocabulary", /\b(wip|canary|feature flag|rollout|cutover|backfill|sprint|epic|workstream)\b/gi],
   ["timing promise", /\b(coming soon|soon available|later this (year|quarter|month)|in the coming (weeks|months))\b/gi],
-  ["emoji", /\p{Extended_Pictographic}/gu],
+  ["emoji", /(?![©®™])\p{Extended_Pictographic}/gu],
 ];
 const WARNINGS = [["claim to read in context", /\b(secure|securely|guaranteed?|verified|audited|safe|independent|Secure|Guaranteed|Verified|Audited|Independent)\b/g]];
 

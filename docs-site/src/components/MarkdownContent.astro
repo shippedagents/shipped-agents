@@ -73,22 +73,25 @@ import Default from "@astrojs/starlight/components/MarkdownContent.astro";
     headings.findLast((h) => h.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING)?.textContent?.trim() ||
     document.title;
 
+  // A table scrolls inside its .sa-table box; the table itself takes focus, so the arrow keys scroll that box.
   function fit(box: HTMLElement) {
+    const target = box.classList.contains("sa-table") ? box.querySelector<HTMLElement>("table") : box;
+    if (!target) return;
     const scrolls = box.scrollWidth > box.clientWidth + 1;
-    if (scrolls === box.hasAttribute("tabindex")) return;
-    const table = box.tagName === "TABLE";
+    if (scrolls === target.hasAttribute("tabindex")) return;
+    const table = target.tagName === "TABLE";
     if (scrolls) {
-      box.tabIndex = 0;
-      if (table) box.setAttribute("aria-label", nameOf(box));
+      target.tabIndex = 0;
+      if (table) target.setAttribute("aria-label", nameOf(target));
     } else {
-      box.removeAttribute("tabindex");
-      if (table) box.removeAttribute("aria-label");
+      target.removeAttribute("tabindex");
+      if (table) target.removeAttribute("aria-label");
     }
   }
-  const all = [...document.querySelectorAll<HTMLElement>(".sl-markdown-content table, .sa-diagram")];
+  const all = [...document.querySelectorAll<HTMLElement>(".sl-markdown-content .sa-table, .sa-diagram")];
   const boxes = new ResizeObserver((entries) => entries.forEach((e) => fit(e.target as HTMLElement)));
   for (const box of all) boxes.observe(box);
-  // A web font that arrives after layout widens a table's content without resizing the table's own box.
+  // A web font that arrives after layout widens a table's content without resizing its box.
   document.fonts.ready.then(() => all.forEach(fit));
   window.addEventListener("load", () => all.forEach(fit));
 </script>

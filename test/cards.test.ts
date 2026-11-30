@@ -124,6 +124,11 @@ test("llms.txt and skill.md give the real steps", () => {
   assert.ok(cards.llmsTxt().startsWith("# Shipped Agents\n\n> "));
 });
 
+test("the agent card names Shipped Agents as its provider", () => {
+  const { cards } = setup();
+  assert.equal((cards.agentCard() as { provider: { organization: string } }).provider.organization, "Shipped Agents");
+});
+
 test("skill.md describes the 402 the x402 layer sends, not a desk code", () => {
   const { cards } = setup();
   const text = cards.skillMd();
