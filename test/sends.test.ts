@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createTestClient, createWalletClient, getAddress, http, parseEther, type Address, type Hash, type PublicClient, type WalletClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { confirm, connect, queued, SendError, submit, type Chains } from "../src/chain.ts";
+import { confirm, connect, queued, SendError, shortOfGas, submit, type Chains } from "../src/chain.ts";
 import { brokenAt, project } from "../src/checkpoints.ts";
 import { sender } from "../src/registry.ts";
 
@@ -154,7 +154,7 @@ test("a broadcast whose answer is lost is unknown, and only the node's own refus
 
   const account = await fresh("1");
   const writes = connect({ chainId: 31337, rpc: await endpoint(async () => null) }).writer(account);
-  await assert.rejects(submit(writes, account, { to: someone(), value: parseEther("5"), gas: 21_000n }), (error: unknown) => error instanceof SendError && error.code === "rejected");
+  await assert.rejects(submit(writes, account, { to: someone(), value: parseEther("5"), gas: 21_000n }), (error: unknown) => error instanceof SendError && error.code === "rejected" && /^The node refused the transaction: .*insufficient funds/i.test(error.message) && shortOfGas(error), "the node's own reason is kept");
   const next = await confirm(reads, await submit(writes, account, { to: someone(), value: 1n }), quick);
   assert.equal((await reads.getTransaction({ hash: next.transactionHash })).nonce, 0, "a refused nonce goes to the next send");
 });
@@ -291,6 +291,17 @@ test("a seat's payment its wallet cannot cover waits for funds: nothing is recor
   assert.deepEqual(book.entries(), [], "nothing counts against the caps");
   assert.equal(await nonceOf(account.address), 0, "nothing was sent");
   assert.equal(await reads.getBalance({ address: to }), 0n);
+});
+
+test("a seat whose wallet cannot pay the gas of a payment waits for funds, and the client is told so", async () => {
+  const notices: string[] = [];
+  const { book, call, account } = await payTools(undefined, undefined, { eth: "0.01", seat: "12", notices });
+  const result = await call({ to: someone(), amount: "0.01", asset: "ETH", purpose: "All the wallet holds, with nothing left for gas" }, "toolu_t6");
+  assert.equal((result.output as { error: string }).error, "waiting_for_funds");
+  assert.match((result.output as { detail: string }).detail, /^Your wallet holds too little ETH to pay the gas for this payment of 0\.01 ETH\. The desk tops it up from its treasury;/);
+  assert.deepEqual(notices, ["The seat is waiting for funds from the desk: a payment of 0.01 ETH could not be made, because its wallet holds too little ETH for its gas. Nothing was paid, and nothing was charged to you."]);
+  assert.deepEqual(book.payments().map((p) => p.status), ["failed"], "the payment no longer counts against the caps");
+  assert.equal(await nonceOf(account.address), 0, "nothing was sent");
 });
 
 test("a transfer that would revert is refused before signing and frees the cap", async () => {

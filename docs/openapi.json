@@ -14522,6 +14522,130 @@
         }
       }
     },
+    "/v1/ops/funding/batch": {
+      "get": {
+        "summary": "One Safe Transaction Builder batch per chain that tops every wallet up to its floor, for the Safe in SA_TREASURY to sign. Nothing is sent. A chain whose needs fail a check (a recipient the desk does not run, an amount past its floor, a balance that could not be read, no Safe on that chain) gets no batch and a reason.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each chain's batch file with what it moves, and the chains refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SA_TREASURY is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Funding batches are not available on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/ops/alerts": {
       "get": {
         "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.",
@@ -14683,7 +14807,7 @@
     },
     "/v1/ops/accounts": {
       "get": {
-        "summary": "Revenue, the till, and spend per task by label.",
+        "summary": "What a period or a task took, refunded, earned and cost, each in its own asset: revenue by product, agent spending by label, model cost, gas by purpose and chain, worker bonds, and the margin, with the newest tasks.",
         "tags": [
           "operator"
         ],
@@ -14694,13 +14818,80 @@
         ],
         "parameters": [
           {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "A UTC month, such as 2026-11. The current month when no period is given.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "A UTC day, such as 2026-11-30.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The start of a custom range: unix seconds or a date such as 2026-11-01.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The end of a custom range, not included: unix seconds or a date. Now when left out.",
+              "type": "string"
+            }
+          },
+          {
             "name": "task",
             "in": "query",
             "required": false,
             "schema": {
+              "description": "One task over all time; the period is ignored.",
               "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^(topup:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "job",
+                "run",
+                "seat"
+              ]
+            }
+          },
+          {
+            "name": "prices",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Prices in dollars that convert the margin into one dollar figure, such as ETH=3150.25,USDG=1.",
+              "type": "string"
             }
           },
           {
@@ -14708,6 +14899,7 @@
             "in": "query",
             "required": false,
             "schema": {
+              "description": "How many tasks the answer lists, newest first; the totals cover all of them.",
               "type": "integer",
               "minimum": 1,
               "maximum": 500
@@ -14740,7 +14932,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Accounts.",
+            "description": "Accounts, with the revenue wallet's and the till's balances.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14748,6 +14940,230 @@
                   "properties": {},
                   "additionalProperties": {},
                   "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The period, prices or filters do not parse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/accounts/export": {
+      "get": {
+        "summary": "The accounts of a period with every task, as JSON or, with format=csv, as text/csv: one row per task, figure and asset, then the costs that belong to no task.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "A UTC month, such as 2026-11. The current month when no period is given.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "A UTC day, such as 2026-11-30.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The start of a custom range: unix seconds or a date such as 2026-11-01.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The end of a custom range, not included: unix seconds or a date. Now when left out.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "task",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "One task over all time; the period is ignored.",
+              "type": "string",
+              "pattern": "^(topup:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "job",
+                "run",
+                "seat"
+              ]
+            }
+          },
+          {
+            "name": "prices",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Prices in dollars that convert the margin into one dollar figure, such as ETH=3150.25,USDG=1.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "type": "string",
+              "enum": [
+                "csv",
+                "json"
+              ]
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The accounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The period, prices or filters do not parse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

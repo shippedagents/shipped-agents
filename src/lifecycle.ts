@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { BaseError, ContractFunctionRevertedError, getAddress, type Address, type PublicClient } from "viem";
 import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
+import { spending } from "./gas.ts";
 import { silent, type Logger } from "./log.ts";
 import { seatBill, type Terms } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
@@ -233,7 +234,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     const engagement = await reader.engagement(BigInt(task.engagement_id));
     if (engagement.end === 0n || Number(engagement.end) > (await chainNow())) {
       try {
-        await endEngagement(BigInt(task.engagement_id));
+        await spending({ purpose: "engagement", taskId: task.id, agentId: task.agent_id }, () => endEngagement(BigInt(task.engagement_id!)));
       } catch (error) {
         if (revertName(error) !== "AlreadyEnded") throw error;
       }

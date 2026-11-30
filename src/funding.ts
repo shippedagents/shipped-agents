@@ -1,8 +1,8 @@
-import { erc20Abi, formatUnits, type Address } from "viem";
+import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
 import type { AgentPool } from "./agents.ts";
 import { MIN_GAS } from "./agents.ts";
-import { USDG, type Chains } from "./chain.ts";
-import { chainName } from "./chains.ts";
+import { on, USDG, type Chains } from "./chain.ts";
+import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
 import type { Store } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -16,6 +16,14 @@ export interface Need {
   token: string;
   chain: string;
   why: string;
+  chainId: number;
+  /** The token's contract, or null for the chain's ETH. */
+  asset: Address | null;
+  decimals: number;
+  /** The wallet's floor in the token, in its smallest unit: a need never asks for more. */
+  floor: string;
+  /** `amount` in the token's smallest unit. */
+  units: string | null;
 }
 
 /**
@@ -24,30 +32,50 @@ export interface Need {
  * a job are paid from what is left; the floor does not pre-fund them. A seat agent that a client holds needs what it
  * may still spend: the month's spending allowance left at cost, and never more than one day of its caps. Agents hold
  * gas only on chains where the registry says they send transactions, at that chain's `minGas`; on Base they buy by
- * signed authorizations and need none. `extra` adds needs other modules know, such as the card wallet's.
+ * signed authorizations and need none.
+ *
+ * On every other chain agents pay on, each dollar stablecoin the caps allow there is held at one payment at its
+ * per-payment cap, so an agent can make a purchase there: by the pool agent, and by a held seat agent up to what it
+ * may still spend. `extra` adds needs other modules know, such as the card wallet's.
  */
 export async function fundingNeeds({ config, chains, pool, desk, store, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
   const needs: Need[] = [...extra];
-  const home = chainName(chains.registry ?? { chains: new Map(), pay: [] }, config.chainId);
+  const registry: Registry = chains.registry ?? { chains: new Map(), pay: [] };
+  const home = chainName(registry, config.chainId);
   /** The shortfall below `floor`; a balance that cannot be read is listed with no amount, so the other needs still show. */
-  const short = async (read: () => Promise<bigint>, floor: bigint, decimals: number, need: Omit<Need, "amount">) => {
+  const short = async (read: () => Promise<bigint>, floor: bigint, need: Omit<Need, "amount" | "floor" | "units">) => {
     let balance: bigint;
     try {
       balance = await read();
     } catch {
-      needs.push({ ...need, amount: null });
+      needs.push({ ...need, amount: null, floor: floor.toString(), units: null });
       return;
     }
-    if (balance < floor) needs.push({ ...need, amount: formatUnits(floor - balance, decimals) });
+    if (balance < floor) needs.push({ ...need, amount: formatUnits(floor - balance, need.decimals), floor: floor.toString(), units: (floor - balance).toString() });
   };
-  const usdgOf = (address: Address) => () => chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
-  const homeGas = (address: Address, floor: bigint, why: string) => short(() => chains.reads.getBalance({ address }), floor, 18, { address, token: "ETH", chain: home, why });
+  const tokenOf = (reads: Pick<Chains["reads"], "readContract">, token: Address, address: Address) => () => reads.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+  const usdg = { token: "USDG", chain: home, chainId: config.chainId, asset: USDG, decimals: 6 };
+  const homeGas = (address: Address, floor: bigint, why: string) => short(() => chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18 });
   /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
   const gas = async (address: Address, floor: bigint, why: string) => {
     await homeGas(address, floor, why);
     for (const [id, net] of chains.networks ?? []) {
       if (id === config.chainId || !net.spec?.gas) continue;
-      await short(() => net.reads.getBalance({ address }), net.spec.minGas, 18, { address, token: "ETH", chain: net.spec.name, why: `${why} on ${net.spec.name}` });
+      await short(() => net.reads.getBalance({ address }), net.spec.minGas, { address, token: "ETH", chain: net.spec.name, why: `${why} on ${net.spec.name}`, chainId: id, asset: null, decimals: 18 });
+    }
+  };
+  /** The dollar stablecoins agents may pay in on each connected chain other than the home chain, with their caps. */
+  const floats = config.caps.flatMap((rule) => {
+    const net = rule.chainId === config.chainId ? undefined : chains.networks?.get(rule.chainId);
+    const spec = assetOf(registry, rule.chainId, rule.asset);
+    return net && registry.pay.includes(rule.chainId) && spec?.dollar ? [{ rule, net, spec }] : [];
+  });
+  /** One payment's worth of each, or `most` dollars at 6 decimals when that is less. */
+  const float = async (address: Address, who: string, most?: bigint) => {
+    for (const { rule, net, spec } of floats) {
+      const cap = most === undefined ? rule.perPayment : scale(most, rule.decimals);
+      const floor = cap < rule.perPayment ? cap : rule.perPayment;
+      if (floor > 0n) await short(tokenOf(net.reads, rule.asset, address), floor, { address, token: spec.symbol, chain: net.spec?.name ?? `chain ${rule.chainId}`, why: `${who}: one payment at the ${formatUnits(rule.perPayment, rule.decimals)} ${spec.symbol} cap on ${net.spec?.name ?? `chain ${rule.chainId}`}`, chainId: rule.chainId, asset: rule.asset, decimals: rule.decimals });
     }
   };
   await homeGas(desk, DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
@@ -69,11 +97,157 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       const atCost = (left * 10_000n) / BigInt(10_000 + config.seats.markupBps);
       const day = config.caps.find((c) => c.asset === USDG)?.perDay ?? atCost;
       const floor = atCost < day ? atCost : day;
-      await short(usdgOf(agent.account.address), floor, 6, { address: agent.account.address, token: "USDG", chain: home, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
+      await short(tokenOf(chains.reads, USDG, agent.account.address), floor, { ...usdg, address: agent.account.address, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
+      await float(agent.account.address, `seat agent ${agent.id}`, atCost);
       continue;
     }
     if (agent.row.kind !== "pool") continue;
-    await short(usdgOf(agent.account.address), bond * bonds, 6, { address: agent.account.address, token: "USDG", chain: home, why: `agent ${agent.id}: worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${formatUnits(config.prices.jobMax, 6)} USDG, as many as its daily cap lets it open` });
+    await short(tokenOf(chains.reads, USDG, agent.account.address), bond * bonds, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${formatUnits(config.prices.jobMax, 6)} USDG, as many as its daily cap lets it open` });
+    await float(agent.account.address, `agent ${agent.id}`);
   }
   return needs;
 }
+
+/** Dollars at 6 decimals in a token of `decimals`. */
+const scale = (dollars: bigint, decimals: number) => (decimals >= 6 ? dollars * 10n ** BigInt(decimals - 6) : dollars / 10n ** BigInt(6 - decimals));
+
+/** The Safe Transaction Builder's batch file (safe-global/safe-react-apps, apps/tx-builder `BatchFile`). */
+export interface BatchFile {
+  version: "1.0";
+  chainId: string;
+  createdAt: number;
+  meta: { name: string; description: string; createdFromSafeAddress: Address; createdFromOwnerAddress: string; checksum?: Hex };
+  transactions: BatchTransaction[];
+}
+
+export interface BatchTransaction {
+  to: Address;
+  value: string;
+  data: null;
+  contractMethod: { inputs: { internalType: string; name: string; type: string }[]; name: string; payable: boolean } | null;
+  contractInputsValues: Record<string, string> | null;
+  /** For whoever reads the file. The Transaction Builder keeps it in the checksum and does not show it. */
+  description: string;
+}
+
+const TRANSFER_METHOD = {
+  inputs: [
+    { internalType: "address", name: "to", type: "address" },
+    { internalType: "uint256", name: "value", type: "uint256" },
+  ],
+  name: "transfer",
+  payable: false,
+};
+
+/**
+ * The Transaction Builder's own serialization: keys sorted at every level, each object written as its key list and
+ * then each value followed by a comma, undefined as null. The checksum is the keccak256 of that, with the batch's
+ * name blanked and without the checksum itself.
+ */
+export function serializeBatch(json: unknown): string {
+  if (Array.isArray(json)) return `[${json.map(serializeBatch).join(",")}]`;
+  if (typeof json === "object" && json !== null) {
+    const keys = Object.keys(json).sort();
+    return `{${JSON.stringify(keys)}${keys.map((k) => `${serializeBatch((json as Record<string, unknown>)[k])},`).join("")}}`;
+  }
+  return JSON.stringify(json === undefined ? null : json);
+}
+
+export function batchChecksum(file: BatchFile): Hex {
+  const { checksum: _checksum, ...meta } = file.meta;
+  return keccak256(stringToBytes(serializeBatch({ ...file, meta: { ...meta, name: null } })));
+}
+
+export interface Batch {
+  chainId: number;
+  chain: string;
+  safe: Address;
+  file: BatchFile;
+  transfers: { to: Address; token: string; amount: string; floor: string; why: string }[];
+  /** What the batch moves of each token, and what the Safe holds of it now; `holds` is null when it could not be read. */
+  totals: { token: string; amount: string; holds: string | null; enough: boolean | null }[];
+}
+
+/**
+ * One Safe Transaction Builder batch per chain that tops every wallet up to its floor, from the needs the desk computed.
+ * Nothing is sent and no key is used: the owner loads each file into the Safe and signs it there. Before a file is
+ * built every transfer is checked: its recipient is a wallet the desk runs and not the Safe, its token is one agents
+ * hold on that chain, its amount is above zero and within the wallet's floor, no wallet and token come twice, and the
+ * Safe has code on that chain. A chain that fails any check gets no file, and says why.
+ */
+export async function fundingBatches({ config, chains, safe, needs, wallets, registry = chains.registry ?? chainRegistry(), at = Math.floor(Date.now() / 1000) }: { config: Pick<Config, "chainId" | "caps">; chains: Chains; safe: Address; needs: Need[]; wallets: Address[]; registry?: Registry; at?: number }) {
+  const ours = new Set(wallets.map((w) => w.toLowerCase()));
+  const batches: Batch[] = [];
+  const refused: { chainId: number; chain: string; reason: string }[] = [];
+  const chainIds = [...new Set(needs.map((n) => n.chainId))].sort((a, b) => a - b);
+  for (const chainId of chainIds) {
+    const name = chainName(registry, chainId);
+    const list = needs.filter((n) => n.chainId === chainId);
+    const reads = on(chains, chainId)?.reads;
+    const problem = (() => {
+      if (chainId !== config.chainId && !registry.pay.includes(chainId)) return `${name} is not a chain agents pay on.`;
+      if (!reads) return `${name} is not connected, so its balances cannot be read.`;
+      const seen = new Set<string>();
+      for (const n of list) {
+        const who = `${n.token} for ${n.address}`;
+        if (n.units === null) return `The balance of ${who} could not be read. Ask again once ${name} answers.`;
+        if (!ours.has(n.address.toLowerCase())) return `${n.address} is not a wallet the desk runs.`;
+        if (n.address.toLowerCase() === safe.toLowerCase()) return `${n.address} is the Safe itself.`;
+        const units = BigInt(n.units);
+        if (units <= 0n || units > BigInt(n.floor)) return `The ${who} is ${n.amount}, outside its floor of ${formatUnits(BigInt(n.floor), n.decimals)}.`;
+        if (n.asset !== null && !knownToken(config, registry, chainId, n.asset)) return `${n.asset} is not a token agents hold on ${name}.`;
+        const key = `${n.address.toLowerCase()}:${n.asset ?? "eth"}`;
+        if (seen.has(key)) return `${who} is listed twice.`;
+        seen.add(key);
+      }
+      return null;
+    })();
+    if (problem) {
+      refused.push({ chainId, chain: name, reason: problem });
+      continue;
+    }
+    const code = await reads!.getCode({ address: safe }).catch(() => null);
+    if (code === null) {
+      refused.push({ chainId, chain: name, reason: `Whether ${safe} is a contract on ${name} could not be read. Ask again once ${name} answers.` });
+      continue;
+    }
+    if (!code || code === "0x") {
+      refused.push({ chainId, chain: name, reason: `No contract is at ${safe} on ${name}: the Safe in SA_TREASURY is not deployed there.` });
+      continue;
+    }
+    const transactions: BatchTransaction[] = list.map((n) => {
+      const description = `${n.why}: ${n.amount} ${n.token} to ${getAddress(n.address)}, its floor ${formatUnits(BigInt(n.floor), n.decimals)} ${n.token}.`;
+      return n.asset === null
+        ? { to: getAddress(n.address), value: n.units!, data: null, contractMethod: null, contractInputsValues: null, description }
+        : { to: getAddress(n.asset), value: "0", data: null, contractMethod: TRANSFER_METHOD, contractInputsValues: { to: getAddress(n.address), value: n.units! }, description };
+    });
+    const tokens = [...new Map(list.map((n) => [n.asset ?? "eth", n])).values()];
+    const totals = await Promise.all(
+      tokens.map(async (t) => {
+        const moved = list.filter((n) => n.asset === t.asset).reduce((sum, n) => sum + BigInt(n.units!), 0n);
+        const holds = await (t.asset === null ? reads!.getBalance({ address: safe }) : reads!.readContract({ address: t.asset, abi: erc20Abi, functionName: "balanceOf", args: [safe] })).catch(() => null);
+        return { token: t.token, amount: formatUnits(moved, t.decimals), holds: holds === null ? null : formatUnits(holds, t.decimals), enough: holds === null ? null : holds >= moved };
+      }),
+    );
+    const day = new Date(at * 1000).toISOString().slice(0, 10);
+    const file: BatchFile = {
+      version: "1.0",
+      chainId: String(chainId),
+      createdAt: at * 1000,
+      meta: {
+        name: `Shipped Agents funding, ${name}, ${day}`,
+        description: `Tops up ${list.length} ${list.length === 1 ? "wallet" : "wallets"} the desk runs to their floors on ${name}: ${totals.map((t) => `${t.amount} ${t.token}`).join(", ")}. Computed by the desk at ${new Date(at * 1000).toISOString()}.`,
+        createdFromSafeAddress: getAddress(safe),
+        createdFromOwnerAddress: "",
+      },
+      transactions,
+    };
+    file.meta.checksum = batchChecksum(file);
+    batches.push({ chainId, chain: name, safe: getAddress(safe), file, transfers: list.map((n) => ({ to: getAddress(n.address), token: n.token, amount: n.amount!, floor: formatUnits(BigInt(n.floor), n.decimals), why: n.why })), totals });
+  }
+  return { batches, refused };
+}
+
+const knownToken = (config: Pick<Config, "chainId" | "caps">, registry: Registry, chainId: number, asset: Address) =>
+  (chainId === config.chainId && getAddress(asset) === USDG) || Boolean(assetOf(registry, chainId, asset)) || config.caps.some((r) => r.chainId === chainId && getAddress(r.asset) === getAddress(asset));
+

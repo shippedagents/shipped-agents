@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, keccak256, parseAbi, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { createClient, DEEDS, hashJson } from "@shippedcalls/sdk";
+import { COUNCIL, COUNCIL_MIN_FEE, createClient, DEEDS, hashJson } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
@@ -65,6 +65,7 @@ const deedsAbi = parseAbi([
   "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
   "function getDeed(uint256 deedId) view returns (Deed)",
   "function owed(address account, address asset) view returns (uint256)",
+  "function rule(uint256 deedId, uint16 remainderBps, string reason)",
 ]);
 
 const only = (() => {
@@ -260,16 +261,18 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const settled = await deed(jobId);
       assert.deepEqual([settled.status, settled.ruling], [SETTLED, RULING.accepted]);
       assert.equal(await owed(agentAddress), 0n, "the agent collected everything it was owed");
-      // Shipped's fee comes out of everything the job paid the worker, its returned bond included.
+      // Shipped's fee comes out of everything the job paid the worker, its returned bond included; the agent keeps its
+      // bond whole and sweeps the rest, so the fee is the job's and none of it comes out of the float.
       const fee = (units: bigint) => (units * BigInt(settled.feeBps)) / 10_000n;
-      const [collected, swept] = [11_000_000n - fee(11_000_000n), 10_000_000n - fee(10_000_000n)];
+      const collected = 11_000_000n - fee(11_000_000n);
+      const swept = collected - 1_000_000n;
       const book = ledgerOf(agent.id, taskId);
       assert.deepEqual(book.map((p) => [p.kind, p.amount, p.status]), [["bond", "1000000", "settled"], ["payment", "1000000", "settled"], ["float", collected.toString(), "settled"], ["sweep", swept.toString(), "settled"]]);
       assert.equal((await usdgOf(revenue)) - revenueBefore, swept);
-      assert.equal(float - (await usdgOf(agentAddress)), 1_000_000n + fee(1_000_000n), "the float paid for the dataset and the fee on its returned bond");
+      assert.equal(float - (await usdgOf(agentAddress)), 1_000_000n, "the float paid for the dataset and nothing else");
       assert.equal(await usdgOf(client.address), 20_000_000n);
       const entries = await publicHolds(agent.id, book.map((p) => p.tx));
-      return `the client funded job ${jobId} with ${usdg(10_000_000n)}; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected ${usdg(collected)} (its bond back less Shipped's ${settled.feeBps / 100}% fee on it), swept ${usdg(swept)} to revenue and is down ${usdg(1_000_000n + fee(1_000_000n))}; all four entries on the public ledger (${entries} entries)`;
+      return `the client funded job ${jobId} with ${usdg(10_000_000n)}; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected ${usdg(collected)} (price and bond less Shipped's ${settled.feeBps / 100}% fee), kept its bond, swept ${usdg(swept)} to revenue and is down only the ${usdg(1_000_000n)} dataset; all four entries on the public ledger (${entries} entries)`;
     },
   },
   {
@@ -303,8 +306,8 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       for (const [i, j] of jobs.entries()) await shipped(pairs[i]![1]).jobs.accept(j.jobId, "Rehearsal accepted.");
       for (const j of jobs) await drive(j.taskId, "paid", "both collections and sweeps");
       const feeBps = BigInt((await deed(jobs[0]!.jobId)).feeBps);
-      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n + (2_000_000n * feeBps) / 10_000n, "both bonds came back less the fee; the float paid for two datasets");
-      assert.equal((await usdgOf(revenue)) - revenueBefore, 20_000_000n - (20_000_000n * feeBps) / 10_000n);
+      assert.equal(float - (await usdgOf(agentAddress)), 2_000_000n, "both bonds came back whole; the float paid for two datasets");
+      assert.equal((await usdgOf(revenue)) - revenueBefore, 20_000_000n - 2n * ((11_000_000n * feeBps) / 10_000n), "each job swept its price less Shipped's fee on price and bond");
       for (const j of jobs) {
         const d = await deed(j.jobId);
         assert.deepEqual([d.status, d.ruling], [SETTLED, RULING.accepted]);
@@ -319,7 +322,35 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       }
       assert.deepEqual(reverted, [], "none of the agent's transactions reverted");
       await publicHolds(agent.id, jobs.flatMap((j) => ledgerOf(agent.id, j.taskId).map((p) => p.tx)));
-      return `two jobs opened on agent ${agent.id} at once, both bonds (${usdg(2_000_000n)}) out of one float and the funding list asking for them back; both funded, in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, ${usdg(20_000_000n - (20_000_000n * feeBps) / 10_000n)} to revenue, no transaction reverted`;
+      return `two jobs opened on agent ${agent.id} at once, both bonds (${usdg(2_000_000n)}) out of one float and the funding list asking for them back; both funded, in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, ${usdg(20_000_000n - 2n * ((11_000_000n * feeBps) / 10_000n))} to revenue, no transaction reverted`;
+    },
+  },
+  {
+    // Shipped's council reviews this one: the registry pays the council's fee out of the job before it splits.
+    name: "job-council",
+    async run() {
+      const client = fresh();
+      await fund(client.address, "1", "20");
+      await treasury();
+      const float = await usdgOf(agentAddress);
+      const revenueBefore = await usdgOf(revenue);
+      const councilBefore = await owed(COUNCIL);
+      const { taskId, jobId } = await openJob(client, "council" as Address);
+      await drive(taskId, "delivered", "the job's delivery");
+      await test.setBalance({ address: COUNCIL, value: parseEther("1") });
+      await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: COUNCIL, chain, transport: http(LOCAL) }).writeContract({ address: DEEDS, abi: deedsAbi, functionName: "rule", args: [BigInt(jobId), 10_000, "Rehearsal accepted by the council."] }) });
+      await drive(taskId, "paid", "the collection and the sweep");
+      const settled = await deed(jobId);
+      assert.deepEqual([settled.status, settled.ruling, settled.terms.verifierFee], [SETTLED, RULING.accepted, COUNCIL_MIN_FEE]);
+      assert.equal((await owed(COUNCIL)) - councilBefore, COUNCIL_MIN_FEE, "the registry credited the council its fee from the job");
+      const fee = (units: bigint) => (units * BigInt(settled.feeBps)) / 10_000n;
+      const collected = 11_000_000n - COUNCIL_MIN_FEE - fee(11_000_000n - COUNCIL_MIN_FEE);
+      const swept = collected - 1_000_000n;
+      const book = ledgerOf(agent.id, taskId).filter((p) => p.kind === "float" || p.kind === "sweep");
+      assert.deepEqual(book.map((p) => [p.kind, p.amount, p.status]), [["float", collected.toString(), "settled"], ["sweep", swept.toString(), "settled"]]);
+      assert.equal((await usdgOf(revenue)) - revenueBefore, swept);
+      assert.equal(float - (await usdgOf(agentAddress)), 1_000_000n, "the council's fee came out of the job, not the float");
+      return `the council accepted job ${jobId} and the registry credited it ${usdg(COUNCIL_MIN_FEE)} from the job; the agent collected ${usdg(collected)}, kept its bond, swept ${usdg(swept)} to revenue and is down only the ${usdg(1_000_000n)} dataset`;
     },
   },
   {

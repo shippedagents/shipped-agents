@@ -527,11 +527,12 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
     async funding() {
       const pays = shop.pays[0]!;
       const reads = on(chains, pays.chainId)?.reads;
-      if (!reads) return [{ address: wallet, amount: null, token: "USDC", chain: registry.chains.get(pays.chainId)?.name ?? `chain ${pays.chainId}`, why: "card wallet: the chain is not connected, so its balance cannot be read" }];
       const floor = dollarsToUnits(settings.limits.perCard, pays.decimals);
+      const need = { address: wallet, token: "USDC", chain: registry.chains.get(pays.chainId)?.name ?? `chain ${pays.chainId}`, chainId: pays.chainId, asset: getAddress(pays.asset), decimals: pays.decimals, floor: floor.toString() };
+      if (!reads) return [{ ...need, amount: null, units: null, why: "card wallet: the chain is not connected, so its balance cannot be read" }];
       const balance = await reads.readContract({ address: pays.asset, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
       if (balance >= floor) return [];
-      return [{ address: wallet, amount: formatUnits(floor - balance, pays.decimals), token: "USDC", chain: registry.chains.get(pays.chainId)?.name ?? `chain ${pays.chainId}`, why: `card wallet: one card at the ${usd(settings.limits.perCard)} limit` }];
+      return [{ ...need, amount: formatUnits(floor - balance, pays.decimals), units: (floor - balance).toString(), why: `card wallet: one card at the ${usd(settings.limits.perCard)} limit` }];
     },
   };
 }

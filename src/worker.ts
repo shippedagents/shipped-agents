@@ -1,9 +1,11 @@
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import type { Agent, AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
+import type { GasBook } from "./accounts.ts";
 import { confirm, DEEDS, queued, SendError, submit, USDG, type Chains } from "./chain.ts";
+import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -76,6 +78,29 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
 /** How Shipped's registry records a ruling, as the desk reads it. */
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
+/** The rulings a reviewer is paid for when its ruling stands: accepted, rejected, partial and invalid. */
+const REVIEWED = new Set([1, 2, 3, 4]);
+
+type Deed = { ruling: number; remainderBps: number; feeBps: number; overturned: boolean; ruledBy: Address; balance: bigint; terms: { verifier: Address; backupVerifier: Address; verifierFee: bigint } };
+
+/**
+ * What the registry paid the worker for a settled job, split as Shipped's job registry `_settle` splits it: a reviewer's
+ * fee comes off the whole job before the ruling's share (at most a tenth of it), and Shipped's fee off the worker's
+ * share, its returned bond included. The bond the ruling returns stays as float at face value and the rest is revenue,
+ * so every fee the registry took is the job's and none comes out of the float.
+ */
+export function payoutOf(deed: Deed, bond: bigint) {
+  const bps = (units: bigint, share: number | bigint) => (units * BigInt(share)) / 10_000n;
+  const min = (a: bigint, b: bigint) => (a < b ? a : b);
+  const reviewed = !deed.overturned && deed.terms.verifierFee > 0n && REVIEWED.has(deed.ruling) && [deed.terms.verifier, deed.terms.backupVerifier].some((a) => isAddressEqual(a, deed.ruledBy));
+  const reviewer = reviewed ? min(deed.terms.verifierFee, bps(deed.balance, 1_000)) : 0n;
+  const share = bps(deed.balance - reviewer, deed.remainderBps);
+  const fee = bps(share, deed.feeBps);
+  const credit = share - fee;
+  const bondBack = min(bps(bond, deed.remainderBps), credit);
+  const bondFee = min(bps(bondBack, deed.feeBps), fee);
+  return { credit, bondBack, revenue: credit - bondBack, reviewerFee: bps(deed.balance, deed.remainderBps) - share, registryFee: fee - bondFee, bondFee };
+}
 const identity = (value: unknown) => value;
 /** What a seat message came from: a message the client signed, or the runtime waking the seat for mail. */
 const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith("mail:") ? "mail" : "client");
@@ -88,7 +113,7 @@ const POLL_EVERY = 20_000;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance, gas }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> }) {
   const now = () => Math.floor(Date.now() / 1000);
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -97,6 +122,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const baseOf = (task: TaskRow) => (task.parent ? store.tasks.get(task.parent)! : task);
   const termsOf = (task: TaskRow): Terms => JSON.parse(store.quotes.get(baseOf(task).quote_id)!.terms) as Terms;
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
+  const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
   const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
   const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity, onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
@@ -152,7 +178,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const open = job.state === "awaiting_funds" || job.state === "in_review" || job.state === "refundable";
     if (!open && job.state !== "refunded") return;
     if (open && now() < job.deadline - settings.margin) return;
-    if (open) await agent.shipped.jobs.concede(task.job_id!, job.funded ? "Funded too late for the work." : "Not funded in time for the work.");
+    if (open) await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, job.funded ? "Funded too late for the work." : "Not funded in time for the work."));
     if (job.funded) store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
     else store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job in time for the work, so the agent gave it up and its bond was credited to the client." });
   }
@@ -349,7 +375,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   async function afterDelivery(task: TaskRow, agent: Agent) {
     if (task.job_id && !runs.evidencePosted(task.id) && task.report) {
       const evidence = hooks.evidenceFor?.(task, task.report) ?? { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(task.report)) };
-      const { tx } = await agent.shipped.jobs.evidence(task.job_id, evidence.uri, evidence.hash);
+      const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
       runs.postedEvidence(task.id, tx.hash);
     }
     if (runs.exists(task.id) && !runs.hooked(task.id)) {
@@ -387,7 +413,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     if (task.job_id) {
       try {
-        await agent.shipped.jobs.concede(task.job_id, why.slice(0, 200));
+        await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, why.slice(0, 200)));
         store.tasks.update(task.id, { outcome: "conceded" });
       } catch (error) {
         log(`task ${task.id}: concede failed: ${(error as Error).message.slice(0, 200)}`, "error");
@@ -421,9 +447,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (outcome.status !== "failed") return;
     }
 
-    // What the client paid for the share the ruling gave the worker, less Shipped's registry fee, is revenue. The
-    // returned bond is float and stays.
-    const revenue = (BigInt(termsOf(task).price.amount) * BigInt(deed.remainderBps) * BigInt(10_000 - deed.feeBps)) / 100_000_000n;
+    const terms = termsOf(task);
+    const bond = BigInt(terms.review?.workerBond ?? 0);
+    const paid = payoutOf(deed, bond);
+    const revenue = paid.revenue;
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid });
     if (!config.revenueWallet || revenue === 0n) {
       store.tasks.move(task.id, "delivered", "paid", { outcome: "accepted" });
       return;
@@ -437,8 +465,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.revenueWallet, revenue] });
     try {
       const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
-      const hash = await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned);
-      const receipt = await confirm(chains.reads, hash, { onSigned });
+      const receipt = await sends("sweep", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
       book.settle(entry.seq, receipt.transactionHash);
     } catch (error) {
       const unknown = error instanceof SendError ? error.code === "unknown" : book.status(entry.seq).status === "sent";
@@ -467,7 +494,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   async function withdraw(task: TaskRow, agent: Agent, book: Ledger) {
     const owed = BigInt(await agent.shipped.jobs.owed());
     if (owed === 0n) return;
-    const { tx } = await agent.shipped.jobs.collect();
+    const { tx } = await sends("job", task, () => agent.shipped.jobs.collect());
     const receipt = await chains.reads.getTransactionReceipt({ hash: tx.hash as Hex });
     const received = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
       .filter((l) => getAddress(l.address) === USDG && getAddress(l.args.to) === agent.account.address)

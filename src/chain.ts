@@ -1,4 +1,4 @@
-import { BaseError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
+import { BaseError, InsufficientFundsError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
 import { getTransaction, getTransactionCount, getTransactionReceipt, sendRawTransaction } from "viem/actions";
 import { DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
 import { chainRegistry, domainOf, ROBINHOOD, specOf, type ChainSpec, type Registry } from "./chains.ts";
@@ -176,6 +176,30 @@ interface Signed {
   raw: Hex;
 }
 
+export interface SignedSend {
+  hash: Hash;
+  chainId: number;
+  wallet: Address;
+  nonce: number;
+}
+
+/**
+ * Where the gas of every transaction this process signs is booked: each version as it is signed, a repriced version
+ * against the one it replaces, and the receipt of the one that landed.
+ */
+export interface Meter {
+  signed(send: SignedSend): void;
+  repriced(chainId: number, next: Hash, replaced: Hash): void;
+  landed(chainId: number, receipt: TransactionReceipt): void;
+}
+
+let meter: Meter | null = null;
+
+/** The process's meter. The desk sets one at boot; without it nothing is booked. */
+export function meterSends(next: Meter | null) {
+  meter = next;
+}
+
 interface Lane {
   address: Address;
   chainId: number;
@@ -311,6 +335,7 @@ function record(account: LocalAccount, chainId: number, nonce: number, raw: Hex)
   const now = Date.now();
   for (const [key, value] of signed) if (now - value.at > KEEP_SIGNED) signed.delete(key);
   signed.set(hash, { account, chainId, nonce, raw, at: now });
+  meter?.signed({ hash, chainId, wallet: account.address, nonce });
   wake(lane);
 }
 
@@ -407,7 +432,7 @@ export async function submit(writes: WalletClient, account: LocalAccount, tx: { 
     }
     if (known === null && refused(error)) {
       sends.reset({ address: account.address, chainId: chain.id, nonce });
-      throw new SendError("rejected", hash, `The node refused the transaction: ${shortMessage(error)}`);
+      throw new SendError("rejected", hash, `The node refused the transaction: ${nodeReason(error)}`);
     }
     // The nonce stays taken: the queue gives it back only once the node has not shown the transaction for a while.
     throw new SendError("unknown", hash, `Transaction ${hash} was broadcast, and whether the node took it is not known (${shortMessage(error)}). It may still land: check it before sending again.`);
@@ -417,6 +442,16 @@ export async function submit(writes: WalletClient, account: LocalAccount, tx: { 
 }
 
 const shortMessage = (error: unknown) => ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message ?? String(error)).slice(0, 200);
+
+/** The node's own words for an error, such as "insufficient funds for gas * price + value", or else its summary. */
+const nodeReason = (error: unknown) => {
+  const answer = error instanceof BaseError ? (error.walk((e) => e instanceof RpcRequestError) as RpcRequestError | null) : null;
+  return (answer?.details || shortMessage(error)).slice(0, 200);
+};
+
+/** Whether a send failed because the wallet holds too little ETH for its gas and value, when estimated or when broadcast. */
+export const shortOfGas = (error: unknown) =>
+  Boolean(error instanceof BaseError && error.walk((e) => e instanceof InsufficientFundsError)) || /insufficient funds/i.test(error instanceof SendError ? error.message : nodeReason(error));
 
 /** The same transaction at the same nonce for a quarter more in fees: the node replaces the stuck one with it. */
 async function reprice(known: Signed): Promise<Hex> {
@@ -455,6 +490,7 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
   for (;;) {
     const receipt = await receiptOf();
     if (receipt) {
+      meter?.landed(signed.get(receipt.transactionHash)?.chainId ?? reads.chain?.id ?? CHAIN_ID, receipt);
       if (receipt.status !== "success") throw new SendError("reverted", receipt.transactionHash, `Transaction ${receipt.transactionHash} was mined and reverted.`);
       return receipt;
     }
@@ -476,6 +512,7 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
       else if (seen.blockNumber === null && bumps < 3) {
         const raw = await reprice(latest);
         const next = keccak256(raw);
+        meter?.repriced(latest.chainId, next, hashes.at(-1)!);
         onSigned?.(next, latest.nonce);
         if (await sendRawTransaction(reads, { serializedTransaction: raw }).then(() => true, () => false)) {
           hashes.push(next);

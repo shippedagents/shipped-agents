@@ -4,7 +4,8 @@ import { getDomain } from "tldts";
 import { z } from "zod";
 import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
-import { chainsOf, confirm, on, SendError, submit, type Chains } from "./chain.ts";
+import { chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
+import { spending } from "./gas.ts";
 import { chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { SHIPPED_API } from "./indexer.ts";
@@ -434,8 +435,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           const tx = rule.asset === NATIVE ? { to, value } : { to: rule.asset, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, value] }) };
           const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
           try {
-            const hash = await submit(c.writes!, account, tx, onSigned);
-            const receipt = await confirm(c.reads, hash, { onSigned });
+            const receipt = await spending({ purpose: "payment", taskId, agentId: ctx.agentId }, async () => confirm(c.reads, await submit(c.writes!, account, tx, onSigned), { onSigned }));
             book.settle(entry.seq, receipt.transactionHash);
             return { paid: format(value, rule), chain: nameOf(chainId), to, tx: receipt.transactionHash, mark: entry.mark };
           } catch (error) {
@@ -577,7 +577,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         if (posted.length >= MAX_INTERIM) throw new ToolError("evidence_limit", `${MAX_INTERIM} pieces of interim evidence are posted already. Put further progress in the delivery.`);
         const document = canonical({ format: "shipped-agents/interim-evidence/v1", taskId, jobId: ctx.jobId, agentId: ctx.agentId, n: posted.length + 1, summary, url: url ?? null, at: now() });
         const row = ctx.interim.add(call?.id ?? `call-${posted.length + 1}`, document);
-        const { tx } = await ctx.jobs.evidence(ctx.jobId, row.uri, row.hash);
+        const { tx } = await spending({ purpose: "evidence", taskId, agentId: ctx.agentId }, () => ctx.jobs.evidence(ctx.jobId!, row.uri, row.hash));
         ctx.interim.posted(row.n, tx.hash);
         return { posted: row.n, uri: row.uri, hash: row.hash, tx: tx.hash };
       },
@@ -702,16 +702,19 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!certain) throw new ToolError("outcome_unknown", `The transfer was sent and its result could not be read (${(error as Error).message.slice(0, 160)}). Check wallet_status before paying again.`);
     const reason = shortError(error);
     book.fail(entry.seq, reason);
+    if (shortOfGas(error)) waitingForFunds(format(BigInt(entry.amount), rule), null);
     throw new ToolError(error instanceof SendError ? `transfer_${error.code}` : "transfer_failed", `The transfer of ${format(BigInt(entry.amount), rule)} did not go through: ${reason}. Nothing moved. Check wallet_status for the balance, then decide whether to try again.`);
   }
 
   /**
-   * A payment the wallet cannot cover: the float comes from the desk's treasury, so the client is told the seat or agent
-   * waits for funds and was charged nothing, and the model is told to go on without the payment.
+   * A payment the wallet cannot cover, or whose gas it cannot pay (`held` null): the float comes from the desk's
+   * treasury, so the client is told the seat or agent waits for funds and was charged nothing, and the model is told to
+   * go on without the payment.
    */
-  function waitingForFunds(amount: string, held: string): never {
-    ctx.notice?.(`The ${ctx.seat ? "seat" : "agent"} is waiting for funds from the desk: a payment of ${amount} could not be made, because its wallet holds ${held}. Nothing was paid, and nothing was charged to you.`);
-    throw new ToolError("waiting_for_funds", `Your wallet holds ${held}, less than this payment of ${amount}. The desk tops it up from its treasury; until then the payment cannot be made. Nothing was paid and nothing was charged. Tell the client under stuck that the payment waited for funds, then go on without it or deliver what you have.`);
+  function waitingForFunds(amount: string, held: string | null): never {
+    const short = held === null ? "holds too little ETH for its gas" : `holds ${held}`;
+    ctx.notice?.(`The ${ctx.seat ? "seat" : "agent"} is waiting for funds from the desk: a payment of ${amount} could not be made, because its wallet ${short}. Nothing was paid, and nothing was charged to you.`);
+    throw new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} The desk tops it up from its treasury; until then the payment cannot be made. Nothing was paid and nothing was charged. Tell the client under stuck that the payment waited for funds, then go on without it or deliver what you have.`);
   }
 
   return tools;

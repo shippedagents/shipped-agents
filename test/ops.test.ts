@@ -87,9 +87,10 @@ test("an operator lists and inspects tasks, refunds a held payment and reads the
   const twice = await post(`/v1/ops/tasks/${taskId}/refund`, { reason: "Again." });
   assert.equal(twice.status, 409, "money that left the till is not refunded twice");
 
-  const accounts = (await (await get(`/v1/ops/accounts?task=${taskId}`)).json()) as { till: { payments: { state: string; n: number }[] }; tasks: { taskId: string; price: string }[] };
+  const accounts = (await (await get(`/v1/ops/accounts?task=${taskId}`)).json()) as { till: { payments: { state: string; n: number }[] }; tasks: { taskId: string; price: string; lines: { item: string; amount: string }[] }[] };
   assert.ok(accounts.till.payments.some((p) => p.state === "refunded"));
-  assert.equal(accounts.tasks[0]!.price, "2000000");
+  assert.equal(accounts.tasks[0]!.price, "2");
+  assert.deepEqual(accounts.tasks[0]!.lines.map((l) => [l.item, l.amount]), [["taken", "2"], ["refunded", "2"]]);
   const metrics = await (await get("/metrics")).text();
   assert.match(metrics, /^shipped_agents_http_requests_total\{/m);
   assert.match(metrics, /^shipped_agents_tasks\{product="run",state="working"\} \d+$/m);

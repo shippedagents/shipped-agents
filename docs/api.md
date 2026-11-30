@@ -1753,6 +1753,29 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `GET /v1/ops/funding/batch`
+
+One Safe Transaction Builder batch per chain that tops every wallet up to its floor, for the Safe in SA_TREASURY to sign. Nothing is sent. A chain whose needs fail a check (a recipient the desk does not run, an amount past its floor, a balance that could not be read, no Safe on that chain) gets no batch and a reason.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` Each chain's batch file with what it moves, and the chains refused.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` SA_TREASURY is not set.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` Funding batches are not available on this desk.
+
 ### `GET /v1/ops/alerts`
 
 What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.
@@ -1777,13 +1800,20 @@ Answers:
 
 ### `GET /v1/ops/accounts`
 
-Revenue, the till, and spend per task by label.
+What a period or a task took, refunded, earned and cost, each in its own asset: revenue by product, agent spending by label, model cost, gas by purpose and chain, worker bonds, and the margin, with the newest tasks.
 
 Signed: **operator**.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
-| `task` | query | uuid | no |
+| `month` | query | string | no |
+| `day` | query | string | no |
+| `from` | query | string | no |
+| `to` | query | string | no |
+| `task` | query | string | no |
+| `agent` | query | string | no |
+| `product` | query | "job" \| "run" \| "seat" | no |
+| `prices` | query | string | no |
 | `limit` | query | integer | no |
 | `X-Wallet` | header | string | yes |
 | `X-Wallet-At` | header | string | yes |
@@ -1791,7 +1821,40 @@ Signed: **operator**.
 
 Answers:
 
-- `200` Accounts.
+- `200` Accounts, with the revenue wallet's and the till's balances.
+- `400` The period, prices or filters do not parse.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/accounts/export`
+
+The accounts of a period with every task, as JSON or, with format=csv, as text/csv: one row per task, figure and asset, then the costs that belong to no task.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `month` | query | string | no |
+| `day` | query | string | no |
+| `from` | query | string | no |
+| `to` | query | string | no |
+| `task` | query | string | no |
+| `agent` | query | string | no |
+| `product` | query | "job" \| "run" \| "seat" | no |
+| `prices` | query | string | no |
+| `format` | query | "csv" \| "json" | no |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The accounts.
+- `400` The period, prices or filters do not parse.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
