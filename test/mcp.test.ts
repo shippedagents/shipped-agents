@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -220,6 +221,46 @@ test("with a key and a limit it hires, pays and states both in every signing too
   assert.deepEqual(status, { wallet: signer.address, limit: "14", spent: "12", left: "2" });
 });
 
+test("your own server verifies a report on this machine without a key, and needs a read signature only to fetch a parties report", async () => {
+  const desk = fakeDesk();
+  const id = "7d1c0b8e-2222-4222-8222-222222222222";
+  let visibility = "public";
+  const signedBy: (string | null)[] = [];
+  const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === `/v1/tasks/${id}`) return Response.json({ id, product: "run", state: "delivered", agentId: "12", client, engagementId: "5", jobId: null, error: null, visibility, status: `https://desk.test${path}`, report: `https://desk.test${path}/report`, envelope: `https://desk.test${path}/envelope`, payment: null, fund: null, updatedAt: 0 });
+    if (path === `/v1/tasks/${id}/envelope`) return new Response("{}");
+    if (path === `/v1/tasks/${id}/report`) {
+      signedBy.push(request.headers.get("x-wallet"));
+      return new Response("not a report");
+    }
+    return desk.fetch(input, init);
+  }) as typeof fetch;
+  const mcp = await connected({ client: createClient({ desk: "https://desk.test", fetch: fetcher }), local: true });
+  const { tools } = await mcp.listTools();
+  assert.match(tools.find((t) => t.name === "read_report")!.description ?? "", /^Fetch a delivered task's report and verify it on this machine: /);
+  assert.match(mcp.getInstructions() ?? "", /read_report fetches the report and verifies it on this machine/);
+
+  const verified = body(await call(mcp, "read_report", { taskId: id }));
+  assert.equal(verified.verdict.ok, false, "what is not a report fails its checks, here and not at the desk");
+  assert.ok(verified.verdict.failures.length > 0);
+
+  visibility = "parties";
+  const unsigned = await call(mcp, "read_report", { taskId: id });
+  assert.equal(unsigned.isError, true);
+  assert.match(text(unsigned), /^signature_required: Only the client and the reviewer can read this report, so it was not fetched and none of its checks ran\. Pass their read signature: personal_sign over/);
+  const reader = privateKeyToAccount(generatePrivateKey());
+  assert.equal(body(await call(mcp, "read_report", { taskId: id, wallet: reader.address, at: 1, signature: `0x${"12".repeat(65)}` })).verdict.ok, false);
+  assert.equal(signedBy.at(-1), reader.address, "the read signature given is passed on");
+});
+
+test("your own server names itself as it runs from a checkout when it cannot start", () => {
+  const out = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "src", "bin", "mcp.ts")], { env: { PATH: process.env.PATH ?? "", SHIPPED_AGENTS_REGISTRY: "nope" }, encoding: "utf8" });
+  assert.equal(out.status, 1);
+  assert.equal(out.stderr, "npm run cli -- mcp could not start: SHIPPED_AGENTS_REGISTRY must be an address.\n");
+});
+
 const stdio = async (env: Record<string, string>) => {
   const mcp = new Client({ name: "stdio", version: "1" });
   const transport = new StdioClientTransport({ command: process.execPath, args: ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "src", "bin", "mcp.ts")], env: { PATH: process.env.PATH ?? "", SHIPPED_AGENTS_URL: "http://127.0.0.1:9", ...env }, stderr: "pipe" });
@@ -238,6 +279,7 @@ test("over stdio it stays read-and-quote until both a key and a limit are set", 
       const instructions = mcp.getInstructions() ?? "";
       if (signs) assert.match(instructions, new RegExp(`signs and pays with the wallet ${privateKeyToAccount(key).address}, and pays at most 25 USDG in this session`));
       else assert.match(instructions, /holds no key/);
+      if (!signs) assert.match((await mcp.listTools()).tools.find((t) => t.name === "read_report")!.description ?? "", /verify it on this machine/, "without a key it still verifies reports here");
       assert.doesNotMatch(instructions, new RegExp(key.slice(2)), "the key is never shown");
     } finally {
       await mcp.close();

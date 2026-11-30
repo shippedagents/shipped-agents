@@ -562,8 +562,8 @@ export function createClient(options: ClientOptions = {}) {
     return { task, raw, envelopeRaw, report: parse(raw), envelope: parse(envelopeRaw) };
   }
 
-  async function report(taskId: string, { allowUnattested = false, termsHash }: { allowUnattested?: boolean; termsHash?: string } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw } = await readRaw(taskId);
+  async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
+    const { task, raw, envelopeRaw } = await readRaw(taskId, headers);
     const f = await facts();
     const offline = offlineChecks(raw, envelopeRaw, { task, termsHash });
     if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, task };
