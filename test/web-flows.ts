@@ -72,6 +72,26 @@ export async function taskId(page: Page) {
 /** Waits until the desk's own record of a task reaches `state`. */
 export const reaches = (world: WebWorld, id: string, state: string, ms = 20_000) => until(() => world.store.tasks.get(id)?.state === state, `task ${id} to be ${state}`, ms);
 
+/** Takes a seat on a seat agent added for it, pays for it and opens its console. Returns the seat's task and agent id. */
+export async function openSeat(world: WebWorld, page: Page, form?: Parameters<typeof fillSeat>[1]) {
+  await world.addAgent("seat");
+  await fillSeat(page, form);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  await page.getByRole("link", { name: "Open the seat console" }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.getByLabel("Send the seat a message").waitFor({ timeout: 20_000 });
+  return { id, seatId: world.store.tasks.get(id)!.agent_id };
+}
+
+export async function seatTab(page: Page, name: string) {
+  const tab = page.getByRole("navigation", { name: "Seat console" }).getByRole("link", { name, exact: true });
+  await tab.click();
+  await tab.and(page.locator('[aria-current="page"]')).waitFor();
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "sa-web-skill-"));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 
