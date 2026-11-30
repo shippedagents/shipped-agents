@@ -1,7 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Address, Hash } from "viem";
@@ -38,6 +39,41 @@ test("a final line cut short by a crash is dropped and the ledger opens", () => 
   reopened.authorize(policy, self, pay(1_000_000n));
   reopened.close();
   assert.equal(ledger(path).entries().length, 3);
+});
+
+test("a write the disk cuts short is finished or undone, so no later entry lands behind a partial one", (t) => {
+  const path = fresh();
+  const book = ledger(path);
+  book.authorize(policy, self, pay(1_000_000n));
+  const write = fs.writeSync;
+  // The next write stops after ten bytes; then the disk is full, or has room again.
+  const short = (then: "full" | "room") => {
+    let calls = 0;
+    t.mock.method(fs, "writeSync", (fd: number, data: string | Uint8Array, offset = 0) => {
+      const bytes = typeof data === "string" ? Buffer.from(data) : data;
+      if (++calls === 1) return write(fd, bytes, offset, 10);
+      if (then === "full") throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      return write(fd, bytes, offset);
+    });
+    syncBuiltinESMExports();
+  };
+  const restore = () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  };
+  try {
+    short("room");
+    book.authorize(policy, self, pay(1_000_000n));
+    restore();
+    short("full");
+    assert.throws(() => book.authorize(policy, self, pay(1_000_000n)), /ENOSPC/);
+  } finally {
+    restore();
+  }
+  assert.equal(book.entries().length, 2, "the entry the disk refused is not counted");
+  book.authorize(policy, self, pay(1_000_000n));
+  book.close();
+  assert.deepEqual(ledger(path).entries().map((e) => e.seq), [0, 1, 2]);
 });
 
 test("a complete final entry missing only its newline is kept", () => {

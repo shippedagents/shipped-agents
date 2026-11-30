@@ -7,10 +7,10 @@ import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/
 import { USDG } from "../src/chain.ts";
 import { BASE, chainRegistry, domainOf, USDC_BASE } from "../src/chains.ts";
 import { ledger, LedgerError } from "../src/ledger.ts";
-import { strictSigner } from "../src/payments.ts";
+import { resolve, strictSigner } from "../src/payments.ts";
 import { policyOf, type AssetRule } from "../src/policy.ts";
 import type { ActiveSkill } from "../src/tools.ts";
-import { baseOffer, cleanup, context, mockSeller, offer, output, seller, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
+import { baseOffer, cleanup, context, mockSeller, offer, output, seller, settleOnChain, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
 
 after(cleanup);
 
@@ -101,6 +101,31 @@ test("a seller that changes payTo after the 402 gets one signature, to the payee
   const liar = mockSeller([offer({ amount: "1000000" })], { success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:8453" });
   const claimed = await context({}, { seller: liar }).call("http_request", ask);
   assert.equal(paidOf(claimed)?.status, "sent", "a settlement claimed on another network is checked on the payment's own chain");
+});
+
+test("an authorization the chain shows used is settled in the transaction that used it, and stays open until that is found", async () => {
+  const shop = mockSeller([offer({ amount: "1000000" })], null);
+  const { call, book, ctx } = context({}, { seller: shop });
+  await call("http_request", ask);
+  const entry = book.payments()[0]!;
+  const tx = `0x${"9a".repeat(32)}` as Hash;
+  settleOnChain(4663, tx, shop.seen[0]!);
+
+  const getLogs = ctx.reads.getLogs;
+  ctx.reads.getLogs = (async () => []) as never;
+  const unfound = await resolve(ctx.reads, book, entry, ctx.account.address);
+  assert.deepEqual([unfound.status, book.status(entry.seq).status], ["sent", "sent"], "used, with no transaction found: open and counted, never settled without one");
+  assert.match(unfound.detail, /used the signed authorization.*not found yet/);
+
+  const spans: bigint[] = [];
+  ctx.reads.getLogs = (async (args: { fromBlock: bigint; toBlock: bigint }) => {
+    spans.push(args.toBlock - args.fromBlock + 1n);
+    if (args.toBlock - args.fromBlock >= 8n) throw new Error("query exceeds max block range");
+    return getLogs(args as never);
+  }) as never;
+  const found = await resolve(ctx.reads, book, entry, ctx.account.address);
+  assert.deepEqual([found.status, found.tx, book.status(entry.seq).tx], ["settled", tx, tx], "an endpoint that limits log ranges is read in smaller ones");
+  assert.ok(spans.some((n) => n > 8n) && spans.at(-1)! <= 8n);
 });
 
 test("the strict signer signs only the recorded transfer: chain, token, domain, payee, amount, window and a fresh nonce", async () => {

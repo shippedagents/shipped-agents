@@ -1,7 +1,7 @@
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, http, parseAbi, type Address, type Hash, type PublicClient } from "viem";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, getAddress, http, keccak256, numberToHex, parseAbi, toEventSelector, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { chainOf, USDG, type Chains, type Network } from "../src/chain.ts";
@@ -37,7 +37,8 @@ export interface Seen {
 
 /**
  * A seller that answers 402 with `accepts` until it sees a payment, then answers with `settled` as its
- * PAYMENT-RESPONSE (or none), or with whatever `paid` returns. It records every request and every payment.
+ * PAYMENT-RESPONSE (or none), or with whatever `paid` returns. It records every request and every payment. A `settled`
+ * that reports success is true: the fake chain of the network it names shows the payment in its transaction.
  */
 export function mockSeller(accepts: Accept[], settled: Record<string, unknown> | null = { success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:4663", payer: "0x0" }, paid?: (seen: Seen, request: Request) => Response | Promise<Response>) {
   const seen: Seen[] = [];
@@ -57,6 +58,7 @@ export function mockSeller(accepts: Accept[], settled: Record<string, unknown> |
     if (paid) return paid(entry, request);
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (settled) headers["PAYMENT-RESPONSE"] = encodePaymentResponseHeader(settled as never);
+    if (settled?.success) settleOnChain(Number(String(settled.network).split(":")[1]), settled.transaction as Hash, entry);
     return new Response(JSON.stringify({ rows: 3 }), { status: 200, headers });
   };
   return { handler, seen, hosts, requests: () => requests };
@@ -72,12 +74,52 @@ export const cleanup = () => dirs.splice(0).forEach((d) => rmSync(d, { recursive
 
 export const publicDns = async () => [{ address: "93.184.216.34", family: 4 }];
 
+const USED_TOPIC = toEventSelector("AuthorizationUsed(address,bytes32)");
+
+/** Authorizations sellers settled on the fake chains, by chain id and lowercase nonce, with the transaction of each. */
+const settlements = new Map<number, Map<string, { tx: Hash; asset: Address; payer: Address }>>();
+
+/** Shows a signed authorization as used on a fake chain, in `tx`, as a seller's settlement does. */
+export function settleOnChain(chainId: number, tx: Hash, seen: Pick<Seen, "requirement" | "authorization">) {
+  if (!settlements.has(chainId)) settlements.set(chainId, new Map());
+  settlements.get(chainId)!.set(seen.authorization.nonce.toLowerCase(), { tx, asset: getAddress(seen.requirement.asset), payer: getAddress(seen.authorization.from) });
+}
+
 /**
- * A chain that answers the reads payments are resolved with: `authorizationState` from `used`, every token balance
- * `balance` (or what `balances` says for a token, by lowercase address), nothing mined.
+ * What a fake chain shows of used authorizations: those sellers settled on it, in their transactions, and the nonces
+ * in `used`, each in a transaction of its own. Every block was mined now.
+ */
+export function shownOn(chainId: number, used: Set<string>) {
+  const useOf = (payer: Address, nonce: string) => {
+    const settled = settlements.get(chainId)?.get(nonce.toLowerCase());
+    if (settled && settled.payer === getAddress(payer)) return { tx: settled.tx, asset: settled.asset };
+    return used.has(nonce.toLowerCase()) ? { tx: keccak256(nonce as Hex), asset: null } : null;
+  };
+  const log = (asset: Address, payer: Address, nonce: string, tx: Hash) => ({ address: asset, topics: [USED_TOPIC, `0x${payer.slice(2).toLowerCase().padStart(64, "0")}`, nonce], data: "0x", blockNumber: "0x1", blockHash: zeroHash, transactionHash: tx, transactionIndex: "0x0", logIndex: "0x0", removed: false });
+  return {
+    used: (payer: Address, nonce: string) => useOf(payer, nonce) !== null,
+    logs({ address, topics }: { address: Address; topics?: (Hex | null)[] }) {
+      const [topic, authorizer, nonce] = topics ?? [];
+      if (topic !== USED_TOPIC || !authorizer || !nonce) return [];
+      const payer = getAddress(`0x${authorizer.slice(26)}`);
+      const use = useOf(payer, nonce);
+      return use && (use.asset === null || use.asset === getAddress(address)) ? [log(getAddress(address), payer, nonce, use.tx)] : [];
+    },
+    receipt(hash: Hash) {
+      const logs = [...(settlements.get(chainId) ?? [])].filter(([, s]) => s.tx.toLowerCase() === hash.toLowerCase()).map(([nonce, s]) => log(s.asset, s.payer, nonce, s.tx));
+      return logs.length ? { transactionHash: hash, status: "0x1", logs, blockNumber: "0x1", blockHash: zeroHash, transactionIndex: "0x0", type: "0x2" } : null;
+    },
+    block: (number: Hex) => ({ number, hash: keccak256(number), timestamp: numberToHex(Math.floor(Date.now() / 1000)), transactions: [] }),
+  };
+}
+
+/**
+ * A chain that answers the reads payments are resolved with: `authorizationState` and its logs as `shownOn` shows them,
+ * every token balance `balance` (or what `balances` says for a token, by lowercase address), nothing else mined.
  */
 export function fakeChain(used: Set<string>, { chainId = 4663, balance = 10n ** 30n, balances = new Map<string, bigint>() }: { chainId?: number; balance?: bigint; balances?: Map<string, bigint> } = {}) {
   const abi = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)", "function balanceOf(address owner) view returns (uint256)"]);
+  const shown = shownOn(chainId, used);
   return custom({
     async request({ method, params }: { method: string; params?: unknown }) {
       if (method === "eth_chainId") return `0x${chainId.toString(16)}`;
@@ -85,12 +127,13 @@ export function fakeChain(used: Set<string>, { chainId = 4663, balance = 10n ** 
         const [{ data, to }] = params as [{ data: `0x${string}`; to: string }];
         const { functionName, args } = decodeFunctionData({ abi, data });
         if (functionName === "balanceOf") return encodeAbiParameters([{ type: "uint256" }], [balances.get(to.toLowerCase()) ?? balance]);
-        return encodeAbiParameters([{ type: "bool" }], [used.has((args[1] as string).toLowerCase())]);
+        return encodeAbiParameters([{ type: "bool" }], [shown.used(args[0] as Address, args[1] as string)]);
       }
       if (method === "eth_getBalance") return "0x0";
       if (method === "eth_blockNumber") return "0x10";
-      if (method === "eth_getLogs") return [];
-      if (method === "eth_getTransactionReceipt") return null;
+      if (method === "eth_getBlockByNumber") return shown.block((params as [Hex])[0]);
+      if (method === "eth_getLogs") return shown.logs((params as [{ address: Address; topics?: (Hex | null)[] }])[0]);
+      if (method === "eth_getTransactionReceipt") return shown.receipt((params as [Hash])[0]);
       if (method === "eth_getTransactionCount") return "0x0";
       throw new Error(`fake chain: ${method}`);
     },

@@ -1,4 +1,4 @@
-import { createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
+import { BaseError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
 import { getTransaction, getTransactionCount, getTransactionReceipt, sendRawTransaction } from "viem/actions";
 import { DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
 import { chainRegistry, domainOf, ROBINHOOD, specOf, type ChainSpec, type Domain, type Registry } from "./chains.ts";
@@ -372,10 +372,24 @@ function watched(transport: Transport): Transport {
 
 const isNotFound = (error: unknown) => error instanceof TransactionReceiptNotFoundError;
 
+/** The JSON-RPC codes nodes refuse a transaction with: invalid input (geth), transaction rejected, invalid params. */
+const REFUSALS = new Set([-32000, -32003, -32602]);
+/** Answers that are errors in form only: the node already holds the transaction. */
+const HELD = /already known|already imported|known transaction/i;
+
+/**
+ * Whether the node itself answered the broadcast with a refusal. A timeout, a dropped connection or a gateway's error
+ * page is no answer: the transaction may have been accepted before it came.
+ */
+function refused(error: unknown): boolean {
+  const answer = error instanceof BaseError ? (error.walk((e) => e instanceof RpcRequestError) as RpcRequestError | null) : null;
+  return answer !== null && answer.status === undefined && REFUSALS.has(answer.code) && !HELD.test(answer.details);
+}
+
 /**
  * Prepares, signs and broadcasts one transaction from `account` through its queue. `onSigned` runs with the hash
  * before the broadcast, so a crash mid-broadcast still leaves a record to check. Throws `SendError("rejected")` only
- * when the node refused it and does not have it.
+ * when the node refused it and then said it does not have it; any other failed broadcast is `unknown`.
  */
 export async function submit(writes: WalletClient, account: LocalAccount, tx: { to: Address; data?: Hex; value?: bigint; gas?: bigint }, onSigned?: (hash: Hash, nonce: number) => void): Promise<Hash> {
   queued(account);
@@ -396,13 +410,17 @@ export async function submit(writes: WalletClient, account: LocalAccount, tx: { 
   try {
     await sendRawTransaction(writes, { serializedTransaction: raw });
   } catch (error) {
-    const known = await getTransaction(writes, { hash }).catch(() => null);
+    const known = await getTransaction(writes, { hash }).catch((lookup) => (lookup instanceof TransactionNotFoundError ? null : undefined));
     if (known) {
       accepted(hash);
       return hash;
     }
-    sends.reset({ address: account.address, chainId: chain.id, nonce });
-    throw new SendError("rejected", hash, `The node refused the transaction: ${shortMessage(error)}`);
+    if (known === null && refused(error)) {
+      sends.reset({ address: account.address, chainId: chain.id, nonce });
+      throw new SendError("rejected", hash, `The node refused the transaction: ${shortMessage(error)}`);
+    }
+    // The nonce stays taken: the queue gives it back only once the node has not shown the transaction for a while.
+    throw new SendError("unknown", hash, `Transaction ${hash} was broadcast, and whether the node took it is not known (${shortMessage(error)}). It may still land: check it before sending again.`);
   }
   accepted(hash);
   return hash;
@@ -422,9 +440,10 @@ async function reprice(known: Signed): Promise<Hex> {
 
 /**
  * Waits for a transaction's receipt. A transaction the node dropped is broadcast again; one that sits unmined past
- * `stuckAfter` is repriced at the same nonce (at most three times). Returns the receipt of whichever version landed.
+ * `stuckAfter` is repriced at the same nonce (at most three times), and `onSigned` runs with each new version's hash
+ * before it is broadcast, as it does for `submit`. Returns the receipt of whichever version landed.
  */
-export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckAfter, poll }: { timeout?: number; stuckAfter?: number; poll?: number } = {}): Promise<TransactionReceipt> {
+export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckAfter, poll, onSigned }: { timeout?: number; stuckAfter?: number; poll?: number; onSigned?: (hash: Hash, nonce: number) => void } = {}): Promise<TransactionReceipt> {
   const settings = sendSettings();
   const limit = timeout ?? settings.timeout;
   const stuck = stuckAfter ?? settings.stuckAfter;
@@ -467,6 +486,7 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
       else if (seen.blockNumber === null && bumps < 3) {
         const raw = await reprice(latest);
         const next = keccak256(raw);
+        onSigned?.(next, latest.nonce);
         if (await sendRawTransaction(reads, { serializedTransaction: raw }).then(() => true, () => false)) {
           hashes.push(next);
           bumps++;

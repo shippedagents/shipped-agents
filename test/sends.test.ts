@@ -2,12 +2,14 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, http, parseEther, type Address, type PublicClient, type WalletClient } from "viem";
+import { createTestClient, createWalletClient, getAddress, http, parseEther, type Address, type Hash, type PublicClient, type WalletClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { confirm, connect, queued, SendError, submit, type Chains } from "../src/chain.ts";
+import { brokenAt, project } from "../src/checkpoints.ts";
 import { sender } from "../src/registry.ts";
 
 const anvilBin = existsSync(join(homedir(), ".foundry", "bin", "anvil")) ? join(homedir(), ".foundry", "bin", "anvil") : "anvil";
@@ -48,7 +50,9 @@ before(async () => {
 });
 
 const dirs: string[] = [];
+const servers: Server[] = [];
 after(async () => {
+  for (const server of servers) server.close();
   node.kill();
   const { rmSync } = await import("node:fs");
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
@@ -109,6 +113,50 @@ test("sends from another process with the same key are picked up from the chain"
   const hash = await submit(writes, account, { to: someone(), value: 1n });
   await confirm(reads, hash, quick);
   assert.equal((await reads.getTransaction({ hash })).nonce, 2);
+});
+
+type Reply = { result: unknown } | { error: { code: number; message: string } } | "drop" | "bad gateway" | null;
+
+/**
+ * An endpoint in front of the test node, as a flaky or lagging one would behave: `reply` sees each method first and
+ * may forward it to the node, answer in its place, drop the connection or fail as a gateway. Null passes the request on.
+ */
+async function endpoint(reply: (method: string, forward: () => Promise<void>) => Promise<Reply>): Promise<string> {
+  const server = createHttpServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { id, method } = JSON.parse(raw) as { id: number; method: string };
+    const ask = () => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: raw }).then((r) => r.json());
+    const answer = await reply(method, async () => void (await ask()));
+    if (answer === "drop") return req.socket.destroy();
+    if (answer === "bad gateway") return res.writeHead(502, { "content-type": "text/html" }).end("<html>502 Bad Gateway</html>");
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer ? { jsonrpc: "2.0", id, ...answer } : await ask()));
+  });
+  servers.push(server);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+test("a broadcast whose answer is lost is unknown, and only the node's own refusal is rejected", async () => {
+  const lagging = { result: null };
+  const cases: [string, (method: string, forward: () => Promise<void>) => Promise<Reply>][] = [
+    ["dropped connection", async (method, forward) => (method === "eth_sendRawTransaction" ? (await forward(), "drop") : method === "eth_getTransactionByHash" ? lagging : null)],
+    ["already known", async (method, forward) => (method === "eth_sendRawTransaction" ? (await forward(), { error: { code: -32000, message: "already known" } }) : method === "eth_getTransactionByHash" ? lagging : null)],
+    ["failed lookup", async (method, forward) => (method === "eth_sendRawTransaction" ? (await forward(), { error: { code: -32000, message: "nonce too low" } }) : method === "eth_getTransactionByHash" ? "bad gateway" : null)],
+  ];
+  for (const [name, reply] of cases) {
+    const account = await fresh();
+    const writes = connect({ chainId: 31337, rpc: await endpoint(reply) }).writer(account);
+    const sent = await submit(writes, account, { to: someone(), value: 1n }).then(() => null, (error: unknown) => error);
+    assert.ok(sent instanceof SendError && sent.code === "unknown" && /may still land/.test(sent.message), `${name}: ${String(sent)}`);
+    assert.equal((await reads.waitForTransactionReceipt({ hash: sent.hash!, pollingInterval: 20 })).status, "success", `${name}: the transaction landed`);
+  }
+
+  const account = await fresh("1");
+  const writes = connect({ chainId: 31337, rpc: await endpoint(async () => null) }).writer(account);
+  await assert.rejects(submit(writes, account, { to: someone(), value: parseEther("5"), gas: 21_000n }), (error: unknown) => error instanceof SendError && error.code === "rejected");
+  const next = await confirm(reads, await submit(writes, account, { to: someone(), value: 1n }), quick);
+  assert.equal((await reads.getTransaction({ hash: next.transactionHash })).nonce, 0, "a refused nonce goes to the next send");
 });
 
 async function withoutMining<T>(work: () => Promise<T>): Promise<T> {
@@ -197,7 +245,7 @@ test("the registry sender simulates first and names a revert", async () => {
   assert.equal(await nonceOf(account.address), 1);
 });
 
-async function payTools(ethCap = "1000000000000000000") {
+async function payTools(ethCap = "1000000000000000000", rpc = url) {
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { DEV_PRICES, loadConfig } = await import("../src/config.ts");
@@ -215,7 +263,7 @@ async function payTools(ethCap = "1000000000000000000") {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_CAPS: caps });
   const account = await fresh();
   const book = ledger(join(dir, "ledger.jsonl"));
-  const tools = buildTools({ config, reads, writes: chains.writer(account), account, agentId: "7", scope: "task:1", hirer: { client: someone(), own: [] }, policy: policyOf(config.caps), book, products: [], skills: [], ownHosts: [], notes: notebook(dir, "task-1", sealer(new Uint8Array(32).fill(1))), jobs: {} as never, store: openStore(dir), seat: null, deliver: () => {} });
+  const tools = buildTools({ config, reads, writes: connect({ chainId: 31337, rpc }).writer(account), account, agentId: "7", scope: "task:1", hirer: { client: someone(), own: [] }, policy: policyOf(config.caps), book, products: [], skills: [], ownHosts: [], notes: notebook(dir, "task-1", sealer(new Uint8Array(32).fill(1))), jobs: {} as never, store: openStore(dir), seat: null, deliver: () => {} });
   const t = transcript(join(dir, "t.jsonl"));
   const pay = tools.find((x) => x.name === "pay_transfer")!;
   return { account, book, pay, call: (input: unknown, id: string) => invoke(pay, input, t, id) };
@@ -259,4 +307,43 @@ test("a transfer with no receipt in time stays open, and a restart resolves it f
   assert.equal(told.paid.status, "settled");
   assert.equal(book.payments()[0]!.status, "settled");
   assert.equal(await nonceOf(account.address), 1);
+});
+
+test("a transfer whose broadcast answer is lost stays open, and the chain settles it", async () => {
+  const flaky = await endpoint(async (method, forward) => (method === "eth_sendRawTransaction" ? (await forward(), "drop") : method === "eth_getTransactionByHash" ? { result: null } : null));
+  const { book, call, pay } = await payTools(undefined, flaky);
+  const to = someone();
+  const result = await call({ to, amount: "0.01", asset: "ETH", purpose: "Answer lost on the way back" }, "toolu_l1");
+  await reads.waitForTransactionReceipt({ hash: book.payments()[0]!.tx!, pollingInterval: 20 });
+  assert.equal(await reads.getBalance({ address: to }), parseEther("0.01"), "the money moved");
+  assert.equal(result.ok, false);
+  assert.match(JSON.stringify(result.output), /outcome_unknown.*counts against your caps/);
+  assert.equal(book.payments()[0]!.status, "sent", "an unknown outcome is never booked failed");
+  const told = (await pay.recover!({} as never, { id: "toolu_l1" })) as { paid: { status: string } };
+  assert.equal(told.paid.status, "settled");
+});
+
+test("a repriced transfer that lands after the wait is booked paid in the replacement, and the public ledger still checks", async () => {
+  const { book, call, pay } = await payTools();
+  const to = someone();
+  process.env.SA_TX_STUCK_MS = "100";
+  process.env.SA_RECEIPT_TIMEOUT_MS = "1500";
+  try {
+    await withoutMining(async () => {
+      const result = await call({ to, amount: "0.01", asset: "ETH", purpose: "Stuck, then repriced" }, "toolu_r1");
+      assert.match(JSON.stringify(result.output), /outcome_unknown/);
+      await testClient.mine({ blocks: 1 });
+    });
+  } finally {
+    delete process.env.SA_TX_STUCK_MS;
+    delete process.env.SA_RECEIPT_TIMEOUT_MS;
+  }
+  const told = (await pay.recover!({} as never, { id: "toolu_r1" })) as { paid: { status: string; tx: Hash } };
+  assert.equal(told.paid.status, "settled", "the replacement that landed is the payment");
+  const entry = book.payments()[0]!;
+  const versions = book.transactions(entry.seq);
+  assert.ok(versions.length > 1 && versions.includes(told.paid.tx) && told.paid.tx !== versions[0], "every replacement is in the ledger before it is broadcast");
+  const landed = await reads.getTransaction({ hash: told.paid.tx });
+  assert.deepEqual([getAddress(landed.to!), landed.value], [to, parseEther("0.01")]);
+  assert.equal(brokenAt(project("7", book.entries(), new Uint8Array(32)), "7"), null, "a second sent entry is part of the public format");
 });

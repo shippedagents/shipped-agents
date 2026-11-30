@@ -1,10 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import type { Hash } from "viem";
+import { encodePaymentResponseHeader } from "@x402/core/http";
 import { USDG } from "../src/chain.ts";
 import { guard } from "../src/net.ts";
 import type { ActiveSkill, Budget, Interim } from "../src/tools.ts";
-import { cleanup, context, dataSkill, hirer, mockSeller, offer, onDisk, output, publicDns, seller } from "./tool-world.ts";
+import { cleanup, context, dataSkill, hirer, mockSeller, offer, onDisk, output, publicDns, seller, settleOnChain } from "./tool-world.ts";
 
 after(cleanup);
 
@@ -62,8 +63,7 @@ test("offers are chosen by the policy, cheapest first; other networks, schemes, 
 
 test("a pending settlement stays spent until the chain says otherwise", async () => {
   const pending = mockSeller([offer({ amount: "2000000" })], { success: false, errorReason: "settlement_pending", transaction: `0x${"cd".repeat(32)}`, network: "eip155:4663" });
-  const used = new Set<string>();
-  const { call, book, ctx } = context({}, { seller: pending, used });
+  const { call, book, ctx } = context({}, { seller: pending });
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Pending", skill: "acme-data" });
   const paid = output(result).paid as { status: string; detail: string };
   assert.equal(paid.status, "sent");
@@ -74,9 +74,27 @@ test("a pending settlement stays spent until the chain says otherwise", async ()
 
   const { resolve } = await import("../src/payments.ts");
   const entry = book.payments()[0]!;
-  used.add(pending.seen[0]!.authorization.nonce.toLowerCase());
+  settleOnChain(4663, `0x${"cd".repeat(32)}`, pending.seen[0]!);
   const settled = await resolve(ctx.reads, book, entry, ctx.account.address);
   assert.deepEqual([settled.status, settled.tx], ["settled", `0x${"cd".repeat(32)}`]);
+});
+
+test("a seller's word that it settled is checked against the chain, and the chain names the transaction", async () => {
+  const claimed = `0x${"ee".repeat(32)}` as Hash;
+  const answer = { success: true, transaction: claimed, network: "eip155:4663" };
+  const shop = mockSeller([offer({ amount: "1000000" })], null, () => new Response("{}", { status: 200, headers: { "content-type": "application/json", "PAYMENT-RESPONSE": encodePaymentResponseHeader(answer as never) } }));
+  const { call, book, ctx } = context({}, { seller: shop });
+  const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "A seller that only says it settled", skill: "acme-data" });
+  const paid = output(result).paid as { status: string; tx: string; detail: string };
+  assert.deepEqual([paid.status, paid.tx], ["sent", claimed], "nothing on chain shows it, so it stays open with the transaction named");
+  assert.match(paid.detail, /reports it settled, and the chain does not show it yet.*counts against the caps/s);
+
+  const { resolve } = await import("../src/payments.ts");
+  const entry = book.payments()[0]!;
+  const actual = `0x${"ef".repeat(32)}` as Hash;
+  settleOnChain(4663, actual, shop.seen[0]!);
+  const settled = await resolve(ctx.reads, book, entry, ctx.account.address);
+  assert.deepEqual([settled.status, settled.tx, book.status(entry.seq).tx], ["settled", actual, actual], "settled in the transaction that used the authorization, not the one the seller named");
 });
 
 test("a seller that says the payment failed cannot free the cap before its authorization expires", async () => {
@@ -115,6 +133,16 @@ test("maxPay refuses a price above it and nothing is recorded", async () => {
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Capped", skill: "acme-data", maxPay: "1" });
   assert.match(JSON.stringify(result.output), /more than the 1 USDG maxPay/);
   assert.equal(book.payments().length, 0);
+});
+
+test("an amount finer than its asset counts is refused for a transfer, and maxPay is cut to the asset's units, never rounded up", async () => {
+  const shop = mockSeller([offer({ amount: "2000000" })]);
+  const { call, book } = context({}, { seller: shop });
+  const transfer = await call("pay_transfer", { to: seller, amount: "1.0000005", asset: "USDG", purpose: "Half a unit more than USDG counts" });
+  assert.match(JSON.stringify(transfer.output), /bad_amount.*USDG has 6 decimals, and 1\.0000005 has more\. Nothing was paid/);
+  const capped = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Capped just under 2", skill: "acme-data", maxPay: "1.9999999" });
+  assert.match(String(output(capped).refused), /asks for 2 USDG, more than the 1\.999999 USDG maxPay/);
+  assert.deepEqual([book.payments().length, shop.seen.length], [0, 0]);
 });
 
 test("hosts no skill declares are refused, http is refused, and the product's own site is allowed on a run", async () => {
