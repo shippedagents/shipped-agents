@@ -316,7 +316,7 @@ starlight-toc a[aria-current="true"] { font-weight: 500; }
 }
 .sl-markdown-content a.sa-route:hover, .sa-route:hover { transform: translateY(-2px); box-shadow: 0 10px 0 -6px var(--gold); }
 .sa-route:focus-visible { outline-offset: 3px; }
-.sa-route-band { padding: 9px 18px; background: var(--ink); color: var(--paper); font: 500 11px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
+.sa-route-band { padding: 9px 18px; background: var(--wash); color: var(--ink); border-bottom: 1px solid var(--line-strong); font: 500 11px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
 .sa-route-title { padding: 16px 18px 0; font-family: var(--display); font-weight: 300; font-size: 1.75rem; line-height: 1.1; letter-spacing: -0.02em; }
 .sa-route-body { padding: 10px 18px 20px; color: var(--ink-2); font-size: 0.9375rem; line-height: 1.5; }
 .sa-route * { margin: 0; }
