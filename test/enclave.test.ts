@@ -44,6 +44,29 @@ test("the blocked payees and each chain's RPC URL boot only from encrypted varia
   assert.throws(() => assertMeasured(adding('      SA_RPC_URL_8453: "http://rpc.example"\n'), set), /SA_RPC_URL_8453 must come from an encrypted variable/);
 });
 
+test("the boot check refuses a compose that lets an encrypted variable reach anything but the setting of its name", () => {
+  const compose = JSON.parse(doc.appCompose) as { docker_compose_file: string; allowed_envs: string[] };
+  const desk = (lines: string) => compose.docker_compose_file.replace("      SA_RPC_URL: ${SA_RPC_URL}\n", `      SA_RPC_URL: \${SA_RPC_URL}\n${lines}`);
+  const service = (lines: string) => compose.docker_compose_file.replace("    restart: unless-stopped\n", `    restart: unless-stopped\n${lines}`);
+  const boots = (file: string, allowed = compose.allowed_envs) => () => assertMeasured(JSON.stringify({ ...compose, docker_compose_file: file, allowed_envs: allowed }), env);
+  const node = [...compose.allowed_envs, "NODE_OPTIONS"];
+  assert.throws(boots(desk("      NODE_OPTIONS: ${NODE_OPTIONS}\n"), node), /services\.shipped-agents\.environment\.NODE_OPTIONS is taken from the environment/);
+  assert.throws(boots(desk("      NODE_OPTIONS:\n"), node), /NODE_OPTIONS is taken from the environment/, "a variable without a value passes the encrypted one through");
+  assert.throws(boots(desk("      NODE_OPTIONS: ${SA_RPC_URL}\n")), /NODE_OPTIONS is taken from the environment/);
+  assert.throws(boots(service('    entrypoint: ["/nodejs/bin/node", "${ENTRY}"]\n')), /services\.shipped-agents\.entrypoint is taken from the environment/);
+  assert.throws(boots(service("    command: ${SA_RPC_URL}\n")), /services\.shipped-agents\.command is taken from the environment/);
+  assert.throws(boots(service("    env_file: .env\n")), /services\.shipped-agents\.env_file takes settings or code from outside/);
+  assert.throws(boots(compose.docker_compose_file, node), /allowed_envs admits NODE_OPTIONS/);
+  assert.throws(boots(`${compose.docker_compose_file}configs:\n  code:\n    environment: SA_RPC_URL\n`), /configs\.code\.environment is taken from the environment/);
+  // A block scalar would carry a line that looks like a secret setting into the command.
+  assert.throws(boots(service("    command: |\n      environment:\n        SA_RPC_URL: ${SA_RPC_URL}\n")), /line \d+ is not plain YAML/);
+  assert.throws(boots(service('    labels:\n      x: "\\u0024{NODE_OPTIONS}"\n')), /line \d+ is not plain YAML/);
+  assert.throws(boots(desk("      SA_CHAIN_RPC: &rpc ${SA_RPC_URL}\n")), /not plain YAML/);
+  assert.doesNotThrow(boots(desk("      # NODE_OPTIONS: ${NODE_OPTIONS}\n")), "a comment is not read");
+  assert.doesNotThrow(boots(desk("      SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it, or empty to block none}\n")));
+  assert.throws(boots(desk("      SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES:-0x00000000000000000000000000000000000000ee}\n")), /SA_BLOCKED_PAYEES must come from an encrypted variable/);
+});
+
 /** dstack's v1 guest API over HTTP, answering from the simulator fixture, with key epochs that can be advanced. */
 function fakeAgent() {
   const state = { epochs: { root: 0, app: 0 }, requests: [] as { root?: number; app?: number }[], v1: true };

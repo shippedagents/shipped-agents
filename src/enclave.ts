@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { bytesToHex, type Address, type Hash, type Hex } from "viem";
-import { checkEvidence, decodeAttestation, evidenceHashOf, measuredEnvironment, reportDataOf, isSecretSetting, serialize, SERVICE, sha256Hex, EVIDENCE_FORMAT, type EvidenceDocument, type Purpose } from "./evidence.ts";
+import { checkEvidence, decodeAttestation, evidenceHashOf, measuredEnvironment, reportDataOf, isSecretSetting, secretReference, serialize, SERVICE, sha256Hex, unmeasuredInputs, EVIDENCE_FORMAT, type EvidenceDocument, type Purpose } from "./evidence.ts";
 import { reseal, sealer, writeAtomic, type Epochs, type Sealer } from "./seal.ts";
 
 export const SEAL_DOMAIN = "shipped-agents/seal/v1";
@@ -33,24 +33,25 @@ export interface Enclave {
  * Refuses a runtime whose configuration does not come from the measured compose. Every `SA_` setting but the secrets
  * has to be written literally in the app compose dstack measured, and arrive with exactly that value, so the compose
  * hash on chain fixes where money goes and which chain and registry the desk trusts. Secrets have to come from
- * encrypted environment variables and nowhere else.
+ * encrypted environment variables and nowhere else, and no encrypted variable may reach anything but the setting of
+ * its own name (`unmeasuredInputs`).
  */
 export function assertMeasured(appCompose: string, env: NodeJS.ProcessEnv) {
-  let file: unknown;
+  let compose: { docker_compose_file?: unknown; allowed_envs?: unknown };
   try {
-    file = (JSON.parse(appCompose) as { docker_compose_file?: unknown }).docker_compose_file;
+    compose = JSON.parse(appCompose) as typeof compose;
   } catch {
     throw new Error("The measured app compose is not JSON.");
   }
+  const file = compose?.docker_compose_file;
   if (typeof file !== "string") throw new Error("The measured app compose has no docker compose file.");
   const measured = measuredEnvironment(file, SERVICE);
   if (!measured) throw new Error(`The measured compose has no environment block for service ${SERVICE}.`);
-  const faults: string[] = [];
+  const faults = unmeasuredInputs(compose);
   for (const [name, value] of measured) {
     if (!name.startsWith("SA_")) continue;
     const secret = isSecretSetting(name);
-    if (secret && value !== `\${${name}}`) faults.push(`${name} must come from an encrypted variable`);
-    if (!secret && value.includes("$")) faults.push(`${name} is taken from the environment`);
+    if (secret && !secretReference(name, value)) faults.push(`${name} must come from an encrypted variable`);
     if (!secret && env[name] !== value) faults.push(`${name} differs from the measured value`);
   }
   for (const name of Object.keys(env)) {
