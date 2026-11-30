@@ -33,6 +33,8 @@ export interface Config {
   pccsUrl: string | undefined;
   /** Wallets whose signatures open /v1/ops and /metrics. */
   operators: Address[];
+  /** The sha256 of a bearer token that reads /metrics, for a scraper that cannot sign; null when none is set. */
+  metricsToken: Buffer | null;
   /** Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. */
   trustedProxies: string[];
   clientIpHeader: string;
@@ -177,7 +179,8 @@ const list = (value: string | undefined): Address[] =>
  * - Model: SA_ANTHROPIC_API_KEY, SA_MODEL, SA_EFFORT (high), SA_MAX_ITERATIONS (40).
  * - Mail and cards: SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_DOMAIN, SA_EMAIL_WEBHOOK_SECRET, SA_EMAIL_PER_DAY (20),
  *   SA_BUY_SELLER_URL.
- * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
+ * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_METRICS_TOKEN_SHA256 (the sha256 of a
+ *   bearer token that also reads /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
  *   ranges trusted to name the client; empty means the socket address is the client), SA_CLIENT_IP_HEADER
  *   (x-forwarded-for), SA_PROXY_PROTOCOL (0; 1 when the trusted proxies send a PROXY protocol v2 header instead),
  *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds), SA_RESTORE (0; 1 waits for
@@ -227,6 +230,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
   if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
   if (proxyProtocol === "1" && !trustedProxies.length) throw new Error("SA_PROXY_PROTOCOL needs SA_TRUSTED_PROXIES: the proxies whose PROXY protocol header names the client.");
+  const metricsToken = env.SA_METRICS_TOKEN_SHA256 || null;
+  if (metricsToken !== null && !/^[0-9a-f]{64}$/i.test(metricsToken)) throw new Error("SA_METRICS_TOKEN_SHA256 is the sha256 of the scraper's token, 64 hex characters.");
   const host = env.SA_HOST || (dev ? "127.0.0.1" : undefined);
   if (host !== undefined && isIP(host) === 0) throw new Error("SA_HOST is an IP address to listen on, such as 127.0.0.1 or 0.0.0.0.");
   const restore = env.SA_RESTORE ?? "0";
@@ -254,6 +259,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     buy: { sellerUrl: env.SA_BUY_SELLER_URL ?? null },
     pccsUrl: env.SA_PCCS_URL || undefined,
     operators: list(env.SA_OPERATORS),
+    metricsToken: metricsToken === null ? null : Buffer.from(metricsToken, "hex"),
     trustedProxies,
     clientIpHeader: (env.SA_CLIENT_IP_HEADER ?? "x-forwarded-for").toLowerCase(),
     proxyProtocol: proxyProtocol === "1",

@@ -63,7 +63,7 @@ const holderAct = { 400: problem("A field needs changing; detail names it."), 40
 export const ROUTES: Route[] = [
   { method: "get", path: "/health", summary: "Liveness: the process answers.", tag: "operations", responses: { 200: { description: "Up.", schema: z.strictObject({ ok: z.literal(true) }) } } },
   { method: "get", path: "/ready", summary: "Readiness: each dependency the desk needs, as a named check.", tag: "operations", responses: { 200: { description: "Every check passes.", schema: readySchema }, 503: { description: "At least one check fails.", schema: readySchema } } },
-  { method: "get", path: "/metrics", summary: "Prometheus metrics.", tag: "operator", auth: "operator", responses: { 200: { description: "Text exposition format.", media: "prometheus" }, 401: problem("Not signed by an operator."), 403: problem("Not an operator wallet.") } },
+  { method: "get", path: "/metrics", summary: "Prometheus metrics. An operator signature, or the scraper's bearer token whose sha256 is SA_METRICS_TOKEN_SHA256.", tag: "operator", auth: "operator", responses: { 200: { description: "Text exposition format.", media: "prometheus" }, 401: problem("Not signed by an operator, and no valid scraper token."), 403: problem("Not an operator wallet.") } },
   { method: "get", path: "/openapi.json", summary: "This document.", tag: "operations", responses: { 200: { description: "OpenAPI 3.1." } } },
   { method: "get", path: "/v1/config", summary: "Prices, caps and addresses the desk works with, and the till x402 payments go to.", tag: "hire", responses: { 200: { description: "The public configuration.", schema: configSchema } } },
   {
