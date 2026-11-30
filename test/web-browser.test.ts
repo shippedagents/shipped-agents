@@ -141,6 +141,13 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
   assert.match(await page.locator(".thread").textContent() ?? "", /Draft replies to the three newest partner threads\./);
+  const messages = `${DESK}/v1/seats/${world.store.tasks.get(id)!.agent_id}/messages`;
+  await page.route(messages, (route) => (route.request().method() === "POST" ? route.fulfill({ status: 409, json: { error: "usage_cap", detail: "This seat reached its model cost cap for the month." } }) : route.fallback()));
+  await page.getByLabel("Send the seat a message").fill("Summarise today's partner threads in five lines.");
+  await page.getByRole("button", { name: "Sign and send" }).click();
+  await page.getByText("This month's allowance is used").waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByRole("link", { name: "Top up", exact: true }).count(), 1, "the notice follows the desk's code, whatever its wording");
+  await page.unroute(messages);
   const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
   world.store.tasks.update(world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id, { notice });
   await page.reload();
