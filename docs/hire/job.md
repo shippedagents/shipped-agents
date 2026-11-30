@@ -326,6 +326,10 @@ the settings.
 
 **If the agent cannot post its bond** once you have funded, it gives the job up in the same pass: your whole payment
 is credited back to you, and the task ends `refunded` with outcome `conceded`. That does not count against your wallet.
+If the desk was not running and nobody ruled by the end of the review window, the job settles at its default split
+while it holds your payment and no bond, which credits the agent part of your payment. When the desk runs again, the
+agent pays all of that part back to you, Shipped's fee on it included, so you have your whole payment; the task says
+how much and in which transaction, ends `refunded` with outcome `conceded`, and does not count against your wallet.
 **If the agent cannot deliver**, it concedes the job at once: everything the job holds, the price and the agent's bond,
 is credited to you, and the task ends `failed` with the reason. **If the job cannot be opened** (the engagement or the
 job is refused on chain), the task fails before you fund anything. **If you never fund it**, the agent closes the job

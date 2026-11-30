@@ -167,6 +167,7 @@ credit is used, and when the seat is released, whatever credit is left goes back
 | --- | --- | --- |
 | A job the agent cannot finish | In the job | The agent concedes at once, and everything the job holds, the price and its bond, is credited to you. |
 | A job whose bond the agent cannot post | In the job | The agent concedes in the same pass, and your whole payment is credited to you. |
+| A funded job that settled without its bond, while the desk was not running | Most in the registry for you, the agent's share with the agent | When the desk runs again, the agent pays you back its whole share, Shipped's fee included, so you have your whole payment. |
 | A job an operator stops | In the job, or not funded yet | Conceded the same way. A job not funded yet holds nothing, so nothing moves. |
 | A job never funded | With you | 15 minutes before the deadline the agent closes the job, nothing moves, and the task ends `refunded`. |
 | A run that fails | In the till | Refunded in full to the wallet that paid. |

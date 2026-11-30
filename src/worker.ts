@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical } from "@shippedcalls/sdk";
 import type { Agent, AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -82,6 +82,11 @@ const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
 /** The rulings a reviewer is paid for when its ruling stands: accepted, rejected, partial and invalid. */
 const REVIEWED = new Set([1, 2, 3, 4]);
+/** Nobody ruled in time, and the job settled at its default split. */
+const DEFAULT_RULING = 6;
+/** How long the operator's alerts show a client the agent paid back. */
+const MADE_GOOD_SHOWN = 86_400;
+const usdg = (units: bigint) => `${formatUnits(units, 6)} USDG`;
 
 type Deed = { ruling: number; remainderBps: number; feeBps: number; overturned: boolean; ruledBy: Address; balance: bigint; terms: { verifier: Address; backupVerifier: Address; verifierFee: bigint } };
 
@@ -163,6 +168,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const retryAt = new Map<string, number>();
   const polled = new Map<string, number>();
   const collecting = new Map<string, Promise<void>>();
+  /** Clients an agent owes for a job that settled before its bond, while the agent holds too little to pay them. */
+  const owing = new Map<string, { amount: bigint; since: number }>();
   const bonding = new Map<string, Promise<unknown>>();
   let shutdown = new AbortController();
   let lastReconcile = 0;
@@ -187,26 +194,81 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const bonded = bond === 0n || bondedIn(book, task);
     const escrow = BigInt(job.escrow);
     const priceIn = escrow >= BigInt(terms.price.amount) + (bonded ? bond : 0n);
-    if (job.state === "partly_paid" || job.state === "refunded") return endedWaiting(task, job, escrow, priceIn);
+    if (job.state === "partly_paid" || job.state === "refunded") return endedWaiting(task, agent, book, { job, escrow, priceIn, bonded });
     if (job.state === "in_progress" && bonded) {
       store.tasks.move(task.id, "awaiting_funds", "working");
       return;
     }
     if (now() >= job.deadline - settings.margin) {
       await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, priceIn ? "Funded too late for the work." : "Not funded in time for the work."));
-      return endedWaiting(task, job, escrow, priceIn);
+      return endedWaiting(task, agent, book, { job, escrow, priceIn, bonded });
     }
     if (priceIn) await postBond(task, agent, book, bond);
   }
 
-  /** How a job that ended while it waited on its funding is recorded: conceded by the agent, or settled by anyone. */
-  function endedWaiting(task: TaskRow, job: BondJob, escrow: bigint, priceIn: boolean) {
-    const split = job.state === "partly_paid" && escrow > 0n;
-    if (split) log(`task ${task.id}: job ${task.job_id} settled at its default split before the agent posted its bond, so the agent was credited part of the client's payment`, "error");
-    const what = split ? "The job settled at its default split before the agent posted its bond, so part of what it held was credited to the agent and the rest to the client." : null;
-    if (priceIn) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", error: what ?? "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
+  /**
+   * How a job that ended while it waited on its funding is recorded: conceded by the agent, or settled by anyone. A job
+   * that settled at its default split while it held the client's money and not the agent's bond credited the agent part
+   * of that money, which the agent pays back before anything else.
+   */
+  async function endedWaiting(task: TaskRow, agent: Agent, book: Ledger, { job, escrow, priceIn, bonded }: { job: BondJob; escrow: bigint; priceIn: boolean; bonded: boolean }) {
+    if (job.state === "partly_paid" && escrow > 0n) {
+      const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] });
+      if (!bonded && deed.ruling === DEFAULT_RULING) return makeGood(task, agent, book, deed);
+      await collect(task, agent, book);
+      if (bonded) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", error: "The job settled at its default split before the work started: the client's whole price was credited back to it, and the agent's bond to the agent." });
+      log(`task ${task.id}: job ${task.job_id} was ruled at its default split before the agent posted its bond, so the agent was credited part of the client's payment`, "error");
+      return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: priceIn ? "conceded" : "unfunded", error: "The job was ruled at its default split before the agent posted its bond, so part of what it held was credited to the agent and the rest to the client." });
+    }
+    if (priceIn) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
     if (escrow === 0n) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job in time for the work, so the agent closed it. Nothing was locked in it." });
-    return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: what ?? "The client did not fund the job's full price in time for the work, so the agent closed it and what it held was credited to the client." });
+    return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the work, so the agent closed it and what it held was credited to the client." });
+  }
+
+  /**
+   * A job that settled at its default split while it held the client's money and not the agent's bond credited the
+   * agent part of that money. The agent collects it and pays the client back the whole share, Shipped's fee on it
+   * included, so the client ends with everything it paid. The payment is in the ledger before it is signed, so a stop
+   * mid-way is resolved from the chain and never paid twice.
+   */
+  async function makeGood(task: TaskRow, agent: Agent, book: Ledger, deed: Deed) {
+    const scope = `task:${task.id}`;
+    const client = getAddress(task.client);
+    const owe = (deed.balance * BigInt(deed.remainderBps)) / 10_000n;
+    const fee = (owe * BigInt(deed.feeBps)) / 10_000n;
+    let paid = book.payments((e) => e.scope === scope && e.kind === "refund").filter((e) => e.status !== "failed").at(-1) ?? null;
+    if (paid && paid.status !== "settled") {
+      const outcome = await resolve(chains.reads, book, paid, agent.account.address);
+      if (outcome.status === "sent") return;
+      if (outcome.status === "failed") paid = null;
+    }
+    if (!paid) {
+      await collect(task, agent, book);
+      const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
+      if (held < owe) {
+        owing.set(task.id, { amount: owe, since: owing.get(task.id)?.since ?? now() });
+        store.tasks.update(task.id, { notice: `This job settled at its default split before the agent posted its bond, so Shipped's registry credited part of your payment to the agent. The agent pays you back ${usdg(owe)} as soon as it holds it.` });
+        log(`task ${task.id}: owes the client ${usdg(owe)} for job ${task.job_id} and holds ${usdg(held)}`, "warn");
+        return;
+      }
+      const entry = book.authorize(policy, agent.account.address, { kind: "refund", agentId: agent.row.agent_id, scope, client, mark: null, product: null, skill: null, purpose: "Paid back to the client: its job settled before the agent posted its bond", chainId: config.chainId, asset: USDG, amount: owe, to: client });
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [client, owe] });
+      try {
+        const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
+        const receipt = await sends("job", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
+        book.settle(entry.seq, receipt.transactionHash);
+      } catch (error) {
+        const unknown = error instanceof SendError ? error.code === "unknown" : book.status(entry.seq).status === "sent";
+        if (!unknown) book.fail(entry.seq, (error as Error).message.slice(0, 200));
+        throw error;
+      }
+      paid = book.payments((e) => e.seq === entry.seq)[0]!;
+    }
+    owing.delete(task.id);
+    const tx = book.status(paid.seq).tx;
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(termsOf(task).price.amount), bond: 0n, credit: owe - fee, bondBack: 0n, revenue: 0n, reviewerFee: 0n, registryFee: fee, bondFee: 0n });
+    store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", notice: null, error: `The job settled at its default split before the agent posted its bond, so Shipped's registry credited part of your payment to the agent. The agent paid that part back to you, ${usdg(owe)}, in ${tx}: with what the registry credited you, you have your whole payment back.` });
+    log(`task ${task.id}: paid the client back ${usdg(owe)} for job ${task.job_id}, which settled before its bond was posted`, "warn");
   }
 
   /** The transaction in which the agent funded this job since `fromBlock`, if it did. */
@@ -716,6 +778,17 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     idle: () => Promise.allSettled([...inflight.values()]).then(() => {}),
     work: (task: TaskRow) => launch(task, "work", work) ?? Promise.resolve(),
     settle: (task: TaskRow) => launch(task, "after", settle) ?? Promise.resolve(),
+    /** Clients paid back in the last day for a job that settled before its bond, and those still owed, as alerts. */
+    madeGood(at = now()): { key: string; detail: string; since: number }[] {
+      const shown = [...owing].map(([taskId, o]) => ({ key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split before its agent posted its bond. The agent owes the client ${usdg(o.amount)} and holds too little to pay it.`, since: o.since }));
+      for (const agent of pool.all()) {
+        for (const e of books(agent.id).payments((p) => p.kind === "refund" && p.at >= at - MADE_GOOD_SHOWN)) {
+          if (e.status !== "settled") continue;
+          shown.push({ key: `made_good:${e.scope.replace(/^task:/, "")}`, detail: `${e.scope.replace(/^task:/, "Task ")}'s job settled at its default split before agent ${agent.row.agent_id} posted its bond. The agent paid the client ${e.to} back ${usdg(BigInt(e.amount))} in ${e.tx}.`, since: e.at });
+        }
+      }
+      return shown;
+    },
     usageFor: usage.usageFor,
     usageForAgent: usage.usageForAgent,
     evidenceDocument: runs.evidenceDocument,

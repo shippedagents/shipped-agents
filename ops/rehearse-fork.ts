@@ -33,6 +33,7 @@ import { openDesk } from "../src/bin/desk.ts";
 import { submitHash } from "../src/catalog.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
+import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkReport } from "../src/envelope.ts";
 import { silenceSplit, withBondAfterFunding } from "../src/jobs.ts";
@@ -538,6 +539,49 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded", "rejected"), 0, "the agent's failure is not counted against the client");
       await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: sink.address, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [agentAddress, float] }) });
       return `the client funded job ${jobId} with ${usdg(10_000_000n)} and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole ${usdg(10_000_000n)}, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it`;
+    },
+  },
+  {
+    // The client funds the price and the desk does not run: no bond is posted and nobody concedes. A stranger settles the
+    // job after its review window, which credits the agent part of the client's money. When the desk runs again, the
+    // agent pays the client back all of it, once, and books none of it as revenue. A stop after the payback was booked
+    // and before it was signed is left in the ledger first, as a restart finds it.
+    name: "job-made-good",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury, revenue };
+      const before = await moneyOf(wallets);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address);
+      assert.equal((await deed(jobId)).balance, 10_000_000n, "the client's price is in, and no bond");
+      await travel(quote.terms.deadline! + quote.terms.review!.window - nowS() + 60);
+      const stranger = await settleByStranger(jobId);
+      const settled = await deed(jobId);
+      assert.deepEqual([settled.status, settled.ruling, settled.remainderBps], [SETTLED, RULING.default, 909]);
+      const share = (10_000_000n * 909n) / 10_000n;
+      const fee = (share * BigInt(settled.feeBps)) / 10_000n;
+      assert.equal(await owed(client.address), 10_000_000n - share, "the registry credits the client its price less the agent's share");
+      const stopped = app.books(agent.id).authorize(app.policy, agentAddress, { kind: "refund", agentId: agent.id.toString(), scope: `task:${taskId}`, client: client.address, mark: null, product: null, skill: null, purpose: "Paid back to the client: its job settled before the agent posted its bond", chainId: 4663, asset: USDG, amount: share, to: client.address });
+      await drive(taskId, "refunded", "the agent to pay the client back");
+      const task = app.store.tasks.get(taskId)!;
+      assert.equal(task.outcome, "conceded");
+      assert.match(task.error!, /^The job settled at its default split before the agent posted its bond, so Shipped's registry credited part of your payment to the agent\. The agent paid that part back to you, 0\.909 USDG, in 0x[0-9a-f]{64}: with what the registry credited you, you have your whole payment back\.$/);
+      const refunds = ledgerOf(agent.id, taskId).filter((p) => p.kind === "refund");
+      assert.deepEqual(refunds.map((p) => [p.seq === stopped.seq ? "stopped" : "paid", p.amount, p.status]), [["stopped", share.toString(), "failed"], ["paid", share.toString(), "settled"]], "the payback booked before a stop was failed from the chain and paid once");
+      assert.equal((await pub.getTransactionReceipt({ hash: refunds[1]!.tx as Hash })).status, "success");
+      assert.ok(app.worker.madeGood().some((a) => a.key === `made_good:${taskId}`), "the operator is alerted");
+      await shipped(client).jobs.collect();
+      const change = moved(before, await moneyOf(wallets));
+      assert.deepEqual(change, { client: 0n, agent: -fee, reviewer: 0n, treasury: fee, revenue: 0n }, "the client ends with exactly what it paid");
+      assert.equal(await usdgOf(client.address), 20_000_000n);
+      assert.deepEqual(await moneyOf({ stranger }), { stranger: 0n });
+      const report = accountsOf({ config: app.config, store: app.store, books: app.books }).report(periodOf({}), { task: taskId });
+      const line = (item: string, label: string | null = null) => report.tasks[0]!.lines.find((l) => l.item === item && l.label === label)?.amount ?? null;
+      assert.deepEqual([line("refunded", "made_good"), line("made_good"), line("revenue")], [formatUnits(share, 6), formatUnits(fee, 6), null], "the payback is its own line, its cost is Shipped's fee, and nothing is revenue");
+      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded", "rejected"), 0, "the agent's failure is not counted against the client");
+      return `the client funded job ${jobId} with ${usdg(10_000_000n)} and the desk did not run; a stranger settled it after its window at 909 bps, crediting the client ${usdg(10_000_000n - share)}, the agent ${usdg(share - fee)} and Shipped ${usdg(fee)}; when the desk ran again the agent paid the client back ${usdg(share)} once (a payback booked before the stop was failed from the chain first): client ${usdg(change.client!)}, agent ${usdg(change.agent!)}, reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}; the accounts show the payback as its own line and the operator was alerted`;
     },
   },
   {

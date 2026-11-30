@@ -39,6 +39,10 @@ const deedAbi = parseAbi([
 const authAbi = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
 
 const FUNDED = toEventSelector("Funded(uint256,address,uint256,uint256)");
+/** Deeds the fake chain answers `getDeed` with, by job id, in place of a paid one; and every wallet's USDG. */
+const deeds = new Map<string, { status: number; ruling: number; remainderBps: number; balance: bigint }>();
+let usdgHeld = 0n;
+const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 /** Bond transactions the fake chain shows as `Funded` logs, by job id. */
 const bonds = new Map<string, { from: Address; tx: Hash }>();
 
@@ -66,9 +70,12 @@ function fakeChain(used: Set<string>): Chains {
       if (method === "eth_getTransactionCount") return "0x0";
       if (method === "eth_call") {
         const [{ to, data }] = params as [{ to: Address; data: `0x${string}` }];
+        if (to.toLowerCase() === USDG.toLowerCase() && data.startsWith("0x70a08231")) return encodeFunctionResult({ abi: balanceOfAbi, functionName: "balanceOf", result: usdgHeld });
         if (to.toLowerCase() === DEEDS.toLowerCase()) {
+          const id = decodeFunctionData({ abi: deedAbi, data }).args[0].toString();
+          const shown = deeds.get(id) ?? { status: 2, ruling: 1, remainderBps: 10_000, balance: 0n };
           const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: zeroAddress, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x", refundTo: client, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: 0n, refundExcluded: [] } as const;
-          return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: zeroAddress, status: 2, ruling: 1, remainderBps: 10_000, feeBps: 100, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: client, appellant: zeroAddress, balance: 0n, terms } });
+          return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: zeroAddress, ...shown, feeBps: 100, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: client, appellant: zeroAddress, terms } });
         }
         const { args } = decodeFunctionData({ abi: authAbi, data });
         return encodeAbiParameters([{ type: "bool" }], [shown.used(args[0], args[1])]);
@@ -384,6 +391,44 @@ test("an earlier bond post that landed is booked from the chain and never sent a
   assert.equal(posts, 0, "the bond that landed is not posted again");
   assert.deepEqual(w.books(agent.id).payments((e) => e.kind === "bond").map((b) => [b.status, b.tx]), [["settled", `0x${"55".repeat(32)}`]]);
   assert.notEqual(w.store.tasks.get(id)!.state, "awaiting_funds", "and the work starts");
+});
+
+test("a client whose funded job settled by silence before the bond is told when the agent cannot pay it back yet, and the operator is alerted", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  deeds.set("61", { status: 4, ruling: 6, remainderBps: 909, balance: 10_000_000n });
+  usdgHeld = 0n;
+  const agent = agentIn(w, "1", { get: async () => ({ state: "partly_paid", escrow: "10000000", deadline: now - 90_000 }), owed: async () => "0" });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "61", deadline: now - 90_000, bond: 1_000_000n });
+  const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "awaiting_funds", "the task waits until the client is paid back");
+  assert.equal(task.notice, "This job settled at its default split before the agent posted its bond, so Shipped's registry credited part of your payment to the agent. The agent pays you back 0.909 USDG as soon as it holds it.");
+  assert.deepEqual(w.books(agent.id).payments(), [], "nothing is sent the agent cannot cover");
+  assert.deepEqual(worker.madeGood().map((a) => a.key), [`made_good:${id}`]);
+  assert.match(worker.madeGood()[0]!.detail, /The agent owes the client 0\.909 USDG and holds too little to pay it\./);
+});
+
+test("a client already paid back is never paid again, and the job is recorded as given up by the agent", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  deeds.set("62", { status: 4, ruling: 6, remainderBps: 909, balance: 10_000_000n });
+  usdgHeld = 5_000_000n;
+  const agent = agentIn(w, "1", { get: async () => ({ state: "partly_paid", escrow: "10000000", deadline: now - 90_000 }), owed: async () => "0" });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "62", deadline: now - 90_000, bond: 1_000_000n });
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+  const book = w.books(agent.id);
+  const earlier = book.authorize(policyOf(config.caps), agent.account.address, { kind: "refund", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Paid back to the client: its job settled before the agent posted its bond", chainId: 4663, asset: USDG, amount: 909_000n, to: client });
+  book.sent(earlier.seq, { tx: `0x${"66".repeat(32)}`, nonce: 0 });
+  book.settle(earlier.seq, `0x${"66".repeat(32)}`);
+  const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome, task.notice], ["refunded", "conceded", null]);
+  assert.match(task.error!, /The agent paid that part back to you, 0\.909 USDG, in 0x(66){32}: with what the registry credited you, you have your whole payment back\./);
+  assert.equal(book.payments((e) => e.kind === "refund").length, 1, "one payback, never a second");
+  assert.match(worker.madeGood()[0]!.detail, /paid the client 0x0+c1 back 0\.909 USDG in 0x(66){32}/i);
 });
 
 test("a job settled at its default split returns the bond as float and books none of it as revenue", () => {

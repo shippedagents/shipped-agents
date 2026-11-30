@@ -11,11 +11,11 @@ import type { Mark } from "./marks.ts";
  * `sent` records the transaction or signed authorization once it has left the enclave; `settled` and `failed` close
  * the payment, and a failed payment no longer counts.
  *
- * Kinds other than `payment` (a bond locked on a job, revenue swept, float received) carry no mark: they are not
- * purchases from anyone. A card purchase is a payment with `card` set, paid from the desk's card wallet (`via`): it
+ * Kinds other than `payment` (a bond locked on a job, revenue swept, float received, money paid back to a client)
+ * carry no mark: they are not purchases from anyone. A card purchase is a payment with `card` set, paid from the desk's card wallet (`via`): it
  * counts against the card limits, not against the agent's own caps.
  */
-export type Kind = "payment" | "bond" | "sweep" | "float";
+export type Kind = "payment" | "bond" | "sweep" | "float" | "refund";
 
 export interface Authorization extends Spend {
   kind: Kind;
