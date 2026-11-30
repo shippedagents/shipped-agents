@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import type { Agent, AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -78,6 +78,29 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
 /** How Shipped's registry records a ruling, as the desk reads it. */
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
+/** The rulings a reviewer is paid for when its ruling stands: accepted, rejected, partial and invalid. */
+const REVIEWED = new Set([1, 2, 3, 4]);
+
+type Deed = { ruling: number; remainderBps: number; feeBps: number; overturned: boolean; ruledBy: Address; balance: bigint; terms: { verifier: Address; backupVerifier: Address; verifierFee: bigint } };
+
+/**
+ * What the registry paid the worker for a settled job, split as Shipped's job registry `_settle` splits it: a reviewer's
+ * fee comes off the whole job before the ruling's share (at most a tenth of it), and Shipped's fee off the worker's
+ * share, its returned bond included. The bond the ruling returns stays as float at face value and the rest is revenue,
+ * so every fee the registry took is the job's and none comes out of the float.
+ */
+export function payoutOf(deed: Deed, bond: bigint) {
+  const bps = (units: bigint, share: number | bigint) => (units * BigInt(share)) / 10_000n;
+  const min = (a: bigint, b: bigint) => (a < b ? a : b);
+  const reviewed = !deed.overturned && deed.terms.verifierFee > 0n && REVIEWED.has(deed.ruling) && [deed.terms.verifier, deed.terms.backupVerifier].some((a) => isAddressEqual(a, deed.ruledBy));
+  const reviewer = reviewed ? min(deed.terms.verifierFee, bps(deed.balance, 1_000)) : 0n;
+  const share = bps(deed.balance - reviewer, deed.remainderBps);
+  const fee = bps(share, deed.feeBps);
+  const credit = share - fee;
+  const bondBack = min(bps(bond, deed.remainderBps), credit);
+  const bondFee = min(bps(bondBack, deed.feeBps), fee);
+  return { credit, bondBack, revenue: credit - bondBack, reviewerFee: bps(deed.balance, deed.remainderBps) - share, registryFee: fee - bondFee, bondFee };
+}
 const identity = (value: unknown) => value;
 /** What a seat message came from: a message the client signed, or the runtime waking the seat for mail. */
 const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith("mail:") ? "mail" : "client");
@@ -424,11 +447,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (outcome.status !== "failed") return;
     }
 
-    // What the client paid for the share the ruling gave the worker, less Shipped's registry fee, is revenue. The
-    // returned bond is float and stays.
-    const price = BigInt(termsOf(task).price.amount);
-    const revenue = (price * BigInt(deed.remainderBps) * BigInt(10_000 - deed.feeBps)) / 100_000_000n;
-    gas?.settled({ taskId: task.id, jobId: task.job_id!, price, remainderBps: deed.remainderBps, feeBps: deed.feeBps, revenue });
+    const terms = termsOf(task);
+    const bond = BigInt(terms.review?.workerBond ?? 0);
+    const paid = payoutOf(deed, bond);
+    const revenue = paid.revenue;
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid });
     if (!config.revenueWallet || revenue === 0n) {
       store.tasks.move(task.id, "delivered", "paid", { outcome: "accepted" });
       return;

@@ -48,8 +48,9 @@ create index if not exists gas_nonce on gas(chain_id, wallet, nonce);
 create index if not exists gas_task on gas(task_id);
 create index if not exists gas_at on gas(at);
 create table if not exists job_settlements (
-  task_id text primary key, job_id text not null, price text not null, remainder_bps integer not null,
-  fee_bps integer not null, revenue text not null, at integer not null
+  task_id text primary key, job_id text not null, price text not null, bond text not null, credit text not null,
+  revenue text not null, bond_back text not null, reviewer_fee text not null, registry_fee text not null,
+  bond_fee text not null, at integer not null
 );
 `;
 
@@ -141,9 +142,12 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   return {
     meter,
     reconcile,
-    /** The registry's split of a job the agent swept revenue for, so the accounts can state the registry's fee. */
-    settled(row: { taskId: string; jobId: string; price: bigint; remainderBps: number; feeBps: number; revenue: bigint }) {
-      run("insert into job_settlements (task_id, job_id, price, remainder_bps, fee_bps, revenue, at) values (?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing", row.taskId, row.jobId, row.price.toString(), row.remainderBps, row.feeBps, row.revenue.toString(), clock());
+    /** The registry's split of a settled job, as the agent sweeps it: what it paid, every fee it took, the bond back. */
+    settled(row: { taskId: string; jobId: string; price: bigint; bond: bigint; credit: bigint; revenue: bigint; bondBack: bigint; reviewerFee: bigint; registryFee: bigint; bondFee: bigint }) {
+      run(
+        "insert into job_settlements (task_id, job_id, price, bond, credit, revenue, bond_back, reviewer_fee, registry_fee, bond_fee, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing",
+        row.taskId, row.jobId, row.price.toString(), row.bond.toString(), row.credit.toString(), row.revenue.toString(), row.bondBack.toString(), row.reviewerFee.toString(), row.registryFee.toString(), row.bondFee.toString(), clock(),
+      );
     },
   };
 }
@@ -155,16 +159,19 @@ export type GasBook = ReturnType<typeof gasBook>;
  *
  * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers.
  * - revenue: what reached the revenue wallet: the till's releases for runs and seats, and each job's sweep, which is
- *   net of the registry's fee. registry_fee: that fee on the job's share of the price.
+ *   what the registry paid for the job less the bond it returned, so net of every fee the registry took: registry_fee,
+ *   Shipped's fee on the job's share of the price; bond_fee, Shipped's fee on the returned bond; reviewer_fee, the
+ *   worker's part of a reviewer's fee, such as the council's. Revenue and the three fees add up to the job's share of
+ *   the price.
  * - spend (by label: earned, commissioned, unmarked) and spend_open: an agent's settled payments, and the payments the
  *   chain has not settled or failed yet.
  * - model: the model's cost, in US dollars. gas: by purpose, in the chain's ETH.
- * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked when the job opened, returned when it
- *   paid and lost when it was rejected, left unreviewed, conceded or never funded. collected: what Shipped paid the
- *   agent out, which holds Shipped's fee on the bond and any reviewer's fee as a shortfall.
+ * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked when the job opened, returned to the
+ *   float as the ruling shares them, and lost when the job was rejected, left unreviewed, conceded or never funded.
+ *   collected: what Shipped paid the agent out, bonds included.
  * - margin: revenue less spend, model, gas and lost bonds, per asset.
  */
-export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "collected"] as const;
+export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "bond_fee", "reviewer_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "collected"] as const;
 export type Item = (typeof ITEMS)[number];
 
 export interface Line {
@@ -292,7 +299,6 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
       add({ item: m.kind === "release" ? "revenue" : "refunded", label: "", taskId: m.task_id, ...home, units: BigInt(m.value), at: m.created_at });
     }
 
-    const jobs = new Map(all<{ task_id: string; price: string; remainder_bps: number; revenue: string }>("select task_id, price, remainder_bps, revenue from job_settlements").map((j) => [j.task_id, j]));
     const bonds = new Map<string, { units: bigint; chainId: number; asset: Address }>();
     for (const agent of store.agents.list()) {
       for (const e of books(agent.agent_id).payments()) {
@@ -306,14 +312,23 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
           if (taskId) bonds.set(taskId, { units: (bonds.get(taskId)?.units ?? 0n) + base.units, chainId: e.chainId, asset: e.asset });
         }
         if (e.kind === "float") add({ ...base, item: "collected", label: "" });
-        if (e.kind === "sweep") {
-          add({ ...base, item: "revenue", label: "", product: "job" });
-          const job = taskId ? jobs.get(taskId) : undefined;
-          if (job) add({ ...base, item: "registry_fee", label: "", product: "job", units: (BigInt(job.price) * BigInt(job.remainder_bps)) / 10_000n - BigInt(job.revenue) });
-        }
+        if (e.kind === "sweep") add({ ...base, item: "revenue", label: "", product: "job" });
       }
     }
+    const settled = new Set(all<{ task_id: string }>("select task_id from job_settlements").map((j) => j.task_id));
+    for (const j of all<{ task_id: string; bond: string; bond_back: string; reviewer_fee: string; registry_fee: string; bond_fee: string; at: number }>("select * from job_settlements where at >= ? and at < ?", period.from, period.to)) {
+      const job = { label: "", taskId: j.task_id, product: "job" as const, ...home, at: j.at };
+      add({ ...job, item: "registry_fee", units: BigInt(j.registry_fee) });
+      add({ ...job, item: "bond_fee", units: BigInt(j.bond_fee) });
+      add({ ...job, item: "reviewer_fee", units: BigInt(j.reviewer_fee) });
+      if (bonds.has(j.task_id)) {
+        add({ ...job, item: "bond_returned", units: BigInt(j.bond_back) });
+        add({ ...job, item: "bond_lost", units: BigInt(j.bond) - BigInt(j.bond_back) });
+      }
+    }
+    // A job that ended with nothing paid has no split: its bond went to the client whole.
     for (const [taskId, bond] of bonds) {
+      if (settled.has(taskId)) continue;
       const task = taskOf(taskId);
       const item = task?.outcome === "accepted" ? "bond_returned" : task?.outcome && LOST.has(task.outcome) ? "bond_lost" : null;
       if (!item) continue;

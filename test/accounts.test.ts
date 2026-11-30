@@ -1,9 +1,10 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createPublicClient, createTestClient, createWalletClient, custom, encodeAbiParameters, encodeFunctionResult, erc20Abi, formatUnits, http, parseAbi, parseEventLogs, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type PublicClient, type TransactionReceipt } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, erc20Abi, formatUnits, http, parseAbi, parseEventLogs, zeroAddress, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient, type TransactionReceipt } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { COUNCIL, COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import { accountsOf, CSV_COLUMNS, gasBook, periodOf, pricesOf, type GasBook, type Period } from "../src/accounts.ts";
 import type { Agent } from "../src/agents.ts";
 import { DEEDS, meterSends, queued, USDG, type Chains } from "../src/chain.ts";
@@ -53,9 +54,11 @@ const minter = fresh();
 const shop = fresh().address;
 const reviewer = fresh().address;
 let poolId: string;
+let float: bigint;
 let seatId: string;
-const job = { funded: false, evidenced: false, collected: false, price: 0n, bond: 0n, deadline: 0 };
-const ids = { job: "", run: "", refunded: "", seat: "" };
+type Job = { price: bigint; bond: bigint; deadline: number; reviewerFee: bigint; verifier: Address; funded: boolean; evidenced: boolean; collected: boolean };
+const jobs = new Map<string, Job>();
+const ids = { job: "", council: "", run: "", refunded: "", seat: "" };
 const clients: Record<string, PrivateKeyAccount> = {};
 
 const mint = async (to: Address, amount: bigint) => {
@@ -84,54 +87,86 @@ const moved = (taskId: string, state: string) =>
   }, `the till's payment for ${taskId} to be ${state}`);
 
 /**
- * Shipped's registry as the agent meets it, on a plain anvil: the bond and the client's money really move to the deeds
- * address, the agent's evidence is a transaction of its own, and the payout is a transfer from the deeds address.
+ * What Shipped's job registry credits the worker of an accepted job, as its `_settle` does: a reviewer's fee off the
+ * whole job, at most a tenth of it, then Shipped's fee off what is left.
+ */
+const creditOf = (j: Job) => {
+  const total = j.price + j.bond;
+  const net = total - (j.reviewerFee < total / 10n ? j.reviewerFee : total / 10n);
+  return net - (net * BigInt(FEE_BPS)) / 10_000n;
+};
+
+/**
+ * Shipped's registry as the agent meets it, on a plain anvil: the bond and the client's money really move to the job
+ * registry's address, the agent's evidence is a transaction of its own, and the payout is a transfer from that address.
  */
 function shippedJobs() {
   const asAgent = createWalletClient({ account: agentA, chain: d.chains.chain, transport: http(d.w.url) });
-  const payout = () => ((job.price + job.bond) * BigInt(10_000 - FEE_BPS)) / 10_000n;
+  const owed = () => [...jobs.values()].filter((j) => j.evidenced && !j.collected).reduce((sum, j) => sum + creditOf(j), 0n);
   return {
-    open: async (input: { amount: bigint; workerBond: bigint; deadline: number }) => {
-      Object.assign(job, { price: input.amount, bond: input.workerBond, deadline: input.deadline });
+    open: async (input: { amount: bigint; workerBond: bigint; deadline: number; reviewer: Address | "council"; reviewerFee: bigint }) => {
+      const id = String(7 + jobs.size);
+      jobs.set(id, { price: input.amount, bond: input.workerBond, deadline: input.deadline, reviewerFee: input.reviewerFee, verifier: input.reviewer === "council" ? COUNCIL : input.reviewer, funded: false, evidenced: false, collected: false });
       const hash = await asAgent.writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [DEEDS, input.workerBond] });
       await d.w.reads.waitForTransactionReceipt({ hash });
-      return { id: "7", tx: { hash } };
+      return { id, tx: { hash } };
     },
-    get: async () => ({ id: "7", state: job.evidenced ? "paid" : job.funded ? "in_progress" : "awaiting_funds", funded: job.funded, deadline: job.deadline }),
-    evidence: async (_id: string, uri: string, hash: Hash) => {
+    get: async (id: string) => {
+      const j = jobs.get(id)!;
+      return { id, state: j.evidenced ? "paid" : j.funded ? "in_progress" : "awaiting_funds", funded: j.funded, deadline: j.deadline };
+    },
+    evidence: async (id: string, uri: string, hash: Hash) => {
       const tx = await asAgent.sendTransaction({ to: DEEDS, data: encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash]) });
       await d.w.reads.waitForTransactionReceipt({ hash: tx });
-      job.evidenced = true;
+      jobs.get(id)!.evidenced = true;
       return { tx: { hash: tx } };
     },
-    owed: async () => (job.evidenced && !job.collected ? payout().toString() : "0"),
+    owed: async () => owed().toString(),
     collect: async () => {
+      const amount = owed();
       const test = createTestClient({ mode: "anvil", chain: d.chains.chain, transport: http(d.w.url) });
       await test.impersonateAccount({ address: DEEDS });
       await test.setBalance({ address: DEEDS, value: 10n ** 18n });
-      const hash = await createWalletClient({ account: DEEDS, chain: d.chains.chain, transport: http(d.w.url) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [agentA.address, payout()] });
+      const hash = await createWalletClient({ account: DEEDS, chain: d.chains.chain, transport: http(d.w.url) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [agentA.address, amount] });
       await d.w.reads.waitForTransactionReceipt({ hash });
       await test.stopImpersonatingAccount({ address: DEEDS });
-      job.collected = true;
+      for (const j of jobs.values()) if (j.evidenced) j.collected = true;
       return { tx: { hash } };
     },
   };
 }
 
-/** The desk's chain with `getDeed` answered as Shipped's registry would for an accepted job. */
+/** The desk's chain with `getDeed` answered as Shipped's registry would for each accepted job, ruled by its reviewer. */
 function withDeeds(): Chains {
   const inner = http(d.w.url)({ chain: d.chains.chain, retryCount: 0 });
-  const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: reviewer, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x", refundTo: zeroAddress, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: 0n, refundExcluded: [] } as const;
   const transport = custom({
     async request({ method, params }: { method: string; params?: unknown }) {
-      const [call] = (params ?? []) as [{ to?: string } | undefined];
+      const [call] = (params ?? []) as [{ to?: string; data?: Hex } | undefined];
       if (method === "eth_call" && call?.to?.toLowerCase() === DEEDS.toLowerCase()) {
-        return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: agentA.address, status: 2, ruling: 1, remainderBps: 10_000, feeBps: FEE_BPS, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: reviewer, appellant: zeroAddress, balance: job.price + job.bond, terms } });
+        const { args } = decodeFunctionData({ abi: deedAbi, data: call.data! });
+        const j = jobs.get(String(args[0]))!;
+        const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: j.verifier, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x", refundTo: zeroAddress, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: j.reviewerFee, refundExcluded: [] } as const;
+        return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: agentA.address, status: 2, ruling: 1, remainderBps: 10_000, feeBps: FEE_BPS, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: j.verifier, appellant: zeroAddress, balance: j.price + j.bond, terms } });
       }
       return inner.request({ method, params } as never);
     },
   });
   return { ...d.chains, reads: createPublicClient({ chain: d.chains.chain, transport, pollingInterval: 50 }) as PublicClient };
+}
+
+/** A job through the desk: engagement, bond, the client's funding, the run, evidence, the payout and the sweep. */
+async function hireJob(reviewing: Address | "council") {
+  const client = await clientWith(20_000_000n);
+  const q = await d.quote({ product: "job", client: client.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "4", deadline: now() + 2 * 86_400, reviewer: reviewing });
+  const accepted = (await (await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) })).json()) as { task: { id: string } };
+  const task = d.store.tasks.get(accepted.task.id)!;
+  assert.equal(task.state, "awaiting_funds");
+  const funding = await createWalletClient({ account: client, chain: d.chains.chain, transport: http(d.w.url) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [DEEDS, jobs.get(task.job_id!)!.price] });
+  await d.w.reads.waitForTransactionReceipt({ hash: funding });
+  jobs.get(task.job_id!)!.funded = true;
+  await worker.tick();
+  assert.equal(d.store.tasks.get(task.id)!.state, "paid");
+  return task.id;
 }
 
 before(async () => {
@@ -156,17 +191,11 @@ before(async () => {
       : [{ tool: "deliver", input: { summary: "The scan is done, with sources.", body: "# Scan\n\nThe five sellers, with sources.", stuck: [] } }];
   worker = createWorker({ config: d.config, chains: withDeeds(), store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [agentOf(poolId), agentOf(seatId)] }, books: d.books, policy: policyOf(d.config.caps), enclave: d.enclave, driver: meteredDriver(script), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatAllowance: () => 0n, gas });
 
-  // A job: engagement, bond, the client's funding, the run, evidence, the payout and the sweep.
-  clients.job = await clientWith(20_000_000n);
-  const q = await d.quote({ product: "job", client: clients.job.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "4", deadline: now() + 2 * 86_400, reviewer });
-  const accepted = (await (await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(clients.job, q) })).json()) as { task: { id: string } };
-  ids.job = accepted.task.id;
-  assert.equal(d.store.tasks.get(ids.job)!.state, "awaiting_funds");
-  const funding = await createWalletClient({ account: clients.job, chain: d.chains.chain, transport: http(d.w.url) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [DEEDS, job.price] });
-  await d.w.reads.waitForTransactionReceipt({ hash: funding });
-  job.funded = true;
-  await worker.tick();
-  assert.equal(d.store.tasks.get(ids.job)!.state, "paid");
+  // Two jobs, one reviewed by a wallet and one by Shipped's council, whose fee the registry pays out of the job.
+  float = await usdgOf(agentA.address);
+  ids.job = await hireJob(reviewer);
+  ids.council = await hireJob("council");
+  assert.equal(await usdgOf(agentA.address), float, "the agent's float is whole again once both jobs are swept");
 
   // A run the agent pays for something during, delivered and released to revenue.
   clients.run = await clientWith(5_000_000n);
@@ -241,7 +270,11 @@ test("every figure of a desk that ran a job, a run, a refunded run and a seat mo
   const terms = JSON.parse(d.store.quotes.get(d.store.tasks.get(ids.job)!.quote_id)!.terms) as { price: { amount: string }; review: { workerBond: string } };
   const price = BigInt(terms.price.amount);
   const bond = BigInt(terms.review.workerBond);
-  const jobRevenue = (price * BigInt(10_000 - FEE_BPS)) / 10_000n;
+  const fee = (units: bigint) => (units * BigInt(FEE_BPS)) / 10_000n;
+  // The registry pays each accepted job its price and bond, less the reviewer's fee and then Shipped's fee on the rest;
+  // the agent keeps the bond and sweeps the remainder, so the fees are the job's and none comes out of the float.
+  const walletJob = { credit: price + bond - fee(price + bond), revenue: price - fee(price + bond) };
+  const councilJob = { credit: price + bond - COUNCIL_MIN_FEE - fee(price + bond - COUNCIL_MIN_FEE), revenue: price - COUNCIL_MIN_FEE - fee(price + bond - COUNCIL_MIN_FEE) };
   const seat = d.till.forTask(ids.seat)[0]!;
 
   // Gas: every transaction from the desk's and the agents' wallets, at what its receipt says it cost; nothing else.
@@ -260,6 +293,7 @@ test("every figure of a desk that ran a job, a run, a refunded run and a seat mo
   const task = (id: string) => report.tasks.find((x) => x.taskId === id)!;
   const purposes = (id: string) => [...new Set((task(id).lines as Line[]).filter((l) => l.item === "gas").map((l) => l.label))].sort();
   assert.deepEqual(purposes(ids.job), ["engagement", "evidence", "job", "sweep"]);
+  assert.deepEqual(purposes(ids.council), ["engagement", "evidence", "job", "sweep"]);
   assert.deepEqual(purposes(ids.run), ["engagement", "payment", "till"]);
   assert.deepEqual(purposes(ids.refunded), ["engagement", "till"]);
   assert.deepEqual(purposes(ids.seat), ["engagement", "till"]);
@@ -274,29 +308,37 @@ test("every figure of a desk that ran a job, a run, a refunded run and a seat mo
   assert.equal(sum(t, "refunded"), units("2") + BigInt(seat.refunded));
   assert.equal(await usdgOf(till), 0n, "the till holds nothing once every payment moved");
 
-  // Revenue: what reached the revenue wallet, the job's net of the registry's fee.
+  // Revenue: what reached the revenue wallet, each job's net of every fee the registry took.
   assert.equal(sum(t, "revenue"), await usdgOf(d.revenue));
-  assert.deepEqual(t.filter((l) => l.item === "revenue").map((l) => [l.product, parse(l)]), [["job", jobRevenue], ["run", units("2")], ["seat", BigInt(seat.released)]]);
-  assert.equal(sum(t, "registry_fee"), price - jobRevenue);
+  assert.deepEqual(t.filter((l) => l.item === "revenue").map((l) => [l.product, parse(l)]), [["job", walletJob.revenue + councilJob.revenue], ["run", units("2")], ["seat", BigInt(seat.released)]]);
+  const fees = (id: string) => Object.fromEntries((task(id).lines as Line[]).filter((l) => ["revenue", "registry_fee", "bond_fee", "reviewer_fee"].includes(l.item)).map((l) => [l.item, parse(l)]));
+  assert.deepEqual(fees(ids.job), { revenue: walletJob.revenue, registry_fee: fee(price), bond_fee: fee(bond) }, "a wallet reviewer that asks no fee costs nothing");
+  assert.deepEqual(fees(ids.council), { revenue: councilJob.revenue, registry_fee: fee(price + bond - COUNCIL_MIN_FEE) - fee(bond), bond_fee: fee(bond), reviewer_fee: COUNCIL_MIN_FEE }, "the council's fee is the job's own line");
+  for (const id of [ids.job, ids.council]) assert.equal(Object.values(fees(id)).reduce((a, b) => a + b, 0n), price, "revenue and the registry's fees make up the job's price");
   assert.ok(BigInt(seat.released) > 0n && BigInt(seat.refunded) > 0n && BigInt(seat.released) + BigInt(seat.refunded) === units("3"));
 
   // The agent's spending and the job's bond, from its ledger and the chain.
   assert.deepEqual(t.filter((l) => l.item === "spend").map((l) => [l.label, l.amount]), [["earned", "1.5"]]);
   assert.equal(await usdgOf(shop), units("1.5"));
   assert.equal(sum(t, "spend_open"), 0n);
-  assert.equal(sum(t, "bond_locked"), bond);
-  assert.equal(outOf(agentA.address, DEEDS), bond, "the bond moved to the registry");
-  assert.equal(sum(t, "bond_returned"), bond);
+  assert.equal(sum(t, "bond_locked"), 2n * bond);
+  assert.equal(outOf(agentA.address, DEEDS), 2n * bond, "both bonds moved to the registry");
+  assert.equal(sum(t, "bond_returned"), 2n * bond);
   assert.equal(sum(t, "bond_lost"), 0n);
   assert.equal(sum(t, "collected"), outOf(DEEDS, agentA.address));
+  assert.equal(outOf(DEEDS, agentA.address), walletJob.credit + councilJob.credit);
   const ledger = d.books(poolId).payments();
-  assert.deepEqual(ledger.map((e) => [e.kind, e.status, e.amount]), [["bond", "settled", bond.toString()], ["float", "settled", outOf(DEEDS, agentA.address).toString()], ["sweep", "settled", jobRevenue.toString()], ["payment", "settled", units("1.5").toString()]]);
+  assert.deepEqual(ledger.map((e) => [e.kind, e.status, e.amount]), [
+    ["bond", "settled", bond.toString()], ["float", "settled", walletJob.credit.toString()], ["sweep", "settled", walletJob.revenue.toString()],
+    ["bond", "settled", bond.toString()], ["float", "settled", councilJob.credit.toString()], ["sweep", "settled", councilJob.revenue.toString()],
+    ["payment", "settled", units("1.5").toString()],
+  ]);
 
   // Model cost: what the metered turns of the two runs cost, in dollars.
   const nanos = (d.store.db.prepare("select coalesce(sum(cost_nanos), 0) as n from run_usage").get() as { n: number }).n;
   assert.ok(nanos > 0);
   assert.equal(sum(t, "model"), BigInt(nanos));
-  assert.equal(sum(task(ids.run).lines as Line[], "model") + sum(task(ids.job).lines as Line[], "model"), BigInt(nanos));
+  assert.equal([ids.run, ids.job, ids.council].reduce((total, id) => total + sum(task(id).lines as Line[], "model"), 0n), BigInt(nanos));
 
   // The margin, per asset and never across them, and in dollars only at the prices given.
   const margin = report.margin as Line[];
@@ -325,7 +367,7 @@ test("every figure of a desk that ran a job, a run, a refunded run and a seat mo
   // The months the test ran across add up to the whole of it.
   const months = new Set([start, now()].map((at) => new Date(at * 1000).toISOString().slice(0, 7)));
   const byMonth = [...months].flatMap((month) => accounts.report(periodOf({ month })).totals as Line[]);
-  for (const item of ["taken", "refunded", "revenue", "gas", "model", "spend", "bond_locked", "collected"]) assert.equal(sum(byMonth, item), sum(t, item), `${item} over the months is ${item} over the whole`);
+  for (const item of ["taken", "refunded", "revenue", "registry_fee", "bond_fee", "reviewer_fee", "gas", "model", "spend", "bond_locked", "bond_returned", "collected"]) assert.equal(sum(byMonth, item), sum(t, item), `${item} over the months is ${item} over the whole`);
 
   // The CSV export: stable columns, one row per task and figure, the same amounts.
   const { text, rows: count } = accounts.csv(period);
