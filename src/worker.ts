@@ -106,7 +106,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    */
   function secretsOf(agentId: string) {
     const known = new Map<string, string>();
-    for (const { skill, name } of vault?.list(agentId) ?? []) {
+    // An unreadable secret cannot be sent either, so there is nothing of it to scrub.
+    for (const { skill, name, unreadable } of vault?.list(agentId) ?? []) {
+      if (unreadable) continue;
       const value = vault!.reveal(agentId, skill, name);
       if (value !== null) known.set(value, name);
     }
