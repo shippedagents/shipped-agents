@@ -23,6 +23,8 @@ charged.", with no `Retry-After`, since sending it again changes nothing. To wat
 
 ## Before you start
 
+### Requirements and what to install
+
 You need macOS or Linux with these installed:
 
 | Tool | Version | Used for |

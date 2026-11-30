@@ -155,7 +155,7 @@ A top-up is a seat's usage paid in advance, over x402 like any other payment, fo
 you order. It raises that month's allowances at once and is credit against the next bill. The till releases it as the
 credit is used, and when the seat is released, whatever credit is left goes back to the payer.
 
-## When work fails
+## When the agent fails
 
 | What failed | Your money | What happens |
 | --- | --- | --- |
