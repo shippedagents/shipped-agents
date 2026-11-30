@@ -290,10 +290,12 @@ A seat agent is listed for USDG only once a client holds its seat; while it wait
 starts, and when a top-up settles and raises a seat's spending allowance, the agent's need grows at once, and the desk
 raises the `funding` alert for it in the same moment. Until the treasury sends the money, a payment that the agent's
 wallet cannot cover, or whose gas it cannot pay, is not made. Nothing is paid or charged, and the agent is told to go
-on without it and to report it under stuck in its delivery. A seat's message also carries a notice for its holder
-([Top up](../hire/seat-month.md#top-up)): "The seat is waiting for funds from the desk: a payment of … could not be
-made, because its wallet holds too little ETH for its gas. Nothing was paid, and nothing was charged to you." When the
-wallet lacks the token itself, the notice says what it holds instead. An accepted job gives the pool agent its bond
+on without it and to report it under stuck in its delivery. The client is told as well: a seat's message carries a
+notice for its holder ([Top up](../hire/seat-month.md#top-up)), and a job's or a run's task view carries one as
+`notice`, which the task page and `npm run cli -- status` show. It reads "The seat is waiting for funds from the desk: a
+payment of … could not be made, because its wallet holds too little ETH for its gas. Nothing was paid, and nothing was
+charged to you.", with "The agent" for a job or a run. When the wallet lacks the token itself, the notice says what it
+holds instead. An accepted job gives the pool agent its bond
 back whole, because every fee comes out of the revenue it sweeps ([How a job
 settles](../concepts/bond-registry.md#what-the-agent-keeps)).
 

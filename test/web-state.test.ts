@@ -107,7 +107,7 @@ test("saved hires: a quote is kept for resume, found again by its task, and drop
   assert.deepEqual(store.work().map((w) => w.title), ["B"], "noting again moves an item up instead of repeating it");
 });
 
-const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
+const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, notice: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
 const terms = { product: "job", deadline: NOW + 3_600, review: { reviewer: other, reviewerFee: "0", window: 86_400, workerBond: "1000000" }, price: { amount: "10000000", asset: "", symbol: "USDG", decimals: 6 }, visibility: "parties", client, seatDays: null } as never;
 
 test("task phases: who acts next, the strip, and what a stop says about the money", () => {

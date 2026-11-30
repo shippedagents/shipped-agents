@@ -99,6 +99,9 @@ it("a run paid over x402 to a report verified in the page", async () => {
   await reaches(world, id, "working");
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(await page.getByText(/Report due|report is due/).count(), 0, "a run shows no deadline while it works");
+  const notice = "The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  world.store.tasks.update(id, { notice });
+  await page.locator("[role=status]").getByText(notice).waitFor({ timeout: 20_000 });
   const shop = privateKeyToAccount(generatePrivateKey()).address;
   const own = privateKeyToAccount(generatePrivateKey()).address;
   const earned = await world.pay(shop, 1_000_000n);

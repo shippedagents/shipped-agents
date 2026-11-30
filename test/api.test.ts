@@ -225,6 +225,15 @@ test("the mail webhook and the unsubscribe links answer through the mail service
   assert.match(((await link.json()) as { detail: string }).detail, /ask to stop/);
 });
 
+test("a task view carries what the desk recorded about how the task ran", async () => {
+  const task = d.store.tasks.list({ state: "awaiting_funds" })[0]!;
+  const view = async () => taskViewSchema.parse(await (await d.request(`/v1/tasks/${task.id}`)).json());
+  assert.equal((await view()).notice, null);
+  const notice = "The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  d.store.tasks.update(task.id, { notice });
+  assert.equal((await view()).notice, notice);
+});
+
 test("the envelope route serves the same bytes every time, and keeps them", async () => {
   const id = d.store.tasks.list({ state: "awaiting_funds" })[0]!.id;
   d.store.tasks.update(id, { state: "working" });

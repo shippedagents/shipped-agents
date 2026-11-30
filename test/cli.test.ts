@@ -205,9 +205,12 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(tampered.text(), /FAIL  envelope/);
   assert.match(tampered.text(), /NOT VERIFIED: envelope, deliverable failed/);
 
+  const notice = "The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
+  h.store.tasks.update(taskId, { notice });
   const status = terminal(null);
   assert.equal(await status.run(["status", taskId]), EXIT.ok);
   assert.match(status.text(), /State +The report is delivered\./);
+  assert.ok(status.text().includes(`Notice      ${notice}`), status.text());
   assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
 });
 

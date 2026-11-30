@@ -1636,6 +1636,13 @@
                                 "null"
                               ]
                             },
+                            "notice": {
+                              "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
                             "visibility": {
                               "type": "string",
                               "enum": [
@@ -1820,6 +1827,7 @@
                             "engagementId",
                             "jobId",
                             "error",
+                            "notice",
                             "visibility",
                             "status",
                             "report",
@@ -2306,6 +2314,13 @@
                             "null"
                           ]
                         },
+                        "notice": {
+                          "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "visibility": {
                           "type": "string",
                           "enum": [
@@ -2490,6 +2505,7 @@
                         "engagementId",
                         "jobId",
                         "error",
+                        "notice",
                         "visibility",
                         "status",
                         "report",
@@ -2639,6 +2655,13 @@
                             "null"
                           ]
                         },
+                        "notice": {
+                          "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "visibility": {
                           "type": "string",
                           "enum": [
@@ -2823,6 +2846,7 @@
                         "engagementId",
                         "jobId",
                         "error",
+                        "notice",
                         "visibility",
                         "status",
                         "report",
@@ -3129,6 +3153,13 @@
                             "null"
                           ]
                         },
+                        "notice": {
+                          "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "visibility": {
                           "type": "string",
                           "enum": [
@@ -3313,6 +3344,7 @@
                         "engagementId",
                         "jobId",
                         "error",
+                        "notice",
                         "visibility",
                         "status",
                         "report",
@@ -3391,6 +3423,13 @@
                             "null"
                           ]
                         },
+                        "notice": {
+                          "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "visibility": {
                           "type": "string",
                           "enum": [
@@ -3575,6 +3614,7 @@
                         "engagementId",
                         "jobId",
                         "error",
+                        "notice",
                         "visibility",
                         "status",
                         "report",
@@ -3788,6 +3828,13 @@
                         "null"
                       ]
                     },
+                    "notice": {
+                      "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "visibility": {
                       "type": "string",
                       "enum": [
@@ -3972,6 +4019,7 @@
                     "engagementId",
                     "jobId",
                     "error",
+                    "notice",
                     "visibility",
                     "status",
                     "report",
@@ -11802,6 +11850,13 @@
                               "null"
                             ]
                           },
+                          "notice": {
+                            "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "visibility": {
                             "type": "string",
                             "enum": [
@@ -11986,6 +12041,7 @@
                           "engagementId",
                           "jobId",
                           "error",
+                          "notice",
                           "visibility",
                           "status",
                           "report",
@@ -15336,6 +15392,13 @@
               "null"
             ]
           },
+          "notice": {
+            "description": "What the desk tells the client about how the task ran, such as a payment that waited for funds from the desk and charged nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "visibility": {
             "type": "string",
             "enum": [
@@ -15520,6 +15583,7 @@
           "engagementId",
           "jobId",
           "error",
+          "notice",
           "visibility",
           "status",
           "report",

@@ -205,6 +205,7 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Task", task.id],
     ["Product", task.product],
     ["State", state],
+    ["Notice", task.notice],
     ["Agent", task.agentId],
     ["Client", task.client],
     ["Engagement", task.engagementId],
