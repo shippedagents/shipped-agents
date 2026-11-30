@@ -93,7 +93,7 @@ After a minute or two:
 ```text
 - registry deployed on the fork
 - desk up
-- pool agent 26697 provisioned after the desk's funding needs were met
+- pool agent 26696 provisioned after the desk's funding needs were met
 - all 19 public surfaces answer 200
 - ready names each check; only the model key is missing
 - MCP answers initialize
@@ -118,9 +118,8 @@ Each line is one step:
 7. `verify` checked the agent named in the third line from public data.
 
 The agent ids are the next free ids on the live Identity Registry when you start the fork, so yours will differ. The
-id in the third line is the agent the agents page lists first, which may be either of the two; the next section shows
-which one is the pool agent. Leave this terminal running and open a second one in the same folder for the rest of the
-tutorial.
+third line names the pool agent, the one that takes jobs and runs. Leave this terminal running and open a second one
+in the same folder for the rest of the tutorial.
 
 ## Look around
 
@@ -308,14 +307,8 @@ Evidence from a development desk never passes without that flag. [Verifying](../
 
 ## Stop it
 
-Press Ctrl-C in the first terminal. The desk shuts down and the fork stops with it.
-
-The desk's data stays in a folder named `shipped-agents-smoke-` followed by random letters, in your system's temporary
-directory (`$TMPDIR` on macOS, `/tmp` on Linux). Each run starts a new one; delete them when you are done:
-
-```sh
-rm -rf "${TMPDIR:-/tmp}"/shipped-agents-smoke-*
-```
+Press Ctrl-C in the first terminal. The desk shuts down, the fork stops with it, and the script removes the desk's
+data folder, which it made in your system's temporary directory for this run.
 
 The script also wrote `ops/out/smoke-desk.json`, with the body of every public page it read and the output of
 `verify`.
