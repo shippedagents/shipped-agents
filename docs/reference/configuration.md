@@ -54,6 +54,7 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_DEV` | Development only | none | 1 runs outside a TEE with a local sealing key. Everything it produces is marked dev, and verify refuses dev evidence unless given --allow-unattested. Never set it in a release. | `src/config.ts`, `src/evidence.ts`, `ops/release-compose.ts` |
 | `SA_DATA_DIR` | Desk, measured | `./data` | Where the desk keeps its store, its sealed keys and its notes. | `src/config.ts`, `ops/release-compose.ts` |
+| `SA_HOST` | Desk, measured | none | The address the desk listens on: 127.0.0.1 in development, every interface otherwise. Set 0.0.0.0 to reach a development desk in a container through a published port. | `src/config.ts` |
 | `SA_PORT` | Desk, measured | `8080` | The port the desk listens on. | `src/config.ts` |
 | `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
@@ -189,6 +190,7 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. | `src/config.ts` |
+| `SA_METRICS_TOKEN_SHA256` | Desk, measured | none | The sha256, in hex, of a bearer token that also reads /metrics, for a scraper that cannot sign each request. Keep the token itself with the scraper: it reads the metrics and nothing else. | `src/config.ts` |
 | `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. A release sets it, and SA_PROXY_PROTOCOL, for the ingress its compose template puts in front of the desk. | `src/config.ts` |
 | `SA_CLIENT_IP_HEADER` | Desk, measured | `x-forwarded-for` | The forwarded header a trusted proxy names the client in. | `src/config.ts` |
 | `SA_PROXY_PROTOCOL` | Desk, measured | `0` | 1 when the trusted proxies open each connection with a PROXY protocol v2 header naming the client, as haproxy's send-proxy-v2 does: the header is then required from them, and SA_CLIENT_IP_HEADER is not read. | `src/config.ts` |
@@ -196,6 +198,8 @@ dollars.
 | `SA_LIMITS` | Desk, measured | none | Rate limits as JSON over DEFAULT_LIMITS in src/config.ts. | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
 | `SA_RESTORE` | Desk, measured | `0` | 1: on an empty data directory, wait for an operator to send a backup (ops restore) before making any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
+| `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where what needs a person is also sent, as JSON, each event signed with SA_ALERT_WEBHOOK_SECRET (https outside development). Unset: the events go to the log, /ready and ops alerts only. | `src/config.ts` |
+| `SA_ALERT_WEBHOOK_SECRET` | Desk, secret | none | The shared secret, at least 32 characters, that signs each event sent to SA_ALERT_WEBHOOK_URL. | `src/config.ts`, `src/evidence.ts` |
 
 ### Client, CLI and local MCP server
 
