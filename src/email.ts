@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { DOCUMENT_LIMITS, guard, type GuardOptions } from "./net.ts";
 import { holdingKey, type Holding } from "./runs.ts";
 import type { Sealer } from "./seal.ts";
 import { inboxAddress, inboxTag } from "./seats.ts";
@@ -184,37 +185,24 @@ const isAutomatic = (get: (name: string) => string | null) => {
   return Boolean(get("x-autoreply") || get("x-autorespond") || get("list-id") || get("x-failed-recipients"));
 };
 
-async function capped(response: Response, max: number): Promise<Uint8Array | null> {
-  const declared = Number(response.headers.get("content-length") ?? 0);
-  if (declared > max) {
-    await response.body?.cancel();
-    return null;
-  }
-  if (!response.body) return new Uint8Array();
-  const reader = response.body.getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > max) {
-      await reader.cancel();
-      return null;
-    }
-    parts.push(value);
-  }
-  return Buffer.concat(parts);
+/**
+ * One request to the provider, or to a URL its answer named, through the network guard: a guard of its own, so a desk
+ * that runs for months never uses up a guard's request budget. The body is null when it is longer than `max`.
+ */
+async function request(net: GuardOptions, url: string, init: RequestInit, max: number): Promise<{ response: Response; body: Uint8Array | null }> {
+  const guarded = guard({ ...net, limits: { ...DOCUMENT_LIMITS, maxBytes: max, timeoutMs: FETCH_MS } });
+  const response = await guarded.fetch(url, init);
+  return { response, body: guarded.truncated(response) ? null : new Uint8Array(await response.arrayBuffer()) };
 }
 
-async function json<T>(fetcher: typeof fetch, url: string, init: RequestInit): Promise<T> {
-  let response: Response;
+async function json<T>(net: GuardOptions, url: string, init: RequestInit): Promise<T> {
+  let answer: Awaited<ReturnType<typeof request>>;
   try {
-    response = await fetcher(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
+    answer = await request(net, url, init, RESPONSE_MAX);
   } catch (error) {
-    throw new ProviderError(`The mail provider could not be reached (${(error as Error).name}).`, null, false);
+    throw new ProviderError(`The mail provider could not be reached (${(error as Error).message.slice(0, 160)}).`, null, false);
   }
-  const body = await capped(response, RESPONSE_MAX);
+  const { response, body } = answer;
   if (!response.ok) throw new ProviderError(`The mail provider answered ${response.status}.`, response.status, response.status < 500 && response.status !== 408);
   if (body === null) throw new ProviderError("The mail provider's answer was too large.", response.status, false);
   try {
@@ -262,8 +250,11 @@ const received = z
   })
   .loose();
 
-/** Resend: Svix-signed webhooks; received mail is fetched by id; sends carry an `Idempotency-Key`. */
-export function resendProvider({ apiKey, secret, fetch: fetcher = fetch, base = "https://api.resend.com" }: { apiKey: string; secret: string; fetch?: typeof fetch; base?: string }): MailProvider {
+/**
+ * Resend: Svix-signed webhooks; received mail is fetched by id; sends carry an `Idempotency-Key`. Every request goes
+ * through the network guard, with `net` as its options (tests point its lookups and its transport at a stand-in).
+ */
+export function resendProvider({ apiKey, secret, net = {}, base = "https://api.resend.com" }: { apiKey: string; secret: string; net?: GuardOptions; base?: string }): MailProvider {
   const auth = { authorization: `Bearer ${apiKey}` };
   return {
     name: "resend",
@@ -276,7 +267,7 @@ export function resendProvider({ apiKey, secret, fetch: fetcher = fetch, base = 
       if (type === "email.bounced") return recipients.map((recipient) => ({ kind: "bounced" as const, recipient, providerId: data.email_id ?? null, messageId: null, permanent: !/^transient$/i.test(data.bounce?.type ?? ""), detail: (data.bounce?.message ?? data.bounce?.subType ?? "").slice(0, 300) }));
       if (type === "email.complained" || type === "email.suppressed") return recipients.map((recipient) => ({ kind: type === "email.complained" ? ("complained" as const) : ("suppressed" as const), recipient, providerId: data.email_id ?? null, messageId: null }));
       if (type !== "email.received" || !data.email_id) return [];
-      const full = received.safeParse(await json(fetcher, `${base}/emails/receiving/${encodeURIComponent(data.email_id)}`, { headers: auth }));
+      const full = received.safeParse(await json(net, `${base}/emails/receiving/${encodeURIComponent(data.email_id)}`, { headers: auth }));
       if (!full.success) throw new ProviderError("The received email could not be read from Resend.", 200, false);
       const m = full.data;
       const get = (name: string) => headerOf(m.headers ?? undefined, name);
@@ -310,24 +301,22 @@ export function resendProvider({ apiKey, secret, fetch: fetcher = fetch, base = 
       if (mail.inReplyTo) headers["In-Reply-To"] = mail.inReplyTo;
       if (mail.references.length) headers.References = mail.references.join(" ");
       const body = { from: `${mail.fromName} <${mail.from}>`, to: mail.to, ...(mail.cc.length ? { cc: mail.cc } : {}), reply_to: mail.from, subject: mail.subject, text: mail.text, html: mail.html, headers };
-      const sent = await json<{ id?: string }>(fetcher, `${base}/emails`, { method: "POST", headers: { ...auth, "content-type": "application/json", "idempotency-key": mail.idempotencyKey }, body: JSON.stringify(body) });
+      const sent = await json<{ id?: string }>(net, `${base}/emails`, { method: "POST", headers: { ...auth, "content-type": "application/json", "idempotency-key": mail.idempotencyKey }, body: JSON.stringify(body) });
       if (!sent.id) throw new ProviderError("Resend accepted the email without an id.", 200, false);
       return { providerId: sent.id };
     },
     async attachment(ref, max) {
       if (!ref.emailId || !ref.id) return null;
-      const meta = await json<{ download_url?: string; size?: number }>(fetcher, `${base}/emails/receiving/${encodeURIComponent(ref.emailId)}/attachments/${encodeURIComponent(ref.id)}`, { headers: auth });
+      const meta = await json<{ download_url?: string; size?: number }>(net, `${base}/emails/receiving/${encodeURIComponent(ref.emailId)}/attachments/${encodeURIComponent(ref.id)}`, { headers: auth });
       if (!meta.download_url || (meta.size ?? 0) > max) return null;
-      const url = new URL(meta.download_url);
-      if (url.protocol !== "https:") return null;
-      let response: Response;
+      let download: Awaited<ReturnType<typeof request>>;
       try {
-        response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
+        download = await request(net, meta.download_url, {}, max);
       } catch (error) {
-        throw new ProviderError(`The attachment could not be downloaded (${(error as Error).name}).`, null, false);
+        throw new ProviderError(`The attachment could not be downloaded (${(error as Error).message.slice(0, 160)}).`, null, false);
       }
-      if (!response.ok) throw new ProviderError(`The attachment download answered ${response.status}.`, response.status, true);
-      return capped(response, max);
+      if (!download.response.ok) throw new ProviderError(`The attachment download answered ${download.response.status}.`, download.response.status, true);
+      return download.body;
     },
   };
 }
@@ -346,8 +335,11 @@ const mailgunInbound = z
   .loose();
 const mailgunEvent = z.object({ signature: z.object({ timestamp: z.string(), token: z.string(), signature: z.string() }), "event-data": z.object({ event: z.string(), severity: z.string().optional(), recipient: z.string().optional(), message: z.object({ headers: z.record(z.string(), z.string()).optional() }).loose().optional(), "delivery-status": z.object({ message: z.string().optional(), description: z.string().optional() }).loose().optional() }).loose() });
 
-/** Mailgun: a route forwards received mail as one signed JSON post; event webhooks sign `timestamp + token`. */
-export function mailgunProvider({ apiKey, signingKey, domain, fetch: fetcher = fetch, base = "https://api.mailgun.net" }: { apiKey: string; signingKey: string; domain: string; fetch?: typeof fetch; base?: string }): MailProvider {
+/**
+ * Mailgun: a route forwards received mail as one signed JSON post; event webhooks sign `timestamp + token`. Requests go
+ * through the network guard, as for Resend.
+ */
+export function mailgunProvider({ apiKey, signingKey, domain, net = {}, base = "https://api.mailgun.net" }: { apiKey: string; signingKey: string; domain: string; net?: GuardOptions; base?: string }): MailProvider {
   const hmac = (data: string) => createHmac("sha256", signingKey).update(data).digest();
   const check = (given: string, data: string) => {
     const expected = hmac(data);
@@ -396,9 +388,14 @@ export function mailgunProvider({ apiKey, signingKey, domain, fetch: fetcher = f
       const m = mailgunInbound.safeParse(body);
       if (!m.success) throw new MailError(400, "bad_event", "The webhook body is not a Mailgun message.");
       const list = m.data["message-headers"] ?? [];
-      const get = (name: string) => list.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v).join(" ") || null;
-      const results = get("authentication-results") ?? "";
-      const verdict = (key: string, header: string | null) => (header ?? new RegExp(`\\b${key}=(\\w+)`, "i").exec(results)?.[1] ?? "unknown").toLowerCase().split(/\s/)[0]!;
+      const all = (name: string) => list.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
+      const get = (name: string) => all(name).join(" ") || null;
+      // Only Mailgun's own SPF and DKIM checks count. A sender can write the same headers into its message, so a check
+      // that appears more than once is unknown; Mailgun reports no DMARC, and Authentication-Results is the sender's text.
+      const verdict = (name: string) => {
+        const found = all(name);
+        return found.length === 1 ? found[0]!.trim().split(/\s/)[0]!.toLowerCase() : "unknown";
+      };
       const messageId = ids(get("message-id"))[0] ?? null;
       const fromHeader = m.data.from ?? get("from") ?? m.data.sender ?? "";
       return [
@@ -418,7 +415,7 @@ export function mailgunProvider({ apiKey, signingKey, domain, fetch: fetcher = f
             text: m.data["body-plain"] ?? null,
             html: m.data["body-html"] ?? null,
             receivedAt: Math.floor(Date.now() / 1000),
-            auth: { spf: verdict("spf", get("x-mailgun-spf")), dkim: verdict("dkim", get("x-mailgun-dkim-check-result")), dmarc: verdict("dmarc", null) },
+            auth: { spf: verdict("x-mailgun-spf"), dkim: verdict("x-mailgun-dkim-check-result"), dmarc: "unknown" },
             automatic: isAutomatic(get),
             attachments: (m.data.attachments ?? []).map((a) => ({ ref: { content: a.content ?? "" }, name: a.filename ?? "attachment", type: a["content-type"] ?? "application/octet-stream", size: a.size ?? Math.floor(((a.content ?? "").length * 3) / 4) })),
           },
@@ -439,7 +436,7 @@ export function mailgunProvider({ apiKey, signingKey, domain, fetch: fetcher = f
       if (mail.oneClick) form.append("h:List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
       if (mail.inReplyTo) form.append("h:In-Reply-To", mail.inReplyTo);
       if (mail.references.length) form.append("h:References", mail.references.join(" "));
-      const sent = await json<{ id?: string }>(fetcher, `${base}/v3/${encodeURIComponent(domain)}/messages`, { method: "POST", headers: { authorization: `Basic ${Buffer.from(`api:${apiKey}`).toString("base64")}`, "content-type": "application/x-www-form-urlencoded" }, body: form.toString() });
+      const sent = await json<{ id?: string }>(net, `${base}/v3/${encodeURIComponent(domain)}/messages`, { method: "POST", headers: { authorization: `Basic ${Buffer.from(`api:${apiKey}`).toString("base64")}`, "content-type": "application/x-www-form-urlencoded" }, body: form.toString() });
       if (!sent.id) throw new ProviderError("Mailgun accepted the email without an id.", 200, false);
       return { providerId: sent.id };
     },
@@ -452,11 +449,11 @@ export function mailgunProvider({ apiKey, signingKey, domain, fetch: fetcher = f
 }
 
 /** The adapter the settings name, or null when mail is off. */
-export function providerFrom(settings: EmailSettings, fetcher: typeof fetch = fetch): MailProvider | null {
+export function providerFrom(settings: EmailSettings): MailProvider | null {
   const { provider, apiKey, webhookSecret, domain } = settings;
   if (!provider || !apiKey || !webhookSecret || !domain) return null;
-  if (provider === "resend") return resendProvider({ apiKey, secret: webhookSecret, fetch: fetcher, base: settings.apiBase ?? undefined });
-  return mailgunProvider({ apiKey, signingKey: webhookSecret, domain, fetch: fetcher, base: settings.apiBase ?? undefined });
+  if (provider === "resend") return resendProvider({ apiKey, secret: webhookSecret, base: settings.apiBase ?? undefined });
+  return mailgunProvider({ apiKey, signingKey: webhookSecret, domain, base: settings.apiBase ?? undefined });
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };

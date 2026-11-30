@@ -27,36 +27,42 @@ const svix = (raw: string, at: number, id = `msg_${randomUUID()}`, secret = SECR
   return new Headers({ "svix-id": id, "svix-timestamp": String(at), "svix-signature": `v1,${sig}` });
 };
 
-/** A stand-in for Resend's API: received mail by id, attachments behind signed URLs, and sends. */
+/** Lookups for the network guard: every test host is on the public internet. */
+const publicHosts = async () => [{ address: "93.184.216.34", family: 4 }];
+
+/**
+ * A stand-in for Resend's API, reached through the network guard: received mail by id, attachments behind signed URLs,
+ * and sends. `net` puts it in place of the guard's socket.
+ */
 function resendApi() {
   const inbox = new Map<string, Record<string, unknown>>();
-  const files = new Map<string, { size: number; bytes: Uint8Array }>();
+  const files = new Map<string, { size: number; bytes: Uint8Array; url?: string }>();
   const sent: { headers: Headers; body: Record<string, unknown> }[] = [];
   const calls: string[] = [];
   let sendStatus = 200;
-  const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    calls.push(`${init?.method ?? "GET"} ${url.host}${url.pathname}`);
+  const transport = async (request: Request) => {
+    const url = new URL(request.url);
+    calls.push(`${request.method} ${url.host}${url.pathname}`);
     if (url.host === "cdn.resend.test") return new Response(files.get(url.pathname.slice(1))!.bytes);
-    if (url.pathname.startsWith("/v3/") && init?.method === "POST") {
-      sent.push({ headers: new Headers(init.headers), body: Object.fromEntries(new URLSearchParams(String(init.body))) });
+    if (url.pathname.startsWith("/v3/") && request.method === "POST") {
+      sent.push({ headers: request.headers, body: Object.fromEntries(new URLSearchParams(await request.text())) });
       return Response.json({ id: `<mg_${sent.length}@${DOMAIN}>`, message: "Queued." });
     }
-    if (url.pathname === "/emails" && init?.method === "POST") {
+    if (url.pathname === "/emails" && request.method === "POST") {
       if (sendStatus !== 200) return new Response("{}", { status: sendStatus });
-      sent.push({ headers: new Headers(init.headers), body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      sent.push({ headers: request.headers, body: (await request.json()) as Record<string, unknown> });
       return Response.json({ id: `re_sent_${sent.length}` });
     }
     const attachment = /^\/emails\/receiving\/([^/]+)\/attachments\/([^/]+)$/.exec(url.pathname);
     if (attachment) {
       const file = files.get(`${attachment[1]}/${attachment[2]}`)!;
-      return Response.json({ id: attachment[2], size: file.size, download_url: `https://cdn.resend.test/${attachment[1]}/${attachment[2]}`, expires_at: "" });
+      return Response.json({ id: attachment[2], size: file.size, download_url: file.url ?? `https://cdn.resend.test/${attachment[1]}/${attachment[2]}`, expires_at: "" });
     }
     const email = /^\/emails\/receiving\/([^/]+)$/.exec(url.pathname);
     if (email) return inbox.has(email[1]!) ? Response.json(inbox.get(email[1]!)) : new Response("{}", { status: 503 });
     return new Response("{}", { status: 404 });
-  }) as typeof fetch;
-  return { inbox, files, sent, calls, fetcher, failSends: (status: number) => void (sendStatus = status) };
+  };
+  return { inbox, files, sent, calls, net: { resolve: publicHosts, transport }, failSends: (status: number) => void (sendStatus = status) };
 }
 
 function setup({ holders = new Map([["12", C1]]), settings = {}, provider }: { holders?: Map<string, string>; settings?: Partial<ReturnType<typeof emailSettings>>; provider?: (api: ReturnType<typeof resendApi>) => MailProvider } = {}) {
@@ -70,7 +76,7 @@ function setup({ holders = new Map([["12", C1]]), settings = {}, provider }: { h
   const mail = createMail({
     db,
     sealer: sealer(randomBytes(32)),
-    provider: provider ? provider(api) : resendProvider({ apiKey: "re_test_key_123", secret: SECRET, fetch: api.fetcher, base: "https://api.resend.test" }),
+    provider: provider ? provider(api) : resendProvider({ apiKey: "re_test_key_123", secret: SECRET, net: api.net, base: "https://api.resend.test" }),
     settings: { ...emailSettings({}), provider: "resend", apiKey: "re_test_key_123", domain: DOMAIN, webhookSecret: SECRET, publicUrl: "https://desk.test", ...settings },
     holder: (id) => holders.get(id) ?? null,
     onMail: (holding, wake) => void wakes.push([holding, wake]),
@@ -178,6 +184,22 @@ test("text attachments are fetched and readable; other attachments are only desc
   const csv = (await t.call("email_read", { message: thread.last.id, attachment: 0 })).attachment as { text: string };
   assert.equal(csv.text, "month,total\nmarch,1200");
   assert.equal(((await t.call("email_read", { message: thread.last.id, attachment: 1 })).attachment as { readable: boolean }).readable, false);
+});
+
+test("provider requests, and the download URLs their answers name, go through the network guard", async () => {
+  const t = setup();
+  const arrival = t.arrive({ attachments: [{ id: "a1", filename: "notes.txt", content_type: "text/plain", size: 5, bytes: "hello" }] });
+  t.api.files.get(`${arrival.id}/a1`)!.url = "https://169.254.169.254/latest/meta-data/";
+  await t.receive(arrival);
+  const thread = ((await t.call("email_threads", {})).threads as { last: { id: string } }[])[0]!;
+  const [attachment] = ((await t.call("email_read", { message: thread.last.id })).message as { attachments: { readable: boolean; note?: string }[] }).attachments;
+  assert.equal(attachment!.readable, false);
+  assert.match(attachment!.note!, /could not be fetched .*169\.254\.169\.254 resolves to 169\.254\.169\.254, and it is not a public/);
+  assert.equal(t.api.calls.some((c) => c.includes("169.254.169.254")), false);
+
+  const inside = setup({ provider: (api) => resendProvider({ apiKey: "re_test_key_123", secret: SECRET, net: { ...api.net, resolve: async () => [{ address: "10.0.0.5", family: 4 }] }, base: "https://api.resend.test" }) });
+  await assert.rejects(inside.receive(inside.arrive()), (e: unknown) => e instanceof MailError && e.status === 502 && /resolves to 10\.0\.0\.5/.test(e.message));
+  assert.deepEqual(inside.api.calls, []);
 });
 
 test("the seat writes only to contacts; a client's list and a signed message's addresses make contacts", async () => {
@@ -386,7 +408,7 @@ test("the HTML alternative is built from the text and escaped; incoming HTML los
 
 test("Mailgun: a signed inbound forward is stored with its inline attachments, and a signed failure suppresses", async () => {
   const KEY = "mailgun-signing-key-0123456789";
-  const t = setup({ provider: (api) => mailgunProvider({ apiKey: "mg-key", signingKey: KEY, domain: DOMAIN, fetch: api.fetcher, base: "https://api.mailgun.test" }) });
+  const t = setup({ provider: (api) => mailgunProvider({ apiKey: "mg-key", signingKey: KEY, domain: DOMAIN, net: api.net, base: "https://api.mailgun.test" }) });
   const forward = JSON.stringify({ subject: "Contract", sender: "bounce@acme.test", from: "Ana Ruiz <ana@acme.test>", recipient: t.address, "message-headers": [["Message-Id", "<c1@acme.test>"], ["To", t.address], ["X-Mailgun-Spf", "Pass"], ["X-Mailgun-Dkim-Check-Result", "Pass"]], "body-plain": "The contract is attached.", attachments: [{ filename: "terms.txt", "content-type": "text/plain", content: Buffer.from("Net 30.").toString("base64"), size: 7 }] });
   const sign = (body: string, at = NOW) => new Headers({ "x-mailgun-timestamp": String(at), "x-mailgun-signature": createHmac("sha256", KEY).update(`${at}${body}`).digest("hex") });
   await assert.rejects(t.mail.receive(forward, sign(`${forward} `)), (e: unknown) => e instanceof MailError && e.status === 401);
@@ -406,13 +428,29 @@ test("Mailgun: a signed inbound forward is stored with its inline attachments, a
   await assert.rejects(t.mail.receive(JSON.stringify(forged), new Headers()), (e: unknown) => e instanceof MailError && e.status === 401);
 });
 
+test("Mailgun mail is verified only by Mailgun's own SPF and DKIM checks, never by headers the sender wrote", async () => {
+  const KEY = "mailgun-signing-key-0123456789";
+  const t = setup({ provider: (api) => mailgunProvider({ apiKey: "mg-key", signingKey: KEY, domain: DOMAIN, net: api.net, base: "https://api.mailgun.test" }) });
+  const verified = async (headers: [string, string][]) => {
+    const id = randomUUID();
+    const body = JSON.stringify({ subject: `Invoice ${id}`, from: "Ana Ruiz <ana@acme.test>", recipient: t.address, "message-headers": [["Message-Id", `<${id}@acme.test>`], ["To", t.address], ...headers], "body-plain": "Pay the new account." });
+    await t.mail.receive(body, new Headers({ "x-mailgun-timestamp": String(NOW), "x-mailgun-signature": createHmac("sha256", KEY).update(`${NOW}${body}`).digest("hex") }));
+    const thread = ((await t.call("email_threads", {})).threads as { thread: string; subject: string }[]).find((x) => x.subject === `Invoice ${id}`)!;
+    const [message] = (await t.call("email_read", { thread: thread.thread })).messages as { verified?: boolean }[];
+    return message!.verified !== false;
+  };
+  assert.equal(await verified([["Authentication-Results", "mx.attacker.example; dmarc=pass header.from=acme.test; spf=pass; dkim=pass"]]), false);
+  assert.equal(await verified([["X-Mailgun-Spf", "Pass"], ["X-Mailgun-Dkim-Check-Result", "Pass"], ["Received", "by mxa.mailgun.org"], ["X-Mailgun-Spf", "Fail"], ["X-Mailgun-Dkim-Check-Result", "Fail"]]), false, "a check written twice is unknown, whichever copy comes first");
+  assert.equal(await verified([["X-Mailgun-Dkim-Check-Result", "Pass"], ["Authentication-Results", "mx.attacker.example; dmarc=fail"]]), true);
+});
+
 test("Mailgun sends as a form with threading headers and basic auth", async () => {
   const posts: { url: string; headers: Headers; body: URLSearchParams }[] = [];
-  const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
-    posts.push({ url: String(input), headers: new Headers(init?.headers), body: new URLSearchParams(String(init?.body)) });
+  const transport = async (request: Request) => {
+    posts.push({ url: request.url, headers: request.headers, body: new URLSearchParams(await request.text()) });
     return Response.json({ id: "<20261129.1@mail.agents.test>", message: "Queued. Thank you." });
-  }) as typeof fetch;
-  const provider = mailgunProvider({ apiKey: "mg-key", signingKey: "k", domain: DOMAIN, fetch: fetcher, base: "https://api.eu.mailgun.test" });
+  };
+  const provider = mailgunProvider({ apiKey: "mg-key", signingKey: "k", domain: DOMAIN, net: { resolve: publicHosts, transport }, base: "https://api.eu.mailgun.test" });
   await provider.send({ from: "seat-12-abc@mail.agents.test", fromName: "AI agent, Shipped Agents", to: ["a@acme.test"], cc: ["b@acme.test"], subject: "Re: Plan", text: "Yes.", html: "<p>Yes.</p>", messageId: "<m2@mail.agents.test>", inReplyTo: "<m1@acme.test>", references: ["<m0@acme.test>", "<m1@acme.test>"], listUnsubscribe: "<mailto:seat-12-abc@mail.agents.test?subject=unsubscribe>", oneClick: false, idempotencyKey: "k1" });
   const { url, headers, body } = posts[0]!;
   assert.equal(url, `https://api.eu.mailgun.test/v3/${DOMAIN}/messages`);

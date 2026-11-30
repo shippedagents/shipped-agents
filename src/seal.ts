@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { dirname, join, relative, sep } from "node:path";
 
@@ -135,19 +135,23 @@ export function shred(path: string) {
     rmdirSync(path);
     return;
   }
-  if (stat.isFile() && stat.size > 0) {
-    const fd = openSync(path, "r+");
-    try {
-      for (let at = 0; at < stat.size; at += 1 << 20) {
-        const size = Math.min(1 << 20, stat.size - at);
-        writeSync(fd, randomBytes(size), 0, size, at);
-      }
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  }
+  if (stat.isFile()) overwrite(path);
   unlinkSync(path);
+}
+
+/** Fills a file with random bytes and flushes it. A link found in its place is refused, never written through. */
+function overwrite(path: string) {
+  const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW);
+  try {
+    const { size: length } = fstatSync(fd);
+    for (let at = 0; at < length; at += 1 << 20) {
+      const size = Math.min(1 << 20, length - at);
+      writeSync(fd, randomBytes(size), 0, size, at);
+    }
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Every file under `path`, or `path` itself when it is not a folder. */

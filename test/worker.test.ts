@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -21,6 +21,7 @@ import { openStore, type Store, type TaskRow } from "../src/store.ts";
 import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
 import { vault as openVault } from "../src/secrets.ts";
 import type { Library } from "../src/skills/load.ts";
+import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { createWorker, workerSettings, type SkillSource } from "../src/worker.ts";
 import { shownOn } from "./tool-world.ts";
@@ -401,6 +402,43 @@ test("a run that keeps failing is resumed with backoff and given up after its at
   assert.match(w.store.tasks.get(id)!.error!, /failed 3 times/);
 });
 
+test("a transcript whose last line a crash cut short is cut back to its last whole line, and the run resumes", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const path = join(w.dir, "transcripts", `${id}.jsonl`);
+  openTranscript(path).add({ type: "brief", text: "Do the work for this brief." });
+  appendFileSync(path, '{"type":"tool_call","id":"toolu_1","na');
+  const { worker, logs } = workerIn(w, keeping().driver);
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  const lines = (JSON.parse(task.report!) as { transcript: { type: string }[] }).transcript;
+  assert.deepEqual(lines.map((l) => l.type), ["brief", "deliver"]);
+  assert.equal(verifyLines(lines as never), null);
+  assert.ok(logs.some((l) => /dropped a torn final line of \d+ bytes/.test(l)));
+});
+
+test("a task whose transcript is damaged before its last line still concedes its job and refunds its run when it fails", async () => {
+  const w = await world();
+  const conceded: string[] = [];
+  agentIn(w, "1", { concede: async (jobId: string) => void conceded.push(jobId) });
+  agentIn(w, "2");
+  const job = taskIn(w, "1", { product: "job", jobId: "5", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const run = taskIn(w, "2");
+  for (const id of [job, run]) {
+    mkdirSync(join(w.dir, "transcripts"), { recursive: true });
+    writeFileSync(join(w.dir, "transcripts", `${id}.jsonl`), '{"type":"brief"\n{"type":"model","text":"x"}\n');
+  }
+  const failed: string[] = [];
+  const hooks = { failed: async (t: TaskRow) => void failed.push(t.id) };
+  for (let i = 0; i < 3; i++) await workerIn(w, keeping().driver, { hooks }).worker.tick();
+  assert.deepEqual([w.store.tasks.get(job)!.state, w.store.tasks.get(run)!.state], ["failed", "failed"]);
+  assert.deepEqual(conceded, ["5"]);
+  assert.deepEqual(failed.sort(), [job, run].sort());
+  assert.match(w.store.tasks.get(run)!.error!, /unreadable line at 0/);
+});
+
 test("an interim evidence document is kept with the hash posted for it", async () => {
   const w = await world();
   const posted: [string, Hash][] = [];
@@ -514,6 +552,26 @@ test("a seat's stored secrets are scrubbed from its transcript, delivery and rep
   assert.equal(task.report!.includes("tok_live_123456"), false);
   assert.match(task.report!, /\[secret:CRM_TOKEN\]/);
   assert.equal(readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8").includes("tok_live_123456"), false);
+});
+
+test("a seat's secret whose file does not open stops none of its runs, and the others are still scrubbed", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = seatIn(w, "7")("Check the integration.");
+  const store = openVault(w.dir, w.enclave.sealer);
+  store.put("7", "crm", "CRM_TOKEN", "tok_live_123456");
+  store.put("7", "crm", "OLD_TOKEN", "tok_old_654321");
+  writeFileSync(join(w.dir, "secrets", "7", "crm", "OLD_TOKEN.sealed"), "");
+  const driver: Driver = {
+    async run(run) {
+      await run.tools.find((t) => t.name === "deliver")!.run({ summary: "The key tok_live_123456 works.", body: "Checked.", stuck: [] } as never, { id: "toolu_d" });
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { vault: store }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  assert.match(task.report!, /The key \[secret:CRM_TOKEN\] works/);
 });
 
 test("a seat remembers earlier messages: the next run starts with them, fenced off from the new message", async () => {

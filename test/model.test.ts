@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
@@ -267,6 +268,50 @@ test("tool input cut off at the output limit is not run", async () => {
   assert.match((run.requests[1]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content, /cut_off/);
 });
 
+test("a reply cut off at the output limit stays cut off after a restart: its calls are refused, never run", async () => {
+  const checkpoint = memory();
+  // The process dies once the cut-off reply is saved, before its first call starts.
+  const dying = {
+    ...checkpoint,
+    save: (next: RunState) => {
+      if (next.started.length) throw new Error("killed");
+      return checkpoint.save(next);
+    },
+  };
+  const first = setup([{ content: [use("a", "notes_write", { name: "x" }), use("b", "pay", { amount: "150" })], stop_reason: "max_tokens" }], { checkpoint: dying });
+  await assert.rejects(first.go(), /killed/);
+  assert.deepEqual(first.ran, []);
+
+  const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint });
+  await second.go();
+  assert.deepEqual(second.ran, ["deliver"]);
+  const results = (second.requests[0]!.messages.at(-1) as { content: { tool_use_id: string; content: string }[] }).content;
+  assert.deepEqual(results.map((r) => [r.tool_use_id, /cut_off/.test(r.content)]), [["a", true], ["b", true]]);
+});
+
+test("one tool result reaches the model within 120,000 characters, cut in the middle with a note, its end kept", async () => {
+  // Control characters are escaped six to one, and the cut falls inside the emoji.
+  const result = { status: 200, body: `${"a".repeat(117_977)}\u{1F642}${"\u0001".repeat(100_000)}`, paid: { amount: "0.10", status: "settled" } };
+  const whole = JSON.stringify(result);
+  const t = setup([
+    { content: [use("h", "http_request", { url: "https://api.test/x" })], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  t.specs.find((s) => s.name === "http_request")!.run = async () => result;
+  await t.go();
+  const sent = (t.requests[1]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content;
+  const note = /\n\[The runtime cut ([\d,]+) characters out of this result here: the model reads at most 120,000 characters of one result\. Ask for less at a time, such as a page or fewer fields\.\]\n/.exec(sent)!;
+  assert.ok(note, "the cut is marked");
+  const [head, end] = sent.split(note[0]) as [string, string];
+  assert.ok(sent.isWellFormed(), "no character is split");
+  assert.equal(head, whole.slice(0, 117_999));
+  assert.equal(end, whole.slice(-2_000));
+  assert.ok(end.endsWith('"paid":{"amount":"0.10","status":"settled"}}'));
+  assert.equal(Number(note[1]!.replace(/,/g, "")), whole.length - head.length - end.length);
+  const logged = t.tx.lines().find((l) => l.type === "tool_result" && l.id === "h") as unknown as { output: { body: string } };
+  assert.equal(logged.output.body, result.body, "the transcript keeps the whole result");
+});
+
 test("a stream whose tool input could not be parsed is re-issued; an API error is not retried by the loop", async () => {
   const run = setup([() => Promise.reject(new SyntaxError("Unexpected end of JSON input")), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
   assert.equal((await run.go()).stop, "delivered");
@@ -457,6 +502,53 @@ test("every way a run ends writes a transcript line saying why", async () => {
   aborted.abort();
   assert.equal((await ends([], { signal: aborted.signal }))[0], "aborted");
   assert.match((await ends([() => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers()))]))[1]!, /stopped on an error: .*overloaded/);
+});
+
+test("a transcript drops a final line a crash cut short, keeps a whole one that lost its newline, and refuses damage anywhere else", () => {
+  const path = join(temp(), "t.jsonl");
+  const tx = transcript(path);
+  tx.add({ type: "brief", text: "Do the work." });
+  tx.add({ type: "model", text: "Starting.", stop: "tool_use" });
+  const whole = readFileSync(path, "utf8");
+  appendFileSync(path, '{"type":"tool_call","id":"toolu_1","na');
+  const recovered: string[] = [];
+  const reopened = transcript(path, { onRecover: (m) => recovered.push(m) });
+  assert.equal(reopened.lines().length, 2);
+  assert.match(recovered[0]!, /dropped a torn final line of 38 bytes/);
+  assert.equal(readFileSync(path, "utf8"), whole);
+  reopened.add({ type: "model", text: "Again.", stop: "end_turn" });
+  assert.equal(transcript(path).lines().length, 3);
+
+  writeFileSync(path, readFileSync(path, "utf8").slice(0, -1));
+  assert.equal(transcript(path).lines().length, 3, "a whole final line without its newline is kept");
+  assert.ok(readFileSync(path, "utf8").endsWith("}\n"));
+
+  writeFileSync(path, whole.replace("Starting.", "Started."));
+  assert.throws(() => transcript(path), /does not hash-chain/);
+  writeFileSync(path, `{"type":"brief"\n${whole}`);
+  assert.throws(() => transcript(path), /unreadable line at 0/);
+});
+
+test("a transcript line the disk cuts short is undone, so the next line does not land behind it", (t) => {
+  const path = join(temp(), "t.jsonl");
+  const tx = transcript(path);
+  tx.add({ type: "brief", text: "Do the work." });
+  const write = fs.writeSync;
+  // The next write stops after twenty bytes, then the disk is full.
+  let calls = 0;
+  t.mock.method(fs, "writeSync", (fd: number, data: Uint8Array, offset = 0) => {
+    if (++calls === 1) return write(fd, data, offset, 20);
+    throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => tx.add({ type: "model", text: "Lost.", stop: "end_turn" }), /ENOSPC/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  tx.add({ type: "end", stop: "error", detail: "The run stopped on an error." });
+  assert.deepEqual(transcript(path).lines().map((l) => l.type), ["brief", "end"]);
 });
 
 test("a summary is one low-effort call with no tools, and a refusal is an error", async () => {

@@ -31,6 +31,8 @@ export interface RunState {
   /** Tool calls of the last assistant turn that were started, and the results of those that finished. */
   started: string[];
   results: Record<string, { content: string; isError: boolean }>;
+  /** The last assistant turn hit the output limit, so its tool calls are refused, after a restart too. */
+  truncated?: boolean;
   turns: number;
   /** Tokens counted against the task's ceilings: everything read (cache reads and writes included) and written. */
   input: number;

@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -6,7 +6,7 @@ import type { Hono } from "hono";
 import type { Address } from "viem";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
-import type { Sealer } from "./seal.ts";
+import { shred, writeAtomic, type Sealer } from "./seal.ts";
 import { SECRET_NAME, SKILL_NAME } from "./skills/manifest.ts";
 import { answer, bodyOf, HttpError, seatMessage, signatures, signedBody, type Verify } from "./skills/signed.ts";
 
@@ -37,6 +37,8 @@ export interface SecretInfo {
   name: string;
   createdAt: number;
   updatedAt: number;
+  /** Its sealed file does not open, so nothing can send it until the client stores it again. Both times are the file's. */
+  unreadable?: true;
 }
 
 interface Stored {
@@ -87,29 +89,22 @@ export function vault(dataDir: string, sealer: Sealer, { now = () => Math.floor(
     const path = join(dir, `${name}.sealed`);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat && !stat.isFile()) throw new SecretError("bad_seat", `The file for ${name} is a link or a folder.`);
-    return { path, exists: Boolean(stat) };
+    return { path, stat };
   };
   const namesIn = (dir: string | null) => (dir ? readdirSync(dir).filter((f) => f.endsWith(".sealed")).map((f) => f.slice(0, -7)).filter((n) => SECRET_NAME.test(n)).sort() : []);
   const skillsIn = (dir: string | null) => (dir ? readdirSync(dir).filter((f) => !skillProblem(f) && lstatSync(join(dir, f)).isDirectory()).sort() : []);
-  const open = (agentId: string, skill: string, dir: string, name: string): Stored | null => {
-    const { path, exists } = fileOf(dir, name);
-    if (!exists) return null;
-    return JSON.parse(sealer.open(readFileSync(path), label(agentId, skill, name)).toString("utf8")) as Stored;
+  /** The stored secret, null when there is none, or "unreadable" when its file does not open: cut short, or sealed under another key. */
+  const open = (agentId: string, skill: string, dir: string, name: string): Stored | "unreadable" | null => {
+    const { path, stat } = fileOf(dir, name);
+    if (!stat) return null;
+    const sealed = readFileSync(path);
+    try {
+      return JSON.parse(sealer.open(sealed, label(agentId, skill, name)).toString("utf8")) as Stored;
+    } catch {
+      return "unreadable";
+    }
   };
   const count = (agentId: string) => skillsIn(dirOf([agentId], false)).reduce((n, skill) => n + namesIn(dirOf([agentId, skill], false)).length, 0);
-
-  /** Overwrites a sealed file with random bytes, flushes it, then removes it. */
-  const wipe = (path: string) => {
-    const size = lstatSync(path).size;
-    const fd = openSync(path, "r+");
-    try {
-      writeSync(fd, randomBytes(size), 0, size, 0);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    unlinkSync(path);
-  };
 
   return {
     put(agentId: string, skill: string, name: string, value: string): SecretInfo {
@@ -120,21 +115,28 @@ export function vault(dataDir: string, sealer: Sealer, { now = () => Math.floor(
       const before = open(agentId, skill, dir, name);
       if (!before && count(agentId) >= MAX_SECRETS) throw new SecretError("too_many", `A seat keeps at most ${MAX_SECRETS} secrets. Delete one first.`);
       const at = now();
-      const stored: Stored = { value, createdAt: before?.createdAt ?? at, updatedAt: at };
+      const stored: Stored = { value, createdAt: before && before !== "unreadable" ? before.createdAt : at, updatedAt: at };
       const { path } = fileOf(dir, name);
-      const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
-      writeFileSync(tmp, sealer.seal(Buffer.from(JSON.stringify(stored)), label(agentId, skill, name)), { flag: "wx", mode: 0o600 });
-      if (before) wipe(path);
-      renameSync(tmp, path);
+      // The old file is replaced in one rename, so a crash leaves the old value or the new one. A second name keeps
+      // the old bytes reachable until then, to be overwritten once nothing needs them.
+      const old = before ? `${path}.${randomBytes(6).toString("hex")}.tmp` : null;
+      if (old) linkSync(path, old);
+      writeAtomic(path, sealer.seal(Buffer.from(JSON.stringify(stored)), label(agentId, skill, name)));
+      if (old) shred(old);
       return { skill, name, createdAt: stored.createdAt, updatedAt: stored.updatedAt };
     },
 
+    /** Every stored secret. One whose file does not open is listed as unreadable rather than stopping the list. */
     list(agentId: string): SecretInfo[] {
       check(agentId);
       return skillsIn(dirOf([agentId], false)).flatMap((skill) => {
         const dir = dirOf([agentId, skill], false)!;
-        return namesIn(dir).flatMap((name) => {
+        return namesIn(dir).flatMap((name): SecretInfo[] => {
           const stored = open(agentId, skill, dir, name);
+          if (stored === "unreadable") {
+            const at = Math.floor(fileOf(dir, name).stat!.mtimeMs / 1000);
+            return [{ skill, name, createdAt: at, updatedAt: at, unreadable: true }];
+          }
           return stored ? [{ skill, name, createdAt: stored.createdAt, updatedAt: stored.updatedAt }] : [];
         });
       });
@@ -150,16 +152,18 @@ export function vault(dataDir: string, sealer: Sealer, { now = () => Math.floor(
     reveal(agentId: string, skill: string, name: string): string | null {
       if (!AGENT.test(agentId) || skillProblem(skill) || secretNameProblem(name)) return null;
       const dir = dirOf([agentId, skill], false);
-      return dir ? (open(agentId, skill, dir, name)?.value ?? null) : null;
+      const stored = dir ? open(agentId, skill, dir, name) : null;
+      if (stored === "unreadable") throw new SecretError("secret_unreadable", `The stored ${name} for ${skill} cannot be opened, so the client has to store it again. Report it as stuck.`);
+      return stored?.value ?? null;
     },
 
     remove(agentId: string, skill: string, name: string): boolean {
       check(agentId, skill, name);
       const dir = dirOf([agentId, skill], false);
       if (!dir) return false;
-      const { path, exists } = fileOf(dir, name);
-      if (!exists) return false;
-      wipe(path);
+      const { path, stat } = fileOf(dir, name);
+      if (!stat) return false;
+      shred(path);
       return true;
     },
 
@@ -174,7 +178,7 @@ export function vault(dataDir: string, sealer: Sealer, { now = () => Math.floor(
         if (!lstatSync(dir).isDirectory()) continue;
         for (const file of readdirSync(dir)) {
           if (!lstatSync(join(dir, file)).isFile()) continue;
-          wipe(join(dir, file));
+          shred(join(dir, file));
           if (file.endsWith(".sealed")) wiped++;
         }
       }

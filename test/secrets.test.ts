@@ -1,7 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import fs, { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -92,6 +93,56 @@ test("names, values and counts are limited, and links are refused", () => {
   mkdirSync(join(linked, "secrets"));
   symlinkSync(dir(), join(linked, "secrets", "7"));
   assert.throws(() => vault(linked, seal).put("7", "acme", "ACME_KEY", KEY), code("bad_seat"));
+});
+
+test("a crash while a secret is replaced leaves the old value or the new one, and the old bytes are overwritten once replaced", (t) => {
+  const data = dir();
+  const v = vault(data, seal, { now });
+  v.put("7", "acme", "ACME_KEY", KEY);
+  const path = join(data, "secrets", "7", "acme", "ACME_KEY.sealed");
+  const before = readFileSync(path);
+  const witness = join(data, "witness");
+  linkSync(path, witness);
+  // The process dies at the rename that would put the new value in place.
+  t.mock.method(fs, "renameSync", () => {
+    throw new Error("killed");
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => v.put("7", "acme", "ACME_KEY", `${KEY}-rotated`), /killed/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(vault(data, seal, { now }).reveal("7", "acme", "ACME_KEY"), KEY);
+  assert.deepEqual(readFileSync(witness), before);
+
+  v.put("7", "acme", "ACME_KEY", `${KEY}-rotated`);
+  assert.equal(v.reveal("7", "acme", "ACME_KEY"), `${KEY}-rotated`);
+  assert.notDeepEqual(readFileSync(witness), before, "the replaced file's bytes are overwritten");
+  assert.deepEqual(v.names("7", "acme"), ["ACME_KEY"]);
+});
+
+test("a secret whose file does not open is listed as unreadable, refused by name, and stored again in its place", () => {
+  const data = dir();
+  const v = vault(data, seal, { now });
+  v.put("7", "acme", "ACME_KEY", KEY);
+  v.put("7", "acme", "ACME_MCP", TOKEN);
+  for (let i = 2; i < 50; i++) v.put("7", "crm", `KEY_${i}`, `${KEY}-${i}`);
+  // What a power loss right after a write can leave: an empty file.
+  writeFileSync(join(data, "secrets", "7", "acme", "ACME_KEY.sealed"), "");
+  const listed = v.list("7");
+  assert.equal(listed.length, 50);
+  assert.deepEqual(listed.filter((s) => s.unreadable).map((s) => [s.skill, s.name]), [["acme", "ACME_KEY"]]);
+  assert.equal(typeof listed[0]!.updatedAt, "number");
+  assert.equal(v.reveal("7", "acme", "ACME_MCP"), TOKEN);
+  assert.throws(() => v.reveal("7", "acme", "ACME_KEY"), code("secret_unreadable"));
+  assert.throws(() => injectSecrets({ url: "https://api.acme.example.com/", headers: { authorization: "Bearer {{secret:ACME_KEY}}" } }, acme, (skill, name) => v.reveal("7", skill, name)), code("secret_unreadable"));
+
+  clock += 60;
+  assert.deepEqual(v.put("7", "acme", "ACME_KEY", KEY), { skill: "acme", name: "ACME_KEY", createdAt: clock, updatedAt: clock }, "a full seat can still store an unreadable secret again");
+  assert.equal(v.reveal("7", "acme", "ACME_KEY"), KEY);
+  assert.equal(v.list("7").some((s) => s.unreadable), false);
 });
 
 test("deleting a secret overwrites its sealed file before removing it, and a released seat loses them all", () => {
