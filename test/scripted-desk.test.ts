@@ -44,8 +44,8 @@ test("a scripted desk says so on /ready, /v1/config and every page of its record
   const { app } = desk.booted;
   const ready = (await (await app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> };
   assert.deepEqual(ready.checks.model, { ok: true, detail: SCRIPTED });
-  const config = (await (await app.request("/v1/config")).json()) as { work: string; runtime: string };
-  assert.deepEqual([config.work, config.runtime], ["scripted", "dev"]);
+  const config = (await (await app.request("/v1/config")).json()) as { work: string; runtime: string; takesWork: boolean };
+  assert.deepEqual([config.work, config.runtime, config.takesWork], ["scripted", "dev", true], "it takes work with no model key");
   for (const path of ["/agents", "/agents/1", "/numbers", "/catalog", "/agents/404"]) {
     const html = await (await app.request(path)).text();
     assert.match(html, /<main><div class="notice"><strong>Scripted development desk\.<\/strong> A script plays the model here, so the work in every report is canned\./, path);

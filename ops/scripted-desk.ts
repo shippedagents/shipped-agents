@@ -8,8 +8,9 @@
 //
 // It deploys the Engagement Registry on the fork, plays treasury (sends the desk and its agents what /v1/ops/funding
 // lists), funds a client and a reviewer wallet with fresh keys, and writes them with the desk's address to
-// ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits. ANVIL_BIN must be
-// anvil 1.5.x, as for ops/rehearse-fork.ts; FORK_PORT (8641) is the fork's port and the desk's is the next one.
+// ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits. ANVIL_BIN names the
+// anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641) is the fork's port and the
+// desk's is the next one.
 //
 // With SA_RPC_URL set it starts no fork and reads every setting from the environment, as src/bin/desk.ts does: that is
 // how ops/smoke-desk.ts --scripted and the rehearsal's crash scenario start it. SCRIPTED_SHOP then names the wallet the
@@ -17,7 +18,7 @@
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -28,6 +29,7 @@ import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
+import { anvilBin } from "./anvil.ts";
 import { scriptedWork } from "./scripted.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -66,7 +68,9 @@ async function ownFork() {
   const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
   const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
 
-  const anvil = spawn(process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil"), ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+  const bin = anvilBin();
+  step(bin.line);
+  const anvil = spawn(bin.path, ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
   const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-scripted-"));
   process.on("exit", () => {
     anvil.kill("SIGTERM");
