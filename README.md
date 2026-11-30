@@ -173,10 +173,12 @@ npm run rehearse:fork
 
 ## Verify an agent
 
+The verifier is part of the command line, which runs from a checkout (see the quickstart above):
+
 ```sh
-npx shipped-agents verify agent <agentId>
-npx shipped-agents verify ledger <agentId>
-npx shipped-agents verify numbers
+npm run cli -- verify agent <agentId>
+npm run cli -- verify ledger <agentId>
+npm run cli -- verify numbers
 ```
 
 `verify agent` reads the agent's ERC-8004 identity and its records on the Engagement Registry, fetches the runtime

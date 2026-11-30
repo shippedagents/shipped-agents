@@ -94,7 +94,7 @@ export function ListPage() {
               <span class="step-no">1</span>
               <h2 id="list-skill">Your product's skill</h2>
             </header>
-            <p>A folder with SKILL.md, which tells an agent how to use your product, and shipped.json, which declares the hosts it may reach, what it may spend and where it pays. The command line writes one: shipped-agents skills init.</p>
+            <p>A folder with SKILL.md, which tells an agent how to use your product, and shipped.json, which declares the hosts it may reach, what it may spend and where it pays. The command line in <a href="https://github.com/shippedagents/shipped-agents">the repository</a> writes one: npm run cli -- skills init.</p>
             <FolderPick id="list-folder" onPicked={pick} />
             {report && <Findings report={report} where="in the catalog" />}
           </section>

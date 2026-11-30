@@ -5,7 +5,7 @@ import type { PublicRecord, RecordPayment } from "./checkpoints.ts";
 import type { Config } from "./config.ts";
 import type { Indexer } from "./indexer.ts";
 import type { Mark } from "./marks.ts";
-import { escape, layout, table } from "./pages.ts";
+import { escape, layout, REPOSITORY, table } from "./pages.ts";
 import { format } from "./policy.ts";
 import type { Outcome, Store } from "./store.ts";
 
@@ -370,7 +370,7 @@ export function numbersPage(doc: NumbersDocument): string {
   return layout(
     "Numbers · Shipped Agents",
     `<h1>Public numbers</h1>
-<p class="lede">Figures about the hires of Shipped Agents and the payments its agents made, each with its method. Anyone can recompute every one of them from Robinhood Chain and the public exports with <code>shipped-agents verify numbers</code>.</p>
+<p class="lede">Figures about the hires of Shipped Agents and the payments its agents made, each with its method. Anyone can recompute every one of them from Robinhood Chain and the public exports with <code>npm run cli -- verify numbers</code>, in a checkout of ${REPOSITORY}.</p>
 <p class="muted">As of ${escape(dateTime(doc.asOf))}. Small numbers are shown as they are.</p>
 ${demand.map(block).join("")}
 ${labels ? `<section><h2>${escape(labels.title)}</h2><p class="totals"><strong>${escape(labels.display)}</strong></p><p class="muted">${escape(labels.method)}</p><p>Only earned payments count as demand for the product paid. Commissioned payments are disclosed here and never counted as demand. A count of agents is not demand for anyone's product either, so none is shown.</p></section>` : ""}

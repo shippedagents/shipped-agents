@@ -130,7 +130,7 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
 });
 
 test("verdict: a failed check is never softened, and nothing unchecked reads as passed", () => {
-  const verdict = { ok: false, checks: [{ name: "transcript", ok: false, detail: "breaks at line 2" }, { name: "envelope", ok: true, detail: "same" }, { name: "enclave", ok: false, detail: "dev" }], failures: ["transcript"], notChecked: [{ name: "intel", detail: "Run shipped-agents report from Node, or pass verifyQuote." }], warnings: [] };
+  const verdict = { ok: false, checks: [{ name: "transcript", ok: false, detail: "breaks at line 2" }, { name: "envelope", ok: true, detail: "same" }, { name: "enclave", ok: false, detail: "dev" }], failures: ["transcript"], notChecked: [{ name: "intel", detail: "Run npm run cli -- report in a checkout of the repository, or pass verifyQuote." }], warnings: [] };
   const s = summarize(verdict);
   assert.equal(s.ok, false);
   assert.equal(s.headline, "1 check failed");
