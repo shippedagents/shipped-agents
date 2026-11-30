@@ -276,7 +276,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     else {
       owner = getAddress(input.owner);
       const problem = payeeProblem(owner, []);
-      if (problem) add("product.owner", problem.replace("payments sent there are lost", "it cannot sign"));
+      if (problem) add("product.owner", problem.replace("Payments sent there are lost.", "It cannot sign."));
     }
     if (manifest?.publisher && owner && manifest.publisher !== owner) add("shipped.json", `The manifest's publisher is ${manifest.publisher}, and the product's owner is ${owner}. They have to be the same wallet.`);
 
