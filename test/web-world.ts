@@ -192,6 +192,8 @@ export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: B
       delete headers["accept-encoding"];
       const method = request.method();
       const response = await fetchApp(new Request(request.url(), { method, headers, body: method === "GET" || method === "HEAD" ? undefined : request.postDataBuffer() }));
+      // This desk has no model key, yet it takes work: its brief review is the test's own. Its settings say so.
+      if (url.pathname === "/v1/config" && response.ok) return route.fulfill({ json: { ...((await response.json()) as object), takesWork: true } });
       await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
     });
     await page.route(`${RPC}/**`, async (route) => {

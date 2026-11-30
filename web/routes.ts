@@ -8,6 +8,7 @@ export type SeatTab = (typeof SEAT_TABS)[number];
 
 export type Route =
   | { page: "start" }
+  | { page: "console"; renew: string | null; fragment: string }
   | { page: "hire"; product: Product; renew: string | null }
   | { page: "quote"; quoteId: string }
   | { page: "task"; taskId: string }
@@ -39,9 +40,11 @@ export const APP_PATHS = [
 ] as const;
 
 const exact = (pattern: string) => new RegExp(`^${pattern}$`);
-const TABLE: [RegExp, (m: RegExpMatchArray, query: URLSearchParams) => Route][] = [
-  [exact("/(hire)?"), () => ({ page: "start" })],
-  [exact("/hire/(job|run|seat)"), (m, q) => ({ page: "hire", product: m[1] as Product, renew: m[1] === "seat" && /^\d{1,20}$/.test(q.get("renew") ?? "") ? q.get("renew") : null })],
+const renewOf = (q: URLSearchParams) => (/^\d{1,20}$/.test(q.get("renew") ?? "") ? q.get("renew") : null);
+const TABLE: [RegExp, (m: RegExpMatchArray, query: URLSearchParams, fragment: string) => Route][] = [
+  [exact("/"), () => ({ page: "start" })],
+  [exact("/hire"), (_m, q, fragment) => ({ page: "console", renew: renewOf(q), fragment })],
+  [exact("/hire/(job|run|seat)"), (m, q) => ({ page: "hire", product: m[1] as Product, renew: m[1] === "seat" ? renewOf(q) : null })],
   [exact(`/quotes/(${UUID})`), (m) => ({ page: "quote", quoteId: m[1]!.toLowerCase() })],
   [exact(`/tasks/(${UUID})`), (m) => ({ page: "task", taskId: m[1]!.toLowerCase() })],
   [exact(`/tasks/(${UUID})/report`), (m) => ({ page: "report", taskId: m[1]!.toLowerCase() })],
@@ -52,18 +55,20 @@ const TABLE: [RegExp, (m: RegExpMatchArray, query: URLSearchParams) => Route][] 
   [exact(`/list/(${UUID})`), (m) => ({ page: "submission", submissionId: m[1]!.toLowerCase() })],
 ];
 
-export function match(path: string, search = ""): Route {
+export function match(path: string, search = "", hash = ""): Route {
   const clean = path.length > 1 ? path.replace(/\/+$/, "") : path;
   const query = new URLSearchParams(search);
   for (const [pattern, build] of TABLE) {
     const m = clean.match(pattern);
-    if (m) return build(m, query);
+    if (m) return build(m, query, hash.replace(/^#/, ""));
   }
   return { page: "missing", path };
 }
 
 export const href = {
   start: () => "/",
+  /** The hiring console, opened on a product, or on a seat's renewal. */
+  console: ({ product, renew }: { product?: Product; renew?: string } = {}) => (renew ? `/hire?renew=${renew}` : product ? `/hire#product=${product}` : "/hire"),
   hire: (product: Product, renew?: string) => `/hire/${product}${renew ? `?renew=${renew}` : ""}`,
   quote: (quoteId: string) => `/quotes/${quoteId}`,
   task: (taskId: string) => `/tasks/${taskId}`,

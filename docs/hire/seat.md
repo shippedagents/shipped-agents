@@ -42,12 +42,12 @@ cannot do online ([What the desk does not take](../hiring.md#what-the-desk-does-
 
 #### Web app
 
-Open the desk's address and, under **Take a monthly seat**, choose **Take a seat**. Write the
-**Brief** under **What the seat is for**, tick any products under **Skills from the catalog**, and choose **Get a
-quote**. The quote page shows the agent, the price, a **Length** of 30 days and the skills. **Review what you sign**
-runs the checks, and **Sign and pay** has your wallet sign the engagement, then the payment authorization. The task
-page then follows **Paid**, **Recorded** and **Seat active**, and offers **Open the seat console**. The web form has
-no field for `ownPayees` or `visibility`.
+Open the desk's address and, under **Take a monthly seat**, choose **Take a seat**. The build sheet opens on a seat.
+Write the **Brief**, tick any products under **Skills**, and read **Wallet** for the month's allowance. Under **Review
+and sign**, choose **Get a quote**. The quote opens in that step with the agent, the price, a **Length** of 30 days and
+the skills. **Review what you sign** runs the checks, and **Sign and pay** has your wallet sign the engagement, then the
+payment authorization. The task page then follows **Paid**, **Recorded** and **Seat active**, and offers **Open the
+seat console**. The build sheet has no field for `ownPayees` or `visibility`.
 
 #### CLI
 

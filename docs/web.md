@@ -9,8 +9,9 @@ the reader's own wallet.
 
 | Path | Page |
 | --- | --- |
-| `/` (also `/hire`) | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
-| `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The forms, each with a label that fills in as you write |
+| `/` | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
+| `/hire` (`#product=job`, `run` or `seat`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
+| `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms, each with a label that fills in as you write |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
 | `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
@@ -18,6 +19,33 @@ the reader's own wallet.
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
 | `/work` | The hires, seats and listings this browser started or opened |
+
+## The build sheet
+
+`/hire` is where a hire starts. Its six steps can be filled in any order, and changing one never resets another: each
+product keeps its own terms, so choosing another engagement and coming back finds them as they were. A step shows its
+problems once you choose **Continue** on it, or ask for the quote, and each problem sits under the field it is about.
+The build's state, its checks, the request it becomes and the order line's figures are one pure module,
+`web/console.ts`.
+
+- **Engagement**: a job, a commissioned run or a monthly seat, each with the desk's published price. A product the desk
+  cannot take says why, and a renewal fixes the seat.
+- **Brief**: the brief, with a job's title or a run's docs address.
+- **Skills**: a seat's catalog picks, up to 20. A job or a run says why it takes none: the desk's shared agent reads any
+  listed skill when the brief needs it.
+- **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
+  report; a seat's month.
+- **Wallet**: what the agent may spend from its own wallet, per payment, per task and per day on each chain, from the
+  desk's `caps`; a seat's month allowances and handling fee from `seats`; the two payment labels.
+- **Review and sign**: the problems still in the way, each a link to its field, then **Get a quote**. The quote opens in
+  the step, its terms in the order the wallet asks for them (the engagement's typed data, then the money, then the rest
+  of the terms), and the hire runs from there exactly as on the quote page. A build changed after its quote says so and
+  asks for a new one; a signed build is fixed until its hire finishes.
+
+The order line shows what is due now (the quote's price, else the desk's published price, else the price you typed) and
+what the agent may spend later (its caps, or a seat's month allowances) as two separate figures, never added, with
+"Nothing is charged until you sign in your wallet." A desk whose `/v1/config` says `takesWork: false` says "Hiring opens
+when the first agents go live" on entry and asks for no quote.
 
 `web/routes.ts` is the one table of these paths. The router uses it, and the build writes its Hono patterns into
 the build's manifest, so the desk answers exactly these paths with the app and nothing else: `/v1/*`, `/agents`,
@@ -125,7 +153,9 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
   chain against this saved quote, so a job whose funding stopped can be funded only from the browser that hired;
   another browser's task page says so.
 - `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
-- `sessionStorage` `sa:draft:*`: a form being written.
+- `sessionStorage` `sa:draft:console` (and `sa:draft:console:renew:<agentId>` for a renewal): the build sheet being
+  filled in, with the id of its quote. It is dropped once the hire has its task.
+- `sessionStorage` `sa:draft:job`, `sa:draft:run`, `sa:draft:seat`: a draft on the earlier forms.
 
 Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
 reused for 270 seconds of its five, so moving between the console's lists asks the wallet at most once every few
@@ -169,9 +199,11 @@ of the build it serves.
 
 - `test/web-state.test.ts`: routes, forms and the requests they become, saved hires, task phases, the verification panel,
   error wording, the Markdown reader, the shims and the skill folder check.
+- `test/web-console.test.ts`: the build sheet: where each check lands, when a step shows its problems, the request a
+  build becomes, a quote going stale, engagements that keep each other's answers, and the order line's two figures.
 - `test/webapp.test.ts`: the build is byte for byte reproducible and carries nothing from the machine that built it,
   `index.html` has no inline code and pins its files, the policy forbids inline script, eval and foreign origins, the
   mount serves the right paths with the right headers and leaves the desk's own alone.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
-- `test/web-browser.test.ts`: eight flows in Chromium against the desk on anvil. Skipped when Playwright's Chromium
-  is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.
+- `test/web-browser.test.ts`: the flows in Chromium against the desk on anvil, each hire started from the build sheet.
+  Skipped when Playwright's Chromium is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

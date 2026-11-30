@@ -6,7 +6,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, pickWallet, reaches, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, openStep, pickWallet, reaches, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { until } from "./desk-world.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -50,7 +51,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}'s record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
 
   await page.getByRole("button", { name: "Review what you sign" }).click();
-  await heading(page, "Review what you sign");
+  await page.getByText("The quote checks out").waitFor({ timeout: 20_000 });
   await page.getByText("The engagement your wallet signs, as typed data").click();
   assert.match(await page.locator("pre.raw").first().textContent() ?? "", /"primaryType": "Engagement"/);
   await page.getByRole("button", { name: "Sign with your wallet" }).click();
@@ -504,7 +505,8 @@ it("seat usage and billing: the statement from the first bill on and a paid top-
   const quotes = world.store.quotes.openFor(seatId).length;
   await page.getByRole("link", { name: `Renew seat ${seatId}` }).click();
   await heading(page, `Renew seat ${seatId}`);
-  await page.getByLabel("Brief").fill("Keep the weekly notes on new x402 sellers on Base going for another month.");
+  await page.getByLabel("Brief", { exact: true }).fill("Keep the weekly notes on new x402 sellers on Base going for another month.");
+  await openStep(page, "review");
   await page.getByRole("button", { name: "Get a quote" }).click();
   await page.getByText(`This seat runs until ${new Date(holding.ends_at * 1000).toISOString().slice(0, 10)}. Renewal opens 7 days before that.`).waitFor({ timeout: 20_000 });
   assert.equal(world.store.quotes.openFor(seatId).length, quotes);
@@ -516,6 +518,76 @@ it("seat usage and billing: the statement from the first bill on and a paid top-
   assert.deepEqual([cancel.status, ((await cancel.json()) as { error: string }).error], [409, "no_renewal"]);
   const after = world.store.seats.live(seatId)!;
   assert.deepEqual([after.state, after.ends_at], ["active", holding.ends_at]);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("the build sheet: steps in any order, answers kept across engagements, problems where they are caused, and a quote that no longer matches the build asks for a new one", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/hire`);
+  await heading(page, "Hire an agent");
+  assert.equal(await page.locator("#step-engagement").getAttribute("aria-expanded"), "true");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("Choose a job, a run or a seat.").waitFor();
+  await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-product", "focus on the first engagement");
+
+  await page.getByRole("radio", { name: /^A job / }).check();
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("10");
+  await page.getByRole("button", { name: "In 3 days" }).click();
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Market scan of x402 sellers");
+  await page.getByLabel("Brief", { exact: true }).fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
+  const order = page.getByRole("region", { name: "Order" });
+  assert.match((await order.textContent()) ?? "", /Due now10 USDG/);
+  assert.match((await order.textContent()) ?? "", /The agent may spend laterUp to .* a task/);
+  assert.match((await order.textContent()) ?? "", /Nothing is charged until you sign in your wallet\./);
+
+  await openStep(page, "engagement");
+  await page.getByRole("radio", { name: /^A monthly seat / }).check();
+  await heading(page, "Take a monthly seat");
+  await openStep(page, "skills");
+  await page.getByText("of 20 chosen").waitFor();
+  await openStep(page, "engagement");
+  await page.getByRole("radio", { name: /^A job / }).check();
+  await openStep(page, "terms");
+  assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "10", "another engagement resets nothing");
+  await openStep(page, "skills");
+  await page.getByText("takes no skills of your choosing").waitFor();
+
+  const first = await getQuote(page);
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("90");
+  await openStep(page, "review");
+  await page.getByText("The build changed after this quote").waitFor();
+  assert.match((await order.textContent()) ?? "", /Due now90 USDG/, "the order line follows the build, not the old quote");
+  await page.getByRole("button", { name: "Ask for a new quote" }).click();
+  await page.getByText(/^04 Terms: A job pays between/).waitFor();
+  await page.getByRole("button", { name: "04 Terms", exact: true }).click();
+  await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-amount", "focus on the price");
+  await page.getByLabel("Price", { exact: true }).fill("9");
+  const second = await getQuote(page);
+  assert.notEqual(second, first);
+  assert.equal(world.store.quotes.get(second)!.price, "9000000");
+  assert.equal(await page.evaluate(`localStorage.getItem("sa:hire:${first}")`), null, "the unsigned quote it replaced is forgotten");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {
+  const { page, problems, context } = await world.open();
+  await page.route(`${DESK}/v1/config`, async (route) => {
+    const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...config, takesWork: false } });
+  });
+  await page.goto(`${DESK}/hire#product=run`);
+  await heading(page, "Commission a run");
+  await page.getByText("Hiring opens when the first agents go live").waitFor();
+  await page.getByLabel("Docs address").fill("https://docs.example.com/quickstart");
+  await openStep(page, "review");
+  assert.equal(await page.getByRole("button", { name: "Connect a wallet and get a quote" }).isDisabled(), true);
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -631,7 +703,8 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await fillJob(page, { reviewer, title: "Reload check" });
   const quoteId = await getQuote(page);
   await page.reload();
-  await heading(page, "Your quote");
+  await heading(page, "Hire an agent for a job");
+  await page.getByRole("button", { name: "Review what you sign" }).waitFor();
   world.failJobs.add("check");
   await reviewAndSign(page);
   await page.getByRole("alert").filter({ hasText: /stopped|went wrong|check/i }).first().waitFor({ timeout: 20_000 });
@@ -717,7 +790,7 @@ it("a seat note that no longer opens is listed as unreadable and left out of the
   assert.equal(client.calls.filter((c) => c === "personal_sign").length, signed + 1);
   assert.deepEqual(world.notes(seatId).list(), ["weekly-sellers"]);
   await page.getByText(/^weekly-sellers · /).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Remove it" }).count(), 0);
+  await page.getByRole("button", { name: "Remove it" }).waitFor({ state: "detached", timeout: 20_000 });
   assert.deepEqual(problems, []);
   await context.close();
 });

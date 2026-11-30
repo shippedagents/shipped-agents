@@ -1,0 +1,777 @@
+import { Fragment, type ComponentChildren } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
+import type { Hire } from "../../src/client.ts";
+import { formatUnits, type Address } from "viem";
+import { LEGEND } from "../../src/marks.ts";
+import { useApp, usePage } from "../app.tsx";
+import { capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
+import { chainName, dateTime, plural, relative, usdg } from "../format.ts";
+import { fromLocalInput, LIMITS, openFor, presetDeadline, toLocalInput, type Errors } from "../hire.ts";
+import { href, type Product } from "../routes.ts";
+import { Button, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
+import { CatalogPicks, useQuote } from "./hire.tsx";
+import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
+
+const DRAFT = "sa:draft:console";
+const draftKey = (renew: string | null) => (renew ? `${DRAFT}:renew:${renew}` : DRAFT);
+
+/** Keeps a build where the console finds it, so the quote page can send the client back to it filled in. */
+export function keepDraft(build: Build) {
+  try {
+    sessionStorage.setItem(draftKey(build.renew), JSON.stringify(build));
+  } catch {
+    // A build that cannot be kept is only lost on reload.
+  }
+}
+
+function readDraft(renew: string | null): Build | null {
+  try {
+    const raw = sessionStorage.getItem(draftKey(renew));
+    return raw ? restoreBuild(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function dropDraft(renew: string | null) {
+  try {
+    sessionStorage.removeItem(draftKey(renew));
+  } catch {
+    // Nothing to drop.
+  }
+}
+
+const productOf = (fragment: string): Product | null => {
+  const p = new URLSearchParams(fragment).get("product");
+  return p === "job" || p === "run" || p === "seat" ? p : null;
+};
+
+function startBuild(renew: string | null, fragment: string): Build {
+  const build = readDraft(renew) ?? emptyBuild();
+  if (renew) return { ...build, product: "seat", renew };
+  const product = productOf(fragment);
+  return product && !build.quoteId ? { ...build, product } : build;
+}
+
+const STATUS_WORD: Record<Status, string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending" };
+const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
+
+const excerpt = (text: string, n = 64) => {
+  const t = text.trim().replace(/\s+/g, " ");
+  return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t;
+};
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+};
+
+/** A cap in its own asset: "12.5 USDC". */
+const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} ${c.symbol}`;
+
+/** One figure per asset and chain: "20 USDG a task on Robinhood Chain; 20 USDC a task on Base". */
+const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
+
+export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
+  const { config, session, saved, navigate } = useApp();
+  const now = useNow(30_000);
+  const [build, setBuild] = useState<Build>(() => startBuild(renew, fragment));
+  const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
+  const [phase, setPhase] = useState<Phase>("terms");
+  const quote = useQuote((kept) => {
+    setHire(kept);
+    update({ quoteId: kept.quote.quoteId });
+    focusStep("review");
+  });
+  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now }), [build, config, session?.account, now]);
+  const [open, setOpen] = useState<StepKey | null>(() => (hire ? "review" : build.product ? nextStep("engagement", build, problems) : "engagement"));
+  const heads = useRef<Partial<Record<StepKey, HTMLButtonElement | null>>>({});
+
+  useEffect(() => keepDraft(build), [build]);
+  useEffect(() => {
+    const product = productOf(fragment);
+    if (product && !renew && !hire?.signature) setBuild((b) => ({ ...b, product }));
+  }, [fragment]);
+
+  // A hire that already has its task, finished from the quote page or before a reload, goes on at the task page.
+  useEffect(() => {
+    if (hire?.taskId && phase === "terms") {
+      dropDraft(build.renew);
+      navigate(href.task(hire.taskId), { replace: true });
+    }
+  }, [hire?.taskId, phase]);
+
+  const locked = Boolean(hire?.signature);
+  // A quote stands for the build it was asked for: any change since, valid or not, makes it out of date.
+  const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address))));
+  const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
+  usePage(title);
+
+  function update(patch: Partial<Build>) {
+    setBuild((b) => ({ ...b, ...patch }));
+  }
+
+  const confirm = (key: StepKey) => {
+    if (!build.confirmed.includes(key)) update({ confirmed: [...build.confirmed, key] });
+  };
+
+  const focusStep = (key: StepKey) => requestAnimationFrame(() => {
+    const head = heads.current[key];
+    head?.focus({ preventScroll: true });
+    head?.scrollIntoView({ block: "nearest" });
+  });
+
+  const focusField = (field: string) => requestAnimationFrame(() => document.getElementById(`c-${field}`)?.focus());
+
+  const goTo = (key: StepKey, field?: string) => {
+    setOpen(key);
+    if (field) focusField(field);
+    else focusStep(key);
+  };
+
+  const proceed = (key: StepKey) => {
+    confirm(key);
+    const first = Object.keys(problems[key])[0];
+    if (first) return focusField(first);
+    goTo(nextStep(key, build, problems));
+  };
+
+  const askQuote = () => {
+    update({ confirmed: STEPS.map((s) => s.key) });
+    if (!readyToQuote(problems)) return;
+    if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
+    setHire(null);
+    update({ quoteId: null });
+    void quote.ask((client) => {
+      const fresh = problemsOf(build, { config, client, now: Math.floor(Date.now() / 1000) });
+      if (!readyToQuote(fresh)) return null;
+      return requestOf(build, client);
+    }, () => undefined);
+  };
+
+  // A refusal about one field opens the step that holds it.
+  useEffect(() => {
+    if (quote.field) goTo(stepOf(quote.field.name), quote.field.name);
+  }, [quote.field]);
+
+  const err = (field: string) => {
+    const step = stepOf(field);
+    const own = build.confirmed.includes(step) ? (problems[step] as Errors)[field] : undefined;
+    return own ?? (quote.field?.name === field ? quote.field.message : null);
+  };
+
+  const done = () => {
+    dropDraft(build.renew);
+  };
+
+  const summary: Record<StepKey, string> = {
+    engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? PRODUCT_WORD[build.product] : "Not chosen yet",
+    brief: briefSummary(build),
+    skills: skillsSummary(build),
+    terms: termsSummary(build, now),
+    wallet: walletSummary(capsOf(config)),
+    review: !hire ? "Not quoted yet" : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
+  };
+
+  const step = (key: StepKey, body: ComponentChildren) => {
+    const meta = STEPS.find((s) => s.key === key)!;
+    const status = statusOf(key, build, problems, locked);
+    const isOpen = open === key;
+    return (
+      <li key={key} class="build-step" data-status={status} data-open={isOpen ? "true" : undefined}>
+        <h2 class="build-step-head">
+          <button type="button" id={`step-${key}`} ref={(el) => {
+              heads.current[key] = el;
+            }} aria-expanded={isOpen} aria-controls={`step-${key}-body`} onClick={() => setOpen(isOpen ? null : key)}>
+            <span class="step-no">{meta.no}</span>
+            <span class="build-step-title">{meta.title}</span>
+            <span class="build-step-summary">{summary[key]}</span>
+            <span class="build-step-status">{STATUS_WORD[status]}</span>
+          </button>
+        </h2>
+        {isOpen && (
+          <div class="build-step-body stack" id={`step-${key}-body`} role="region" aria-labelledby={`step-${key}`}>
+            {locked && key !== "review" && key !== "wallet" && (
+              <Notice tone="quiet">
+                <p>This build is signed, so its terms are fixed. Finish the hire under Review and sign.</p>
+              </Notice>
+            )}
+            {body}
+            {key !== "review" && (
+              <div class="btn-row">
+                <Button kind="solid" onClick={() => proceed(key)}>
+                  Continue
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  return (
+    <div class="wrap page console-page">
+      <header class="page-head">
+        <span class="caps">Build sheet</span>
+        <h1 tabIndex={-1}>{title}</h1>
+        <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
+      </header>
+      <EntryNotice build={build} />
+      <div class="split">
+        <ol class="build-sheet" aria-label="Build sheet">
+          {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
+          {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} />)}
+          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} />)}
+          {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
+          {step("wallet", <WalletStep build={build} />)}
+          {step(
+            "review",
+            <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p) => { setHire(h); setPhase(p); }} onDone={done} />,
+          )}
+        </ol>
+        <aside class="aside" aria-label="The build as drafted">
+          <DraftLabel build={build} hire={stale ? null : hire} phase={phase} />
+        </aside>
+      </div>
+      <OrderLine build={build} hire={stale ? null : hire} />
+    </div>
+  );
+}
+
+function briefSummary(b: Build) {
+  if (b.product === "job" && b.job.title.trim()) return `“${excerpt(b.job.title)}”`;
+  if (b.product === "run" && hostOf(b.run.docsUrl)) return b.brief.trim() ? `${hostOf(b.run.docsUrl)} · “${excerpt(b.brief, 40)}”` : hostOf(b.run.docsUrl);
+  return b.brief.trim() ? `“${excerpt(b.brief)}”` : "Not written yet";
+}
+
+function skillsSummary(b: Build) {
+  if (b.product === "job" || b.product === "run") return `Not chosen for ${b.product === "job" ? "a job" : "a run"}`;
+  if (b.product === null) return "Chosen for a seat";
+  return b.skills.length ? `${b.skills.length} of ${SKILL_LIMIT} chosen` : "None chosen";
+}
+
+function termsSummary(b: Build, now: number) {
+  if (b.product === "job") {
+    const price = b.job.amount.trim() ? `${b.job.amount.trim()} USDG` : "No price yet";
+    const due = b.job.deadline ? `due ${relative(b.job.deadline, now)}` : "no deadline yet";
+    const reviewer = b.job.reviewer === "council" ? "Shipped's council reviews" : "your wallet reviews";
+    return `${price} · ${due} · ${reviewer}`;
+  }
+  if (b.product === "run") {
+    const n = b.run.payees.split(/[\s,]+/).filter(Boolean).length;
+    return `${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" ? "public" : "only you"}`;
+  }
+  if (b.product === "seat") return b.renew ? "The next month" : "One month · report only you";
+  return "Set by the engagement";
+}
+
+function walletSummary(caps: Cap[]) {
+  if (!caps.length) return "The desk publishes no spending caps";
+  return `Up to ${perChain(caps, (c) => c.perPayment, "a payment")}`;
+}
+
+type StepProps = { build: Build; update: (patch: Partial<Build>) => void; locked: boolean; err: (field: string) => string | null | undefined };
+
+function EntryNotice({ build }: { build: Build }) {
+  const { config } = useApp();
+  if (!config.takesWork) {
+    return (
+      <Notice title="Hiring opens when the first agents go live" role="status">
+        <p>This desk is not taking work yet, so nothing can be quoted or signed here. You can fill in the build sheet now.</p>
+      </Notice>
+    );
+  }
+  const closed = build.product ? openFor(config, build.product) : null;
+  if (!closed) return null;
+  return (
+    <Notice title="Not open on this desk" role="status">
+      <p>{closed} Nothing here can be quoted until it is.</p>
+    </Notice>
+  );
+}
+
+function EngagementStep({ build, update, locked, err }: StepProps) {
+  const { config } = useApp();
+  const options: { product: Product; body: string; price: string; paid: string }[] = [
+    { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: `${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}`, paid: "On acceptance" },
+    { product: "run", body: "An agent uses your own product from its public docs, with real money, the way a new customer would. You get the report of the whole run.", price: usdg(config.prices.run), paid: "Up front, held until delivery" },
+    { product: "seat", body: "An agent that works only for you for a month. You send it work by message or on a schedule, and it keeps notes you can export.", price: `${usdg(config.prices.seat)} a month`, paid: "Up front, for the month" },
+  ];
+  const error = err("product");
+  return (
+    <fieldset disabled={locked || Boolean(build.renew)} aria-describedby={error ? "c-product-error" : undefined}>
+      <legend>What you are hiring for</legend>
+      {build.renew && <p class="field-hint">This renews seat {build.renew}, so the engagement is a monthly seat.</p>}
+      <div class="choices">
+        {options.map((o, i) => {
+          const closed = openFor(config, o.product);
+          return (
+            <label key={o.product} class="choice">
+              <input type="radio" name="c-product" id={i === 0 ? "c-product" : undefined} checked={build.product === o.product} disabled={Boolean(closed) && build.product !== o.product} onChange={() => update({ product: o.product })} />
+              <strong>{PRODUCT_WORD[o.product]}</strong>
+              <span class="muted">{o.body}</span>
+              <span class="muted mono">
+                {o.price} · {o.paid}
+              </span>
+              {closed && <span class="muted">{closed}</span>}
+            </label>
+          );
+        })}
+      </div>
+      {error && (
+        <p class="field-error" id="c-product-error" role="alert">
+          {error}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
+const count = (value: string, max: number) => ({ n: value.trim().length, max });
+
+function BriefStep({ build, update, locked, err }: StepProps) {
+  const p = build.product;
+  const briefHint =
+    p === "run" ? (
+      "Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck. The brief is public: it is part of the terms the agent's record links to."
+    ) : p === "seat" ? (
+      "What the seat is for this month, on the record in its terms. Messages carry the work itself, so say who it works for and what it must never do in each message that needs it. The brief is public: it is part of the terms the agent's record links to."
+    ) : (
+      <>
+        <p>What you need done and what a good result looks like. The agent works from this alone, so name the sources, the format and anything it must not do.</p>
+        <p>{p === "job" ? "Your reviewer judges the work against it. " : ""}The brief is public: it is part of the terms the agent's record links to, whoever can read the report.</p>
+      </>
+    );
+  return (
+    <fieldset disabled={locked} class="stack">
+      <legend class="visually-hidden">Brief</legend>
+      {p === null && <p class="field-hint">The brief works for any engagement. Choose one under Engagement to see what else it needs.</p>}
+      {p === "job" && (
+        <Field id="c-title" label="Title" hint="A short name for the job. It appears on the job and on the agent's public record." error={err("title")} count={count(build.job.title, LIMITS.title[1])}>
+          <input type="text" {...described("c-title", { hint: true, error: err("title") })} value={build.job.title} maxLength={LIMITS.title[1] + 20} onInput={(e) => update({ job: { ...build.job, title: e.currentTarget.value } })} placeholder="Market scan of x402 sellers" autoComplete="off" />
+        </Field>
+      )}
+      {p === "run" && (
+        <Field id="c-docsUrl" label="Docs address" hint="The public page the agent starts from, such as your quickstart. The agent is told to work from your docs alone." error={err("docsUrl")}>
+          <input type="url" {...described("c-docsUrl", { hint: true, error: err("docsUrl") })} value={build.run.docsUrl} onInput={(e) => update({ run: { ...build.run, docsUrl: e.currentTarget.value.trim() } })} placeholder="https://docs.example.com/quickstart" autoComplete="url" spellcheck={false} />
+        </Field>
+      )}
+      <Field id="c-brief" label={p === "run" ? "What a new customer should do" : "Brief"} hint={briefHint} error={err("brief")} count={count(build.brief, LIMITS.brief[1])}>
+        <textarea {...described("c-brief", { hint: true, error: err("brief") })} value={build.brief} rows={p === "job" ? 7 : 6} onInput={(e) => update({ brief: e.currentTarget.value })} placeholder={p === "run" ? "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." : p === "seat" ? "Each week, find new x402 sellers on Base and keep notes on what each one charges." : "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source."} />
+      </Field>
+    </fieldset>
+  );
+}
+
+function SkillsStep({ build, update, locked, err }: StepProps) {
+  if (build.product !== "seat") {
+    return (
+      <div class="stack-sm">
+        <p>One-off work runs on the desk's shared agent. It loads the built-in skills and reads any skill listed in the catalog when the brief needs it, so a {build.product === "run" ? "run" : "job"} takes no skills of your choosing.</p>
+        <p class="muted">Choosing catalog skills comes with a monthly seat, which can also load skills you upload.</p>
+      </div>
+    );
+  }
+  const toggle = (id: string) => update({ skills: build.skills.includes(id) ? build.skills.filter((s) => s !== id) : [...build.skills, id] });
+  const error = err("skills");
+  return (
+    <div class="stack-sm">
+      <p>A skill teaches the agent one product: how to use it and what it may spend there. You can add more, or upload your own, once the seat is yours.</p>
+      <p class="field-hint" aria-live="polite">
+        {build.skills.length} of {SKILL_LIMIT} chosen
+      </p>
+      {error && (
+        <p class="field-error" id="c-skills" role="alert" tabIndex={-1}>
+          {error}
+        </p>
+      )}
+      <CatalogPicks chosen={build.skills} onToggle={toggle} disabled={locked} />
+    </div>
+  );
+}
+
+function TermsStep({ build, update, locked, err, now }: StepProps & { now: number }) {
+  const { config } = useApp();
+  if (build.product === null) return <p class="muted">The terms follow from the engagement. Choose one under Engagement first.</p>;
+  if (build.product === "seat") {
+    return (
+      <div class="stack-sm">
+        {build.renew ? (
+          <p>This renews seat {build.renew}. The renewal quote bills next month's fee and the usage since your last bill, which the seat's usage statement itemises. The new month starts when the current one ends.</p>
+        ) : (
+          <p>The seat runs for a month from the moment it opens. Nothing renews by itself: it continues only if you pay a renewal quote.</p>
+        )}
+        <p class="muted">The seat's results are for you alone: you read them with your wallet.</p>
+      </div>
+    );
+  }
+  if (build.product === "run") {
+    const run = build.run;
+    const set = (patch: Partial<Build["run"]>) => update({ run: { ...run, ...patch } });
+    return (
+      <fieldset disabled={locked} class="stack">
+        <legend class="visually-hidden">Terms</legend>
+        <p class="muted">Payments the agent makes to your own product are labelled Commissioned on its public record, so they never count as demand. Payments to your product's site count as yours already; add any other address you are paid at.</p>
+        <Field id="c-payees" label="Payment addresses" optional hint="One address per line, at most 20." error={err("payees")}>
+          <textarea class="mono" {...described("c-payees", { hint: true, error: err("payees") })} value={run.payees} rows={3} onInput={(e) => set({ payees: e.currentTarget.value })} placeholder="0x…" spellcheck={false} />
+        </Field>
+        <fieldset>
+          <legend>Who can read the report</legend>
+          <div class="choices" data-cols="2">
+            <label class="choice">
+              <input type="radio" name="c-run-visibility" checked={run.visibility === "public"} onChange={() => set({ visibility: "public" })} />
+              <strong>Anyone with its link</strong>
+              <span class="muted">A run's report is made to be shared, and opens with who commissioned it.</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="c-run-visibility" checked={run.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
+              <strong>Only you</strong>
+              <span class="muted">You sign in with your wallet to read it. Its hashes are public, and so are the terms, brief included.</span>
+            </label>
+          </div>
+        </fieldset>
+      </fieldset>
+    );
+  }
+  const job = build.job;
+  const set = (patch: Partial<Build["job"]>) => update({ job: { ...job, ...patch } });
+  const bond = `${config.workerBondBps / 100}%`;
+  return (
+    <fieldset disabled={locked} class="stack">
+      <legend class="visually-hidden">Terms</legend>
+      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. The agent puts up a bond of ${bond} of it.`} error={err("amount")}>
+        <div class="input-suffix">
+          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: err("amount") })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
+          <span>USDG</span>
+        </div>
+      </Field>
+      <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
+        <div class="presets" role="group" aria-label="Quick picks">
+          {[1, 3, 7].map((days) => (
+            <Button key={days} size="sm" onClick={() => set({ deadline: presetDeadline(now, days) })}>
+              In {days === 7 ? "a week" : days === 1 ? "a day" : `${days} days`}
+            </Button>
+          ))}
+        </div>
+        <input type="datetime-local" {...described("c-deadline", { hint: true, error: err("deadline") })} value={toLocalInput(job.deadline)} onInput={(e) => set({ deadline: fromLocalInput(e.currentTarget.value) })} />
+        {job.deadline && (
+          <p class="field-hint">
+            That is {dateTime(job.deadline)}, {relative(job.deadline, now)}.
+          </p>
+        )}
+      </Field>
+      <fieldset>
+        <legend>Who reviews the work</legend>
+        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which refunds you. If nobody rules in time, the money comes back to you.</p>
+        <div class="choices" data-cols="2">
+          <label class="choice">
+            <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
+            <strong>Shipped's council</strong>
+            <span class="muted">The council reads the report and rules on it. Its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is public, because the council reads it without signing in.</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="c-reviewer" checked={job.reviewer === "wallet"} onChange={() => set({ reviewer: "wallet" })} />
+            <strong>A second wallet of yours</strong>
+            <span class="muted">That wallet reads the report and accepts or rejects it. No fee.</span>
+          </label>
+        </div>
+      </fieldset>
+      {job.reviewer === "wallet" && (
+        <>
+          <Field id="c-reviewerWallet" label="Reviewer wallet" hint="Use a different wallet from the one that pays: a rejection refunds the paying wallet. Shipped's registry refuses the paying wallet as reviewer, and so does this form." error={err("reviewerWallet")}>
+            <input type="text" class="mono" {...described("c-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={job.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
+          </Field>
+          <fieldset>
+            <legend>Who can read the report</legend>
+            <div class="choices" data-cols="2">
+              <label class="choice">
+                <input type="radio" name="c-job-visibility" checked={job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
+                <strong>You and your reviewer</strong>
+                <span class="muted">Each of you signs in with your wallet to read it. Its hashes are public, and so are the terms, brief included.</span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="c-job-visibility" checked={job.visibility === "public"} onChange={() => set({ visibility: "public" })} />
+                <strong>Anyone with its link</strong>
+                <span class="muted">Useful when you want to share the result.</span>
+              </label>
+            </div>
+          </fieldset>
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+function WalletStep({ build }: { build: Build }) {
+  const { config } = useApp();
+  const caps = capsOf(config);
+  const markup = config.seats.markupBps;
+  return (
+    <div class="stack">
+      <p>The agent pays for what the work needs from its own wallet, which the desk funds. These are the most it may spend. They are the desk's limits and apply to every hire; there is nothing to set here.</p>
+      {caps.length === 0 ? (
+        <p class="muted">This desk publishes no spending caps, so its agents make no payments.</p>
+      ) : (
+        <dl class="terms" aria-label="The most the agent may spend">
+          {caps.map((c) => (
+            <Fragment key={`${c.chainId}-${c.symbol}`}>
+              <dt>
+                {chainName(c.chainId)}, {c.symbol}
+              </dt>
+              <dd class="mono">
+                {capAmount(c, c.perPayment)} a payment · {capAmount(c, c.perTask)} a task · {capAmount(c, c.perDay)} a day
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      {build.product === "seat" && (
+        <div class="stack-sm">
+          <h3>The seat's month</h3>
+          <p>
+            Model use up to {usdg(config.seats.modelCap)} and spending up to {usdg(config.seats.spendCap)} each month. At either allowance the seat takes no new messages until you top it up or the next month starts.
+          </p>
+          <p class="muted">Usage is billed with your next renewal quote{markup > 0 ? `, with a handling fee of ${markup / 100}%` : ", with no handling fee"}. Nothing is taken from your wallet without your signature on a quote or a top-up.</p>
+        </div>
+      )}
+      <div class="stack-sm">
+        <h3>How each payment is labelled</h3>
+        <ul class="legend">
+          <li>{LEGEND.earned}</li>
+          <li>{LEGEND.commissioned}</li>
+        </ul>
+        {build.product === "run" && <p class="muted">Payments to your product's site, and to the payment addresses under Terms, are labelled Commissioned.</p>}
+      </div>
+    </div>
+  );
+}
+
+function ReviewStep({
+  build,
+  problems,
+  hire,
+  stale,
+  quoting,
+  onAsk,
+  onGoTo,
+  onChange,
+  onDone,
+}: {
+  build: Build;
+  problems: ReturnType<typeof problemsOf>;
+  hire: Hire | null;
+  stale: boolean;
+  quoting: ReturnType<typeof useQuote>;
+  onAsk: () => void;
+  onGoTo: (key: StepKey, field?: string) => void;
+  onChange: (hire: Hire, phase: Phase) => void;
+  onDone: () => void;
+}) {
+  const { config, session } = useApp();
+  const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
+  const closed = !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
+
+  // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
+  if (hire && !stale) return <QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} />;
+
+  return (
+    <div class="stack">
+      {stale && (
+        <Notice title="The build changed after this quote" role="status">
+          <p>The quote is for the build as it was. Ask for a new one to sign the build as it is now. Nothing was signed with the old one.</p>
+        </Notice>
+      )}
+      {build.confirmed.includes("review") && blockers.length > 0 && (
+        <div class="stack-sm" role="alert">
+          <p>Before a quote, these need a fix:</p>
+          <ul class="legend">
+            {blockers.map((b) => (
+              <li key={`${b.step.key}-${b.field}`}>
+                <button type="button" class="text-button" onClick={() => onGoTo(b.step.key, b.field)}>
+                  {b.step.no} {b.step.title}
+                </button>
+                : {b.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
+      <Button kind="solid" size="lg" busy={quoting.busy} disabled={closed} onClick={onAsk} block>
+        {quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
+      </Button>
+      <p class="field-hint">The quote names the agent, its record and every term. A quote is free, signs nothing and is held for an hour.</p>
+    </div>
+  );
+}
+
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase) => void; onDone: () => void }) {
+  const { navigate } = useApp();
+  const flow = useHireFlow(initial, {
+    onChange,
+    onDone: (result) => {
+      onDone();
+      navigate(href.task(result.task.id), { replace: true });
+    },
+  });
+  const { hire, phase, left } = flow;
+  const terms = hire.quote.terms;
+
+  useEffect(() => {
+    if (phase === "review") requestAnimationFrame(() => document.getElementById("review-title")?.focus());
+  }, [phase]);
+
+  return (
+    <div class="stack">
+      <div class="row">
+        <Stamp word={hire.signature ? "Pending" : left.open ? "Quoted" : "Expired"} tone={hire.signature || left.open ? "live" : "plain"} size="sm" />
+        <span class="muted">{hire.signature ? "Signed. Pending until the chain confirms the hire." : left.open ? `Agent ${terms.agentId} · ${left.words}` : "This quote can no longer be signed."}</span>
+      </div>
+      <dl class="terms" aria-label="What you sign">
+        {termsFields(hire.quote).map((f) => (
+          <Fragment key={f.k}>
+            <dt>{f.k}</dt>
+            <dd>{f.v}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      <HireFlowBody flow={flow} onAskAgain={onAskAgain} onEdit={onEdit} headingLevel={3} />
+    </div>
+  );
+}
+
+function DraftLabel({ build, hire, phase }: { build: Build; hire: Hire | null; phase: Phase }) {
+  const { config } = useApp();
+  const stamp = hire ? <Stamp word={hire.signature ? "Pending" : phase === "review" ? "Reviewing" : "Quoted"} tone="live" /> : undefined;
+  if (build.product === "job") {
+    const job = build.job;
+    const reviewer = job.reviewer === "council" ? "Shipped's council" : job.reviewerWallet || "A wallet of yours";
+    return (
+      <Label
+        draft={!hire}
+        no={hire ? "Quoted" : "Draft"}
+        band={hire ? `Job · Agent ${hire.quote.terms.agentId}` : "Job · Not quoted yet"}
+        title={job.title.trim() || "Your job's title"}
+        titleEmpty={!job.title.trim()}
+        sub={build.brief.trim() || undefined}
+        fields={[
+          { k: "Price", v: job.amount ? `${job.amount} USDG` : "—", big: true },
+          { k: "Due", v: job.deadline ? dateTime(job.deadline) : "—" },
+          { k: "Reviewer", v: reviewer.startsWith("0x") ? <span class="addr">{reviewer}</span> : reviewer, wide: true },
+          { k: "Report", v: job.reviewer === "council" || job.visibility === "public" ? "Public" : "You and the reviewer" },
+          { k: "Bond", v: `${config.workerBondBps / 100}% of the price` },
+        ]}
+        foot={stamp}
+      />
+    );
+  }
+  if (build.product === "run") {
+    const host = hostOf(build.run.docsUrl);
+    return (
+      <Label
+        draft={!hire}
+        no={hire ? "Quoted" : "Draft"}
+        band={hire ? `Run · Agent ${hire.quote.terms.agentId}` : "Run · Not quoted yet"}
+        title={host ? `Commissioned run of ${host}` : "Your product's run"}
+        titleEmpty={!host}
+        sub={build.brief.trim() || undefined}
+        fields={[
+          { k: "Price", v: usdg(hire?.quote.terms.price.amount ?? config.prices.run), big: true },
+          { k: "Paid", v: "Now, over x402" },
+          { k: "Held", v: "In the desk's till until delivery", wide: true },
+          { k: "Report", v: build.run.visibility === "public" ? "Public" : "Only you" },
+          { k: "If it fails", v: "Paid back to you" },
+        ]}
+        foot={stamp}
+      />
+    );
+  }
+  if (build.product === "seat") {
+    return (
+      <Label
+        draft={!hire}
+        no={build.renew ? `Seat ${build.renew}` : hire ? "Quoted" : "Draft"}
+        band={hire ? `Seat · Agent ${hire.quote.terms.agentId}` : build.renew ? "Seat · Renewal, not quoted yet" : "Seat · Not quoted yet"}
+        title={build.renew ? "Monthly seat, renewed" : "Monthly seat"}
+        sub={build.brief.trim() || undefined}
+        fields={[
+          { k: "Price", v: hire ? usdg(hire.quote.terms.price.amount) : `${usdg(config.prices.seat)} a month`, big: true },
+          { k: "Skills", v: build.skills.length ? build.skills.length : "None yet" },
+          { k: "Includes", v: <>Model use up to {usdg(config.seats.modelCap)} and spending up to {usdg(config.seats.spendCap)} each month. More can be paid in advance.</>, wide: true },
+          { k: "Paid", v: "Now, over x402" },
+          { k: "Report", v: "Only you" },
+        ]}
+        foot={stamp}
+      />
+    );
+  }
+  return (
+    <Label
+      draft
+      no="Draft"
+      band="Not chosen yet"
+      title="Your agent"
+      titleEmpty
+      sub={build.brief.trim() || undefined}
+      fields={[{ k: "Engagement", v: "Choose a job, a run or a seat", wide: true }]}
+    />
+  );
+}
+
+/** What is due now and what the agent may spend later: two figures, never added together. */
+function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
+  const { config } = useApp();
+  const due = dueNow(build, config, hire ? BigInt(hire.quote.terms.price.amount) : null);
+  const later = spendLater(build, config);
+  const dueNote =
+    build.product === null
+      ? "Choose the engagement"
+      : due.units === null
+        ? "Set the price under Terms"
+        : build.product === "job"
+          ? "Locked in the Shipped job until the work is accepted"
+          : build.product === "run"
+            ? "Held in the till until the report is delivered"
+            : build.renew && due.from !== "quote"
+              ? "The month's fee, plus usage since your last bill"
+              : "The month's fee, released from the till as the month passes";
+  const laterLine =
+    build.product === null
+      ? { amount: "—", note: "Set by the engagement" }
+      : later.month
+        ? { amount: `Model use up to ${usdg(later.month.model)}, spending up to ${usdg(later.month.spend)}`, note: "This month, billed with a renewal quote" }
+        : later.caps.length
+          ? { amount: `Up to ${perChain(later.caps, (c) => c.perTask, "a task")}`, note: "From the agent's own wallet, which the desk funds. Not billed to you" }
+          : { amount: "Nothing", note: "This desk's agents make no payments" };
+  return (
+    <section class="order-line" aria-labelledby="order-title">
+      <div class="order-line-row">
+        <h2 id="order-title" class="visually-hidden">
+          Order
+        </h2>
+        <dl>
+          <div>
+            <dt>Due now</dt>
+            <dd class="mono">{due.units === null ? "—" : usdg(due.units)}</dd>
+            <dd class="order-note">
+              {dueNote}
+              {due.from === "quote" ? ", as quoted" : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>The agent may spend later</dt>
+            <dd class="mono">{laterLine.amount}</dd>
+            <dd class="order-note">{laterLine.note}</dd>
+          </div>
+        </dl>
+        <p class="order-note">Nothing is charged until you sign in your wallet.</p>
+      </div>
+    </section>
+  );
+}
+

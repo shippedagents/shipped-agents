@@ -6,18 +6,12 @@ import type { Listing } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, dateTime, relative, usdg } from "../format.ts";
-import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, emptySeat, fieldOf, fromLocalInput, hasErrors, jobRequest, LIMITS, presetDeadline, runRequest, seatRequest, toLocalInput, type Errors, type JobForm, type RunForm, type SeatForm } from "../hire.ts";
+import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, emptySeat, fieldOf, fromLocalInput, hasErrors, jobRequest, LIMITS, openFor, presetDeadline, runRequest, seatRequest, toLocalInput, type Errors, type JobForm, type RunForm, type SeatForm } from "../hire.ts";
 import { hostOf } from "../markdown.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, described, Field, Label, Loading, Notice, ProblemNotice, useNow } from "../ui.tsx";
 
-/** Whether the desk can take this product at all, from what it publishes. Busy agents only show at quote time. */
-export function openFor(config: ReturnType<typeof useApp>["config"], product: Product): string | null {
-  if (!config.engagementRegistry) return "This desk is not taking work right now.";
-  if (product !== "job" && (!config.till || !config.revenueWallet)) return "This desk is not taking payments for runs and seats right now.";
-  if (!config.prices[product === "job" ? "jobMax" : product]) return "This desk publishes no price for this, so it cannot be quoted.";
-  return null;
-}
+export { openFor } from "../hire.ts";
 
 export function StartPage() {
   const { config } = useApp();
@@ -88,7 +82,7 @@ export function StartPage() {
                       {closed}
                     </p>
                   ) : (
-                    <A href={href.hire(w.product)} class="btn btn-solid">
+                    <A href={href.console({ product: w.product })} class="btn btn-solid">
                       {w.cta}
                     </A>
                   )
@@ -162,8 +156,11 @@ function useDraft<T>(key: string, initial: () => T) {
   return [value, setValue, clear] as const;
 }
 
-/** Asks the desk for a quote and keeps it, so a reload resumes at the quote. */
-function useQuote(product: Product) {
+/**
+ * Asks the desk for a quote and keeps it, so a reload resumes at the quote. `onQuoted` takes the kept hire; without it
+ * the page moves to the quote.
+ */
+export function useQuote(onQuoted?: (hire: Hire) => void) {
   const { session, anon, connect, saved, navigate } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -179,20 +176,21 @@ function useQuote(product: Product) {
     setBusy(true);
     try {
       const quote = await anon.quote(request);
-      const hire: Hire = { product, request, quote, signature: null, taskId: null, jobId: null, funded: null };
+      const hire: Hire = { product: request.product, request, quote, signature: null, taskId: null, jobId: null, funded: null };
       saved.keep(hire);
       onDone();
-      navigate(href.quote(quote.quoteId));
+      if (onQuoted) onQuoted(hire);
+      else navigate(href.quote(quote.quoteId));
     } catch (e) {
       const p = problemOf(e);
-      const name = fieldOf(product, p.code, p.detail);
+      const name = fieldOf(request.product, p.code, p.detail);
       if (name) setField({ name, message: p.detail });
       else setError(e);
     } finally {
       setBusy(false);
     }
   }
-  return { ask, busy, error, field, retry: () => setError(null) };
+  return { ask, busy, error, field, retry: () => setError(null), clearField: () => setField(null) };
 }
 
 const count = (value: string, max: number) => ({ n: value.trim().length, max });
@@ -234,7 +232,7 @@ function JobPage() {
   const now = useNow(30_000);
   const [form, setForm, clear] = useDraft<JobForm>("sa:draft:job", emptyJob);
   const [shown, setShown] = useState<Errors>({});
-  const quote = useQuote("job");
+  const quote = useQuote();
   const set = (patch: Partial<JobForm>) => setForm({ ...form, ...patch });
   const err = (name: keyof JobForm) => shown[name] ?? (quote.field?.name === name ? quote.field.message : null);
   const bond = `${config.workerBondBps / 100}%`;
@@ -401,7 +399,7 @@ function RunPage() {
   usePage("Commission a run");
   const [form, setForm, clear] = useDraft<RunForm>("sa:draft:run", emptyRun);
   const [shown, setShown] = useState<Errors>({});
-  const quote = useQuote("run");
+  const quote = useQuote();
   const set = (patch: Partial<RunForm>) => setForm({ ...form, ...patch });
   const err = (name: keyof RunForm) => shown[name] ?? (quote.field?.name === name ? quote.field.message : null);
 
@@ -507,25 +505,58 @@ function RunPage() {
   );
 }
 
-function SeatPage({ renew }: { renew: string | null }) {
-  const { config, anon } = useApp();
-  usePage(renew ? `Renew seat ${renew}` : "Take a monthly seat");
-  const [form, setForm, clear] = useDraft<SeatForm>(renew ? `sa:draft:renew:${renew}` : "sa:draft:seat", emptySeat);
-  const [shown, setShown] = useState<Errors>({});
+/** The catalog as checkboxes, in the catalog's own order: name, description, site, version and a link to its listing. */
+export function CatalogPicks({ chosen, onToggle, disabled = false }: { chosen: readonly string[]; onToggle: (id: string) => void; disabled?: boolean }) {
+  const { anon } = useApp();
   const [listed, setListed] = useState<Listing[] | null>(null);
-  const [listError, setListError] = useState<unknown>(null);
-  const quote = useQuote("seat");
-  const set = (patch: Partial<SeatForm>) => setForm({ ...form, ...patch });
-  const err = (name: keyof SeatForm) => shown[name] ?? (quote.field?.name === name ? quote.field.message : null);
-
-  const loadCatalog = () => {
-    setListError(null);
+  const [error, setError] = useState<unknown>(null);
+  const load = () => {
+    setError(null);
     anon.catalog
       .list()
       .then((c) => setListed(c.products as Listing[]))
-      .catch(setListError);
+      .catch(setError);
   };
-  useEffect(loadCatalog, [anon]);
+  useEffect(load, [anon]);
+  if (error !== null) return <ProblemNotice error={error} onRetry={load} />;
+  if (listed === null) return <Loading what="Reading the catalog" />;
+  if (listed.length === 0) {
+    return (
+      <div class="empty">
+        <p>Nothing is listed in the catalog yet.</p>
+        <p>Take the seat without skills, and upload your own from the seat console.</p>
+      </div>
+    );
+  }
+  return (
+    <fieldset disabled={disabled}>
+      <legend class="visually-hidden">Skills</legend>
+      <div class="choices" data-cols="2">
+        {listed.map((p) => (
+          <label key={p.id} class="choice">
+            <input type="checkbox" checked={chosen.includes(p.id)} onChange={() => onToggle(p.id)} />
+            <strong>{p.name}</strong>
+            <span class="muted">
+              {p.description} <span class="mono">{hostOf(p.site) ?? p.site}</span> · version {p.version} ·{" "}
+              <a href={href.listing(p.id)} target="_blank" rel="noopener">
+                details
+              </a>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function SeatPage({ renew }: { renew: string | null }) {
+  const { config } = useApp();
+  usePage(renew ? `Renew seat ${renew}` : "Take a monthly seat");
+  const [form, setForm, clear] = useDraft<SeatForm>(renew ? `sa:draft:renew:${renew}` : "sa:draft:seat", emptySeat);
+  const [shown, setShown] = useState<Errors>({});
+  const quote = useQuote();
+  const set = (patch: Partial<SeatForm>) => setForm({ ...form, ...patch });
+  const err = (name: keyof SeatForm) => shown[name] ?? (quote.field?.name === name ? quote.field.message : null);
 
   const submit = (event: Event) => {
     event.preventDefault();
@@ -574,34 +605,7 @@ function SeatPage({ renew }: { renew: string | null }) {
             </header>
             <p>A skill teaches the agent one product: how to use it and what it may spend there. You can add more, or upload your own, once the seat is yours.</p>
             {err("skills") && <p class="field-error" role="alert">{err("skills")}</p>}
-            {listError !== null ? (
-              <ProblemNotice error={listError} onRetry={loadCatalog} />
-            ) : listed === null ? (
-              <Loading what="Reading the catalog" />
-            ) : listed.length === 0 ? (
-              <div class="empty">
-                <p>Nothing is listed in the catalog yet.</p>
-                <p>Take the seat without skills, and upload your own from the seat console.</p>
-              </div>
-            ) : (
-              <fieldset>
-                <legend class="visually-hidden">Skills</legend>
-                <div class="choices" data-cols="2">
-                  {listed.map((p) => (
-                    <label key={p.id} class="choice">
-                      <input type="checkbox" checked={form.skills.includes(p.id)} onChange={() => toggle(p.id)} />
-                      <strong>{p.name}</strong>
-                      <span class="muted">
-                        {p.description} <span class="mono">{hostOf(p.site) ?? p.site}</span> · version {p.version} ·{" "}
-                        <a href={href.listing(p.id)} target="_blank" rel="noopener">
-                          details
-                        </a>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            )}
+            <CatalogPicks chosen={form.skills} onToggle={toggle} />
           </section>
           <QuoteAction product="seat" busy={quote.busy} error={quote.error} onRetry={quote.retry} summary="The quote shows the agent, its record and the month's terms." />
         </form>

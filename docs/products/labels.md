@@ -54,9 +54,8 @@ product is paid at when you hire.
 
 #### Web app
 
-On **Commission a run**, under **Where your product is paid**, enter one address per line in **Payment addresses**,
-at most 20. The job and seat forms have no such field: use the CLI or the library to declare addresses for a job or
-a seat.
+On **Commission a run**, under **Terms**, enter one address per line in **Payment addresses**, at most 20. A job or a
+seat has no such field in the build sheet: use the CLI or the library to declare addresses for a job or a seat.
 
 #### CLI
 

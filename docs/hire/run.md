@@ -48,14 +48,14 @@ another product the run needed, which it bought the way it would on a client's p
 
 #### Web app
 
-Open the desk and choose **Commission a run**. Under **Your product**, fill in **Docs address** and **What a new
-customer should do**. Under **Where your product is paid**, enter one address per line in **Payment addresses**, at
-most 20. Under **Who can read the report**, keep **Anyone with its link** or choose **Only you**. Choose **Get a
-quote**.
+Open the desk and choose **Commission a run**. The build sheet opens on a run. Under **Brief**, fill in **Docs address** and
+**What a new customer should do**. Under **Terms**, enter one address per line in **Payment addresses**, at most 20,
+and under **Who can read the report**, keep **Anyone with its link** or choose **Only you**. Under **Review and sign**,
+choose **Get a quote**.
 
-On **Your quote**, choose **Review what you sign**, then **Sign and pay**. Your wallet signs twice: the engagement,
-then the EIP-3009 authorization that moves exactly the quoted price to the desk's till. Neither is a transaction, so
-the wallet pays no gas.
+When the quote opens in that step, choose **Review what you sign**, then **Sign and pay**. Your wallet signs twice: the
+engagement, then the EIP-3009 authorization that moves exactly the quoted price to the desk's till. Neither is a
+transaction, so the wallet pays no gas.
 
 #### CLI
 

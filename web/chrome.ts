@@ -13,7 +13,7 @@ export interface NavLink {
 
 export const PRODUCT_NAV: readonly NavLink[] = [
   { key: "hire", label: "Hire an agent", href: "/" },
-  { key: "run", label: "Commission a run", href: "/hire/run" },
+  { key: "run", label: "Commission a run", href: "/hire#product=run" },
   { key: "list", label: "List your product", href: "/list" },
 ];
 

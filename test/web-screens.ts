@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical } from "@shippedcalls/sdk";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openStep, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
 import { launch, webWorld } from "./web-world.ts";
 
 /**
@@ -58,22 +58,25 @@ try {
   await shot(bare.page, "no-wallet", "The wallet dialog in a browser with no wallet: what is needed, and no dead action.");
   await bare.context.close();
 
-  await page.goto(`${DESK}/hire/job`);
+  await page.goto(`${DESK}/hire`);
+  await heading(page, "Hire an agent");
+  await shot(page, "console-empty", "The build sheet, empty: six steps with the engagement open, the draft label beside it and the order line at the foot.");
+  await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
-  await shot(page, "job-form-empty", "The job form, empty, with the draft label beside it.");
-  await page.getByRole("button", { name: "Get a quote" }).click();
-  await shot(page, "job-form-errors", "The job form after asking for a quote with nothing filled in: each field says what to fix, and focus moves to the first.");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await shot(page, "console-brief-errors", "The brief step after Continue with nothing written: each field says what to fix, and focus moves to the first.");
   await fillJob(page, { reviewer: client.account.address });
-  await page.getByRole("button", { name: "Get a quote" }).click();
-  await shot(page, "job-form-reviewer-is-payer", "The job form refusing the paying wallet as its own reviewer, with the reason.");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await shot(page, "console-reviewer-is-payer", "The terms step refusing the paying wallet as its own reviewer, with the reason.");
   await fillJob(page, { reviewer: reviewer.account.address });
-  await shot(page, "job-form-filled", "The job form filled in, a wallet reviewer chosen, and the label filled in to match.");
+  await openStep(page, "wallet");
+  await shot(page, "console-wallet", "The wallet step: what the agent may spend from its own wallet, and the two payment labels.");
   await getQuote(page);
-  await shot(page, "job-quote", "The job's quote: terms in words, the agent and its record link, the steps the wallet will be asked for.");
+  await shot(page, "console-quote", "The job's quote in the last step: terms in the order the wallet asks for them, and the steps the wallet will be asked for.");
   await page.getByRole("button", { name: "Review what you sign" }).click();
-  await heading(page, "Review what you sign");
+  await page.getByText("The quote checks out").waitFor({ timeout: 20_000 });
   await page.getByText("The engagement your wallet signs, as typed data").click();
-  await shot(page, "job-review", "The review step after every check passed: what is signed and paid, the client's own lines, and the raw typed data opened.");
+  await shot(page, "console-review", "The review after every check passed: what is signed and paid, the client's own lines, and the raw typed data opened.");
   world.failJobs.add("check");
   await page.getByRole("button", { name: "Sign with your wallet" }).click();
   await page.getByRole("alert").first().waitFor({ timeout: 20_000 });
@@ -109,7 +112,7 @@ try {
   await ruling.context.close();
 
   await fillRun(page);
-  await shot(page, "run-form", "The commissioned run form, filled in.");
+  await shot(page, "console-run", "The build sheet for a commissioned run, filled in.");
   await getQuote(page);
   await shot(page, "run-quote", "A run's quote: the price from the desk, paid over x402 into the till.");
   await reviewAndSign(page);
@@ -146,7 +149,7 @@ try {
 
   await world.addAgent("seat");
   await fillSeat(page, { skills: ["Example Prices"] });
-  await shot(page, "seat-form", "The seat form with a catalog skill picked.");
+  await shot(page, "console-seat", "The build sheet for a seat with a catalog skill picked.");
   await getQuote(page);
   await shot(page, "seat-quote", "A seat's quote.");
   await reviewAndSign(page);
