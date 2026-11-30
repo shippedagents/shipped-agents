@@ -388,9 +388,14 @@ export function mailgunProvider({ apiKey, signingKey, domain, net = {}, base = "
       const m = mailgunInbound.safeParse(body);
       if (!m.success) throw new MailError(400, "bad_event", "The webhook body is not a Mailgun message.");
       const list = m.data["message-headers"] ?? [];
-      const get = (name: string) => list.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v).join(" ") || null;
-      const results = get("authentication-results") ?? "";
-      const verdict = (key: string, header: string | null) => (header ?? new RegExp(`\\b${key}=(\\w+)`, "i").exec(results)?.[1] ?? "unknown").toLowerCase().split(/\s/)[0]!;
+      const all = (name: string) => list.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
+      const get = (name: string) => all(name).join(" ") || null;
+      // Only Mailgun's own SPF and DKIM checks count. A sender can write the same headers into its message, so a check
+      // that appears more than once is unknown; Mailgun reports no DMARC, and Authentication-Results is the sender's text.
+      const verdict = (name: string) => {
+        const found = all(name);
+        return found.length === 1 ? found[0]!.trim().split(/\s/)[0]!.toLowerCase() : "unknown";
+      };
       const messageId = ids(get("message-id"))[0] ?? null;
       const fromHeader = m.data.from ?? get("from") ?? m.data.sender ?? "";
       return [
@@ -410,7 +415,7 @@ export function mailgunProvider({ apiKey, signingKey, domain, net = {}, base = "
             text: m.data["body-plain"] ?? null,
             html: m.data["body-html"] ?? null,
             receivedAt: Math.floor(Date.now() / 1000),
-            auth: { spf: verdict("spf", get("x-mailgun-spf")), dkim: verdict("dkim", get("x-mailgun-dkim-check-result")), dmarc: verdict("dmarc", null) },
+            auth: { spf: verdict("x-mailgun-spf"), dkim: verdict("x-mailgun-dkim-check-result"), dmarc: "unknown" },
             automatic: isAutomatic(get),
             attachments: (m.data.attachments ?? []).map((a) => ({ ref: { content: a.content ?? "" }, name: a.filename ?? "attachment", type: a["content-type"] ?? "application/octet-stream", size: a.size ?? Math.floor(((a.content ?? "").length * 3) / 4) })),
           },

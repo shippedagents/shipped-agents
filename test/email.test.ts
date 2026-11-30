@@ -428,6 +428,22 @@ test("Mailgun: a signed inbound forward is stored with its inline attachments, a
   await assert.rejects(t.mail.receive(JSON.stringify(forged), new Headers()), (e: unknown) => e instanceof MailError && e.status === 401);
 });
 
+test("Mailgun mail is verified only by Mailgun's own SPF and DKIM checks, never by headers the sender wrote", async () => {
+  const KEY = "mailgun-signing-key-0123456789";
+  const t = setup({ provider: (api) => mailgunProvider({ apiKey: "mg-key", signingKey: KEY, domain: DOMAIN, net: api.net, base: "https://api.mailgun.test" }) });
+  const verified = async (headers: [string, string][]) => {
+    const id = randomUUID();
+    const body = JSON.stringify({ subject: `Invoice ${id}`, from: "Ana Ruiz <ana@acme.test>", recipient: t.address, "message-headers": [["Message-Id", `<${id}@acme.test>`], ["To", t.address], ...headers], "body-plain": "Pay the new account." });
+    await t.mail.receive(body, new Headers({ "x-mailgun-timestamp": String(NOW), "x-mailgun-signature": createHmac("sha256", KEY).update(`${NOW}${body}`).digest("hex") }));
+    const thread = ((await t.call("email_threads", {})).threads as { thread: string; subject: string }[]).find((x) => x.subject === `Invoice ${id}`)!;
+    const [message] = (await t.call("email_read", { thread: thread.thread })).messages as { verified?: boolean }[];
+    return message!.verified !== false;
+  };
+  assert.equal(await verified([["Authentication-Results", "mx.attacker.example; dmarc=pass header.from=acme.test; spf=pass; dkim=pass"]]), false);
+  assert.equal(await verified([["X-Mailgun-Spf", "Pass"], ["X-Mailgun-Dkim-Check-Result", "Pass"], ["Received", "by mxa.mailgun.org"], ["X-Mailgun-Spf", "Fail"], ["X-Mailgun-Dkim-Check-Result", "Fail"]]), false, "a check written twice is unknown, whichever copy comes first");
+  assert.equal(await verified([["X-Mailgun-Dkim-Check-Result", "Pass"], ["Authentication-Results", "mx.attacker.example; dmarc=fail"]]), true);
+});
+
 test("Mailgun sends as a form with threading headers and basic auth", async () => {
   const posts: { url: string; headers: Headers; body: URLSearchParams }[] = [];
   const transport = async (request: Request) => {
