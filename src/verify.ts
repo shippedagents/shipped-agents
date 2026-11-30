@@ -144,10 +144,14 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
 
   const ownerWallet = wallet && wallet !== zeroAddress ? getAddress(wallet) : null;
   if (ownerWallet && getAddress(owner) !== ownerWallet) warnings.push(`The ERC-8004 owner ${getAddress(owner)} is not the agent wallet ${ownerWallet}. A Shipped Agents agent's enclave key is both.`);
-  add("provider", provider !== null, provider ? `The registry names ${provider} as the provider.` : "The registry names no provider for this agent.");
+  if (!provider) {
+    add("provider", false, `Agent ${id} is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against.`);
+    return result({ engagements });
+  }
+  add("provider", true, `The registry names ${provider} as the provider.`);
   add("wallet", ownerWallet !== null, ownerWallet ? `The agent wallet is ${ownerWallet}.` : "The agent has no wallet on the Identity Registry.");
   add("runtime", runtime !== null, runtime ? "The registry holds a current runtime record." : "The registry holds no current runtime record: none was set, or the provider or wallet changed since.");
-  if (!runtime || !provider || !ownerWallet) return result({ provider, engagements });
+  if (!runtime || !ownerWallet) return result({ provider, engagements });
 
   const age = now - Number(runtime.setAt);
   add("age", age <= maxAgeDays * DAY, `The evidence was recorded ${Math.floor(age / DAY)} days ago; the limit is ${maxAgeDays}.`);
@@ -294,9 +298,14 @@ class UsageError extends Error {}
 const transferEvent = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
+/** A desk export that answered with an error status. */
+class Answered extends Error {
+  status = 0;
+}
+
 async function fetchText(get: Fetch, url: string, what: string): Promise<string> {
   const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw new Error(`${what} at ${url} answered ${response.status}.`);
+  if (!response.ok) throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status });
   return response.text();
 }
 
@@ -413,7 +422,8 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     [text, list] = await Promise.all([fetchText(get, `${base}/agents/${agentId}/ledger.jsonl`, "The ledger export"), fetchText(get, `${base}/agents/${agentId}/checkpoints.json`, "The checkpoint list").then((t) => checkpointsSchema.parse(JSON.parse(t)))]);
   } catch (error) {
     if (error instanceof Unreached) throw error;
-    add("export", false, `The ledger or its checkpoints could not be downloaded: ${reasonOf(error)}`);
+    if (error instanceof Answered && error.status === 404) add("export", false, `The desk at ${base} does not run agent ${agentId}, so it publishes no ledger for it.`);
+    else add("export", false, `The ledger or its checkpoints could not be downloaded: ${reasonOf(error)}`);
     return finish();
   }
   try {

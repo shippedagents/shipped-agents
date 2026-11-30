@@ -298,8 +298,10 @@ test("the routes serve HTML and JSON with caching headers, the ledger export wit
 
   const missing = await app.request("/agents/99");
   assert.equal(missing.status, 404);
-  assert.match(await missing.text(), /No agent 99 is on the record\.[\s\S]*href="\/agents"/);
-  assert.equal((await app.request("/agents/99/data.json")).status, 404);
+  assert.match(await missing.text(), /No agent 99 is on the record: no desk on this Engagement Registry runs it\.[\s\S]*href="\/agents"/);
+  const data = await app.request("/agents/99/data.json");
+  assert.equal(data.status, 404);
+  assert.equal(((await data.json()) as { detail: string }).detail, "No agent 99 is on the record: no desk on this Engagement Registry runs it. Every agent is listed at /agents.json.");
 
   const exported = await app.request("/agents/1/ledger.jsonl");
   assert.equal(exported.status, 200);

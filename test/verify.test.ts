@@ -47,7 +47,7 @@ let hires: Hire[] = [];
 let pins: Pins;
 const served = new Map<string, string>();
 const requested: string[] = [];
-const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx" | "inside" | "large", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n, inside: 0n, large: 0n };
+const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx" | "inside" | "large" | "foreign", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n, inside: 0n, large: 0n, foreign: 0n };
 /** Whether the record's enclave answers with TDX quotes or as a development runtime. */
 let tdx = false;
 let quoteAnswer: () => Promise<QuoteVerdict> = async () => ({ ok: true, status: "UpToDate", advisories: [] });
@@ -131,6 +131,7 @@ before(async () => {
   served.set(`/agents/${ids.inside}/evidence.json`, await w.attest(ids.inside, clientA.address, `https://127.0.0.1:${(server.address() as AddressInfo).port}/agents/${ids.inside}/evidence.json`));
   ids.large = await w.addAgent(clientB);
   await publish(ids.large, clientB.address);
+  ids.foreign = await w.mint(clientA);
   served.set(`/agents/${ids.large}/evidence.json`, " ".repeat(4_000_001));
 
   dir = mkdtempSync(join(tmpdir(), "sa-record-verify-"));
@@ -214,6 +215,17 @@ test("flags an ERC-8004 owner that is not the agent wallet", async () => {
   assert.equal(v.owner, w.accounts.owner.address);
   assert.equal(v.wallet, w.accounts.wallet.address);
   assert.ok(v.warnings.some((line) => line.includes("is not the agent wallet")));
+});
+
+test("an agent no desk on this registry runs is said to be that, plainly, by verify and by the record", async () => {
+  const foreign = await verify(ids.foreign, { allowUnattested: true });
+  assert.deepEqual(foreign.failures, ["provider"], "one failure, not a provider, a wallet and a runtime");
+  assert.equal(foreign.checks.find((c) => c.name === "provider")!.detail, `Agent ${ids.foreign} is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against.`);
+  const ledger = await verifyLedger({ agentId: ids.bare.toString(), registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
+  assert.equal(ledger.checks.find((c) => c.name === "export")!.detail, `The desk at ${DESK} does not run agent ${ids.bare}, so it publishes no ledger for it.`);
+  const missing = await app.request(`/agents/${ids.bare}/ledger.jsonl`);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: "not_found", detail: `This desk does not run agent ${ids.bare}, so it publishes no ledger for it. Every agent is listed at /agents.json.` });
 });
 
 test("missing evidence, unknown agents and tampered documents fail", async () => {
