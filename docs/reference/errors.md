@@ -59,14 +59,13 @@ Each limit is a token bucket: a burst that refills at a steady rate. A request t
 with `Retry-After`, the whole seconds until the next token.
 
 - **Every request** spends from the `ip` bucket of its network address: one IPv4 address, or one IPv6 /64.
-  `/health`, `/ready` and every `OPTIONS` request are not counted.
-- **Quotes, MCP and A2A** spend from the `quoteIp` bucket too: every `POST /v1/quotes`, every `POST /mcp` and every
-  `POST /a2a`, whatever the method inside. An MCP client spends one per request it sends, connecting and listing tools
-  included, and an A2A client one per `GetTask` it polls with. Follow a task with `GET /v1/tasks/{taskId}`, which only
-  the `ip` bucket counts.
-- **Quotes naming one wallet** spend from that wallet's `quoteClient` bucket, wherever they come from
-  (`429 too_many_quotes`).
-- **Open quotes**: a wallet holding as many unaccepted, unexpired quotes as `openQuotes` gets
+  `/health`, `/ready` and every `OPTIONS` request are not counted, and signed operator routes count in a bucket of
+  their own with the same numbers.
+- **Quotes** spend from the `quoteIp` bucket too: every `POST /v1/quotes`, and every quote asked for through MCP or
+  A2A, which reach the same route inside the desk. Other MCP and A2A calls spend only `ip`.
+- **Quotes a wallet takes up** spend from that wallet's `quoteClient` bucket, wherever they come from: accepting a job,
+  or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
+- **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
   `429 too_many_open_quotes`, with `Retry-After: 600`. Accept one or let one expire; each lasts an hour.
 - **Silences**: a wallet whose delivered jobs reached `silences` refunds without a ruling gets
   `403 not_taking_work` at quote, accept and pay.

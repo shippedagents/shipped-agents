@@ -198,28 +198,27 @@ hire with nothing funded:
 | Limit | Applies to | Allows |
 | --- | --- | --- |
 | Per network address | Every request from one IPv4 address or IPv6 /64 | A burst of 120, then 120 a minute |
-| Quotes per network address | `POST /v1/quotes`, and every `POST /mcp` and `POST /a2a` | A burst of 20, then one every two minutes |
-| Quotes per wallet | Quote requests naming one client wallet, from anywhere | A burst of 10, then one every two minutes |
-| Open quotes per wallet | Quotes one wallet holds unaccepted | 5 |
+| Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
+| Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
+| Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
 | Silences per wallet | Delivered jobs refunded without a ruling | 2, then `not_taking_work` |
 | Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
 
-Every quote request the desk can read spends one of the wallet's, even one it then refuses. A desk may set other
-limits; these are the defaults. On a development desk, a sixth quote for a wallet holding five answered 429 with
-`Retry-After: 600` and this body:
+A desk may set other limits; these are the defaults. A sixth quote from one address for a wallet it already holds
+five open quotes for answers 429 with `Retry-After: 600` and this body:
 
 ```text
-{"error":"too_many_open_quotes","detail":"This wallet holds 5 open quotes. Accept one, or ask again once one expires: each lasts an hour."}
+{"error":"too_many_open_quotes","detail":"You hold 5 open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour."}
 ```
 
-A wallet that had spent its quote requests:
+A wallet that has taken up its quotes for now, at its next accept or payment:
 
 ```text
 HTTP/1.1 429 Too Many Requests
 …
 retry-after: 49
 …
-{"error":"too_many_quotes","detail":"This wallet asked for too many quotes. Try again in 49 seconds."}
+{"error":"too_many_quotes","detail":"This wallet took up too many quotes in a short time. Nothing was charged. Try again in 49 seconds."}
 ```
 
 The library waits out a `Retry-After` of up to 30 seconds by itself and hands a longer one back as `RateLimited`.

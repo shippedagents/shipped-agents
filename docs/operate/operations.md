@@ -767,7 +767,8 @@ rows are among them, so an alert on `warn` and `error` alone does not see them:
 
 | Line | What it means |
 | --- | --- |
-| `no operator wallet is set (SA_OPERATORS)…`, `no trusted proxy is set (SA_TRUSTED_PROXIES)…` (warn, at boot) | Outside development mode, a setting the release needs is empty. Set it in the release's settings and release again. |
+| `no operator wallet is set (SA_OPERATORS)…` (warn, at boot) | Outside development mode, no wallet may use `/v1/ops` or `/metrics`. Set `SA_OPERATORS` in the release's settings and release again. |
+| `no trusted proxy is set (SA_TRUSTED_PROXIES)…` (warn, at boot) | Every client would count as the ingress's address. A compose written from the template sets it; release from the template. |
 | `desk loop failed`, `seats loop failed`, `pool loop failed` (error) | One pass of a background loop failed; the next pass runs 15 seconds later. Also counted in `shipped_agents_loop_errors_total`. |
 | `indexer sync failed` (warn) | The indexer could not read the registry's events; `/ready` fails once it falls 600 blocks behind. |
 | `request failed` (error) | A request ended in a 500; the client was told to try again. |

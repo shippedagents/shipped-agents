@@ -106,12 +106,13 @@ failed:
 - **A seat's month an operator stops** (`ops fail`): the seat ends early and enters its grace period, the month's task
   moves to `ended` instead of `failed`, and the fee for the rest of the month goes back to the wallet that paid.
 
-Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the
-task fails; a revert on chain fails it at once. Only an operator can send a failed task back:
-`npm run cli -- ops retry <taskId>` returns a task that failed while opening to `opening` and runs the step again, as
-long as its refund has not started. The same command pushes a stuck payment movement or a stuck opening step
-forward. No other failure can be retried; the client hires again instead. [Operate a desk](../operate/operations.md)
-covers the operator commands.
+Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the task
+fails; a revert on chain fails it at once. A job whose agent still holds too little to open it when the tries run out
+fails with "The agent did not hold enough to open the job in time. Ask for a new quote." Only an operator can send a
+failed task back: `npm run cli -- ops retry <taskId>` returns a task that failed while opening to `opening` and runs the
+step again, as long as its refund has not started. The same command pushes a stuck payment movement or a stuck opening
+step forward. No other failure can be retried; the client hires again instead. [Operate a
+desk](../operate/operations.md) covers the operator commands.
 
 ## A seat's month
 

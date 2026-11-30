@@ -161,9 +161,9 @@ wallet that holds the seat.
   `seats.renewWindow` in `/v1/config`. Earlier, it is refused with 409 `renewal_not_open` and a `Retry-After` for when
   it opens. In the last 25 minutes of the month it is refused with `renewal_closing`: ask again once the month has
   ended, during grace.
-- **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. A newer
-  renewal quote replaces any older one, so two cannot both be paid; paying a quote the seat has outgrown is refused with
-  `renewal_stale`, and nothing is charged.
+- **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. Several
+  renewal quotes can be open at once, and paying one makes the others stale: paying a quote the seat has outgrown is
+  refused with `renewal_stale`, and nothing is charged.
 - **What it bills.** The quote's terms, titled "Monthly seat, renewed", itemise the bill: the month's fee, then the
   usage since the last bill (model turns, tokens and cost; spending by label and asset), the handling fee, the top-up
   credit applied, and what is due. The total is the fee plus what is due, and you sign it with the terms. `renews`

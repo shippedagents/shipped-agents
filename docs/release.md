@@ -57,6 +57,10 @@ build, and keeps a local `web/dist` out, so the web app in the image is always t
 - **`dstack-ingress`**, pinned by digest: it answers on port 443 for the release's domain, obtains the TLS certificate
   inside the CVM through a Cloudflare DNS challenge, sets a CAA record for it, and forwards to the desk on port 8080.
 
+Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
+reads it only from the network the two services share, so rate limits count each client rather than the ingress. The
+template writes the settings that go with this, `SA_PROXY_PROTOCOL` and `SA_TRUSTED_PROXIES`, itself.
+
 ## Secrets
 
 These values reach the CVM as encrypted variables rather than in the measured compose, because they are secret:
@@ -184,6 +188,7 @@ each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), 
   message;
 - an `SA_DATA_DIR` outside the volume mounted at `/data`, where the sealed keys and the store would not survive a
   restart, and an `SA_PORT` other than 8080, the port the template routes to and checks;
+- a setting the template writes itself, such as `SA_TRUSTED_PROXIES`;
 - a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII, and any setting the
   compose would read from the environment.
 

@@ -351,8 +351,8 @@ agent 26694: pool, idle, runtime dev
 ```
 
 Without the version pin the client opens with `initialize` and negotiates 2025-11-25, which the desk also serves.
-Each `POST` to `/mcp` spends a quote-bucket token: this program spends three. [MCP](mcp.md) covers both servers, the one that signs on your own
-machine, and a client configuration.
+Only a `quote` call spends a quote-bucket token, so this program spends none. [MCP](mcp.md) covers both servers, the
+one that signs on your own machine, and a client configuration.
 
 ## Ask for a quote over A2A
 

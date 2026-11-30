@@ -61,10 +61,10 @@ The desk reads the first data part whose `data` is an object, and ignores text p
 answers with the `contextId` you send, or a new one when you send none. Requests are at most 64 KB.
 
 > [!IMPORTANT]
-> Every `POST /a2a` spends a token from the same per-address bucket as quote requests and MCP calls: 20 at once,
-> refilled at one every two minutes. Polling `GetTask` spends it too. Follow a task you hold with
-> `GET /v1/tasks/{shippedTaskId}`, which only the general per-address limit counts, and call `GetTask` when you need
-> the A2A view. [Errors and rate limits](errors.md) lists every limit.
+> A quote request sent over A2A spends a token from the per-address quote bucket, as one sent to `POST /v1/quotes`
+> does: 20 at once, refilled at one every two minutes. Every other call, `GetTask` included, counts only against the
+> general per-address limit, and a call over it is answered in JSON-RPC: HTTP 429 with `Retry-After` and error code
+> `-32029`. [Errors and rate limits](errors.md#rate-limits) lists every limit.
 
 ## Ask for a quote
 

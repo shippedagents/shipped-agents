@@ -30,12 +30,11 @@ Each request is served on its own, so there is no session to keep. Requests are 
 and reads the desk as the request that called it, so the desk's rate limits see your address.
 
 > [!IMPORTANT]
-> Every `POST` to `/mcp` spends a token from the per-address bucket that quote requests use: 20 at once, refilled at
-> one every two minutes. Connecting spends one or two, listing tools one, and every tool call one more, `wait_for_task`
-> included. Poll tasks sparingly, or read `GET /v1/tasks/{taskId}`, which this bucket does not count. Inside a call, the
-> server's own reads of the desk count against your address's general limit too: `wait_for_task` reads the task every
-> two seconds, and `list_agents` without an id reads every agent's record.
-> [Errors and rate limits](errors.md#rate-limits) has every limit.
+> A `quote` call spends a token from the per-address quote bucket, as `POST /v1/quotes` does: 20 at once, refilled at
+> one every two minutes. Every other request counts against the general per-address limit, and so do the server's own
+> reads of the desk inside a call: `wait_for_task` reads the task every two seconds, and `list_agents` without an id
+> reads every agent's record. A request over the limit is answered in JSON-RPC: HTTP 429 with `Retry-After` and error
+> code `-32029`. [Errors and rate limits](errors.md#rate-limits) has every limit.
 
 [Examples](examples.md#connect-an-mcp-client-to-the-desk) connects with curl and with the MCP SDK's client.
 
