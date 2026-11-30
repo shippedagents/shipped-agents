@@ -90,10 +90,10 @@ cd contracts && forge build && cd ..
 DEPLOY_RPC_URL=… DEPLOYER_KEY=… SHIPPED_MAINNET_GO=yes node ops/deploy-registry.ts
 ```
 
-On chain 4663 the script refuses to send without `SHIPPED_MAINNET_GO=yes`. It also refuses if `src/abi` differs from
-the build in `contracts/out`, and if `name()` on the Identity Registry is not `AgentIdentity`. After the deploy it
-checks that the registry is bound to the right Identity Registry and that the code at the new address is the build's
-runtime code with the Identity Registry address written into its immutable. It writes
+On every chain but an anvil node the script refuses to send without `SHIPPED_MAINNET_GO=yes`. It also refuses if
+`src/abi` differs from the build in `contracts/out`, and if `name()` on the Identity Registry is not `AgentIdentity`.
+After the deploy it checks that the registry is bound to the right Identity Registry and that the code at the new
+address is the build's runtime code with the Identity Registry address written into its immutable. It writes
 `contracts/deployments/4663.json` (address, block, transaction, code hash, compiler, EVM target) and prints the
 Sourcify command:
 

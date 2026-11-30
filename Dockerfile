@@ -16,7 +16,9 @@ FROM node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e7
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+# viem, abitype and ox name typescript as an optional peer, so the lockfile marks it devOptional, and --omit=dev alone
+# keeps the compiler and its native binary. No package the desk runs is optional.
+RUN npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY src ./src
 COPY skills ./skills
 COPY --from=web /web-dist ./web/dist
