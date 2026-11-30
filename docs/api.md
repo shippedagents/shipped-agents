@@ -123,6 +123,7 @@ Answers:
 - `401` Not the client's signature.
 - `409` The quote was used.
 - `410` The quote expired.
+- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.
 - `503` The agent cannot take the job right now.
 
 ### `POST /v1/quotes/{id}/pay`
@@ -150,6 +151,7 @@ Answers:
 - `402` Pay over x402: the PAYMENT-REQUIRED header holds the requirements.
 - `409` The quote was used, or another client took the seat first. Nothing was charged.
 - `410` The quote expired.
+- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.
 
 ## Tasks and reports
 

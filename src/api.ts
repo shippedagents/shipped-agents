@@ -62,7 +62,7 @@ export type { Seats };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
-// MCP and A2A ask for their quotes through this route, in process, so every quote spends the bucket wherever it came from.
+// MCP and A2A quote through this route in process, so each quote spends the bucket whichever way it came.
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);

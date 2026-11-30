@@ -34,7 +34,7 @@ export interface Config {
   /** Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. */
   trustedProxies: string[];
   clientIpHeader: string;
-  /** The trusted proxies name the client in a PROXY protocol v2 header at the start of each connection, not in `clientIpHeader`. */
+  /** Trusted proxies name the client in a PROXY protocol v2 header opening each connection, not in `clientIpHeader`. */
   proxyProtocol: boolean;
   corsOrigins: string[];
   limits: Limits;

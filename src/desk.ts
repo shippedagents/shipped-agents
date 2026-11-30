@@ -53,7 +53,7 @@ const minted = parseAbiItem("event Transfer(address indexed from, address indexe
 
 /** A step that will never succeed as it stands: the task fails now instead of after its retries. */
 class Permanent extends Error {}
-/** The agent holds too little to open the job yet: the step waits for float, and the task fails saying so if none comes. */
+/** The agent holds too little to open the job yet: the step waits for float, and says so if none comes. */
 class Unfunded extends Error {}
 
 const revertOf = (error: unknown) => (error instanceof BaseError ? (error.walk((e) => e instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null) : null);
@@ -147,14 +147,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (silences >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${silences} jobs delivered to this wallet were left unreviewed until they refunded it, so the desk takes no new work from it.`);
   }
 
-  /** Nothing proves the client a quote request names, so the open quotes it may hold are counted per address that asks. */
+  /** Nothing proves the client a quote request names, so its open quotes count per address that asks. */
   function admitQuote(client: Address, caller: string) {
     admit(client);
     const open = store.quotes.openCount(client, caller);
     if (open >= config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", `You hold ${open} open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour.`, 600);
   }
 
-  /** A wallet's own limit counts the quotes it takes up, which its signature proves, and never quotes asked for in its name. */
+  /** A wallet's own limit: the quotes it takes up, which its signature proves, never quotes asked for in its name. */
   function takeUp(client: string) {
     const take = limits.take(`quote-client:${client.toLowerCase()}`, config.limits.quoteClient);
     if (!take.ok) throw new DeskError(429, "too_many_quotes", `This wallet took up too many quotes in a short time. Nothing was charged. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
@@ -194,8 +194,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     try {
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat });
-      // A renewal leaves the seat's other renewal quotes open: paying one makes the rest stale (`renewalFits`), and
-      // anyone may ask for a renewal in the holder's name.
+      // Other renewal quotes for the seat stay open: anyone may ask for one in the holder's name, and paying one
+      // makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, expires_at: q.terms.validUntil });
       return q;
     } catch (error) {
@@ -261,7 +261,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
-      // Jobs accepted and not open yet still need their bonds, so accepts at the same moment cannot all count the same money.
+      // Jobs accepted and not open yet still need their bonds: accepts at the same moment must not count the same
+      // money twice.
       const opening = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "opening" && !t.job_id);
       const why = short(agent, held, [bond, ...opening.map((t) => BigInt(termsOf(t).review!.workerBond))]);
       if (why) {
