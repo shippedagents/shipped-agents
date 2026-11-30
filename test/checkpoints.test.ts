@@ -128,9 +128,25 @@ test("payments read from the projection: status from later entries, failed ones 
   assert.deepEqual(payments.map((p) => [p.amount, p.status, p.tx]), [["100000", "pending", null], ["500000", "pending", null], ["1000000", "settled", tx(1)]]);
   assert.equal(r.paymentCount("1"), 3);
   assert.deepEqual(r.payments("1", { limit: 1, offset: 2 }).map((p) => p.amount), ["1000000"]);
-  assert.equal(r.productPayments({ id: "nothing", payees: [shop] }).length, 3, "matched by payee");
+  assert.equal(r.productPayments({ id: "nothing", payees: [shop] }).length, 0, "booked for shop, so never matched to another product by payee");
   assert.equal(r.productPayments({ id: "shop", payees: [] }, { label: "commissioned" }).length, 0, "the commissioned one failed");
   assert.equal(r.productCount({ id: "shop", payees: [] }, "earned"), 3);
+});
+
+test("a payment counts toward a product by its id, or by its payee only when it was booked with no product", () => {
+  const where = mkdtempSync(join(tmpdir(), "sa-record-product-"));
+  const books = openBooks(where);
+  const book = (product: string | null) => books("5").authorize(policy, agent, { kind: "payment", agentId: "5", scope: "task:one", client, mark: "earned", product, skill: "pay", purpose: "data", chainId: 4663, asset: USDG, amount: 100_000n, to: shop });
+  book("shop");
+  book(null);
+  book("tools");
+  const r = openRecord({ db: new DatabaseSync(":memory:"), books, key, agents: () => ["5"], enclave: { attest: dev }, chainId: 4663, identity: async () => identity, now: () => 1_900_000_000 });
+  r.syncAll();
+  assert.equal(r.productCount({ id: "shop", payees: [shop] }), 2, "its own payment and the one booked with no product");
+  assert.equal(r.productCount({ id: "tools", payees: [] }), 1);
+  assert.equal(r.productCount({ id: "acme", payees: [shop] }), 1, "a payee that moved to acme brings none of another product's payments");
+  books.close();
+  rmSync(where, { recursive: true, force: true });
 });
 
 test("a development checkpoint says it is not attested", async () => {

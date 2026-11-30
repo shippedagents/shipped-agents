@@ -51,7 +51,7 @@ async function listed(catalog: ReturnType<typeof openCatalog>, owner: PrivateKey
 function setup() {
   const db = new DatabaseSync(":memory:");
   const dataDir = dir();
-  const catalog = openCatalog({ db, dataDir, now });
+  const catalog = openCatalog({ db, dataDir, desk: "https://desk.test", chainId: 31337, now });
   const secrets = vault(dataDir, sealer(randomBytes(32)), { now });
   const skills = seatSkills({ db, dataDir, catalog, vault: secrets, sealer: SEALER, now });
   return { db, dataDir, catalog, secrets, skills };

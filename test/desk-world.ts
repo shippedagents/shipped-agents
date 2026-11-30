@@ -6,7 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
-import { operatorAuth, signOperator, verifier } from "../src/access.ts";
+import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
 import { createApi, type Views } from "../src/api.ts";
 import { openCatalog } from "../src/catalog.ts";
@@ -143,7 +143,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   };
   const books = openBooks(join(dataDir, "ledgers"));
   const policy = policyOf(config.caps, config.blocked ?? []);
-  const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), blocked: () => policy.blocked });
+  const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(w.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId, blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
   const seatSkills = openSeatSkills({ db: store.db, dataDir, catalog, vault, sealer: enclave.sealer, policy });
   const runUsage = openUsage(store.db);

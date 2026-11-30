@@ -75,11 +75,10 @@ export const reaches = (world: WebWorld, id: string, state: string, ms = 20_000)
 const scratch = mkdtempSync(join(tmpdir(), "sa-web-skill-"));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 
-/** A copy of the example skill, published by `owner` and paid at a fresh payee. */
-export function skillFolder(owner: Address, name = "price-history") {
+/** A copy of the example skill, published by `owner` and paid at `payee`, a fresh wallet unless given. */
+export function skillFolder(owner: Address, name = "price-history", payee = privateKeyToAccount(generatePrivateKey()).address) {
   const dir = join(mkdtempSync(join(scratch, "skill-")), name);
   cpSync("examples/price-history", dir, { recursive: true });
-  const payee = privateKeyToAccount(generatePrivateKey()).address;
   const manifest = readFileSync(join(dir, "shipped.json"), "utf8").replace(/"name": "price-history"/, `"name": "${name}"`).replace(/"payees": \["0x[0-9a-fA-F]{40}"\]/, `"payees": ["${payee}"]`).replace(/"publisher": "0x[0-9a-fA-F]{40}"/, `"publisher": "${owner}"`);
   writeFileSync(join(dir, "shipped.json"), manifest);
   writeFileSync(join(dir, "SKILL.md"), readFileSync(join(dir, "SKILL.md"), "utf8").replace(/^name: price-history$/m, `name: ${name}`));
@@ -87,9 +86,9 @@ export function skillFolder(owner: Address, name = "price-history") {
 }
 
 /** Lists a product in the catalog the way its owner would, and approves it as the operator. */
-export async function listProduct(world: WebWorld, name = "price-history") {
+export async function listProduct(world: WebWorld, name = "price-history", paidAt?: Address) {
   const owner = privateKeyToAccount(generatePrivateKey());
-  const { dir, payee } = skillFolder(owner.address, name);
+  const { dir, payee } = skillFolder(owner.address, name, paidAt);
   const { readDir, toBundle } = await import("../src/skills/check.ts");
   const client = createClient({ desk: DESK, chainId: 31337, rpc: world.w.url, wallet: owner, fetch: world.fetcher() });
   const submission = (await client.catalog.submit({ id: name, name: "Example Prices", description: "Daily price history for tokens and listed stocks, paid per request.", site: "https://prices.example.com", owner: owner.address, payees: [payee] }, toBundle(readDir(dir)))) as { id: string };

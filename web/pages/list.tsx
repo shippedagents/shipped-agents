@@ -153,68 +153,76 @@ export function ListPage() {
             ]}
           />
           <p class="field-hint" style={{ marginTop: "12px" }}>
-            The payees come from shipped.json: every payment an agent makes to them under this skill is labelled with your product.
+            The payees come from shipped.json. Payments to your own wallet count toward the product from the start; any other payee counts once that wallet signs for the product, below, after it is listed.
           </p>
         </aside>
       </div>
-      <Withdraw />
+      <Listed />
     </div>
   );
 }
 
-function Withdraw() {
+function Listed() {
   const { anon, session, connect } = useApp();
   const [id, setId] = useState("");
   const [listing, setListing] = useState<Listing | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"withdraw" | "sign" | "release" | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<"withdraw" | "sign" | "release" | null>(null);
 
   const find = async (event: Event) => {
     event.preventDefault();
     setError(null);
     setListing(null);
-    setDone(false);
+    setDone(null);
     try {
       setListing((await anon.catalog.get(id.trim())) as Listing);
     } catch (e) {
       setError(e);
     }
   };
-  const withdraw = async () => {
+  const act = async (action: "withdraw" | "sign" | "release") => {
     if (!listing) return;
     if (!session) {
       await connect();
       return;
     }
-    setBusy(true);
+    setBusy(action);
     setError(null);
+    setDone(null);
     try {
-      await session.client.catalog.withdraw(listing.id);
-      setDone(true);
+      if (action === "withdraw") await session.client.catalog.withdraw(listing.id);
+      else {
+        await (action === "sign" ? session.client.catalog.signPayee(listing.id, listing.owner) : session.client.catalog.releasePayee(listing.id));
+        setListing((await anon.catalog.get(listing.id)) as Listing);
+      }
+      setDone(action);
     } catch (e) {
       setError(e);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   const owner = listing && session && getAddress(listing.owner) === session.account;
+  const payee = listing && session && listing.payees.some((p) => getAddress(p) === session.account);
+  const counted = (p: string) => Boolean(listing?.provenPayees.some((q) => getAddress(q) === getAddress(p)));
   return (
-    <section class="section stack" aria-labelledby="withdraw" style={{ maxWidth: "720px" }}>
-      <h2 id="withdraw">Withdraw a listing</h2>
+    <section class="section stack" aria-labelledby="listed" style={{ maxWidth: "720px" }}>
+      <h2 id="listed">A listed product</h2>
+      <p>Find a listing by its id to withdraw it as its owner, or to sign for it as one of its payees.</p>
       <form class="row" onSubmit={find} style={{ alignItems: "flex-end" }}>
         <div style={{ flex: "1 1 260px" }}>
-          <Field id="withdraw-id" label="Product id" hint="The skill's name, as the catalog lists it.">
-            <input type="text" class="mono" {...described("withdraw-id", { hint: true })} value={id} onInput={(e) => setId(e.currentTarget.value.trim())} placeholder="acme" />
+          <Field id="listed-id" label="Product id" hint="The skill's name, as the catalog lists it.">
+            <input type="text" class="mono" {...described("listed-id", { hint: true })} value={id} onInput={(e) => setId(e.currentTarget.value.trim())} placeholder="acme" />
           </Field>
         </div>
         <Button type="submit" disabled={!ID.test(id)}>
           Find it
         </Button>
       </form>
-      {error !== null && (problemOf(error).code === "not_found" ? <Notice title="Nothing is listed under that id" /> : <ProblemNotice error={error} />)}
+      {error !== null && (problemOf(error).code === "not_found" && !listing ? <Notice title="Nothing is listed under that id" /> : <ProblemNotice error={error} />)}
       {listing &&
-        (done ? (
+        (done === "withdraw" ? (
           <Notice tone="gold" role="status" title={`${listing.name} is withdrawn`}>
             <p>It is out of the catalog. Seats that load it stop at their next task. Payments already labelled with it stay on the record.</p>
           </Notice>
@@ -228,11 +236,48 @@ function Withdraw() {
             <p class="field-hint">
               Owner <span class="addr">{listing.owner}</span>
             </p>
+            <h4>Payees</h4>
+            {listing.payees.length ? (
+              <ul class="stack-sm" style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                {listing.payees.map((p) => (
+                  <li key={p}>
+                    <Addr value={p} />{" "}
+                    <span class="field-hint">{!counted(p) ? "Not signed for this product. Payments to it are not counted toward it until this wallet signs." : getAddress(p) === getAddress(listing.owner) ? "The owner's wallet. Payments to it count toward this product." : "Signed for this product. Payments to it count toward it."}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p class="field-hint">It names no payees.</p>
+            )}
+            {done === "sign" && (
+              <Notice tone="gold" role="status" title={`Payments to this wallet count toward ${listing.name}`}>
+                <p>The record now counts what agents pay this wallet toward the product. The wallet can release itself at any time.</p>
+              </Notice>
+            )}
+            {done === "release" && (
+              <Notice tone="gold" role="status" title={`This wallet is released from ${listing.name}`}>
+                <p>Payments to it no longer count toward the product, and the product's next version cannot name it as a payee.</p>
+              </Notice>
+            )}
+            {payee ? (
+              <div class="btn-row">
+                {!counted(session.account) && (
+                  <Button kind="solid" busy={busy === "sign"} onClick={() => act("sign")}>
+                    Sign as this product's payee
+                  </Button>
+                )}
+                <Button busy={busy === "release"} onClick={() => act("release")}>
+                  Release this wallet
+                </Button>
+              </div>
+            ) : (
+              listing.payees.some((p) => !counted(p)) && <p class="field-hint">Each payee wallet signs for itself, which moves no money. Connect that wallet, or switch to it in your wallet, to sign here.</p>
+            )}
             {owner ? (
               <>
                 <p>Withdrawing takes it out of the catalog. Seats that load it stop at their next task, and agents can no longer find it. Payments already labelled with it stay on the record.</p>
                 <div>
-                  <Button kind="solid" busy={busy} onClick={withdraw}>
+                  <Button kind="solid" busy={busy === "withdraw"} onClick={() => act("withdraw")}>
                     Sign and withdraw
                   </Button>
                 </div>

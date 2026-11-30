@@ -734,7 +734,7 @@ ${ledgerSection(d)}
     if (!product && !listing) return null;
     syncAll();
     const name = listing?.name ?? product!.name;
-    const filter = { id: productId, payees: [...new Set([...(product?.payees ?? []), ...(listing?.payees ?? [])])] };
+    const filter = { id: productId, payees: [...new Set([...(product?.payees ?? []), ...(listing?.provenPayees ?? [])])] };
     const shipped = new Set((options.excluded?.() ?? []).map((w) => w.address.toLowerCase()));
     const ofLabel = (mark: Mark) => rec.productPayments(filter, { label: mark, limit: -1 }).map(paymentView);
     const byLabel = Object.fromEntries(MARKS.map((m) => [m, ofLabel(m)])) as Record<Mark, PaymentView[]>;
@@ -828,7 +828,7 @@ export function productDocument(
 <dt>Site</dt><dd><a href="${escape(listing.site)}" rel="nofollow noopener">${escape(new URL(listing.site).hostname)}</a></dd>
 <dt>Listed</dt><dd>${escape(dateOf(listing.listedAt))}, version ${listing.version}${listing.updatePending ? ". An update is in review." : ""}</dd>
 <dt>Owner wallet</dt><dd><code>${escape(listing.owner)}</code></dd>
-<dt>Payees</dt><dd>${listing.payees.map((a) => `<code>${escape(a)}</code>`).join("<br>") || "None"}</dd>
+<dt>Payees</dt><dd>${listing.payees.map((a) => `<code>${escape(a)}</code> <span class="muted">${listing.provenPayees.includes(a) ? (a === listing.owner ? "The owner's wallet." : "Signed for this product.") : "Not signed for this product, so payments to it are not counted here."}</span>`).join("<br>") || "None"}</dd>
 <dt>Hosts</dt><dd>${listing.skill.hosts.map((h) => escape(h)).join(", ") || "None"}</dd>
 <dt>Skill hash</dt><dd><code>${escape(listing.skill.hash)}</code></dd>
 </dl><p><a href="/v1/catalog/${escape(d.id)}/bundle">The skill's files</a> are public, so anyone can check them against the hash.</p>${

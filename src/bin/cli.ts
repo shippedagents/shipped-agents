@@ -499,6 +499,16 @@ async function catalog(argv: string[], ctx: Context): Promise<number> {
     show(await (await clientFor(values, ctx, { needsWallet: true })).catalog.withdraw(positionals[0]));
     return EXIT.ok;
   }
+  if (action === "sign-payee" && positionals[0]) {
+    const client = await clientFor(values, ctx, { needsWallet: true });
+    const { owner } = (await client.catalog.get(positionals[0])) as { owner: string };
+    show(await client.catalog.signPayee(positionals[0], owner));
+    return EXIT.ok;
+  }
+  if (action === "release-payee" && positionals[0]) {
+    show(await (await clientFor(values, ctx, { needsWallet: true })).catalog.releasePayee(positionals[0]));
+    return EXIT.ok;
+  }
   throw new Usage(`catalog ${action} needs its argument; see shipped-agents catalog --help.`);
 }
 
@@ -672,10 +682,16 @@ Example:
   },
   catalog: {
     summary: "Browse the catalog, or list your own product in it.",
-    usage: `Usage: shipped-agents catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id>
+    usage: `Usage: shipped-agents catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
 
   submit <dir> --id <id> --name <name> --description <text> --site <https url> [--payee <0x..>]...
                 Signs as the product's owner and queues it for review. The skill folder is checked first.
+                Payments to a payee count toward the product once that wallet signs with sign-payee; the
+                owner's own wallet counts without it.
+  sign-payee <id>
+                Signs, as this wallet, that payments to it count toward the listed product <id>.
+  release-payee <id>
+                Signs, as this wallet, that payments to it do not count toward <id>.
 
 Example:
   shipped-agents catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...`,

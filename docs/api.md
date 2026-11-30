@@ -833,7 +833,7 @@ Answers:
 
 ### `GET /v1/catalog/{id}`
 
-A listed product with every version and its hash.
+A listed product with every version and its hash, and the payees whose payments count toward it.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -878,6 +878,55 @@ Answers:
 - `200` Withdrawn.
 - `401` Not the owner's signature.
 - `404` Nothing is listed under that id.
+
+### `POST /v1/catalog/{id}/payees/{payee}`
+
+As a payee wallet, sign that payments to it count toward the product its owner lists. EIP-712 Payee { product, owner, desk, deadline }, domain { name: "Shipped Agents", version: "1", chainId }; the deadline is at most 7 days ahead.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | string | yes |
+| `payee` | path | address | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `owner` | string | yes | The wallet that lists the product. |
+| `deadline` | integer | yes | Unix seconds: the last second the desk takes the statement. |
+| `signature` | string | yes | The payee wallet's EIP-712 signature. |
+
+Answers:
+
+- `200` Payments to the wallet count toward the product.
+- `400` A field needs changing, or the deadline is past or too far ahead.
+- `401` Not the payee wallet's signature over this statement.
+- `404` No submission of the product by that owner names the wallet.
+- `409` The statement was already used, or payments to the wallet count toward another product: release it there first.
+
+### `POST /v1/catalog/{id}/payees/{payee}/release`
+
+As a payee wallet, sign that payments to it do not count toward the product. EIP-712 PayeeRelease { product, desk, deadline }.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | string | yes |
+| `payee` | path | address | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `deadline` | integer | yes | Unix seconds: the last second the desk takes the statement. |
+| `signature` | string | yes | The payee wallet's EIP-712 signature. |
+
+Answers:
+
+- `200` Payments to the wallet no longer count toward the product.
+- `400` A field needs changing, or the deadline is past or too far ahead.
+- `401` Not the payee wallet's signature over this statement.
+- `404` No submission of the product names the wallet.
+- `409` The statement was already used.
 
 ## Record
 

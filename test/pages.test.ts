@@ -32,7 +32,7 @@ const products: Product[] = [
   { id: "tools", name: "Tools", owner: getAddress("0x00000000000000000000000000000000000000d0"), payees: [tools] },
 ];
 const listing: ProductDetail = {
-  id: "shop", name: "Shop", description: "Sells <data> for research.", site: "https://shop.example.com", owner: shopOwner, payees: [shop], version: 2,
+  id: "shop", name: "Shop", description: "Sells <data> for research.", site: "https://shop.example.com", owner: shopOwner, payees: [shop], provenPayees: [shop], version: 2,
   skill: { name: "shop", version: "1.2.0", hash: `0x${"a".repeat(64)}`, hosts: ["shop.example.com"] }, listedAt: 1_800_000_000, updatedAt: 1_800_000_100,
   versions: [{ version: 1, skillVersion: "1.0.0", hash: `0x${"b".repeat(64)}`, approvedAt: 1_800_000_000, supersededAt: 1_800_000_100 }, { version: 2, skillVersion: "1.2.0", hash: `0x${"a".repeat(64)}`, approvedAt: 1_800_000_100, supersededAt: null }], updatePending: false,
 };
@@ -271,6 +271,16 @@ test("a product page shows earned first, commissioned apart, and the listing", (
   assert.deepEqual(Object.keys(data.totals), ["earned", "commissioned"]);
   assert.deepEqual(Object.keys(data.payments), ["earned", "commissioned"]);
   assert.equal(views.productData("shop", { label: "earned" })!.shown, "earned");
+  assert.doesNotMatch(page, BANNED);
+});
+
+test("a product page counts a payee's payments only once that wallet signed for the product, and says which did not", () => {
+  const claimed: ProductDetail = { ...listing, payees: [shop, tools], provenPayees: [shop] };
+  const views = build({ listing: (id) => (id === "shop" ? claimed : null) });
+  assert.equal(views.productData("shop")!.payments.earned.total, 2, "the payment to tools' payee is not counted toward shop");
+  const page = text(views.productPage("shop")!);
+  assert.ok(page.includes(`${shop} Signed for this product.`));
+  assert.ok(page.includes(`${tools} Not signed for this product, so payments to it are not counted here.`));
   assert.doesNotMatch(page, BANNED);
 });
 
