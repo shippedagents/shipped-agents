@@ -939,7 +939,7 @@ Answers:
 - `400` Not an event or message the desk reads.
 - `401` Not signed by the provider.
 - `404` No inbox is configured.
-- `413` The body is over 3 MB, the limit on every request under /v1.
+- `413` The body is over 40 MB, the limit on this webhook.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The message could not be read from the provider, so the provider retries.

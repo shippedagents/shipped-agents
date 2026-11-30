@@ -10203,7 +10203,7 @@
             }
           },
           "413": {
-            "description": "The body is over 3 MB, the limit on every request under /v1.",
+            "description": "The body is over 40 MB, the limit on this webhook.",
             "content": {
               "application/json": {
                 "schema": {

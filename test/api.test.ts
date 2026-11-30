@@ -2,6 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { keccak256, stringToBytes } from "viem";
+import { WEBHOOK_MAX } from "../src/email.ts";
 import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskViewSchema } from "../src/hiring.ts";
 import { openapi, openapiPath, ROUTES } from "../src/openapi.ts";
 import { messageFromJson } from "../src/quote.ts";
@@ -217,6 +218,8 @@ test("the mail webhook and the unsubscribe links answer through the mail service
   const huge = await d.request("/v1/inbound/email", { method: "POST", body: "x".repeat(40 * 1024 * 1024 + 1) });
   assert.equal(huge.status, 413);
   assert.deepEqual(await huge.json(), { error: "too_large", detail: "Mail is at most 40 MB." });
+  const documented = ROUTES.find((r) => r.path === "/v1/inbound/email")!.responses[413]!.description;
+  assert.match(documented, new RegExp(`\\b${WEBHOOK_MAX / 1024 / 1024} MB\\b`), "the API document gives the webhook's own limit");
   const link = await d.request(`/v1/mail/unsubscribe/${"A".repeat(40)}`, { method: "POST" });
   assert.equal(link.status, 404);
   assert.match(((await link.json()) as { detail: string }).detail, /ask to stop/);
