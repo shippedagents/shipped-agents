@@ -10,6 +10,8 @@ export { DEEDS, USDG };
 /** USDG is a diamond, so `eip712Domain()` reverts; these values were matched against its `DOMAIN_SEPARATOR()`. */
 export const USDG_DOMAIN = { name: "Global Dollar", version: "1" } as const;
 export const USDG_DECIMALS = 6;
+/** Blocks per log query: RPC providers cap the range of one eth_getLogs. */
+export const LOG_SPAN = 9_000n;
 
 /**
  * The EIP-712 domains of tokens an agent may sign EIP-3009 authorizations for, keyed by `chainId:address`, as the

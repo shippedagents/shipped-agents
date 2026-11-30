@@ -1,10 +1,11 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { parseAbiItem, parseSignature, toHex, type Hex, type PrivateKeyAccount } from "viem";
+import { parseAbiItem, parseSignature, toHex, type Address, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
 import { USDG } from "../src/chain.ts";
 import { MOVE_TTL, tokenAbi, type Submit } from "../src/settlement.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
+import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
 let d: DeskWorld;
 let mode: "ok" | "before" | "after" | "always" = "ok";
@@ -40,19 +41,37 @@ const types = {
   ],
 } as const;
 
+const domain = { name: "Global Dollar", version: "1", chainId: 31337, verifyingContract: USDG } as const;
+type Message = { from: Address; to: Address; value: bigint; validAfter: bigint; validBefore: bigint; nonce: Hex };
+
+/** Submits a signed transfer authorization, as anyone holding it can. */
+async function transfer(signer: PrivateKeyAccount, message: Message) {
+  const { v, r, s } = parseSignature(await signer.signTypedData({ domain, types, primaryType: "TransferWithAuthorization", message }));
+  const hash = await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [message.from, message.to, message.value, 0n, message.validBefore, message.nonce, Number(v), r, s] });
+  await d.w.reads.waitForTransactionReceipt({ hash });
+  return hash;
+}
+
 /** A client pays `units` into the till for a task, signed and settled on chain the way x402 does it. */
 async function paid(payer: PrivateKeyAccount, units: bigint, { settle = true, record = true } = {}) {
   const block = await d.w.reads.getBlock();
-  const message = { from: payer.address, to: d.tillAddress, value: units, validAfter: 0n, validBefore: block.timestamp + 300n, nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) };
-  const signature = await payer.signTypedData({ domain: { name: "Global Dollar", version: "1", chainId: 31337, verifyingContract: USDG }, types, primaryType: "TransferWithAuthorization", message });
+  const message: Message = { from: payer.address, to: d.tillAddress, value: units, validAfter: 0n, validBefore: block.timestamp + 300n, nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) };
+  const signature = await payer.signTypedData({ domain, types, primaryType: "TransferWithAuthorization", message });
   const taskId = randomUUID();
   const payment = d.till.hold({ taskId, quoteId: randomUUID(), payload: { signature, authorization: { ...message, value: units.toString(), validAfter: "0", validBefore: message.validBefore.toString() } }, block: block.number });
-  if (!settle) return { taskId, payment };
-  const { v, r, s } = parseSignature(signature);
-  const hash = await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [message.from, message.to, message.value, 0n, message.validBefore, message.nonce, Number(v), r, s] });
-  await d.w.reads.waitForTransactionReceipt({ hash });
+  if (!settle) return { taskId, payment, message };
+  const hash = await transfer(payer, message);
   if (record) assert.ok(d.till.settled(payment.id, { payer: payer.address, tx: hash }));
-  return { taskId, payment, hash };
+  return { taskId, payment, message, hash };
+}
+
+/** Old enough for reconcile to check it against the chain. */
+const aged = (paymentId: string) => d.store.db.prepare("update till_payments set created_at = created_at - 600 where id = ?").run(paymentId);
+
+/** What a failed run, an operator or a closed top-up does: decide a refund of the task's payment and push it. */
+async function refund(taskId: string) {
+  const decided = d.till.decide(taskId, "refund", "the work failed");
+  if (decided) await d.till.drive(decided.id);
 }
 
 const usedLogs = async (from: bigint) =>
@@ -105,7 +124,7 @@ test("an authorization that lapsed unused is replaced by a new one, and the mone
   mode = "always";
   await assert.rejects(d.till.drive(payment.id));
   const first = d.till.moves(payment.id)[0]!;
-  await d.later(MOVE_TTL + 5);
+  await d.travel(MOVE_TTL + 5);
   mode = "ok";
   await d.till.reconcile({ onHeld: () => {}, onVoid: () => {} });
   const moves = d.till.moves(payment.id);
@@ -160,7 +179,7 @@ test("a payment that never settles is voided once its authorization lapses, neve
   const voided: string[] = [];
   await d.till.reconcile({ onHeld: () => assert.fail("not held"), onVoid: (p) => voided.push(p.id) });
   assert.equal(voided.length, 0);
-  await d.later(400);
+  await d.travel(400);
   await d.till.reconcile({ onHeld: () => assert.fail("not held"), onVoid: (p) => voided.push(p.id) });
   assert.deepEqual(voided, [payment.id]);
   assert.equal(d.till.get(payment.id)!.state, "void");
@@ -204,4 +223,90 @@ test("a part cut off by a crash after its broadcast is found on chain and counte
   assert.equal(row.state, "split");
   assert.equal(row.refunded, "1500000");
   assert.equal(d.till.moves(payment.id).filter((m) => m.state === "done").length, 2);
+});
+
+test("a payer who cancels the authorization is never booked as paid, and no refund pays them out of other clients' money", async () => {
+  await paid(await d.client(20_000_000n), 10_000_000n);
+  const attacker = await d.client();
+  const { taskId, payment, message } = await paid(attacker, 2_000_000n, { settle: false });
+  const { v, r, s } = parseSignature(await attacker.signTypedData({ domain, types: { CancelAuthorization: [{ name: "authorizer", type: "address" }, { name: "nonce", type: "bytes32" }] }, primaryType: "CancelAuthorization", message: { authorizer: attacker.address, nonce: message.nonce } }));
+  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "cancelAuthorization", args: [attacker.address, message.nonce, Number(v), r, s] }) });
+  assert.equal(await d.used(attacker.address, message.nonce), true, "the token reports a cancelled nonce as used");
+  const pool = await d.balance(d.tillAddress);
+  aged(payment.id);
+  const held: string[] = [];
+  const voided: string[] = [];
+  const reconcile = () => d.till.reconcile({ onHeld: (p) => held.push(p.id), onVoid: (p) => voided.push(p.id) });
+
+  await reconcile();
+  await refund(taskId);
+  assert.equal(d.till.get(payment.id)!.state, "pending", "left pending while the authorization could still settle");
+  await d.travel(400);
+  await reconcile();
+  await refund(taskId);
+  assert.ok(!held.includes(payment.id));
+  assert.ok(voided.includes(payment.id));
+  assert.equal(d.till.get(payment.id)!.state, "void");
+  assert.equal(await d.balance(attacker.address), 0n);
+  assert.equal(await d.balance(d.tillAddress), pool);
+});
+
+for (const [what, units, spend] of [
+  ["a 0-value transfer to themselves", 0n, (a: PrivateKeyAccount) => ({ to: a.address, value: 0n })],
+  ["a smaller transfer to the till", 1n, () => ({ to: d.tillAddress, value: 1n })],
+] as const) {
+  test(`a payer who spends the nonce on ${what} is never booked as paid, and no refund pays them out of other clients' money`, async () => {
+    await paid(await d.client(20_000_000n), 10_000_000n);
+    const attacker = await d.client(units);
+    const { taskId, payment, message } = await paid(attacker, 2_000_000n, { settle: false });
+    await transfer(attacker, { ...message, ...spend(attacker) });
+    const pool = await d.balance(d.tillAddress);
+    aged(payment.id);
+    const held: string[] = [];
+    const voided: string[] = [];
+    await d.till.reconcile({ onHeld: (p) => held.push(p.id), onVoid: (p) => voided.push(p.id) });
+    await refund(taskId);
+    assert.ok(!held.includes(payment.id));
+    assert.ok(voided.includes(payment.id), "the nonce was spent on another transfer, so it is void at once");
+    assert.equal(d.till.get(payment.id)!.state, "void");
+    assert.equal(await d.balance(attacker.address), 0n);
+    assert.equal(await d.balance(d.tillAddress), pool);
+  });
+}
+
+test("a settlement is not booked while its transaction cannot be read, and is once it can", async () => {
+  const payer = await d.client(5_000_000n);
+  const { payment, hash } = await paid(payer, 250_000n, { record: false });
+  aged(payment.id);
+  const blind = d.makeTill(new Proxy(d.w.reads, { get: (reads, key) => (key === "getLogs" ? () => Promise.reject(new Error("the RPC is down")) : Reflect.get(reads, key)) }));
+  const held: string[] = [];
+  const voided: string[] = [];
+  await blind.reconcile({ onHeld: (p) => held.push(p.id), onVoid: (p) => voided.push(p.id) });
+  assert.ok(!held.includes(payment.id) && !voided.includes(payment.id));
+  assert.equal(d.till.get(payment.id)!.state, "pending");
+  await d.till.reconcile({ onHeld: (p) => held.push(p.id), onVoid: (p) => voided.push(p.id) });
+  assert.ok(held.includes(payment.id));
+  assert.equal(d.till.get(payment.id)!.settle_tx, hash);
+});
+
+test("a movement that landed is not signed again when a node behind the chain still reads it as unused", async () => {
+  const payer = await d.client(5_000_000n);
+  const { taskId, payment } = await paid(payer, 600_000n);
+  const before = await d.balance(payer.address);
+  d.till.decide(taskId, "refund", "failed");
+  mode = "before";
+  await assert.rejects(d.till.drive(payment.id), /before the broadcast/);
+  // The refund goes out after all, and the till never hears back.
+  const move = d.till.moves(payment.id)[0]!;
+  const { v, r, s } = parseSignature(move.signature as Hex);
+  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [d.tillAddress, move.to_address as Address, BigInt(move.value), 0n, BigInt(move.valid_before), move.nonce as Hex, Number(v), r, s] }) });
+  await d.travel(MOVE_TTL + 5);
+  // A node behind answers for its own latest block, from before the refund landed.
+  const behind = d.makeTill(new Proxy(d.w.reads, {
+    get: (reads, key) => (key === "readContract" ? (args: Parameters<PublicClient["readContract"]>[0]) => (args.functionName === "authorizationState" && args.blockNumber === undefined ? Promise.resolve(false) : reads.readContract(args)) : Reflect.get(reads, key)),
+  }));
+  await behind.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  assert.deepEqual(d.till.moves(payment.id).map((m) => m.state), ["done"]);
+  assert.equal(d.till.get(payment.id)!.state, "refunded");
+  assert.equal((await d.balance(payer.address)) - before, 600_000n, "the refund moved once");
 });

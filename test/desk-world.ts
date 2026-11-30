@@ -114,7 +114,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     return deskWrites.writeContract(prepared as never);
   };
   const submit = wrap ? wrap(baseSubmit) : baseSubmit;
-  const makeTill = () => createTill({ db: store.db, tx: store.tx, reads: w.reads, chainId: 31337, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit, revenue, log, receiptTimeout: 10_000 });
+  const makeTill = (reads = w.reads) => createTill({ db: store.db, tx: store.tx, reads, chainId: 31337, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit, revenue, log, receiptTimeout: 10_000 });
   const till = makeTill();
 
   const accounts = new Map<string, PrivateKeyAccount>();
