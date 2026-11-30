@@ -543,6 +543,10 @@ main:not(:has(.sa-lead)) .sa-page-head { padding-bottom: 20px; border-bottom: 1p
   border-bottom: 1px solid var(--line-strong);
   white-space: nowrap;
 }
+/* Below these widths a table scrolls rather than crushing its columns into a word a line. */
+.sl-markdown-content table:has(th:nth-child(3)) { min-width: 26rem; }
+.sl-markdown-content table:has(th:nth-child(4)) { min-width: 36rem; }
+.sl-markdown-content table:has(th:nth-child(5)) { min-width: 44rem; }
 .sl-markdown-content tbody th { font: inherit; letter-spacing: 0; text-transform: none; color: var(--ink); white-space: normal; border-bottom-color: var(--line); }
 .sl-markdown-content tr:last-child > :is(td, th) { border-bottom: 0; }
 .sl-markdown-content tr:nth-child(2n) { background: transparent; }
@@ -678,7 +682,7 @@ main:not(:has(.sa-lead)) .sa-page-head { padding-bottom: 20px; border-bottom: 1p
 /* The site footer, as the app's: the wordmark and its line, three columns, then the base row. */
 .sa-footer-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 32px 24px;
   margin-top: 64px;
   padding-block: 40px 32px;
@@ -686,9 +690,9 @@ main:not(:has(.sa-lead)) .sa-page-head { padding-bottom: 20px; border-bottom: 1p
 }
 .sa-footer-brand { grid-column: 1 / -1; display: grid; gap: 14px; max-width: 360px; }
 .sa-footer-brand p { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.55; }
-.sa-footer-col { display: grid; gap: 8px; align-content: start; font-size: 14px; }
+.sa-footer-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; font-size: 14px; }
 .sa-footer-col .sa-caps { margin: 0 0 4px; }
-.sa-footer-col a, .sa-footer-social a { width: fit-content; color: var(--ink); text-decoration: none; transition: color 0.12s ease; overflow-wrap: anywhere; }
+.sa-footer-col a, .sa-footer-social a { justify-self: start; max-width: 100%; color: var(--ink); text-decoration: none; transition: color 0.12s ease; overflow-wrap: break-word; }
 .sa-footer-col a:hover, .sa-footer-social a:hover { color: var(--ink-2); }
 .sa-footer-base { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding-block: 20px 8px; border-top: 1px solid var(--line); font-size: 13px; }
 .sa-footer-base > a { color: var(--ink); text-decoration: none; }
@@ -699,9 +703,8 @@ main:not(:has(.sa-lead)) .sa-page-head { padding-bottom: 20px; border-bottom: 1p
 .sa-footer-social a { display: block; padding: 8px; }
 .sa-footer-social svg { display: block; width: 16px; height: 16px; fill: currentColor; }
 .sa-footer-social .sa-x { width: 13px; height: 13px; }
-@media (min-width: 1100px) {
-  .sa-footer-grid { grid-template-columns: 1.6fr 1fr 1fr 1fr; }
-  .sa-footer-brand { grid-column: auto; }
+@media (min-width: 640px) {
+  .sa-footer-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* Home: the app's own section heads, steps and rows. */
