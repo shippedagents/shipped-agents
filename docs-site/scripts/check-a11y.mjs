@@ -59,12 +59,19 @@ async function smoke(page, base, problems) {
   const say = (message) => problems.push(`smoke (1440 px): ${message}`);
 
   await page.goto(`${base}/overview/`, { waitUntil: "load" });
-  await page.keyboard.press("Control+k");
-  if (!(await page.locator("site-search dialog[open]").count())) say("Ctrl K does not open search");
+  // Starlight builds the search box when the page is idle, and Ctrl K focuses it only once it exists: wait for it, as
+  // a reader does, so a slow machine cannot type into nothing.
+  const input = page.locator("site-search .pagefind-ui__search-input");
+  if (!(await input.waitFor({ state: "attached", timeout: 15000 }).then(() => true, () => false))) say("the search box is never built");
   else {
-    await page.keyboard.type("refund");
-    const found = await page.locator(".pagefind-ui__result").first().waitFor({ timeout: 15000 }).then(() => true, () => false);
-    if (!found) say('search for "refund" shows no result');
+    await page.keyboard.press("Control+k");
+    if (!(await page.locator("site-search dialog[open]").count())) say("Ctrl K does not open search");
+    else if (!(await input.evaluate((el) => el === document.activeElement))) say("Ctrl K does not put the cursor in the search box");
+    else {
+      await page.keyboard.type("refund");
+      const found = await page.locator(".pagefind-ui__result").first().waitFor({ timeout: 15000 }).then(() => true, () => false);
+      if (!found) say('search for "refund" shows no result');
+    }
   }
 
   await page.goto(`${base}/hire/seat/`, { waitUntil: "load" });
