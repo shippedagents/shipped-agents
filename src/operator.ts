@@ -358,7 +358,7 @@ Commands:
   reject <submissionId> <reason>
   metrics
 
-backup writes the sealed archive to <file> and keeps it only once it arrived whole. restore sends one to a desk that
+backup writes the sealed archive to <file> and keeps it only once it has arrived whole. restore sends one to a desk that
 waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
 
 funding --batch writes one Safe Transaction Builder file per chain that tops every wallet up to its floor, named

@@ -7,6 +7,7 @@ import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/mess
 import { accountsOf, CSV_COLUMNS, gasBook, periodOf, pricesOf, type GasBook, type Period } from "../src/accounts.ts";
 import type { Agent } from "../src/agents.ts";
 import { DEEDS, meterSends, queued, USDG, type Chains } from "../src/chain.ts";
+import { spending } from "../src/gas.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { opsMain } from "../src/operator.ts";
 import { policyOf } from "../src/policy.ts";
@@ -376,14 +377,17 @@ test("of the versions sent at one nonce only the one that landed costs gas, and 
   const book = gasBook(d.store.db, { clock: () => clock });
   const wallet = fresh().address;
   const hash = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
-  book.meter.signed({ hash: hash(1), chainId: 31337, wallet, nonce: 4, use: { purpose: "payment", taskId: "t1", agentId: "1" } });
-  book.meter.signed({ hash: hash(2), chainId: 31337, wallet, nonce: 4, use: { purpose: "payment", taskId: "t1", agentId: "1" } });
-  book.meter.signed({ hash: hash(3), chainId: 31337, wallet, nonce: 5, use: { purpose: "sweep", taskId: "t1", agentId: "1" } });
-  book.meter.signed({ hash: hash(4), chainId: 31337, wallet, nonce: 6, use: null });
+  spending({ purpose: "payment", taskId: "t1", agentId: "1" }, () => book.meter.signed({ hash: hash(1), chainId: 31337, wallet, nonce: 4 }));
+  book.meter.signed({ hash: hash(2), chainId: 31337, wallet, nonce: 4 });
+  book.meter.repriced(31337, hash(2), hash(1));
+  spending({ purpose: "sweep", taskId: "t1", agentId: "1" }, () => book.meter.signed({ hash: hash(3), chainId: 31337, wallet, nonce: 5 }));
+  book.meter.signed({ hash: hash(4), chainId: 31337, wallet, nonce: 6 });
   const receipt = (h: Hash, status: "success" | "reverted" = "success") => ({ transactionHash: h, gasUsed: 21_000n, effectiveGasPrice: 2_000_000_000n, blockNumber: 9n, status, l1Fee: "0x64" }) as unknown as TransactionReceipt;
   book.meter.landed(31337, receipt(hash(2)));
   const state = () => Object.fromEntries((d.store.db.prepare("select tx, state, fee, reverted from gas where wallet = ?").all(wallet.toLowerCase()) as { tx: string; state: string; fee: string | null; reverted: number }[]).map((r) => [r.tx, [r.state, r.fee, r.reverted]]));
   assert.deepEqual(state()[hash(1)], ["replaced", null, 0]);
+  assert.deepEqual({ ...d.store.db.prepare("select purpose, task_id, agent_id from gas where tx = ?").get(hash(2)) }, { purpose: "payment", task_id: "t1", agent_id: "1" }, "a repriced version is booked for what the one it replaced was sent for");
+  assert.equal((d.store.db.prepare("select purpose from gas where tx = ?").get(hash(4)) as { purpose: string }).purpose, "other", "a send outside any purpose is booked as other");
   assert.deepEqual(state()[hash(2)], ["mined", (21_000n * 2_000_000_000n + 100n).toString(), 0], "the L1 fee a rollup's receipt states is part of the cost");
 
   const reads = {

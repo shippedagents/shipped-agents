@@ -3,7 +3,8 @@ import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAdd
 import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
 import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
-import { DEEDS, LOG_SPAN, spending, USDG, type Chains, type GasPurpose } from "./chain.ts";
+import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
+import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";

@@ -115,7 +115,7 @@ test("a wallet that just came to need money raises the funding alert at once, an
   const { alerts, lines, state } = setup({ webhook: null });
   await alerts.pass();
   assert.deepEqual(alerts.list().alerts, []);
-  const seat: Need = { address: "0x00000000000000000000000000000000000000a7", amount: "1", token: "USDG", chain: "Robinhood Chain", why: "seat agent 7: what it may still spend for its client this month, up to a day of its caps" };
+  const seat: Need = { address: "0x00000000000000000000000000000000000000a7", amount: "1", token: "USDG", chain: "Robinhood Chain", why: "seat agent 7: what it may still spend for its client this month, up to a day of its caps", chainId: 4663, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", decimals: 6, floor: "1000000", units: "1000000" };
   state.needs = [seat];
   state.clock += 60;
   await alerts.pass();

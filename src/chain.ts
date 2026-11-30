@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { BaseError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
 import { getTransaction, getTransactionCount, getTransactionReceipt, sendRawTransaction } from "viem/actions";
 import { DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
@@ -175,16 +174,6 @@ interface Signed {
   chainId: number;
   nonce: number;
   raw: Hex;
-  use: GasUse | null;
-}
-
-/** What a transaction is sent for, as the operator's accounts book its gas. */
-export type GasPurpose = "payment" | "job" | "engagement" | "evidence" | "till" | "sweep" | "rotation" | "registration";
-
-export interface GasUse {
-  purpose: GasPurpose;
-  taskId?: string | null;
-  agentId?: string | null;
 }
 
 export interface SignedSend {
@@ -192,21 +181,19 @@ export interface SignedSend {
   chainId: number;
   wallet: Address;
   nonce: number;
-  /** Null for a transaction signed outside any `spending` call. */
-  use: GasUse | null;
 }
 
-/** Where the gas of every transaction this process signs is booked: each send as it is signed, then its receipt. */
+/**
+ * Where the gas of every transaction this process signs is booked: each version as it is signed, a repriced version
+ * against the one it replaces, and the receipt of the one that landed.
+ */
 export interface Meter {
   signed(send: SignedSend): void;
+  repriced(chainId: number, next: Hash, replaced: Hash): void;
   landed(chainId: number, receipt: TransactionReceipt): void;
 }
 
-const uses = new AsyncLocalStorage<GasUse | null>();
 let meter: Meter | null = null;
-
-/** Books the gas of every transaction signed while `work` runs, and while what it starts runs, for `use`. */
-export const spending = <T>(use: GasUse, work: () => T): T => uses.run(use, work);
 
 /** The process's meter. The desk sets one at boot; without it nothing is booked. */
 export function meterSends(next: Meter | null) {
@@ -347,9 +334,8 @@ function record(account: LocalAccount, chainId: number, nonce: number, raw: Hex)
   if (slot?.state === "reserved") slot.state = "signed";
   const now = Date.now();
   for (const [key, value] of signed) if (now - value.at > KEEP_SIGNED) signed.delete(key);
-  const use = uses.getStore() ?? null;
-  signed.set(hash, { account, chainId, nonce, raw, use, at: now });
-  meter?.signed({ hash, chainId, wallet: account.address, nonce, use });
+  signed.set(hash, { account, chainId, nonce, raw, at: now });
+  meter?.signed({ hash, chainId, wallet: account.address, nonce });
   wake(lane);
 }
 
@@ -464,8 +450,7 @@ async function reprice(known: Signed): Promise<Hex> {
   const bumped = "maxFeePerGas" in tx && tx.maxFeePerGas !== undefined
     ? { ...tx, maxFeePerGas: up(tx.maxFeePerGas), maxPriorityFeePerGas: up(tx.maxPriorityFeePerGas ?? 0n) }
     : { ...tx, gasPrice: up(("gasPrice" in tx ? tx.gasPrice : undefined) ?? 0n) };
-  // A replacement is the same transaction, so its gas is booked for what the first version was sent for.
-  return uses.run(known.use, () => known.account.signTransaction(bumped as TransactionSerializable));
+  return known.account.signTransaction(bumped as TransactionSerializable);
 }
 
 /**
@@ -517,6 +502,7 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
       else if (seen.blockNumber === null && bumps < 3) {
         const raw = await reprice(latest);
         const next = keccak256(raw);
+        meter?.repriced(latest.chainId, next, hashes.at(-1)!);
         onSigned?.(next, latest.nonce);
         if (await sendRawTransaction(reads, { serializedTransaction: raw }).then(() => true, () => false)) {
           hashes.push(next);

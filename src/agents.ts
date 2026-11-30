@@ -1,7 +1,8 @@
 import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type Transport } from "viem";
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
-import { IDENTITY_REGISTRY, LOG_SPAN, spending, USDG } from "./chain.ts";
+import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
+import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { evidenceHashOf } from "./evidence.ts";

@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { concat, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, parseSignature, toHex, type Address, type Hash, type Hex, type LocalAccount, type PublicClient } from "viem";
 import { z } from "zod";
-import { LOG_SPAN, spending } from "./chain.ts";
+import { LOG_SPAN } from "./chain.ts";
+import { spending } from "./gas.ts";
 import { DeskError } from "./errors.ts";
 import type { Logger } from "./log.ts";
 

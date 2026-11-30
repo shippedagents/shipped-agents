@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatUnits, getAddress, parseUnits, TransactionReceiptNotFoundError, type Address, type Hash, type TransactionReceipt } from "viem";
-import { on, USDG, type Chains, type GasPurpose, type Meter, type SignedSend } from "./chain.ts";
+import { on, USDG, type Chains, type Meter, type SignedSend } from "./chain.ts";
 import { assetOf, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
+import { spendingNow, type GasPurpose } from "./gas.ts";
 import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
 import { NATIVE } from "./policy.ts";
@@ -73,11 +74,20 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   }
 
   const meter: Meter = {
-    signed({ hash, chainId, wallet, nonce, use }: SignedSend) {
+    signed({ hash, chainId, wallet, nonce }: SignedSend) {
+      const use = spendingNow();
       try {
         run("insert into gas (chain_id, tx, wallet, nonce, purpose, task_id, agent_id, state, at) values (?, ?, ?, ?, ?, ?, ?, 'sent', ?) on conflict do nothing", chainId, hash.toLowerCase(), wallet.toLowerCase(), nonce, use?.purpose ?? "other", use?.taskId ?? null, use?.agentId ?? null, clock());
       } catch (error) {
         log.warn("gas: a signed transaction was not booked", { tx: hash, error });
+      }
+    },
+    repriced(chainId, next, replaced) {
+      // A replacement is the same transaction: its gas is booked for what the version it replaces was sent for.
+      try {
+        run("update gas set purpose = r.purpose, task_id = r.task_id, agent_id = r.agent_id from (select purpose, task_id, agent_id from gas where chain_id = ? and tx = ?) as r where chain_id = ? and tx = ?", chainId, replaced.toLowerCase(), chainId, next.toLowerCase());
+      } catch (error) {
+        log.warn("gas: a repriced transaction was not booked", { tx: next, error });
       }
     },
     landed(chainId, receipt) {

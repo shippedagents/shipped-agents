@@ -323,7 +323,8 @@ test("usage errors, help and exit codes", async () => {
   assert.match(printed[0]!, /^Usage: npm run cli -- skills <command> <dir>/);
   assert.match(printed[2]!, /^Usage: npm run cli -- ops <command>/);
   assert.match(printed[2]!, /tasks \[--state s\] .*\[--limit n\] \[--before next\]/);
-  assert.match(printed[2]!, /accounts \[--task taskId\] \[--limit n\]/);
+  assert.match(printed[2]!, /accounts \[--month YYYY-MM \| --day YYYY-MM-DD \| --from t --to t\] \[--task taskId\]/);
+  assert.match(printed[2]!, /funding \[--batch <file>\]/);
 });
 
 test("agents prints each agent from the nested fields of its public record", async () => {

@@ -6,7 +6,8 @@ import { toFacilitatorEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme as registerFacilitator } from "@x402/evm/exact/facilitator";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { x402ResourceServer } from "@x402/hono";
-import { spending, type Chains } from "./chain.ts";
+import type { Chains } from "./chain.ts";
+import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 
 export const networkOf = (chainId: number) => `eip155:${chainId}` as const;
