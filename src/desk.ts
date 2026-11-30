@@ -366,16 +366,26 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     store.tasks.note(payment.task_id, `Settlement not confirmed: ${scrub(reason).slice(0, 200)}`);
   }
 
-  /** The request ended before settlement was attempted: nothing was sent, so the payment is void now. */
+  /**
+   * The request ended before settlement was attempted, so its work is called off now. The payment stays pending: its
+   * signed authorization can still be submitted until it lapses, so only the chain says whether money arrived.
+   */
   function canceled(payload: unknown, reason: string) {
     const payment = till.get(paymentKeyOf(payload));
-    if (!payment) return;
+    if (payment?.state !== "pending") return;
+    log.warn("desk: the payment's request ended before settlement", { task: payment.task_id, reason });
+    const topup = topupOf(payment);
     store.tx(() => {
-      if (!till.voided(payment.id, reason)) return;
-      const topup = topupOf(payment);
       if (topup) usage.voided(topup);
       else unpaid(store.tasks.get(payment.task_id)!);
     });
+  }
+
+  /** A payment that reached the till after its work was called off goes back to the wallet that paid. */
+  function returnLate(payment: PaymentRow) {
+    const reason = "The payment settled after its request had ended.";
+    const decided = till.decide(payment.task_id, "refund", reason);
+    if (decided && !topupOf(payment)) store.tasks.update(payment.task_id, { error: `${reason}${refundLine(decided)}` });
   }
 
   /** A seat's holder pays a top-up over x402: verified here, before it settles. */
@@ -626,8 +636,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     await till.reconcile({
       onHeld: (p) => {
-        if (topupOf(p)) usage.paid(topupOf(p)!);
-        else store.tasks.move(p.task_id, "paying", "opening");
+        const taken = topupOf(p) ? usage.paid(topupOf(p)!) : store.tasks.move(p.task_id, "paying", "opening");
+        if (!taken) returnLate(p);
       },
       onVoid: (p) => {
         if (topupOf(p)) usage.voided(topupOf(p)!);

@@ -353,9 +353,6 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       return setPayment(id, "pending", { state: "held", payer: who, settle_tx: hash });
     },
 
-    /** Never settled and never will be: nothing reached the till. */
-    voided: (id: string, reason: string) => setPayment(id, "pending", { state: "void", reason }),
-
     decide,
 
     /** Takes back a decision no movement has acted on yet, so an operator can retry the task instead. */
