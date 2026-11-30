@@ -13,7 +13,7 @@ import { seconds, type Limiter } from "./limits.ts";
 import { scrub, silent, type Logger } from "./log.ts";
 import type { Policy } from "./policy.ts";
 import type { Catalog } from "./catalog.ts";
-import type { Holdings } from "./lifecycle.ts";
+import { closed, type Holdings } from "./lifecycle.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
@@ -106,7 +106,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   function renewable(agentId: string, client: string): HoldingRow {
     const h = holdings.live(agentId);
     if (!h || h.client !== client.toLowerCase() || (h.state !== "active" && h.state !== "grace")) throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
-    if (h.ended_by === "operator" || h.retire) throw new DeskError(409, "seat_closed", "This seat was ended and cannot be renewed. Ask for a new seat.");
+    if (closed(h)) throw new DeskError(409, "seat_closed", "This seat was ended and cannot be renewed. Ask for a new seat.");
     return h;
   }
 
@@ -128,7 +128,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   function renewalFits(row: QuoteRow): string | null {
     const message = messageFromJson(row.message);
     const h = store.seats.live(row.agent_id);
-    if (!h || h.client !== row.client.toLowerCase() || h.ended_by === "operator" || h.retire) return "The seat this renews is no longer held by this wallet.";
+    if (!h || h.client !== row.client.toLowerCase() || closed(h)) return "The seat this renews is no longer held by this wallet.";
     if (store.tasks.forAgent(row.agent_id).some((t) => t.product === "seat" && t.parent === null && (t.state === "paying" || t.state === "opening"))) return "Another payment for this seat is being recorded.";
     if (message.start === 0n ? h.state !== "grace" : h.state !== "active" || BigInt(h.ends_at) !== message.start) return "The seat was renewed or ended after this quote was made.";
     return null;

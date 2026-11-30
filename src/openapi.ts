@@ -58,7 +58,7 @@ const limited = { 429: problem("Too many requests. Wait for Retry-After seconds.
 const takenUp = { 429: problem("This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.") };
 const unchecked = { 503: problem("A smart account's signature could not be checked against the chain now. Try again after Retry-After.") };
 const holderRead = { 400: problem("The read proof is malformed."), 401: problem("Sign the read with the wallet that holds the seat."), 403: problem("That wallet does not hold the seat."), 404: problem("No client holds that seat."), ...unchecked };
-const holderAct = { 400: problem("A field needs changing; detail names it."), 401: problem("Not the holder's signature, or the signed time is off."), 404: problem("No client holds that seat."), 409: problem("That signature was already used."), 410: problem("The seat's month ended. Renew to continue.") , ...unchecked };
+const holderAct = { 400: problem("A field needs changing; detail names it."), 401: problem("Not the holder's signature, or the signed time is off."), 404: problem("No client holds that seat."), 409: problem("That signature was already used."), 410: problem("The seat's month ended or the seat was ended early; detail says whether it can still be renewed."), ...unchecked };
 
 export const ROUTES: Route[] = [
   { method: "get", path: "/health", summary: "Liveness: the process answers.", tag: "operations", responses: { 200: { description: "Up.", schema: z.strictObject({ ok: z.literal(true) }) } } },

@@ -218,7 +218,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `quote_expired` | That quote has expired. Ask for a new one. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `seat_ended` | This seat's month ended on …. Messages wait and your data is kept until …. To continue, ask for a renewal quote with product "seat" and agentId …. (and 1 more) | `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats/{agentId}/topups` |
+| `seat_ended` | This seat was ended early on … and cannot be renewed. Its data is kept until …, then wiped. To continue, take a new seat. (and 2 more) | `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats/{agentId}/topups` |
 | `seat_released` | This seat has ended and its data is being wiped. (and 1 more) | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `topup_expired` | This top-up can no longer be paid. Ask for a new one. Nothing was charged. (and 1 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
 

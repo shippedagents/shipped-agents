@@ -76,6 +76,8 @@ export interface WipeReport {
 }
 
 const BACKOFF = [60, 300, 900, 3_600];
+/** A seat an operator ended, or whose agent is retiring, takes no renewal. */
+export const closed = (h: HoldingRow) => h.ended_by === "operator" || h.retire === 1;
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
 
 /**
@@ -381,6 +383,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     current(agentId: string, at = now()): { holding: HoldingRow; period: PeriodRow } {
       const h = store.seats.live(agentId);
       if (!h) throw new DeskError(404, "no_seat", "No active seat has that id.");
+      if (h.state === "grace" && closed(h)) throw new DeskError(410, "seat_ended", `This seat was ended early on ${day(h.ends_at)} and cannot be renewed. Its data is kept until ${day(h.grace_until ?? h.ends_at)}, then wiped. To continue, take a new seat.`);
       if (h.state === "grace") throw new DeskError(410, "seat_ended", `This seat's month ended on ${day(h.ends_at)}. Messages wait and your data is kept until ${day(h.grace_until ?? h.ends_at)}. To continue, ask for a renewal quote with product "seat" and agentId ${agentId}.`);
       if (h.state !== "active") throw new DeskError(410, "seat_released", "This seat has ended and is being released.");
       const period = covering(h, at);
@@ -519,7 +522,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         usage: caps ? { model: { used: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent }, spend: { used: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent }, reached: caps.reached } : null,
         credit: usage.credit(h.id).toString(),
         notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
-        next: h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,
+        next: h.state === "grace" && closed(h) ? `This seat was ended early and cannot be renewed. Take what you need from it before ${day(h.grace_until ?? h.ends_at)}, when its data is wiped.` : h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,
       };
     },
   };

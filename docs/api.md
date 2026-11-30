@@ -307,7 +307,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That message was already sent (taskId names its task), or the month's allowance is used: top up to continue. Fields: `error`, `detail`, `taskId`.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -411,7 +411,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -466,7 +466,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` Over the limit on schedules or on runs a day.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -495,7 +495,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -548,7 +548,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Three top-ups already wait for payment.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -601,7 +601,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` No paid renewal to take back, one is being recorded, or that signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -629,7 +629,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` A message is still running. Try again once it finishes.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` A part could not be wiped. Shipped is told and retries. Fields: `deleted`, `parts`, `at`.
@@ -743,7 +743,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `422` The skill check refused the bundle; problems lists each one.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
@@ -773,7 +773,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -802,7 +802,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -833,7 +833,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -861,7 +861,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -891,7 +891,7 @@ Answers:
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
 - `409` That signature was already used.
-- `410` The seat's month ended. Renew to continue.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

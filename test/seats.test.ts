@@ -483,7 +483,14 @@ test("an operator ends a seat early: the fee for the time used moves to revenue 
   assert.equal(d.store.tasks.get(taskId)!.state, "ended");
   const renewal = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
   assert.equal(((await renewal.json()) as { error: string }).error, "seat_closed");
-  assert.equal(seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json()).endedBy, "operator");
+  const view = seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json());
+  assert.equal(view.endedBy, "operator");
+  assert.match(view.next!, /^This seat was ended early and cannot be renewed\. Take what you need from it before \d{4}-\d\d-\d\d, when its data is wiped\.$/);
+  const message = await send(client, agentId, "Are you still there?");
+  assert.equal(message.status, 410);
+  const refused = (await message.json()) as { error: string; detail: string };
+  assert.equal(refused.error, "seat_ended");
+  assert.match(refused.detail, /^This seat was ended early on \d{4}-\d\d-\d\d and cannot be renewed\. Its data is kept until \d{4}-\d\d-\d\d, then wiped\. To continue, take a new seat\.$/);
 });
 
 test("an operator ending a seat early stops the messages it is running", async () => {
