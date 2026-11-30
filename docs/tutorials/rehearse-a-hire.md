@@ -56,7 +56,7 @@ scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612 an
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
 - fork up at block 126761782
 - Engagement Registry deployed on the fork against the live Identity Registry
-- pool agent 26704 registered on ERC-8004 from its own wallet, the desk named provider, dev evidence recorded; its float is what the funding list asks for, … USDG
+- pool agent 26704 registered on ERC-8004 from its own wallet, with the desk as its provider and dev evidence recorded; its float is … USDG, what the funding list asks for
 PASS crash-mid-payment (22 s): killed a desk between agent 26706's signed 0.25 USDG payment (0x0cd63415…) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its … USDG from the till to revenue
 …
 PASS run-paid (2 s): paid … USDG over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (0x87967bf6…)
@@ -72,7 +72,7 @@ PASS job-council (6 s): the council accepted job 14 and the registry credited it
 PASS job-rejected-late (6 s): the reviewer rejected job 15 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset) and nothing reached revenue
 …
 PASS job-silence (6 s): nobody ruled on job 16; past the review window the desk settled it by default, the registry credited the client … USDG (price and bond), the client withdrew it, and the wallet's silences now count 1
-PASS job-unfunded (5 s): job 17 was never funded; at the run's cutoff the agent conceded it, the registry credited its … USDG bond to the client, who withdrew it, and the wallet's lapses now count 1
+PASS job-unfunded (5 s): job 17 was never funded; at the run's cutoff the agent conceded it, the registry credited its … USDG bond to the client, who withdrew it, and the wallet's silences now count 1
 …
 PASS job-conceded (6 s): the agent could not deliver job 18 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
 …

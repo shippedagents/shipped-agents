@@ -443,7 +443,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const book = ledgerOf(agent.id, taskId);
       assert.deepEqual(book.map((p) => [p.kind, p.status]), [["bond", "settled"]]);
       await publicHolds(agent.id, book.map((p) => p.tx));
-      return `job ${jobId} was never funded; at the run's cutoff the agent conceded it, the registry credited its ${usdg(1_000_000n)} bond to the client, who withdrew it, and the wallet's lapses now count 1`;
+      return `job ${jobId} was never funded; at the run's cutoff the agent conceded it, the registry credited its ${usdg(1_000_000n)} bond to the client, who withdrew it, and the wallet's silences now count 1`;
     },
   },
   {
@@ -842,7 +842,7 @@ const agentAddress = agent.account.address;
 assert.equal(await agentWallet(agent.id.toString()), agentAddress);
 assert.equal(await reader.providerOf(agent.id), app.deskAccount.address);
 assert.equal((await reader.runtimeOf(agent.id))?.evidenceType, "dev");
-step(`pool agent ${agent.id} registered on ERC-8004 from its own wallet, the desk named provider, dev evidence recorded; its float is what the funding list asks for, ${usdg(await usdgOf(agentAddress))}`);
+step(`pool agent ${agent.id} registered on ERC-8004 from its own wallet, with the desk as its provider and dev evidence recorded; its float is ${usdg(await usdgOf(agentAddress))}, what the funding list asks for`);
 
 const raw = (path: string, body?: unknown, headers: Record<string, string> = {}, base = API) => fetch(`${base}${path}`, body === undefined ? { headers } : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 const call = async (path: string, body?: unknown, headers: Record<string, string> = {}, base = API) => {

@@ -144,8 +144,9 @@ jobs:
         run: |
           docker run --rm --read-only --entrypoint /nodejs/bin/node shipped-agents:ci --version
           docker run --rm --read-only --entrypoint /nodejs/bin/node shipped-agents:ci -e "process.exit(require('node:fs').existsSync('/app/web/dist/manifest.json') ? 0 : 1)"
-      # The image's own entry point, read-only as in the CVM, in development mode on a local chain with the Engagement
-      # Registry deployed: it has to answer /health, name its checks on /ready, serve the record and stop cleanly.
+      # Runs the image's own entry point, read-only as in the CVM, in development mode against a local chain with the
+      # Engagement Registry deployed. The desk has to answer /health, name its checks on /ready, serve the record and
+      # stop cleanly.
       - name: Boot the desk from the image
         run: |
           rpc=http://127.0.0.1:8545
@@ -193,8 +194,8 @@ jobs:
     timeout-minutes: 40
     env:
       FORK_RPC_URL: https://rpc.mainnet.chain.robinhood.com
-      # The anvil these scripts are tested with on a Robinhood Chain fork. 1.8.1 runs both too; only a cast call made
-      # before the fork mines its first block fails there.
+      # The anvil these scripts are tested with on a Robinhood Chain fork. Foundry 1.8.1 runs them too, except that a
+      # cast call made before the fork mines its first block fails there.
       ANVIL_RELEASE: v1.5.1
       ANVIL_SHA256: 73640b01bd9ed29fdb4965085099371f8cf0dbbec3e2086cf54564efc4dcfe88
     steps:
@@ -216,7 +217,7 @@ jobs:
           echo "ANVIL_BIN=$RUNNER_TEMP/anvil/anvil" >> "$GITHUB_ENV"
       - run: npm run build:web
       - run: npm run smoke:desk
-      - name: Scripted desk, toured with the CLI
+      - name: Tour the scripted desk with the CLI
         run: npm run desk:scripted -- --check
       - run: npm run rehearse:fork
       - name: Fork tests

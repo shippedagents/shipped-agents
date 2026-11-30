@@ -2,8 +2,8 @@
 # writes the image digest and every setting from a release file into deploy/releases/<release>/docker-compose.yml, and
 # that file is what gets deployed and measured. dstack hashes the app compose built from it, and every agent's
 # evidence names that hash, so anything written here is fixed by the attestation. Only the secrets stay ${...}: they
-# arrive as encrypted environment variables, which are not measured, and each may only be the value of the variable of
-# its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
+# arrive as encrypted environment variables, which are not measured, and each may only take the value of the variable
+# with its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
 # from the environment. SA_BLOCKED_PAYEES has to be set, empty or not: compose stops when it is missing.
 #
 # Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
