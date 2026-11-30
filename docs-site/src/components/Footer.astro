@@ -1,0 +1,33 @@
+---
+import EditLink from "virtual:starlight/components/EditLink";
+import LastUpdated from "virtual:starlight/components/LastUpdated";
+import Pagination from "virtual:starlight/components/Pagination";
+import Mark from "./Mark.astro";
+
+const home = Astro.locals.starlightRoute.id === "";
+---
+
+<footer class="sa-footer">
+  {!home && (
+    <div class="sa-footer-meta">
+      <EditLink />
+      <LastUpdated />
+    </div>
+  )}
+  {!home && <Pagination />}
+  <div class="sa-footer-site">
+    <a href="/" class="sa-lockup">
+      <Mark size={20} />
+      <span class="sa-word">Shipped</span>
+      <span class="sa-sub">Agents</span>
+    </a>
+    <nav aria-label="Elsewhere">
+      <a href="https://shippedagents.com">shippedagents.com</a>
+      <a href="https://github.com/shippedagents">GitHub</a>
+      <a href="/status/">Status</a>
+      <a href="/changelog/">Changelog</a>
+      <a href="/security/">Security</a>
+      <a href="mailto:contact@shippedagents.com">contact@shippedagents.com</a>
+    </nav>
+  </div>
+</footer>

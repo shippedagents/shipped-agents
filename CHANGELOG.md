@@ -17,7 +17,7 @@ All notable changes to this project are recorded here. The format follows
 - The enclave layer: dstack keys and sealing with key epochs, runtime evidence documents, TDX quote verification
   against Intel's collateral, wallet rotation, sealed backups, and the release compose tooling.
 - The Engagement Registry contract, a proposed extension to ERC-8004, with spec, fuzz, security and invariant tests.
-- The public record: a registry indexer, agent pages, public numbers, ledger exports and `shipped-agents verify` for
+- The public record: a registry indexer, agent pages, public numbers, ledger exports and `npm run cli -- verify` for
   agents, ledgers and numbers.
 - Clients: a TypeScript client library, the `shipped-agents` command line, an MCP server, an A2A endpoint and a web
   app served by the desk.

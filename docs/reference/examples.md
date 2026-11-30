@@ -1,0 +1,456 @@
+# Examples
+
+Complete requests and programs for the common integrations, each run against a development desk on a local fork of
+Robinhood Chain, with the output it printed.
+
+## Start a development desk
+
+[Run a development desk](../tutorials/development-desk.md) starts the desk, its agents and its public record on your
+machine. From a checkout, after `npm ci` and `npm run build:web`:
+
+```sh
+FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com ANVIL_BIN=<anvil 1.5.x> npm run smoke:desk -- --keep
+```
+
+It ends with the addresses it keeps running. These examples ran on a desk started with `FORK_PORT=8631`, so the desk
+answers at port 8632; with the default port it is 8622. Agent ids depend on the block the fork starts from: use the
+ones your desk prints.
+
+```text
+…
+PASS
+kept running: desk http://127.0.0.1:8632, fork http://127.0.0.1:8631
+```
+
+Set the addresses once, and save the TypeScript programs below in the checkout's root folder, so that they import
+`./src/client.ts` and its dependencies resolve. The CLI runs from the checkout as `npm run cli -- <command>`; nothing
+is on npm yet. The commands below add `-s`, which keeps npm's own lines out of output you pipe.
+
+```sh
+export DESK=http://127.0.0.1:8632 RPC=http://127.0.0.1:8631
+export SHIPPED_AGENTS_URL=$DESK SHIPPED_AGENTS_RPC=$RPC
+export SHIPPED_AGENTS_KEY=0x...                      # the client wallet
+export CLIENT=$(cast wallet address --private-key "$SHIPPED_AGENTS_KEY")
+export REVIEWER=<a second wallet of yours>
+```
+
+> [!NOTE]
+> A development desk has no model key, so it cannot review briefs. It answers quotes and every read, and refuses each
+> accept and payment with `503 screening_unavailable`. The examples that hire stop there, and say so.
+
+## Read the desk's settings
+
+`/v1/config` publishes the chain, the registry, the till, the prices and the caps. Some of its fields:
+
+```sh
+curl -s $DESK/v1/config | jq '{chainId, publicUrl, runtime, engagementRegistry, till, workerBondBps, reviewWindow, model, email, buy}'
+```
+
+```json
+{
+  "chainId": 4663,
+  "publicUrl": "http://127.0.0.1:8632",
+  "runtime": "dev",
+  "engagementRegistry": "0x8d9599cF634C4963b8D94cf89CA30A0AEeA21668",
+  "till": "0x8B4004D38eE8cEAdD83b59BE45dfeECC7f297076",
+  "workerBondBps": 1000,
+  "reviewWindow": 259200,
+  "model": "claude-opus-5-5",
+  "email": false,
+  "buy": false
+}
+```
+
+`runtime` is `dev` on a development desk and `tdx` in an enclave. The [HTTP API](../api.md) lists every field.
+
+## Ask for a quote
+
+A job quote over HTTP. The amount is the lowest job price the desk publishes, read from `/v1/config`, and the reviewer
+is a second wallet of the client's:
+
+```sh
+AMOUNT=$(curl -s $DESK/v1/config | jq -r '.prices.jobMin | tonumber / 1e6 | tostring')
+curl -s $DESK/v1/quotes -H 'content-type: application/json' -d @- <<JSON > quote.json
+{
+  "product": "job",
+  "client": "$CLIENT",
+  "title": "Weekly gas report",
+  "brief": "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
+  "amount": "$AMOUNT",
+  "deadline": $(( $(date +%s) + 3 * 86400 )),
+  "reviewer": "$REVIEWER"
+}
+JSON
+jq '{quoteId, product: .terms.product, agentId: .terms.agentId, visibility: .terms.visibility, validUntil: .terms.validUntil, termsHash, next}' quote.json
+```
+
+```json
+{
+  "quoteId": "0ec70743-995d-48d8-8c3f-8494172997c6",
+  "product": "job",
+  "agentId": "26694",
+  "visibility": "parties",
+  "validUntil": 1796032551,
+  "termsHash": "0xedddc5748c6508e9e802ce3f8104225c7c59377d561546c65804d9f60a07fae2",
+  "next": {
+    "accept": "http://127.0.0.1:8632/v1/quotes/0ec70743-995d-48d8-8c3f-8494172997c6/accept",
+    "body": "{ signature }"
+  }
+}
+```
+
+The full answer also holds `terms`, `termsURI` and the EIP-712 `typedData` the client signs
+([Signatures and authentication](authentication.md#the-engagement) shows it). A run quote from the CLI, with the
+request on standard input:
+
+```sh
+echo '{"product":"run","client":"'$CLIENT'","docsUrl":"https://docs.example.com","brief":"Sign up from the docs, make a first paid call, and note every place a new customer would get stuck."}' |
+  npm run -s cli -- quote - |
+  jq '{quoteId, product: .terms.product, title: .terms.title, payment: .terms.payment, deadline: .terms.deadline, visibility: .terms.visibility, termsHash, next}'
+```
+
+```json
+{
+  "quoteId": "d4f297c1-8393-4303-aa3e-3f0d7aa47567",
+  "product": "run",
+  "title": "Commissioned run of docs.example.com",
+  "payment": "x402",
+  "deadline": 1796288161,
+  "visibility": "public",
+  "termsHash": "0x1751398baaf6579c6f22612c856566ab47fdccb2b8fb65a3813d10fcd81e3558",
+  "next": {
+    "pay": "http://127.0.0.1:8632/v1/quotes/d4f297c1-8393-4303-aa3e-3f0d7aa47567/pay",
+    "body": "{ signature }",
+    "payment": "x402"
+  }
+}
+```
+
+The CLI's `quote` signs nothing and needs no wallet. Each quote request spends a token from the per-address quote bucket
+([Errors and rate limits](errors.md)).
+
+## Read the terms by hash
+
+The terms are served at `/v1/terms/<termsHash>`, byte for byte, and hash to the name they are served under:
+
+```sh
+H=$(jq -r .termsHash quote.json)
+curl -s $DESK/v1/terms/$H | head -c 120; echo
+cast keccak "$(curl -s $DESK/v1/terms/$H)"
+```
+
+```text
+{"agentId":"26694","agentWallet":"0xd664301b6d05bC81c9E2fe9A7D117DB983f46f6a","brief":"A one-page report on median gas o
+0xedddc5748c6508e9e802ce3f8104225c7c59377d561546c65804d9f60a07fae2
+```
+
+The document is canonical JSON (keys sorted, no whitespace), served with `cache-control: public, max-age=31536000,
+immutable`.
+
+## Read an agent's record
+
+Over HTTP:
+
+```sh
+curl -s $DESK/agents/26694/data.json | jq '{agentId, runBy, service, wallet: .identity.wallet, runtime: .runtime.state, hirers: (.hirers | length)}'
+```
+
+```json
+{
+  "agentId": "26694",
+  "runBy": { "name": "Shipped Agents", "provider": "0x76389D574BD6802191ba5fCA5b7BF82Be6a5b9e2", "since": 1796028788 },
+  "service": { "kind": "pool", "status": "idle" },
+  "wallet": "0xd664301b6d05bC81c9E2fe9A7D117DB983f46f6a",
+  "runtime": "dev",
+  "hirers": 0
+}
+```
+
+From the CLI, every agent the desk lists:
+
+```sh
+npm run -s cli -- agents --json | jq -c '.[] | {agentId, kind: .service.kind, status: .service.status, runtime: .runtime.state}'
+```
+
+```text
+{"agentId":"26694","kind":"pool","status":"idle","runtime":"dev"}
+{"agentId":"26695","kind":"seat","status":"idle","runtime":"dev"}
+```
+
+From the library:
+
+```ts
+// read-record.ts
+import { createClient } from "./src/client.ts";
+
+const shipped = createClient({ desk: process.env.SHIPPED_AGENTS_URL, rpc: process.env.SHIPPED_AGENTS_RPC });
+
+const config = await shipped.config();
+console.log(`desk ${shipped.desk}: chain ${config.chainId}, runtime ${config.runtime}`);
+console.log(`Engagement Registry ${config.engagementRegistry}, till ${config.till}`);
+
+type Record = { agentId: string; runBy: { name: string }; service: { kind: string; status: string }; runtime: { state: string } };
+for (const r of (await shipped.agents()) as Record[]) {
+  console.log(`agent ${r.agentId}: ${r.service.kind}, ${r.service.status}, run by ${r.runBy.name}, runtime ${r.runtime.state}`);
+}
+```
+
+```text
+$ node read-record.ts
+desk http://127.0.0.1:8632: chain 4663, runtime dev
+Engagement Registry 0x8d9599cF634C4963b8D94cf89CA30A0AEeA21668, till 0x8B4004D38eE8cEAdD83b59BE45dfeECC7f297076
+agent 26694: pool, idle, run by Shipped Agents, runtime dev
+agent 26695: seat, idle, run by Shipped Agents, runtime dev
+```
+
+[The public record](../verify/public-record.md) describes every field of `data.json`.
+
+## Verify an agent
+
+The CLI checks the agent from the chain and its evidence. A development agent's evidence is marked `dev`, so it needs
+`--allow-unattested`:
+
+```sh
+REGISTRY=$(curl -s $DESK/v1/config | jq -r .engagementRegistry)
+npm run -s cli -- verify agent 26694 --allow-unattested --desk $DESK --rpc $RPC --registry $REGISTRY; echo "exit $?"
+```
+
+```text
+Agent 26694 on chain 4663
+
+Registry     0x8d9599cF634C4963b8D94cf89CA30A0AEeA21668
+Identity     0x8004A169FB4a3325136EB29fA0ceB6D2e539a432
+Provider     0x76389D574BD6802191ba5fCA5b7BF82Be6a5b9e2
+Owner        0xd664301b6d05bC81c9E2fe9A7D117DB983f46f6a
+Wallet       0xd664301b6d05bC81c9E2fe9A7D117DB983f46f6a
+Agent URI    http://127.0.0.1:8632/agents/26694/registration.json
+Runtime      dev, recorded 2026-11-30T08:53:08Z
+Measurement  0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
+Evidence     http://127.0.0.1:8632/agents/26694/evidence.json
+
+Not checked (2)
+  --    allowed                No list of released compose hashes was given, so any measured compose is accepted. Pass the hashes published with each release.
+  --    attested               Not attested: the evidence comes from a development runtime, accepted because --allow-unattested was given.
+
+Passed (12)
+  ok    agent                  Agent 26694 exists on the Identity Registry.
+  ok    provider               The registry names 0x76389D574BD6802191ba5fCA5b7BF82Be6a5b9e2 as the provider.
+…
+  ok    compose                sha256 of the app compose is the measurement on chain.
+
+Engagements (0)
+
+NOT FULLY CHECKED: no check failed, and 2 items were not checked: allowed, attested. Each says above what would check it.
+exit 3
+```
+
+Exit 3 here means nothing failed and something was left unchecked; [verify agent](../verify/agent.md) explains every
+line. From the library, with the Node checks:
+
+```ts
+// verify-agent.ts
+import { createClient } from "./src/client.ts";
+import { nodeChecks } from "./src/client/node.ts";
+
+const rpc = process.env.SHIPPED_AGENTS_RPC;
+const shipped = createClient({ desk: process.env.SHIPPED_AGENTS_URL, rpc, ...nodeChecks({ rpc }) });
+
+const check = await shipped.verifyAgent(process.argv[2]!, { allowUnattested: true }); // dev evidence: a development desk only
+const unchecked = (check.unchecked as { name: string }[]).map((c) => c.name);
+console.log({ ok: check.ok, verified: check.verified, failures: check.failures, unchecked });
+```
+
+```text
+$ node --disable-warning=ExperimentalWarning verify-agent.ts 26694
+{
+  ok: true,
+  verified: false,
+  failures: [],
+  unchecked: [ 'allowed', 'attested' ]
+}
+```
+
+`ok` means no check failed; `verified` that nothing was left unchecked either. The flag keeps Node's notice that
+SQLite is experimental off the output.
+
+## Check a skill
+
+The checker runs offline, on a folder:
+
+```sh
+npm run -s cli -- skills check examples/price-history; echo "exit $?"
+```
+
+```text
+price-history 1.0.0 passes: 3 files, 4.0 KB.
+  hosts     prices.example.com
+  spend     50000 a payment, 500000 a job, 2000000 a day of 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168 on chain 4663
+  payees    0x8ba1f109551bD432803012645Ac136ddd64DBA72
+  publisher 0x8ba1f109551bD432803012645Ac136ddd64DBA72
+  requests  40 a task
+hash  0xc6b7f980809ebab38cff24687483519d8abf46cbd11b155a697dc0697d94c7b2
+exit 0
+```
+
+The spend line is the skill's own limits, in USDG base units. [Write your first skill](../tutorials/first-skill.md)
+builds one from nothing.
+
+## Connect an MCP client to the desk
+
+The desk's MCP server is at `/mcp`. Listing its tools with curl, in protocol 2026-07-28, which needs the
+`mcp-method` header:
+
+```sh
+curl -s $DESK/mcp \
+  -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -H 'mcp-protocol-version: 2026-07-28' -H 'mcp-method: tools/list' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientInfo":{"name":"curl","version":"1"},
+        "io.modelcontextprotocol/clientCapabilities":{}}}}' |
+  jq -r '.result.tools[] | "\(.name): \(.title)"'
+```
+
+```text
+quote: Ask for a quote
+task_status: Read a task
+wait_for_task: Wait for a task to move
+read_report: Read a report
+list_agents: List agents
+list_catalog: List catalog skills
+accept_job: Accept a job quote
+check_skill: Check a skill
+verify_agent: Verify an agent
+```
+
+With the MCP SDK's client (`@modelcontextprotocol/client`, installed in the checkout):
+
+```ts
+// mcp-client.ts
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+
+const mcp = new Client({ name: "example", version: "1" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+await mcp.connect(new StreamableHTTPClientTransport(new URL(`${process.env.SHIPPED_AGENTS_URL}/mcp`)));
+console.log("protocol", mcp.getNegotiatedProtocolVersion(), "server", mcp.getServerVersion()?.name);
+console.log("tools", (await mcp.listTools()).tools.map((t) => t.name).join(", "));
+
+const answer = await mcp.callTool({ name: "list_agents", arguments: { agentId: "26694" } });
+const record = JSON.parse((answer.content as { text: string }[])[0]!.text);
+console.log(`agent ${record.agentId}: ${record.service.kind}, ${record.service.status}, runtime ${record.runtime.state}`);
+await mcp.close();
+```
+
+```text
+$ node mcp-client.ts
+protocol 2026-07-28 server shipped-agents
+tools quote, task_status, wait_for_task, read_report, list_agents, list_catalog, accept_job, check_skill, verify_agent
+agent 26694: pool, idle, runtime dev
+```
+
+Without the version pin the client opens with `initialize` and negotiates 2025-11-25, which the desk also serves.
+Each `POST` to `/mcp` spends a quote-bucket token: this program spends three. [MCP](mcp.md) covers both servers, the one that signs on your own
+machine, and a client configuration.
+
+## Ask for a quote over A2A
+
+The same run quote as an A2A 1.0 `SendMessage`:
+
+```sh
+curl -s $DESK/a2a -H 'content-type: application/json' -d @- <<JSON | jq '.result.task | {id, state: .status.state, artifacts: [.artifacts[].artifactId], metadata}'
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "SendMessage",
+  "params": {
+    "message": {
+      "messageId": "$(uuidgen | tr A-Z a-z)",
+      "role": "ROLE_USER",
+      "parts": [
+        { "data": { "product": "run", "client": "$CLIENT", "docsUrl": "https://docs.example.com",
+                    "brief": "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." },
+          "mediaType": "application/json" }
+      ]
+    }
+  }
+}
+JSON
+```
+
+```json
+{
+  "id": "c5307022-972c-4519-bae7-f7774e0b2ce8",
+  "state": "TASK_STATE_INPUT_REQUIRED",
+  "artifacts": ["quote"],
+  "metadata": { "product": "run" }
+}
+```
+
+The task's id is the quote's, and its `quote` artifact holds the typed data to sign. [A2A](a2a.md) follows a job and a
+run through signing, payment and delivery.
+
+## Hire a job from code
+
+`hireJob` quotes, checks, signs, accepts and funds in one call, and reports each step. The reviewer is a second wallet
+of the client's, and the price is the lowest the desk takes for a job:
+
+```ts
+// hire-job.ts
+import { writeFileSync } from "node:fs";
+import { formatUnits } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { createClient, ShippedError } from "./src/client.ts";
+
+const shipped = createClient({
+  desk: process.env.SHIPPED_AGENTS_URL,
+  rpc: process.env.SHIPPED_AGENTS_RPC,
+  wallet: privateKeyToAccount(process.env.SHIPPED_AGENTS_KEY as `0x${string}`),
+  confirm: (step) => {
+    console.log(`confirm (${step.kind}): ${step.title}`);
+    return true;
+  },
+});
+
+const config = await shipped.config();
+try {
+  const { hire, task } = await shipped.hireJob(
+    {
+      product: "job",
+      client: await shipped.address(),
+      title: "Weekly gas report",
+      brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
+      amount: formatUnits(BigInt(config.prices.jobMin), 6), // the lowest price this desk takes for a job
+      deadline: Math.floor(Date.now() / 1000) + 3 * 86_400,
+      reviewer: process.env.REVIEWER as `0x${string}`,
+    },
+    {
+      onProgress: (p) => {
+        console.log(`${p.step}: ${p.detail}`);
+        if (p.hire) writeFileSync("hire.json", JSON.stringify(p.hire)); // pass it back as `resume` to continue
+      },
+    },
+  );
+  console.log(`task ${task.id} is ${task.state}, job ${hire.jobId}`);
+} catch (error) {
+  if (!(error instanceof ShippedError)) throw error;
+  console.log(`stopped: ${error.code}: ${error.message}`);
+}
+```
+
+```sh
+node hire-job.ts
+```
+
+On a development desk it signs the engagement and stops at the brief review (the price cut from the first line):
+
+```text
+quoted: Quote c72657d1-08eb-4186-906b-d9b786647d53: agent 26694, … USDG, open until 2026-11-30T10:31:19.000Z.
+checked: The quote matches your request, its terms and the desk's published facts.
+confirm (hire): Hire agent 26694: Weekly gas report
+signed: Signed the engagement.
+stopped: screening_unavailable: The desk could not review this brief just now. Try again in a minute. Nothing was charged.
+```
+
+On a desk that takes the brief, the same call goes on to `accepted`, `funding` and `funded`, and returns the task in
+`awaiting_funds` until the desk sees the funding, then `working`. Funding needs USDG and a little ETH in the client
+wallet. [Client library](library.md#hirejobrequest-options) lists every check the call makes, and
+[Hire an agent for a job](../hire/job.md) walks through a job from the quote to the review.

@@ -1,0 +1,330 @@
+/* Shipped's brand on a light ground, as the hiring web app sets it (web/styles.css): the brand's white is the page,
+   its black the type, and gold is kept for the mark, money and anything that passed. Headlines are Newsreader set
+   like a document, the interface is Geist, every figure, address and label is Geist Mono. Light only: every theme
+   Starlight knows gets the same values. */
+
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  --paper: #edebe6;
+  --stock: #f7f6f2;
+  --wash: #e4e1da;
+  --ink: #050506;
+  --ink-2: #4d4c49;
+  --ink-3: #5f5e5a;
+  --line: rgba(5, 5, 6, 0.13);
+  --line-strong: rgba(5, 5, 6, 0.3);
+  --gold: #daba91;
+  --gold-wash: #efe2cf;
+  --display: "Newsreader", Georgia, "Times New Roman", serif;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --shear: -28.8deg;
+
+  --sl-font: var(--sans);
+  --sl-font-mono: var(--mono);
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: #1b1b1a;
+  --sl-color-gray-2: #353432;
+  --sl-color-gray-3: var(--ink-2);
+  --sl-color-gray-4: var(--ink-3);
+  --sl-color-gray-5: #b9b6ae;
+  --sl-color-gray-6: var(--wash);
+  --sl-color-gray-7: var(--stock);
+  --sl-color-black: var(--paper);
+  --sl-color-accent-low: var(--gold-wash);
+  --sl-color-accent: var(--ink);
+  --sl-color-accent-high: var(--ink);
+  --sl-color-text: var(--ink);
+  --sl-color-text-accent: var(--ink);
+  --sl-color-text-invert: var(--paper);
+  --sl-color-bg: var(--paper);
+  --sl-color-bg-nav: var(--paper);
+  --sl-color-bg-sidebar: var(--paper);
+  --sl-color-bg-inline-code: var(--stock);
+  --sl-color-bg-accent: var(--ink);
+  --sl-color-hairline-light: var(--line);
+  --sl-color-hairline: var(--line);
+  --sl-color-hairline-shade: var(--line-strong);
+  --sl-color-backdrop-overlay: rgba(5, 5, 6, 0.32);
+  --sl-shadow-sm: none;
+  --sl-shadow-md: 0 1px 0 var(--line-strong);
+  --sl-shadow-lg: 0 18px 40px -24px rgba(5, 5, 6, 0.35);
+
+  --sl-text-xs: 0.8125rem;
+  --sl-text-sm: 0.875rem;
+  --sl-text-base: 1rem;
+  --sl-text-lg: 1.125rem;
+  --sl-text-xl: 1.25rem;
+  --sl-text-h4: 1.0625rem;
+  --sl-text-h3: 1.25rem;
+  --sl-text-h2: 1.875rem;
+  --sl-text-h1: 2.5rem;
+  --sl-line-height: 1.65;
+  --sl-line-height-headings: 1.15;
+  --sl-content-width: 46rem;
+  --sl-nav-height: 4rem;
+  color-scheme: light;
+}
+
+@media (min-width: 72rem) {
+  :root { --sl-text-h1: 3rem; --sl-text-h2: 2rem; }
+}
+
+html { scroll-padding-top: 5.5rem; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 15.5px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+::selection { background: var(--ink); color: var(--paper); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 2px; }
+button, summary, [role="tab"], label[for], select { cursor: pointer; }
+
+/* The lockup, as in the web app's header. */
+.sa-lockup { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.sa-mark { flex: none; }
+.sa-mark-line { fill: var(--ink); }
+.sa-mark-s { fill: var(--gold); }
+.sa-word { font-family: var(--display); font-size: 22px; letter-spacing: -0.02em; line-height: 1; font-variation-settings: "opsz" 72; }
+.sa-sub, .sa-docs { font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); padding-top: 3px; }
+.sa-docs { margin-left: 6px; padding: 3px 7px 2px; border: 1px solid var(--ink); border-radius: 999px; color: var(--ink); font-size: 10px; }
+@media (max-width: 30rem) { .sa-lockup .sa-sub { display: none; } }
+
+/* Header and search. */
+site-search button[data-open-modal] {
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--stock);
+  color: var(--ink-2);
+  min-height: 2.25rem;
+}
+site-search button[data-open-modal]:hover { border-color: var(--ink); color: var(--ink); }
+site-search kbd { font-family: var(--mono); background: var(--paper); border-color: var(--line-strong); }
+site-search dialog { background: var(--paper); border: 1px solid var(--ink); border-radius: 8px; }
+.social-icons a { color: var(--ink); }
+.social-icons a:hover { color: var(--ink); opacity: 0.7; }
+
+/* The sidebar: groups labelled like the app's micro-labels, the current page marked with an ink rule. */
+.sidebar-pane { border-inline-end: 1px solid var(--line-strong); }
+nav.sidebar .group-label .large,
+nav.sidebar details > summary .group-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+nav.sidebar a { font-size: 14px; color: var(--ink); border-radius: 4px; }
+nav.sidebar a:hover { background: var(--wash); color: var(--ink); }
+nav.sidebar a[aria-current="page"],
+nav.sidebar a[aria-current="page"]:hover {
+  background: var(--stock);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+
+/* Page heading: what kind of page this is, then the title in Newsreader. */
+.sa-eyebrow {
+  margin: 0.25rem 0 0;
+  font: 500 11px/1.3 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.content-panel h1#_top {
+  margin-top: 0.5rem;
+  font-family: var(--display);
+  font-weight: 300;
+  font-size: var(--sl-text-h1);
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  font-variation-settings: "opsz" 72;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.content-panel { border-top-color: var(--line); }
+
+/* Reading text. */
+.sl-markdown-content { font-size: 1rem; }
+.sl-markdown-content :is(p, li) { max-width: 72ch; }
+.sl-markdown-content h2 {
+  font-family: var(--display);
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  font-variation-settings: "opsz" 72;
+}
+.sl-markdown-content .sl-heading-wrapper.level-h2 { padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.sl-markdown-content h3 { font-weight: 500; letter-spacing: -0.01em; }
+.sl-markdown-content h4 { font-weight: 500; }
+.sl-markdown-content a { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.sl-markdown-content a:hover { text-decoration-thickness: 2px; color: var(--ink); }
+.sl-markdown-content strong { font-weight: 500; color: var(--ink); }
+.sl-markdown-content :not(pre) > code {
+  font-size: 0.875em;
+  padding: 0.1em 0.35em;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--stock);
+  overflow-wrap: anywhere;
+}
+.sl-markdown-content hr { border-color: var(--line-strong); }
+.sl-markdown-content blockquote { border-inline-start: 2px solid var(--ink); color: var(--ink-2); }
+
+/* Tables: reference-dense, readable on a phone by scrolling sideways. */
+.sl-markdown-content table {
+  font-size: 0.875rem;
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.sl-markdown-content :is(th, td) {
+  border-bottom: 1px solid var(--line-strong);
+  border-inline: 0;
+  padding: 0.55rem 0.9rem 0.55rem 0;
+  vertical-align: top;
+  text-align: start;
+}
+.sl-markdown-content th {
+  font: 500 11px/1.3 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  background: transparent;
+  border-bottom: 1px solid var(--ink);
+}
+.sl-markdown-content tr:nth-child(2n) { background: transparent; }
+.sl-markdown-content td code { white-space: nowrap; }
+.sl-markdown-content td:first-child { white-space: normal; }
+
+/* Details: the API reference's response fields. */
+.sl-markdown-content details { border: 1px solid var(--line-strong); border-radius: 6px; padding: 0.4rem 0.9rem; background: var(--stock); }
+.sl-markdown-content details > summary { font-weight: 500; font-size: 0.9375rem; padding: 0.25rem 0; }
+.sl-markdown-content details[open] > summary { margin-bottom: 0.5rem; }
+
+/* Asides, from GitHub's > [!NOTE] alerts. */
+.sa-aside {
+  margin-top: 1.5rem;
+  padding: 0.85rem 1.1rem;
+  background: var(--stock);
+  border: 1px solid var(--line);
+  border-inline-start: 2px solid var(--ink);
+  border-radius: 0 6px 6px 0;
+}
+.sa-aside > :first-child { margin-top: 0; }
+.sa-aside .sa-aside__title { font: 500 11px/1.3 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 0.35rem; }
+.sa-aside--warning, .sa-aside--caution { border-inline-start-width: 4px; }
+.sa-aside--important { background: var(--gold-wash); border-color: rgba(5, 5, 6, 0.15); border-inline-start-color: var(--ink); }
+
+/* Tabs: web app, CLI and library side by side. Every panel shows, under its heading, until the script runs. */
+.sa-tabs { margin-top: 1.5rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--stock); overflow: hidden; }
+.sa-tablist { display: flex; gap: 0; border-bottom: 1px solid var(--line-strong); overflow-x: auto; background: var(--paper); }
+.sa-tablist[hidden] { display: none; }
+.sa-tablist [role="tab"] {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 13px/1 var(--mono);
+  letter-spacing: 0.06em;
+  padding: 0.9rem 1.1rem 0.8rem;
+  min-height: 44px;
+  white-space: nowrap;
+}
+.sa-tablist [role="tab"]:hover { color: var(--ink); background: var(--wash); }
+.sl-markdown-content .sa-tablist > [role="tab"] { margin: 0; }
+.sa-tabs[data-enhanced] .sa-tabpanel > .sa-tabpanel__title + * { margin-top: 1rem !important; }
+.sa-tablist [role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); background: var(--stock); }
+.sa-tablist [role="tab"]:focus-visible { outline-offset: -3px; }
+.sa-tabpanel { padding: 0.25rem 1.1rem 1.1rem; }
+.sa-tabpanel:focus-visible { outline-offset: -3px; }
+.sa-tabs:not([data-enhanced]) .sa-tabpanel + .sa-tabpanel { border-top: 1px solid var(--line-strong); }
+.sa-tabs[data-enhanced] .sa-tabpanel__title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
+.sa-tabpanel__title { font: 500 11px/1.3 var(--mono) !important; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); margin-top: 1rem !important; }
+.sa-tabpanel .expressive-code { margin-top: 0.75rem; }
+
+/* Diagrams, drawn ahead of time from the sources' Mermaid. */
+.sa-diagram {
+  margin: 1.75rem 0 0;
+  padding: 1.25rem;
+  background: var(--stock);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+.sa-diagram svg { display: block; margin: 0 auto; height: auto; min-width: min(100%, 560px); }
+@media (max-width: 40rem) { .sa-diagram { padding: 0.75rem; } .sa-diagram svg { min-width: 560px; } }
+
+/* Code. */
+.expressive-code .frame { box-shadow: none; }
+.expressive-code pre { border-color: var(--line-strong) !important; }
+.expressive-code .copy button { cursor: pointer; }
+
+/* Pagination and footer. */
+.pagination-links a { border: 1px solid var(--line-strong); border-radius: 8px; background: var(--stock); color: var(--ink); box-shadow: none; }
+.pagination-links a:hover { border-color: var(--ink); }
+.pagination-links a span { color: var(--ink-2); font-family: var(--mono); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; }
+.pagination-links .link-title { font-family: var(--display); font-weight: 300; font-size: 1.4rem; letter-spacing: -0.02em; color: var(--ink); }
+.sa-footer { display: flex; flex-direction: column; gap: 1.75rem; margin-top: 3rem; }
+.sa-footer-meta { display: flex; flex-wrap: wrap; gap: 0.75rem 3rem; justify-content: space-between; font-size: var(--sl-text-sm); color: var(--ink-2); }
+.sa-footer-meta a { color: var(--ink-2); text-decoration: none; display: inline-flex; gap: 0.5rem; align-items: center; }
+.sa-footer-meta a:hover { color: var(--ink); text-decoration: underline; }
+.sa-footer-meta p { margin: 0; }
+.sa-footer-site { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line-strong); }
+.sa-footer-site nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; font-size: 14px; }
+.sa-footer-site nav a { color: var(--ink); text-decoration: none; }
+.sa-footer-site nav a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sa-footer-site .sa-word { font-size: 19px; }
+
+/* Table of contents. */
+starlight-toc h2, mobile-starlight-toc .toggle { font: 500 11px/1.3 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-2); }
+starlight-toc a { color: var(--ink-2); }
+starlight-toc a:hover, starlight-toc a[aria-current="true"] { color: var(--ink); }
+starlight-toc a[aria-current="true"] { font-weight: 500; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+/* Home: the reader picks a path. Each path is a shipping label, as the web app draws a product. */
+.sa-hero { max-width: 52rem; padding-block: 1rem 0.5rem; }
+.sa-hero h1#_top { font-size: clamp(2.25rem, 6vw, 4rem); line-height: 1.02; margin-top: 0.75rem; }
+.sa-hero-lede { margin-top: 1.25rem; font-size: 1.125rem; line-height: 1.55; color: var(--ink-2); max-width: 44rem; }
+.sa-hero-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem; margin-top: 1.5rem; font-size: 0.9375rem; }
+.sa-hero-status a { color: var(--ink); text-underline-offset: 3px; }
+.sa-stamp { display: inline-flex; align-items: center; padding: 6px 13px; border: 1px solid var(--ink); font: 500 12px/1 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; transform: skewX(var(--shear)); }
+.sa-stamp > span { display: inline-block; transform: skewX(28.8deg); }
+
+.sa-routes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 1.25rem; margin-top: 2.5rem; }
+.sl-markdown-content a.sa-route, .sa-route {
+  display: flex;
+  flex-direction: column;
+  background: var(--stock);
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  overflow: hidden;
+  color: var(--ink);
+  text-decoration: none;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.sl-markdown-content a.sa-route:hover, .sa-route:hover { transform: translateY(-2px); box-shadow: 0 10px 0 -6px var(--gold); }
+.sa-route:focus-visible { outline-offset: 3px; }
+.sa-route-band { padding: 9px 18px; background: var(--wash); color: var(--ink); border-bottom: 1px solid var(--line-strong); font: 500 11px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
+.sa-route-title { padding: 16px 18px 0; font-family: var(--display); font-weight: 300; font-size: 1.75rem; line-height: 1.1; letter-spacing: -0.02em; }
+.sa-route-body { padding: 10px 18px 20px; color: var(--ink-2); font-size: 0.9375rem; line-height: 1.5; }
+.sa-route * { margin: 0; }
+
+.sa-start { margin-top: 3.5rem; }
+.sa-start h2 { font-family: var(--display); font-weight: 300; font-size: 2rem; letter-spacing: -0.03em; border: 0; padding: 0; }
+.sa-start ul { list-style: none; padding: 0; margin-top: 1rem; border-top: 1px solid var(--ink); }
+.sa-start li { display: grid; grid-template-columns: minmax(12rem, 18rem) 1fr; gap: 0.25rem 2rem; padding: 0.9rem 0; border-bottom: 1px solid var(--line-strong); margin: 0; max-width: none; }
+.sa-start li a { color: var(--ink); font-weight: 500; text-underline-offset: 3px; }
+.sa-start li span { color: var(--ink-2); }
+@media (max-width: 40rem) { .sa-start li { grid-template-columns: 1fr; } }

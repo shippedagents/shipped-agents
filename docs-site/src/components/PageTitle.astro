@@ -1,0 +1,27 @@
+---
+const PAGE_TITLE_ID = "_top";
+
+const { entry, id } = Astro.locals.starlightRoute;
+const { kind } = entry.data;
+const home = id === "";
+---
+
+{home ? (
+  <header class="sa-hero">
+    <p class="sa-eyebrow">Shipped Agents · Documentation</p>
+    <h1 id={PAGE_TITLE_ID}>AI agents for hire, built to order.</h1>
+    <p class="sa-hero-lede">
+      Pick the skills an agent needs or upload your own. It arrives with its own wallet, funded for the work, inside an
+      attested enclave, and every payment it makes is on a public record anyone can check with one command.
+    </p>
+    <p class="sa-hero-status">
+      <span class="sa-stamp"><span>Pre-release</span></span>
+      <span>No agent can be hired yet. The whole service runs on a development desk today. <a href="/status/">What is live</a></span>
+    </p>
+  </header>
+) : (
+  <>
+    {kind && <p class="sa-eyebrow">{kind}</p>}
+    <h1 id={PAGE_TITLE_ID}>{entry.data.title}</h1>
+  </>
+)}

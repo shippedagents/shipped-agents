@@ -1,0 +1,95 @@
+// Turns the repository's GitHub-flavoured Markdown into site pages without changing how it reads on GitHub:
+//
+// - relative links: to a page on the site when the target is one, otherwise to the file on GitHub;
+// - ```mermaid blocks: the SVG rendered ahead of time by scripts/diagrams.mjs (the build fails if one is missing);
+// - <!-- tabs --> ... <!-- /tabs -->: the #### headings between the markers become tabs;
+// - > [!NOTE] and the other GitHub alerts: asides.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, posix } from "node:path";
+import { visit } from "unist-util-visit";
+import { REPO, SLUG_OF } from "../pages.mjs";
+import { diagramFile } from "../scripts/diagram-key.mjs";
+
+const ROOT = join(import.meta.dirname, "..", "..");
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+
+function resolveLink(url, source) {
+  if (!url || SCHEME.test(url) || url.startsWith("#") || url.startsWith("/")) return url;
+  const [path, hash] = url.split("#");
+  const target = posix.normalize(posix.join(posix.dirname(source), decodeURIComponent(path)));
+  const slug = SLUG_OF.get(target);
+  const anchor = hash ? `#${hash}` : "";
+  if (slug !== undefined) return `/${slug}${slug ? "/" : ""}${anchor}`;
+  const file = join(ROOT, target);
+  if (!existsSync(file)) throw new Error(`${source} links to ${url}, which is not in the repository.`);
+  return `${REPO}/${statSync(file).isDirectory() ? "tree" : "blob"}/main/${target}${anchor}`;
+}
+
+const ALERTS = { NOTE: "Note", TIP: "Tip", IMPORTANT: "Important", WARNING: "Warning", CAUTION: "Caution" };
+
+function alert(node) {
+  const first = node.children[0];
+  const text = first?.type === "paragraph" ? first.children[0] : null;
+  const match = text?.type === "text" ? /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/.exec(text.value) : null;
+  if (!match) return;
+  text.value = text.value.slice(match[0].length);
+  if (!text.value && first.children.length > 1 && first.children[1].type === "break") first.children.splice(0, 2);
+  else if (!text.value) first.children.shift();
+  if (first.children.length === 0) node.children.shift();
+  const kind = match[1].toLowerCase();
+  node.data = { hName: "aside", hProperties: { className: ["sa-aside", `sa-aside--${kind}`], ariaLabel: ALERTS[match[1]] } };
+  node.children.unshift({ type: "paragraph", data: { hProperties: { className: ["sa-aside__title"] } }, children: [{ type: "text", value: ALERTS[match[1]] }] });
+}
+
+let groups = 0;
+
+function tabs(tree) {
+  const children = tree.children;
+  for (let i = 0; i < children.length; i++) {
+    if (children[i].type !== "html" || children[i].value.trim() !== "<!-- tabs -->") continue;
+    const end = children.findIndex((n, j) => j > i && n.type === "html" && n.value.trim() === "<!-- /tabs -->");
+    if (end < 0) throw new Error("A <!-- tabs --> block has no <!-- /tabs --> after it.");
+    const inside = children.slice(i + 1, end);
+    const panels = [];
+    for (const node of inside) {
+      if (node.type === "heading" && node.depth === 4) panels.push({ label: node.children.map((c) => c.value ?? "").join(""), nodes: [node] });
+      else if (panels.length) panels.at(-1).nodes.push(node);
+      else throw new Error("Content inside <!-- tabs --> comes before the first #### heading.");
+    }
+    const group = ++groups;
+    const tablist = {
+      type: "tablist",
+      data: { hName: "div", hProperties: { className: ["sa-tablist"], role: "tablist", hidden: true } },
+      children: panels.map((p, k) => ({
+        type: "tab",
+        data: { hName: "button", hProperties: { type: "button", role: "tab", id: `tab-${group}-${k}`, ariaControls: `panel-${group}-${k}`, ariaSelected: k === 0 ? "true" : "false", tabIndex: k === 0 ? 0 : -1, dataLabel: p.label } },
+        children: [{ type: "text", value: p.label }],
+      })),
+    };
+    const sections = panels.map((p, k) => {
+      p.nodes[0].data = { hProperties: { className: ["sa-tabpanel__title"] } };
+      return { type: "tabpanel", data: { hName: "div", hProperties: { className: ["sa-tabpanel"], role: "tabpanel", id: `panel-${group}-${k}`, ariaLabelledby: `tab-${group}-${k}`, dataLabel: p.label, tabIndex: 0 } }, children: p.nodes };
+    });
+    children.splice(i, end - i + 1, { type: "tabs", data: { hName: "div", hProperties: { className: ["sa-tabs"], dataTabs: "" } }, children: [tablist, ...sections] });
+  }
+}
+
+export default function remarkShipped() {
+  return (tree, file) => {
+    const source = file.data.astro?.frontmatter?.source;
+    if (!source) return;
+    groups = 0;
+    visit(tree, (node) => {
+      if ((node.type === "link" || node.type === "definition") && node.url) node.url = resolveLink(node.url, source);
+      if (node.type === "blockquote") alert(node);
+    });
+    visit(tree, "code", (node, index, parent) => {
+      if (node.lang !== "mermaid") return;
+      const svg = diagramFile(node.value);
+      if (!existsSync(svg)) throw new Error(`${source} has a diagram with no rendered SVG. Run npm run diagrams in docs-site.`);
+      parent.children[index] = { type: "html", value: `<figure class="sa-diagram">${readFileSync(svg, "utf8")}</figure>` };
+    });
+    tabs(tree);
+  };
+}
+

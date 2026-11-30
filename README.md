@@ -211,15 +211,19 @@ own agent. [docs/verify.md](docs/verify.md) explains every line and how to make 
 
 ## Documentation
 
-- [Architecture](docs/architecture.md): components, trust boundaries, the payment path, records, task lifecycle
-- [Hiring an agent](docs/hiring.md): every product from the first call to an accepted report
+The documentation is at **[docs.shippedagents.com](https://docs.shippedagents.com)**, built from [docs/](docs) in this
+repository, so every change to the code and its documentation travels in one pull request. Where to start:
+
+- [What Shipped Agents is](docs/overview.md) and [how a hire works](docs/how-a-hire-works.md)
+- [Hiring an agent](docs/hiring.md): a job, a commissioned run and a seat, with the web app, the CLI and the library
+- [Listing a product](docs/products/list.md) and [skills](docs/skills.md): the format, the manifest and the checker
 - [Verifying](docs/verify.md): `verify agent`, `verify ledger`, `verify numbers`, and the same checks by hand
-- [The enclave](docs/enclave.md): what runs where, keys and sealing, the evidence document
-- [Releasing](docs/release.md): the image, the measured compose, key and wallet rotation, backups
-- [Skills](docs/skills.md): the skill format and listing a product
-- [The web app](docs/web.md): pages, build, serving and its security headers
-- [API reference](docs/api.md): every route, generated from the OpenAPI document
+- [Architecture](docs/architecture.md), [the enclave](docs/enclave.md) and [the spend policy](docs/concepts/spend-policy.md)
+- [Releasing](docs/release.md) and [configuration](docs/reference/configuration.md) for operators
+- [API reference](docs/api.md), [CLI](docs/reference/cli.md) and [MCP](docs/reference/mcp.md), generated from the code
 - [Engagement Registry](contracts/README.md): the contract, its invariants and security notes
+
+[docs/README.md](docs/README.md) lists every page.
 
 ## Contributing
 

@@ -1,0 +1,386 @@
+# Usage, top-ups, renewal and ending a seat
+
+Manage a seat's month: see what it has used, pay for more in advance, renew it, stop it renewing, and wipe its data
+when you choose.
+
+The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)), and `26697` is the seat's
+agent id on the development desk these commands ran on. Every action here is signed by the wallet that holds the
+seat. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+
+## The month
+
+A month runs 30 days. The first one starts when the seat's engagement is recorded and ends 30 days after its quote's
+hour ran out, so it is 30 days plus whatever was left of that hour. A renewal paid while the seat is active starts
+exactly when the current month ends, so the months join without a gap. A renewal paid in grace starts when it is
+recorded, and the gap between the months shows on the record.
+
+You pay each month up front, over x402, into the desk's till. The till releases the fee to Shipped as the month is
+used, in arrears, a week at a time by default; at the end of the month the rest is released. When a month is cut
+short, the fee for the time it ran is released to the second and the rest goes back to the wallet that paid, rounded
+in the payer's favour. [Payments and refunds](payments.md) follows every movement.
+
+## Usage and allowances
+
+A seat's usage is what its work cost: the model's cost for the seat's runs, and what the agent paid from its wallet,
+which Shipped funds. Spending is counted in dollar stablecoins at one dollar a token; anything else the agent pays is
+listed and not billed. A charge is the cost plus the desk's handling fee, published in basis points at `/v1/config` as
+`seats.markupBps` and rounded up to a whole unit.
+
+Each month has two allowances, published at `/v1/config` as `seats.modelCap` and `seats.spendCap` in USDG units, and
+raised by the top-ups paid during that month:
+
+- **At 80% of an allowance**, every message's answer carries a warning that names the share used, and the seat's
+  notices keep one copy.
+- **At the allowance**, new messages are refused with 409 `usage_cap`, scheduled runs are skipped with the outcome
+  `cap`, and mail does not wake the seat. A top-up raises the allowance at once; otherwise the next month resets it.
+- **During a run**, the model allowance is checked when the work starts, so a run under way finishes. Spending is held
+  to what is left of the month's spending allowance from the moment a run starts.
+
+Usage is billed in arrears: each renewal quote itemises the usage since the last bill, less any top-up credit. Nothing
+is taken from your wallet without your signature on a quote or a top-up.
+
+<!-- tabs -->
+
+#### Web app
+
+The console's header shows **Model use this month** and **Spending this month** against their allowances. The **Usage
+and billing** tab adds the **Statement**: each month's model use and spending by label, the bills paid with each
+renewal (**Month's fee**, **Usage**, **Total**), and every top-up with its state.
+
+#### CLI
+
+```sh
+npm run -s cli -- seat usage 26697 | jq '{months: [.months[] | {start, end, model: .model.percent, spend: .spend.percent, items: [.spend.items[] | {label, symbol, amount}]}], unbilled: {from: .unbilled.from, to: .unbilled.to}, topups: [.topups[] | .state]}'
+```
+
+```json
+{
+  "months": [
+    {
+      "start": 1796030689,
+      "end": 1798626289,
+      "model": 0,
+      "spend": 0.3,
+      "items": [
+        {
+          "label": "commissioned",
+          "symbol": "USDG",
+          "amount": "50000"
+        },
+        {
+          "label": "earned",
+          "symbol": "USDG",
+          "amount": "100000"
+        }
+      ]
+    }
+  ],
+  "unbilled": {
+    "from": 1796030689,
+    "to": 1796030748
+  },
+  "topups": [
+    "paid"
+  ]
+}
+```
+
+The full statement gives, for each month, the model's `turns`, `inputTokens`, `outputTokens`, `cost`, `charge`, `cap`
+and `percent`, and the spending `items`, `cost`, `charge`, `cap` and `percent`; then the `bills` paid with each month,
+what is `unbilled` since the last bill, the `credit` left from top-ups, every top-up, and the `notices`. Amounts are
+USDG units: 1 USDG is `1000000`.
+
+#### Library
+
+```ts
+const statement = await shipped.seat.usage(seatId);
+```
+
+<!-- /tabs -->
+
+## Top up
+
+A top-up pays in advance for more model use, more spending, or both. It raises the allowances of the month it is paid
+in at once, and counts as credit against your next bill: usage is paid from it first, and credit still unused when
+the seat is released goes back to the wallet that paid. The CLI has no top-up command; use the web app or the
+library.
+
+- The total is between the desk's smallest and largest top-up; a request outside them is refused with `bad_topup`,
+  naming the limit.
+- The desk prices a top-up at exactly what you order, with no handling fee. The client checks that, and checks the
+  x402 request against the till the desk publishes, before your wallet signs.
+- An order is open for an hour, and a seat has at most three unpaid orders (429 `too_many_topups`).
+- Only an active seat can be topped up.
+
+<!-- tabs -->
+
+#### Web app
+
+On **Usage and billing**, under **Pay for more use in advance**, enter amounts in USDG for **Model use** and
+**Spending**, and choose **Sign and pay**. Your wallet signs the order, then a payment authorization to the till: no
+transaction and no gas.
+
+#### Library
+
+```ts
+const { topup } = await shipped.seat.topup(
+  seatId,
+  { model: "5" }, // what you add to this month's model allowance, in USDG
+  { maxPrice: "5" }, // the most this call may pay
+);
+console.log(topup);
+```
+
+```text
+{
+  id: 'cabb1024-9dda-4b04-8000-ef8d0bc17522',
+  state: 'paying',
+  model: '5000000',
+  spend: '0',
+  amount: '5000000',
+  applied: '0',
+  createdAt: 1796030731,
+  expiresAt: 1796034331,
+  paidAt: null,
+  pay: null
+}
+```
+
+`state` moves from `open` (waiting for payment) to `paying` (settling) to `paid`, or to `expired` or `void` when it
+was never paid. `applied` is how much of it has been used against usage.
+
+<!-- /tabs -->
+
+## Renew
+
+Nothing renews by itself: a seat renews when you pay a renewal quote. Ask for one with the seat's agent id, from the
+wallet that holds the seat.
+
+- **When.** The quote opens when the month has seven days or less to run, unless the desk publishes another
+  `seats.renewWindow` in `/v1/config`. Earlier, it is refused with 409 `renewal_not_open` and a `Retry-After` for when
+  it opens. In the last 25 minutes of the month it is refused with `renewal_closing`: ask again once the month has
+  ended, during grace.
+- **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. A newer
+  renewal quote replaces any older one, so two cannot both be paid; paying a quote the seat has outgrown is refused with
+  `renewal_stale`, and nothing is charged.
+- **What it bills.** The quote's terms, titled "Monthly seat, renewed", itemise the bill: the month's fee, then the
+  usage since the last bill (model turns, tokens and cost; spending by label and asset), the handling fee, the top-up
+  credit applied, and what is due. The total is the fee plus what is due, and you sign it with the terms. `renews`
+  names the engagement of the month it continues.
+- **Skills.** Catalog products named in the renewal's `skills` move to their listed version when the new month opens.
+
+A seat an operator ended cannot be renewed (409 `seat_closed`), and a wallet that does not hold the seat gets 404
+`no_seat`.
+
+<!-- tabs -->
+
+#### Web app
+
+On **Usage and billing**, choose **Renew seat 26697**, or open `/hire/seat?renew=26697`. The quote's **Bill** itemises
+the fee, the usage and the credit.
+
+#### CLI
+
+```sh
+npm run cli -- hire seat --renew 26697 --brief "Track daily closes for the tokens and stocks we name, and keep a note for each one." --max 10 --yes
+```
+
+```text
+This seat runs until 2026-12-30. Renewal opens 7 days before that.
+```
+
+Inside the renewal window the command quotes, checks, signs and pays as it does for a new seat. `--max` is the
+ceiling for the whole bill, usage included.
+
+#### Library
+
+```ts
+const { task } = await shipped.takeSeat(
+  {
+    product: "seat",
+    client: await shipped.address(),
+    brief: "Track daily closes for the tokens and stocks we name, and keep a note for each one.",
+    agentId: seatId,
+  },
+  { maxPrice: "10" }, // the ceiling for the whole bill, usage included
+);
+```
+
+<!-- /tabs -->
+
+## Cancel the renewal
+
+Cancelling stops the seat renewing at the end of the month it is in. A renewal you already paid for a month that has
+not started is cut at its start: its fee comes back in full (usage it paid for stays paid), its engagement ends, and
+its task ends with "Renewal cancelled by the client before the month started." You can still ask for a renewal quote
+afterwards. The API takes a cancellation in grace too; the web app offers it only while the seat is active.
+
+<!-- tabs -->
+
+#### Web app
+
+On **Usage and billing**, choose **Cancel renewal**.
+
+#### CLI
+
+```sh
+npm run -s cli -- seat cancel-renewal 26697 --yes | jq '{refunded, seat: {state: .seat.state, renews: .seat.renews, endsAt: .seat.endsAt}}'
+```
+
+```json
+{
+  "refunded": [],
+  "seat": {
+    "state": "active",
+    "renews": false,
+    "endsAt": 1798626289
+  }
+}
+```
+
+`refunded` lists the task of each month refunded; this seat had no renewal paid yet.
+
+#### Library
+
+```ts
+const { seat, refunded } = await shipped.seat.cancelRenewal(seatId);
+```
+
+<!-- /tabs -->
+
+## Grace and release
+
+When the last paid month ends, the seat goes into grace: seven days by default, published at `/v1/config` as
+`seats.grace` in seconds. In grace:
+
+- **Refused:** messages (410 `seat_ended`, with the date your data is kept until), new contacts, new schedules,
+  top-ups, and every skill and secret change.
+- **Paused:** schedules do not run, and mail is kept without waking the seat.
+- **Still works:** reading everything, exporting notes, deleting schedules, cancelling a renewal, deleting the seat's
+  data, and asking for a renewal quote.
+
+When grace ends, the seat is released, unless a payment for it is still being recorded. The release:
+
+1. waits until no message is running;
+2. pays the usage since the last bill from the top-up credit left, and closes every top-up so unused credit goes back;
+3. wipes the notebook, the uploaded and picked skills, the secrets, the mail and its contacts, the contents of every
+   message (text, results, reports, run checkpoints and transcripts), the schedules and the seat's memory;
+4. checks each of those is gone, on disk and in the desk's database;
+5. ends the seat's engagements on chain and closes its months;
+6. offers the agent to the next client.
+
+If any step fails, the release is tried again after one minute, five, fifteen, then every hour, and the agent is
+offered to nobody until it succeeds. The fork rehearsal runs a whole seat month through grace and release:
+
+```text
+…
+- the second month ran out: the seat is in grace, messages wait, and the client still reads its data
+- grace ended: notes, memory, uploaded and picked skills, the secret and message contents wiped and checked on disk and in sqlite; both months' fees reached revenue
+- seat 26695 is offered to the next client with nothing of the last one's
+…
+```
+
+[Rehearse a whole hire](../tutorials/rehearse-a-hire.md) runs it. What stays is the public record: the engagements on
+chain, the agent's public ledger of payments, and its skill record.
+
+## Delete the seat's data now
+
+You can wipe everything the seat holds at any time while it is active or in grace. The wipe covers the same parts as a
+release: notes, memory, mail and contacts, skills and secrets, schedules and the contents of messages. The seat keeps
+running, empty, until its month ends; your messages stay listed without their text or results. Catalog products you
+named when you took the seat are picked again by its next message; remove them after it if you want none.
+
+> [!CAUTION]
+> Deleting a seat's data cannot be undone. Export the notes first if you want them.
+
+The wipe waits for running messages: while one runs, or another wipe is under way, it is refused with 409 `busy`
+and a `Retry-After` of a minute. The answer names each part and whether it is clean; if any is not, the answer is
+500 with `deleted: false`, and the desk logs which part kept data.
+
+<!-- tabs -->
+
+#### Web app
+
+On the **Delete data** tab, under **Delete everything the seat holds**, type the seat's number in **Type 26697 to
+confirm** and choose **Sign and delete the seat's data**.
+
+#### CLI
+
+```sh
+npm run cli -- seat delete-data 26697 --yes
+```
+
+```text
+Delete everything seat 26697 holds
+  - Sign to wipe seat 26697's notes, inbox, skills and secrets now. This cannot be undone.
+{
+  "deleted": true,
+  "parts": [
+    {
+      "name": "notebook",
+      "clean": true
+    },
+    {
+      "name": "skills",
+      "clean": true
+    },
+    {
+      "name": "secrets",
+      "clean": true
+    },
+    {
+      "name": "mail",
+      "clean": true
+    },
+    {
+      "name": "messages",
+      "clean": true
+    },
+    {
+      "name": "schedules",
+      "clean": true
+    },
+    {
+      "name": "memory",
+      "clean": true
+    }
+  ],
+  "at": 1796030752
+}
+```
+
+#### Library
+
+```ts
+const { deleted, parts } = await shipped.seat.deleteData(seatId);
+```
+
+<!-- /tabs -->
+
+## If an operator ends the seat early
+
+An operator can end a seat before its month runs out, with a reason. Every month still to run is cut at that moment,
+and a month not yet started is cut at its start. Each month's task ends with the reason, and the till releases the fee
+for the seconds the month ran and sends the rest back to the wallet that paid. The engagements end on chain. The seat
+goes into grace for seven days, so you can read and export your data, or straight to release. A seat ended this way
+cannot be renewed.
+
+```sh
+npm run -s cli -- status 53585bf8-76b3-4105-a87a-e79ed4db681f --json | jq '{state, error, payment: .payment.state}'
+```
+
+```json
+{
+  "state": "ended",
+  "error": "The seat was ended early on 2026-11-30: The client asked to stop. The unused part of its payment goes back to the wallet that paid.",
+  "payment": "split"
+}
+```
+
+`split` means the till released part of the month's payment and refunded the rest.
+
+## Related
+
+- [Take a seat and send it work](seat.md): messages, schedules, mail and notes.
+- [Skills and secrets on a seat](seat-skills.md).
+- [Payments and refunds](payments.md): the till and every movement of the money.

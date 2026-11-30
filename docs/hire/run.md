@@ -1,0 +1,185 @@
+# Commission a run of your product
+
+An agent uses your product the way a new customer would, from its public docs and with real money, and reports every
+step, every payment and every place it got stuck.
+
+The agent pays your product from its own wallet, which Shipped funds, so the run shows what a stranger meets when they
+pay you for the first time. You set up the wallet and the CLI or library once: [Before you hire](../hiring.md).
+The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output), and the output below comes from a development desk. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+
+## What a run does
+
+| | |
+| --- | --- |
+| Where it starts | The docs address you give, an `https` URL. The agent is told to use your product from its public docs and nothing else. |
+| What it does | What your brief asks, in 20 to 1,500 characters: sign up, make a first paid call, note each place a new customer would get stuck. |
+| What it pays with | Real money from the agent's own wallet, within the caps every agent works under ([The spend policy](../concepts/spend-policy.md)). |
+| How long it runs | Up to the desk's limit for one task, two hours unless the desk sets another. The terms name a deadline three days out, and the web app shows it as **Report due**, but the run itself stops at the task limit. |
+| What it costs | The desk's price for a run, published at `/v1/config` as `prices.run`. The client refuses a quote at any other price. |
+| How it is paid | Over x402, into the desk's till, before the run starts. Your wallet needs USDG and no ETH. |
+| What you get | A report titled "Commissioned run of" your docs' host, public by default. |
+
+Your docs' own site needs no skill. The agent may call any host on the docs address's site, its registrable domain (for
+`https://docs.example.com`, `example.com` and every host under it; a docs host on a shared suffix such as
+`acme.github.io` is its own site), and every x402 payment it makes there is labelled Commissioned. Calls to any other
+host need a skill that declares that host.
+
+## Name your product's payment addresses
+
+Payments the agent makes to your product are labelled Commissioned, because your own team paid for them. The desk
+recognises your product by the addresses it is paid at, so list each one as `ownPayees`, up to 20. Leave out your own
+wallet: it always counts as yours, and listing it is refused with `bad_payees`.
+
+A payment is Commissioned when it goes to the wallet that commissioned the run, to one of its `ownPayees`, to a product
+in the catalog whose owner is one of those, to a catalog product whose skill declares a host on the docs' site (that
+product counts as yours on this run), or through an x402 call to the docs' own site. Any other payment is Earned:
+another product the run needed, which it bought the way it would on a client's paid job.
+
+> [!NOTE]
+> A payment to a wallet you did not list is labelled Earned, as any other product's would be. The label is fixed when
+> the payment is made, from the terms you signed.
+
+## Commission it
+
+<!-- tabs -->
+
+#### Web app
+
+Open the desk and choose **Commission a run**. Under **Your product**, fill in **Docs address** and **What a new
+customer should do**. Under **Where your product is paid**, enter one address per line in **Payment addresses**, at
+most 20. Under **Who can read the report**, keep **Anyone with its link** or choose **Only you**. Choose **Get a
+quote**.
+
+On **Your quote**, choose **Review what you sign**, then **Sign and pay**. Your wallet signs twice: the engagement,
+then the EIP-3009 authorization that moves exactly the quoted price to the desk's till. Neither is a transaction, so
+the wallet pays no gas.
+
+#### CLI
+
+```sh
+npm run cli -- hire run --docs https://docs.example.com \
+  --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." \
+  --payee 0x948b86669edB9A84d7694208e9d3b95819E61B40 \
+  --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
+```
+
+```text
+The quote matches your request, its terms and the desk's published facts.
+
+Hire agent 26694: Commissioned run of docs.example.com
+  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26694 (EIP-712, recorded on the Engagement Registry 0x9edf27C30B3046d24cb1432131c95F0912e3a9FE on chain 4663).
+…
+  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8662/v1/terms/0xbfd790444d3a2ae0691ecdcf0c4c5460472a8ae503939b15ec5f9492e76c72d4
+…
+Signed the engagement.
+…
+Task 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1: The payment is being settled.
+The engagement is being recorded and the job opened.
+The agent is working.
+The report is delivered.
+…
+Task        34c793ec-0c6c-42cf-bfaa-dd7cfff466e1
+Product     run
+State       The report is delivered.
+Agent       26694
+Client      0x8D52fE728aABAFf5e0A01f75cc1d92BD42573Bc1
+Engagement  2
+Report      http://127.0.0.1:8662/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/report (public)
+Envelope    http://127.0.0.1:8662/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/envelope
+…
+Updated     2026-11-30 09:01:20Z
+
+Read and verify the report: shipped-agents report 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1
+```
+
+The wallet that paid held no ETH. The lines cut here state the price and the till it is paid into, the settlement
+transaction, and the payment's state, `released` once the report was delivered. `--max` is needed every time, with or
+without `--yes`; `--visibility parties` keeps the report to you; `--resume <quoteId>` continues a run that stopped,
+and nothing is paid twice.
+
+#### Library
+
+```ts
+const { task } = await shipped.commissionRun(
+  {
+    product: "run",
+    client: await shipped.address(),
+    docsUrl: "https://docs.example.com",
+    brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck.",
+    ownPayees: ["0x948b86669edB9A84d7694208e9d3b95819E61B40"],
+  },
+  { maxPrice: "5" }, // a ceiling: the most this run may cost
+);
+const done = await shipped.waitFor(task.id);
+```
+
+`commissionRun` returns as soon as the desk holds the payment, with the task in `paying`. A price over `maxPrice`, or
+over what is left of the client's `limit`, throws `OverLimit` before anything is signed.
+
+<!-- /tabs -->
+
+## What the client checks before it pays
+
+The desk asks for the payment with an HTTP 402 answer. The client signs only when that answer asks for exactly what the
+quote says:
+
+- x402 version 2, for this quote's payment address and no other;
+- the `exact` scheme in USDG on Robinhood Chain, under USDG's own token domain;
+- exactly the quoted price;
+- paid to the till the desk publishes at `/v1/config`, or the one you pinned with `--till` or the `till` option;
+- an authorization that stays usable for at most an hour. The desk offers five minutes and refuses a longer one with
+  `400 bad_payment`, before anything is charged.
+
+Anything else fails with the name of the check (`payment`, `asset`, `price` or `pay_to`) and nothing is signed. The
+wallet then signs one EIP-3009 transfer, which the client checks once more before signing: from you, to the till, for
+that amount, on USDG. [Payments and refunds](payments.md#x402-payments) covers the payment itself.
+
+## Follow it and read the report
+
+A run moves from `paying` (the payment is settling) to `opening` (the engagement is being recorded) to `working` and
+then `delivered`, where it ends. The till holds your payment until then and releases it when the report is delivered.
+
+The report is public unless you chose `parties`, since a run's report is made to be shared. It opens with who
+commissioned it and lists where the agent got stuck and what it paid for, each payment with its label:
+
+```sh
+npm run cli -- report 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1 --allow-unattested
+```
+
+```text
+Commissioned by 0x8D52fE728aABAFf5e0A01f75cc1d92BD42573Bc1 on 2026-11-30.
+…
+Summary: Signed up from the quickstart and made one paid call.
+
+# Run of docs.example.com
+
+The quickstart took four steps. The first paid call went through on the second try.
+
+Where the agent got stuck:
+  - The quickstart links an API keys page that the dashboard does not have.
+
+Payments the agent made:
+  settled         500000 units to 0x948b86669edB9A84d7694208e9d3b95819E61B40  commissioned  0xe2989f8f8e031b0433bf168a0a1e33b8b183f11a0bd303225926f431bc37d65f  First paid call, as the quickstart describes it
+…
+```
+
+On a development desk the report carries no attestation, hence `--allow-unattested`.
+[Read and verify a report](reports.md) explains every check the command makes and what a failure means.
+
+## If the run fails
+
+If the run ends without a report, or its engagement cannot be recorded, the task ends `failed` with the reason, and
+the till sends the whole payment back to the wallet that signed it, without anyone asking. The task's `error` names the
+amount and the wallet it goes back to, and its payment moves from `refunding` to `refunded`, with the transaction
+that moved it.
+
+If the payment never settled, nothing reached the till: the payment is marked `void`, the task fails with "The payment
+did not go through, and nothing was charged", and you ask for a new quote. [Payments and refunds](payments.md#the-till)
+lists every state the payment can be in.
+
+## How its payments appear on the record
+
+Every payment the agent makes is on its public record with its label, its payee, its amount and your wallet as the
+client; what it was for is kept as a salted commitment. Commissioned payments are shown apart from Earned ones and are
+never counted as demand for your product. [Earned and Commissioned](../products/labels.md) explains how each label is
+decided and where it appears, and [Who can read what](privacy.md) lists what else a run makes public.

@@ -1,0 +1,6 @@
+Contact: https://github.com/shippedagents/shipped-agents/security/advisories/new
+Contact: mailto:contact@shippedagents.com
+Expires: 2027-11-29T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://docs.shippedagents.com/.well-known/security.txt
+Policy: https://github.com/shippedagents/shipped-agents/blob/main/SECURITY.md

@@ -1,0 +1,333 @@
+// Writes the parts of the documentation that are taken from the code, so they cannot drift from it:
+//
+//   docs/openapi.json                the desk's OpenAPI document, which the docs site renders as its API reference
+//   docs/reference/cli.md            every command's help, as the CLI prints it
+//   docs/reference/configuration.md  every setting the code reads, from .env.example and the code itself
+//   docs/reference/errors.md         every error code the desk answers with, and the rate limits
+//   docs/reference/mcp.md            the tools each MCP server lists
+//
+//   node --disable-warning=ExperimentalWarning ops/docs-reference.ts           write them
+//   node --disable-warning=ExperimentalWarning ops/docs-reference.ts --check   exit 1 when any of them is stale
+//
+// Hand-written prose stays in those files; only the blocks between <!-- generated:<name> --> and
+// <!-- /generated:<name> --> are replaced.
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { privateKeyToAccount } from "viem/accounts";
+import { createClient } from "../src/client.ts";
+import { DEFAULT_LIMITS } from "../src/config.ts";
+import { isSecretSetting } from "../src/evidence.ts";
+import { createMcpServer, type McpOptions } from "../src/mcp.ts";
+import { openapi } from "../src/openapi.ts";
+import { DESK } from "./api-docs.ts";
+
+export const ROOT = join(import.meta.dirname, "..");
+const at = (...parts: string[]) => join(ROOT, ...parts);
+const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim();
+
+function files(dir: string, pattern: RegExp): string[] {
+  return readdirSync(at(dir), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "out" || entry.name === "node_modules" ? [] : files(path, pattern);
+    return pattern.test(entry.name) ? [path] : [];
+  });
+}
+
+function splice(text: string, name: string, block: string): string {
+  const open = `<!-- generated:${name} -->`;
+  const close = `<!-- /generated:${name} -->`;
+  const start = text.indexOf(open);
+  const end = text.indexOf(close);
+  if (start < 0 || end < start) throw new Error(`The file has no ${open} ... ${close} block.`);
+  return `${text.slice(0, start + open.length)}\n\n${block.trim()}\n\n${text.slice(end)}`;
+}
+
+// The CLI, as a user runs it.
+
+const CLI_COMMANDS: [string, string[]][] = [
+  ["shipped-agents", []],
+  ["hire job", ["hire", "job"]],
+  ["hire run", ["hire", "run"]],
+  ["hire seat", ["hire", "seat"]],
+  ["status", ["status"]],
+  ["report", ["report"]],
+  ["accept", ["accept"]],
+  ["reject", ["reject"]],
+  ["seat", ["seat"]],
+  ["catalog", ["catalog"]],
+  ["agents", ["agents"]],
+  ["quote", ["quote"]],
+  ["verify", ["verify"]],
+  ["skills", ["skills"]],
+  ["ops", ["ops"]],
+];
+
+function help(args: string[]): string {
+  const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
+  const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", at("src/bin/cli.ts"), ...args, "--help"], { env, encoding: "utf8" });
+  return `${run.stdout}${run.stderr}`.trimEnd();
+}
+
+function cliBlock(): string {
+  const common = help([]).split("Every command also takes:")[1]!.split("\n\nExit codes:")[0]!.trimEnd();
+  return CLI_COMMANDS.map(([name, args]) => {
+    const text = name === "shipped-agents" ? help([]) : help(args).split("\n\nEvery command also takes:")[0]!;
+    return `### ${name === "shipped-agents" ? "Overview" : `\`${name}\``}\n\n\`\`\`text\n${text.replace(`Every command also takes:${common}`, "Every command also takes: see Common options.")}\n\`\`\``;
+  }).join("\n\n");
+}
+
+// Settings: .env.example is the catalogue, the code is the truth. Every variable one reads, the other lists.
+
+interface Setting {
+  name: string;
+  section: string;
+  fallback: string | null;
+  about: string;
+  secret: boolean;
+}
+
+const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME"]);
+
+/** Sections are comment lines with a blank line on each side; a variable's description is the comments right above it. */
+function settingsOf(): Setting[] {
+  const lines = readFileSync(at(".env.example"), "utf8").split("\n");
+  const out: Setting[] = [];
+  let section = "";
+  let notes: string[] = [];
+  lines.forEach((line, i) => {
+    const variable = /^(# ?)?([A-Z][A-Z0-9_]+)=(.*)$/.exec(line);
+    if (variable) {
+      const about = notes.join(" ").trim();
+      if (section) out.push({ name: variable[2]!, section, fallback: variable[1] ? variable[3]! : null, about: about.replace(/^SECRET\.\s*/, ""), secret: about.startsWith("SECRET") });
+      notes = [];
+    } else if (line.startsWith("# ") && !lines[i - 1]?.trim() && !lines[i + 1]?.trim()) {
+      section = line.slice(2).replace(/\s*\(.*\)$/, "");
+      notes = [];
+    } else if (line.startsWith("#")) notes.push(line.replace(/^# ?/, ""));
+    else notes = [];
+  });
+  return out;
+}
+
+function readByCode(): Map<string, string[]> {
+  const patterns = [/\benv\.([A-Z][A-Z0-9_]+)/g, /\benv\[["']([A-Z][A-Z0-9_]+)["']\]/g, /\(env, ["']([A-Z][A-Z0-9_]+)["']/g, /process\.env\.([A-Z][A-Z0-9_]+)/g, /env\[`([A-Z][A-Z0-9_]+_)\$\{/g, /["']((?:SA|SHIPPED_AGENTS)_[A-Z0-9_]+)["']/g];
+  const found = new Map<string, string[]>();
+  for (const file of [...files("src", /\.tsx?$/), ...files("ops", /\.ts$/), ...files("test", /\.ts$/)]) {
+    if (file === join("ops", "docs-reference.ts")) continue;
+    const text = readFileSync(at(file), "utf8");
+    // Tests name settings in strings to test refusals of misspelt ones, so only their environment reads count.
+    for (const pattern of file.startsWith("test") ? patterns.slice(0, -1) : patterns) {
+      for (const match of text.matchAll(pattern)) {
+        const name = match[1]!.endsWith("_") ? `${match[1]}<id>` : match[1]!;
+        if (IGNORED.has(name)) continue;
+        found.set(name, [...new Set([...(found.get(name) ?? []), file])]);
+      }
+    }
+  }
+  return found;
+}
+
+const named = (setting: string) => (setting === "SA_RPC_URL_8453" ? "SA_RPC_URL_<id>" : setting);
+
+/**
+ * Settings that set a price, a fee, an allowance or a cap. The reference never prints their development defaults or
+ * the figures in .env.example's comments: it names what each sets and where a desk publishes the value it runs with.
+ */
+const MONEY: Record<string, [string, string | null]> = {
+  SA_PRICE_JOB_MIN: ["The lowest price a job may be quoted at, in USDG. Required outside development mode.", "`prices.jobMin`"],
+  SA_PRICE_JOB_MAX: ["The highest price a job may be quoted at, in USDG. Required outside development mode.", "`prices.jobMax`"],
+  SA_PRICE_RUN: ["The price of a commissioned run, in USDG. Required outside development mode.", "`prices.run`"],
+  SA_PRICE_SEAT: ["The price of a month of a seat, in USDG. Required outside development mode.", "`prices.seat`"],
+  SA_CAPS: ["Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base.", "`caps`"],
+  SA_CAPS_TOTAL: ["A dollar total across chains, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules.", null],
+  SA_SEAT_MODEL_CAP: ["What a seat may spend on model use in a month before new work waits for a top-up, in USDG.", "`seats.modelCap`"],
+  SA_SEAT_SPEND_CAP: ["What a seat's agent may spend in a month before new work waits for a top-up, in USDG.", "`seats.spendCap`"],
+  SA_USAGE_MARKUP_BPS: ["Added to a seat's model cost and spend when they are billed, in basis points.", "`seats.markupBps`"],
+  SA_TOPUP_MIN: ["The smallest top-up a seat may order, in USDG.", null],
+  SA_TOPUP_MAX: ["The largest top-up a seat may order, in USDG.", null],
+  SA_CARD_MAX: ["The most one prepaid card may hold, in dollars.", null],
+  SA_CARD_PER_JOB: ["The most one agent may put on cards for one task, in dollars.", null],
+  SA_CARD_PER_DAY: ["The most one agent may put on cards in a day, in dollars.", null],
+  SA_CARD_DESK_PER_DAY: ["The most every agent together may put on cards in a day, in dollars.", null],
+};
+
+function kindOf(s: Setting): string {
+  if (s.name.startsWith("SHIPPED_AGENTS_") || s.name === "SA_OPERATOR_KEY") return s.secret ? "Client, secret" : "Client";
+  if (!s.name.startsWith("SA_") && s.name !== "BLOCKED_PAYEES") return s.secret ? "Tooling, secret" : "Tooling";
+  if (s.name === "SA_FORK_TEST") return "Tooling";
+  if (s.name === "SA_DEV") return "Development only";
+  if (isSecretSetting(s.name)) return "Desk, secret";
+  return "Desk, measured";
+}
+
+function configBlock(): string {
+  const settings = settingsOf();
+  const read = readByCode();
+  const listed = new Set(settings.map((s) => named(s.name)));
+  const unlisted = [...read.keys()].filter((name) => !listed.has(name) && name !== "BLOCKED_PAYEES");
+  if (unlisted.length) throw new Error(`The code reads settings .env.example does not list: ${unlisted.join(", ")}.`);
+  const unread = settings.filter((s) => !read.has(named(s.name)));
+  if (unread.length) throw new Error(`.env.example lists settings no code reads: ${unread.map((s) => s.name).join(", ")}.`);
+  for (const s of settings) {
+    const kind = kindOf(s);
+    if (kind === "Desk, secret" && !s.secret) throw new Error(`${s.name} is a secret in src/evidence.ts but not marked SECRET in .env.example.`);
+    if (kind === "Desk, measured" && s.secret) throw new Error(`${s.name} is marked SECRET in .env.example but src/evidence.ts measures it.`);
+  }
+  const sections = [...new Set(settings.map((s) => s.section))];
+  return sections
+    .map((section) => {
+      const rows = settings
+        .filter((s) => s.section === section)
+        .map((s) => {
+          const money = MONEY[s.name];
+          const fallback = money ? (money[1] ? `Set per desk, published in \`/v1/config\` as ${money[1]}` : "Set per desk") : s.fallback === null || s.fallback === "" ? "none" : s.secret || /example\.invalid|placeholder|<private key>|^0x0{40}$/.test(s.fallback) ? "none" : `\`${s.fallback}\``;
+          const where = (read.get(named(s.name)) ?? []).filter((f) => !f.startsWith("test")).map((f) => `\`${f}\``).join(", ") || "tests";
+          return `| \`${named(s.name)}\` | ${kindOf(s)} | ${fallback} | ${cell(money ? money[0] : s.about) || "See the code that reads it."} | ${where} |`;
+        });
+      return [`### ${section}`, "", "| Setting | Kind | Default | What it does | Read in |", "| --- | --- | --- | --- | --- |", ...rows].join("\n");
+    })
+    .join("\n\n");
+}
+
+// Errors: every code the desk answers with, found where it is thrown.
+
+interface Failure {
+  status: number;
+  code: string;
+  detail: string;
+  file: string;
+}
+
+const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized", 402: "Payment required", 403: "Forbidden", 404: "Not found", 409: "Conflict", 410: "Gone", 413: "Too large", 422: "Unprocessable", 429: "Too many requests", 500: "Server error", 502: "Upstream failure", 503: "Unavailable" };
+
+function detailOf(raw: string): string {
+  const literal = /^"((?:[^"\\]|\\.)*)"/.exec(raw) ?? /^'((?:[^'\\]|\\.)*)'/.exec(raw) ?? /^`((?:[^`\\]|\\.)*)`/.exec(raw);
+  if (!literal) return "";
+  return literal[1]!.replace(/\$\{[^}]*\}/g, "…").replace(/\\"/g, '"').replace(/\\n/g, " ");
+}
+
+// Each pattern looks ahead for the message instead of consuming it, so a throw that follows close behind another is
+// still found on its own.
+const THROWN: [RegExp, (m: RegExpMatchArray) => { status: number; code: string; raw: string }][] = [
+  [/new (?:DeskError|HttpError|CatalogError|SeatSkillError|MailError)\(\s*(\d{3}),\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: Number(m[1]), code: m[2]!, raw: m[3]! })],
+  [/new QuoteError\(\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: 400, code: m[1]!, raw: m[2]! })],
+  [/new SecretError\(\s*"([a-z_]+)",\s*(?=([\s\S]{0,400}))/g, (m) => ({ status: m[1] === "too_many" ? 409 : 400, code: m[1]!, raw: m[2]! })],
+  [/json\(\{ error: "([a-z_]+)", detail: (?=([\s\S]{0,300}?) \}(?:, (\d{3}))?\))/g, (m) => ({ status: Number(m[3] ?? 200), code: m[1]!, raw: m[2]! })],
+];
+
+/** The pre-flight checks of Shipped's SDK, which a job quote answers with as 400 (src/quote.ts turns them into QuoteError). */
+function sdkFailures(): Failure[] {
+  const file = "node_modules/@shippedcalls/sdk/src/jobs.ts";
+  const text = readFileSync(at(file), "utf8");
+  const start = text.indexOf("export function jobTerms(");
+  const body = text.slice(start, text.indexOf("\nexport function", start + 1));
+  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: detailOf(m[1]!), file: "Shipped's SDK, job terms" }));
+}
+
+function failures(): Failure[] {
+  const out: Failure[] = [];
+  for (const file of files("src", /\.ts$/)) {
+    const text = readFileSync(at(file), "utf8");
+    for (const [pattern, read] of THROWN) {
+      for (const m of text.matchAll(pattern)) {
+        const { status, code, raw } = read(m);
+        out.push({ status, code, detail: detailOf(raw), file });
+      }
+    }
+  }
+  return [...out, ...sdkFailures()].filter((f) => f.status >= 400);
+}
+
+function errorsBlock(): string {
+  const byKey = new Map<string, Failure[]>();
+  for (const f of failures()) byKey.set(`${f.status} ${f.code}`, [...(byKey.get(`${f.status} ${f.code}`) ?? []), f]);
+  const statuses = [...new Set([...byKey.values()].map((f) => f[0]!.status))].sort((a, b) => a - b);
+  const tables = statuses.map((status) => {
+    const rows = [...byKey.entries()]
+      .filter(([, f]) => f[0]!.status === status)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, f]) => {
+        const details = [...new Set(f.map((x) => x.detail).filter(Boolean))];
+        const sources = [...new Set(f.map((x) => (x.file.startsWith("src/") ? `\`${x.file}\`` : x.file)))].join(", ");
+        return `| \`${f[0]!.code}\` | ${cell(details[0] ?? "Varies.")}${details.length > 1 ? ` (and ${details.length - 1} more)` : ""} | ${sources} |`;
+      });
+    return [`### ${status} ${STATUS[status] ?? ""}`.trimEnd(), "", "| `error` | Example `detail` | Thrown in |", "| --- | --- | --- |", ...rows].join("\n");
+  });
+  const limits = [
+    "| Limit | Applies to | Burst | Refill |",
+    "| --- | --- | --- | --- |",
+    `| \`ip\` | Every request from one network address (one IPv4 address, or one IPv6 /64) | ${DEFAULT_LIMITS.ip.burst} | ${DEFAULT_LIMITS.ip.perMinute} a minute |`,
+    `| \`quoteIp\` | Quotes from one network address, on top of \`ip\` | ${DEFAULT_LIMITS.quoteIp.burst} | ${DEFAULT_LIMITS.quoteIp.perMinute} a minute |`,
+    `| \`quoteClient\` | Quotes naming one client wallet, from anywhere | ${DEFAULT_LIMITS.quoteClient.burst} | ${DEFAULT_LIMITS.quoteClient.perMinute} a minute |`,
+    `| \`openQuotes\` | Quotes one client may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
+    `| \`silences\` | Delivered jobs left to a refund without a ruling, after which a wallet gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
+  ].join("\n");
+  return `${limits}\n\n## Every error code\n\n${tables.join("\n\n")}`;
+}
+
+// MCP: the tools each server lists, read from the servers themselves.
+
+async function toolsOf(options: Partial<McpOptions>) {
+  const server = createMcpServer({ hiring: {} as McpOptions["hiring"], verify: async () => ({}), publicUrl: DESK, ...options });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "docs", version: "1" });
+  await Promise.all([server.connect(serverSide as never), client.connect(clientSide)]);
+  const { tools } = await client.listTools();
+  await client.close();
+  return tools;
+}
+
+type Tool = Awaited<ReturnType<typeof toolsOf>>[number];
+
+function toolTable(tools: Tool[]): string {
+  return tools
+    .map((tool) => {
+      const properties = (tool.inputSchema.properties ?? {}) as Record<string, { type?: string; description?: string; enum?: unknown[] }>;
+      const required = new Set(tool.inputSchema.required ?? []);
+      const params = Object.entries(properties).map(([name, p]) => `| \`${name}\` | ${p.enum ? p.enum.map((v) => JSON.stringify(v)).join(" \\| ") : (p.type ?? "any")} | ${required.has(name) ? "yes" : "no"} | ${cell(p.description ?? "")} |`);
+      const flags = Object.entries(tool.annotations ?? {}).filter(([k, v]) => k.endsWith("Hint") && v === true).map(([k]) => k.replace(/Hint$/, ""));
+      const description = (tool.description ?? "").replace(/\s*This server signs and pays with[\s\S]*$/, "").replace(/\s*Wallet 0x[0-9a-fA-F]{40}; [\s\S]*$/, "");
+      return [`#### \`${tool.name}\``, "", tool.title ? `**${tool.title}.** ${description}` : description, "", ...(flags.length ? [`Hints: ${flags.join(", ")}.`, ""] : []), ...(params.length ? ["| Parameter | Type | Required | Notes |", "| --- | --- | --- | --- |", ...params] : ["No parameters."])].join("\n");
+    })
+    .join("\n\n");
+}
+
+async function mcpBlocks(): Promise<[string, string]> {
+  const reader = createClient({ desk: DESK });
+  const hosted = await toolsOf({ client: reader, signing: null });
+  const account = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+  const signer = createClient({ desk: DESK, wallet: account, limit: "25" });
+  const local = await toolsOf({ client: signer, signing: { address: account.address, limit: 25_000_000n } });
+  const added = local.filter((t) => !hosted.some((h) => h.name === t.name));
+  return [toolTable(hosted), toolTable(added)];
+}
+
+// Writing and checking.
+
+export async function outputs(): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  out.set("docs/openapi.json", `${JSON.stringify(openapi({ publicUrl: DESK }), null, 2)}\n`);
+  const page = (file: string, blocks: [string, string][]) => out.set(file, blocks.reduce((text, [name, block]) => splice(text, name, block), readFileSync(at(file), "utf8")));
+  page("docs/reference/cli.md", [["cli", cliBlock()]]);
+  page("docs/reference/configuration.md", [["configuration", configBlock()]]);
+  page("docs/reference/errors.md", [["errors", errorsBlock()]]);
+  const [hosted, local] = await mcpBlocks();
+  page("docs/reference/mcp.md", [["mcp-hosted", hosted], ["mcp-local", local]]);
+  return out;
+}
+
+if (import.meta.main) {
+  const check = process.argv.includes("--check");
+  const stale: string[] = [];
+  for (const [file, text] of await outputs()) {
+    if (existsSync(at(file)) && readFileSync(at(file), "utf8") === text) continue;
+    if (check) stale.push(file);
+    else writeFileSync(at(file), text);
+  }
+  if (check && stale.length) {
+    console.log(`Stale: ${stale.join(", ")}. Run node --disable-warning=ExperimentalWarning ops/docs-reference.ts.`);
+    process.exitCode = 1;
+  } else console.log(check ? "The generated references match the code." : `Wrote the generated references (${relative(process.cwd(), at("docs"))}).`);
+}

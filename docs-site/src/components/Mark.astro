@@ -1,0 +1,12 @@
+---
+// The Shipped mark, drawn from the same geometry the web app uses (web/chrome.ts).
+import { MARK } from "../../../web/chrome.ts";
+
+const { size = 26 } = Astro.props;
+---
+
+<svg class="sa-mark" width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+  <path d={MARK.frame} class="sa-mark-line" fill-rule="evenodd" />
+  {MARK.lines.map((d) => <path d={d} class="sa-mark-line" />)}
+  <path d={MARK.s} class="sa-mark-s" />
+</svg>
