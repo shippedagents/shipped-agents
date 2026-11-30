@@ -135,6 +135,7 @@ export const messageSchema = z.strictObject({
   createdAt: at,
   updatedAt: at,
   error: nullable(text),
+  notice: nullable(text).describe("What the desk tells you about how the message ran, such as a payment that waited for funds from the desk and charged you nothing."),
   result: nullable(z.strictObject({ summary: text, body: text, stuck: z.array(text), payments: z.array(z.unknown()) })),
   report: nullable(text).describe("The attested report. It needs the client's read signature."),
 });

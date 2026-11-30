@@ -356,7 +356,7 @@ Signed: **seat**.
 
 Answers:
 
-- `200` The message. Fields: `id`, `state`, `source`, `text`, `createdAt`, `updatedAt`, `error`, `result`, `report`.
+- `200` The message. Fields: `id`, `state`, `source`, `text`, `createdAt`, `updatedAt`, `error`, `notice`, `result`, `report`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat.
 - `403` That wallet does not hold the seat.

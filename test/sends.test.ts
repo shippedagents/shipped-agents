@@ -245,7 +245,7 @@ test("the registry sender simulates first and names a revert", async () => {
   assert.equal(await nonceOf(account.address), 1);
 });
 
-async function payTools(ethCap = "1000000000000000000", rpc = url) {
+async function payTools(ethCap = "1000000000000000000", rpc = url, { eth = "10", seat = null as string | null, notices = [] as string[] } = {}) {
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { DEV_PRICES, loadConfig } = await import("../src/config.ts");
@@ -261,9 +261,9 @@ async function payTools(ethCap = "1000000000000000000", rpc = url) {
   dirs.push(dir);
   const caps = JSON.stringify([{ chainId: 31337, asset: NATIVE, symbol: "ETH", decimals: 18, perPayment: ethCap, perJob: ethCap, perDay: ethCap }]);
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_CAPS: caps });
-  const account = await fresh();
+  const account = await fresh(eth);
   const book = ledger(join(dir, "ledger.jsonl"));
-  const tools = buildTools({ config, reads, writes: connect({ chainId: 31337, rpc }).writer(account), account, agentId: "7", scope: "task:1", hirer: { client: someone(), own: [] }, policy: policyOf(config.caps), book, products: [], skills: [], ownHosts: [], notes: notebook(dir, "task-1", sealer(new Uint8Array(32).fill(1))), jobs: {} as never, store: openStore(dir), seat: null, deliver: () => {} });
+  const tools = buildTools({ config, reads, writes: connect({ chainId: 31337, rpc }).writer(account), account, agentId: "7", scope: "task:1", hirer: { client: someone(), own: [] }, policy: policyOf(config.caps), book, products: [], skills: [], ownHosts: [], notes: notebook(dir, "task-1", sealer(new Uint8Array(32).fill(1))), jobs: {} as never, store: openStore(dir), seat, deliver: () => {}, notice: (text) => void notices.push(text) });
   const t = transcript(join(dir, "t.jsonl"));
   const pay = tools.find((x) => x.name === "pay_transfer")!;
   return { account, book, pay, call: (input: unknown, id: string) => invoke(pay, input, t, id) };
@@ -277,6 +277,20 @@ test("pay_transfer records the payment before signing, then its transaction, the
   assert.equal(await reads.getBalance({ address: to }), parseEther("0.01"));
   assert.deepEqual(book.entries().map((e) => e.type), ["authorized", "sent", "settled"]);
   assert.equal(book.payments()[0]!.call, "toolu_t1");
+});
+
+test("a seat's payment its wallet cannot cover waits for funds: nothing is recorded or sent, and the client is told in plain words", async () => {
+  const notices: string[] = [];
+  const { book, call, account } = await payTools(undefined, undefined, { eth: "0.005", seat: "12", notices });
+  const to = someone();
+  const result = await call({ to, amount: "0.01", asset: "ETH", purpose: "More than the wallet holds" }, "toolu_t5");
+  assert.equal(result.ok, false);
+  assert.equal((result.output as { error: string }).error, "waiting_for_funds");
+  assert.match((result.output as { detail: string }).detail, /^Your wallet holds 0\.005 ETH, less than this payment of 0\.01 ETH\. The desk tops it up from its treasury; until then the payment cannot be made\. Nothing was paid and nothing was charged\./);
+  assert.deepEqual(notices, ["The seat is waiting for funds from the desk: a payment of 0.01 ETH could not be made, because its wallet holds 0.005 ETH. Nothing was paid, and nothing was charged to you."]);
+  assert.deepEqual(book.entries(), [], "nothing counts against the caps");
+  assert.equal(await nonceOf(account.address), 0, "nothing was sent");
+  assert.equal(await reads.getBalance({ address: to }), 0n);
 });
 
 test("a transfer that would revert is refused before signing and frees the cap", async () => {

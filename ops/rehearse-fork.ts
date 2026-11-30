@@ -476,7 +476,14 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     async run() {
       const holder = fresh();
       await fund(holder.address, "0", "10");
-      const seat = await takeSeat(holder);
+      const seat = await takeSeat(holder, undefined, { funded: false });
+      let alert: Awaited<ReturnType<typeof fundingAlert>>;
+      await until(async () => Boolean((alert = await fundingAlert(seat.wallet))), "the funding alert for the new seat's agent", 10_000);
+      assert.equal(alert!.detail, `seat agent ${seat.seatId}: what it may still spend for its client this month, up to a day of its caps: send 1 USDG on Robinhood Chain to ${seat.wallet}.`, "raised as soon as the seat started, before any scheduled pass");
+      await treasury();
+      await app.alerts.pass();
+      assert.equal(await fundingAlert(seat.wallet), undefined, "cleared once the treasury sent it");
+
       const shopBefore = await usdgOf(shop);
       const first = await seat.result((await seat.message(DATASET)).taskId);
       assert.deepEqual(first.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]]);
@@ -484,6 +491,8 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.match(second.warnings[0] ?? "", /85% of its spending allowance/);
       const refused = await seat.result(second.taskId);
       assert.deepEqual(refused.result.payments.filter((p) => p.status === "settled"), [], "a payment past the month's allowance is refused");
+      assert.equal(refused.notice, null, "a refusal by the allowance is not about funds");
+
       const request = { model: "0", spend: "1000000" };
       const { topup } = (await call(`/v1/seats/${seat.seatId}/topups`, { ...request, ...(await seat.signed(hashJson({ action: "usage.topup", ...request }))) })) as { topup: { id: string; amount: string } };
       assert.equal(topup.amount, "1000000");
@@ -491,19 +500,27 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(paid.status, 202, await paid.clone().text());
       await until(() => app.usage.get(topup.id)?.state === "paid", "the top-up to settle");
       assert.equal(await usdgOf(holder.address), 6_000_000n, "the holder paid the month and the top-up, nothing else");
-      // The seat agent pays from its own float, which the treasury tops up from the funding list.
-      const seatWallet = await agentWallet(seat.seatId);
-      const need = ((await opsGet(API, "/v1/ops/funding")).needs as { address: string; token: string; amount: string | null }[]).find((n) => getAddress(n.address) === seatWallet && n.token === "USDG");
-      assert.equal(need?.amount, "1", "the funding list asks for the seat agent's raised allowance");
+      await until(async () => (await fundingAlert(seat.wallet))?.detail.includes("send 1 USDG") === true, "the funding alert for the raised allowance", 10_000);
+
+      const held = await usdgOf(seat.wallet);
+      const waiting = await seat.result((await seat.message(`${DATASET} The third batch.`)).taskId);
+      assert.deepEqual(waiting.result.payments, [], "nothing was paid or recorded while the seat waits for funds");
+      assert.equal(waiting.notice, `The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds ${usdg(held)}. Nothing was paid, and nothing was charged to you.`);
+      assert.equal(await usdgOf(holder.address), 6_000_000n);
+      assert.equal((await usdgOf(shop)) - shopBefore, 850_000n);
+
       await treasury();
-      const third = await seat.result((await seat.message(`${DATASET} The third batch.`)).taskId);
-      assert.deepEqual(third.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]], "the top-up raised the allowance");
+      await app.alerts.pass();
+      assert.equal(await fundingAlert(seat.wallet), undefined);
+      const fourth = await seat.result((await seat.message(`${DATASET} The fourth batch.`)).taskId);
+      assert.deepEqual(fourth.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]], "the top-up raised the allowance and the treasury the float");
+      assert.equal(fourth.notice, null);
       assert.equal((await usdgOf(shop)) - shopBefore, 1_700_000n);
       const statement = (await seat.read(`/v1/seats/${seat.seatId}/usage`)) as { topups: { id: string; state: string; amount: string }[]; months: { spend: { cap: string } }[] };
       assert.deepEqual(statement.topups.map((t) => [t.id, t.state, t.amount]), [[topup.id, "paid", "1000000"]]);
       assert.equal(statement.months[0]!.spend.cap, "2000000");
-      await publicHolds(seat.seatId, [first.result.payments[0]!.tx, third.result.payments[0]!.tx]);
-      return `seat ${seat.seatId} spent ${usdg(850_000n)} of its ${usdg(1_000_000n)} allowance, was warned at 80% and had the next payment refused; a ${usdg(1_000_000n)} top-up paid over x402 into the till raised the allowance to ${usdg(2_000_000n)}, and the same payment then settled`;
+      await publicHolds(seat.seatId, [first.result.payments[0]!.tx, fourth.result.payments[0]!.tx]);
+      return `seat ${seat.seatId}'s agent raised the funding alert the moment the seat started; it spent ${usdg(850_000n)} of its ${usdg(1_000_000n)} allowance and the next payment was refused; a ${usdg(1_000_000n)} top-up raised the allowance and the alert at once, a payment before the treasury sent the float told the holder the seat was waiting for funds and charged nothing, and after it the payment settled`;
     },
   },
   {
@@ -787,6 +804,9 @@ const treasury = async (base = API) => {
   }
 };
 
+/** The funding alert the desk raised for `wallet`, as an operator reads it, or undefined. */
+const fundingAlert = async (wallet: Address) => ((await opsGet(API, "/v1/ops/alerts")).alerts as { kind: string; key: string; detail: string }[]).find((a) => a.kind === "funding" && a.key.endsWith(`:USDG:${wallet}`));
+
 await treasury();
 for (let i = 0; i < 10 && !(app.pool.pick("pool")?.row.evidence && app.store.agents.idle("seat").some((a) => a.evidence)); i++) {
   await app.pool.keep();
@@ -889,8 +909,8 @@ async function idleSeat() {
   assert.ok(app.store.agents.idle("seat").some((a) => a.evidence), "an idle seat agent is ready");
 }
 
-/** A seat bought over x402 by `holder`, with its signed actions. */
-async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner inbox and keep notes on every thread.") {
+/** A seat bought over x402 by `holder`, with its signed actions. The treasury funds its agent unless told not to. */
+async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner inbox and keep notes on every thread.", { funded = true } = {}) {
   await idleSeat();
   const quote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief })) as Quoted;
   const seatId = quote.terms.agentId;
@@ -899,7 +919,7 @@ async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner i
   assert.equal(paid.status, 202);
   await until(() => app.store.agents.get(seatId)!.status === "active", "the seat to start");
   // A seat agent is on the funding list once a client holds it: it pays from a float of its own.
-  await treasury();
+  if (funded) await treasury();
   const signed = async (hash: string) => {
     const at = nowS();
     return { at, signature: await holder.signMessage({ message: seatMessage(seatId, at, hash) }) };
@@ -908,9 +928,9 @@ async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner i
   const message = async (text: string) => (await call(`/v1/seats/${seatId}/messages`, { text, ...(await signed(messageHash(text))) })) as { taskId: string; warnings: string[] };
   const result = async (id: string) => {
     await drive(id, "delivered", "the seat's message");
-    return (await read(`/v1/seats/${seatId}/messages/${id}`)) as { state: string; result: { summary: string; stuck: string[]; payments: { amount: string; mark: string; status: string; tx: string | null }[] } };
+    return (await read(`/v1/seats/${seatId}/messages/${id}`)) as { state: string; notice: string | null; result: { summary: string; stuck: string[]; payments: { amount: string; mark: string; status: string; tx: string | null }[] } };
   };
-  return { seatId, taskId, signed, read, message, result };
+  return { seatId, taskId, signed, read, message, result, wallet: await agentWallet(seatId) };
 }
 
 /** A renewal quoted and paid. */

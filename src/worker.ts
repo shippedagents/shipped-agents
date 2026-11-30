@@ -226,6 +226,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         budget,
         delivered: () => runs.delivery(task.id) !== null,
         deliver: (delivery: Delivery) => runs.deliver(task.id, redact(delivery) as Delivery),
+        notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,
         ...(cards ? { cards } : {}),

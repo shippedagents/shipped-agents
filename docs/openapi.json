@@ -5067,6 +5067,13 @@
                               "null"
                             ]
                           },
+                          "notice": {
+                            "description": "What the desk tells you about how the message ran, such as a payment that waited for funds from the desk and charged you nothing.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "result": {
                             "anyOf": [
                               {
@@ -5118,6 +5125,7 @@
                           "createdAt",
                           "updatedAt",
                           "error",
+                          "notice",
                           "result",
                           "report"
                         ],
@@ -5318,6 +5326,13 @@
                         "null"
                       ]
                     },
+                    "notice": {
+                      "description": "What the desk tells you about how the message ran, such as a payment that waited for funds from the desk and charged you nothing.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "result": {
                       "anyOf": [
                         {
@@ -5369,6 +5384,7 @@
                     "createdAt",
                     "updatedAt",
                     "error",
+                    "notice",
                     "result",
                     "report"
                   ],

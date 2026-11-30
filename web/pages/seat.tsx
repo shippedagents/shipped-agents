@@ -39,6 +39,7 @@ interface Message {
   createdAt: number;
   updatedAt: number;
   error: string | null;
+  notice: string | null;
   result: { summary: string; body: string; stuck: string[]; payments: unknown[] } | null;
   report: string | null;
 }
@@ -460,6 +461,11 @@ function MessageItem({ message: m }: { message: Message }) {
         </div>
         <p class="text">{m.text ?? "No text is kept for this message."}</p>
       </div>
+      {m.notice && (
+        <Notice role="status">
+          <p>{m.notice}</p>
+        </Notice>
+      )}
       {m.result ? (
         <div class="msg-reply">
           <p class="summary">{m.result.summary}</p>

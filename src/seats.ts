@@ -223,6 +223,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       createdAt: task.created_at,
       updatedAt: task.updated_at,
       error: task.error,
+      notice: task.notice ?? null,
       result: deliverable ? { summary: deliverable.summary, body: deliverable.body, stuck: deliverable.stuck, payments: deliverable.payments } : null,
       report: task.report ? `${config.publicUrl}/v1/tasks/${task.id}/report` : null,
     };
