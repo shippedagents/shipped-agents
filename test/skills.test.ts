@@ -522,7 +522,7 @@ test("skills check prints problems, warnings and the hash, and exits 0 only when
   const bad = write(join(dir(), "lookup"), lookup(file("run.sh", "echo hi\n")));
   assert.equal(await skillsMain(["check", bad]), 1);
   assert.match(output(), /^run\.sh\n  problem  Shipped Agents runs no code from skills/m);
-  assert.match(output(), /lookup 1\.0\.0 is refused: 1 problem\. Fix the problems and run skills check again\.$/);
+  assert.match(output(), /lookup 1\.0\.0 is refused: 1 problem\. Fix the problems and run npm run cli -- skills check again\.$/);
   assert.doesNotMatch(output(), /^hash/m);
 
   assert.equal(await skillsMain(["check", join(good, "missing")]), 1);
