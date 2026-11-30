@@ -141,8 +141,10 @@ test("a KMS key rotation re-seals every key under the new epochs at the next boo
 test("an agent without the v1 API, a compose that does not hash, or unmeasured settings stop the boot", async () => {
   agent.state.epochs = { root: 0, app: 0 };
   agent.state.v1 = false;
-  await assert.rejects(openEnclave({ dataDir: mkdtempSync(join(tmpdir(), "sa-enc-")), dev: false, endpoint, env }), /does not serve the v1 API/);
+  await assert.rejects(openEnclave({ dataDir: mkdtempSync(join(tmpdir(), "sa-enc-")), dev: false, endpoint, env }), /No dstack guest agent with the v1 API answers at .*dstack 0\.6 OS image/);
   agent.state.v1 = true;
+  const missing = join(tmpdir(), "no-dstack-here.sock");
+  await assert.rejects(openEnclave({ dataDir: mkdtempSync(join(tmpdir(), "sa-enc-")), dev: false, endpoint: missing, env }), /No dstack guest agent with the v1 API answers at .*no-dstack-here\.sock\. In a CVM the desk needs a dstack 0\.6 OS image; outside one, development runs with SA_DEV=1/);
   await assert.rejects(openEnclave({ dataDir: mkdtempSync(join(tmpdir(), "sa-enc-")), dev: false, endpoint, env: { ...env, SA_TREASURY: "0x00000000000000000000000000000000000000ee" } }), /not the measured one/);
 });
 

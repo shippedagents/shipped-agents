@@ -142,7 +142,7 @@ export async function boot(config: Config, options: BootOptions) {
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings };
   const { margin, maxSeconds } = workerSettings();
-  const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message) => log.info(message) }).screen;
+  const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message, level = "info") => log[level](message) }).screen;
   const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log });
   const parts: Parts = { ...early, desk };
 
@@ -173,7 +173,7 @@ export async function boot(config: Config, options: BootOptions) {
     onMail: (holding, wake) => {
       seats?.wake(holding, wake);
     },
-    log: (message) => log.info(message),
+    log: (message, level = "info") => log[level](message),
   });
   /** What a seat's run may still pay, in dollars at 18 decimals: nothing outside a month the seat holds. */
   const seatAllowance = (agentId: string) => {
@@ -181,7 +181,7 @@ export async function boot(config: Config, options: BootOptions) {
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
-  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message) => log.info(message), vault, cards, seatAllowance, ...(options.net ? { net: options.net } : {}) });
+  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, ...(options.net ? { net: options.net } : {}) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer);

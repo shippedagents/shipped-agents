@@ -116,7 +116,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: 
     skills: extra.skills ?? (() => ({ prompt: "", active: [] })),
     products: () => [],
     hooks: extra.hooks,
-    log: (m) => logs.push(m),
+    log: (m, level = "info") => logs.push(`${level} ${m}`),
     settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
     net: extra.net,
     vault: extra.vault,
@@ -442,7 +442,7 @@ test("a run that keeps failing is resumed with backoff and given up after its at
   await worker.tick();
   await worker.tick();
   assert.equal(w.store.tasks.get(id)!.state, "working", "the second pass waits for the backoff");
-  assert.equal(logs.filter((l) => l.includes("API down")).length, 1);
+  assert.deepEqual(logs.filter((l) => l.includes("API down")), [`warn task ${id}: API down`], "a failed step is a warning");
   for (let i = 0; i < 2; i++) await workerIn(w, broken).worker.tick();
   assert.equal(w.store.tasks.get(id)!.state, "failed");
   assert.match(w.store.tasks.get(id)!.error!, /failed 3 times/);
@@ -462,7 +462,7 @@ test("a transcript whose last line a crash cut short is cut back to its last who
   const lines = (JSON.parse(task.report!) as { transcript: { type: string }[] }).transcript;
   assert.deepEqual(lines.map((l) => l.type), ["brief", "deliver"]);
   assert.equal(verifyLines(lines as never), null);
-  assert.ok(logs.some((l) => /dropped a torn final line of \d+ bytes/.test(l)));
+  assert.ok(logs.some((l) => /^warn task .*dropped a torn final line of \d+ bytes/.test(l)));
 });
 
 test("a task whose transcript is damaged before its last line still concedes its job and refunds its run when it fails", async () => {

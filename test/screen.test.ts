@@ -46,7 +46,7 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
     },
   };
   const logs: string[] = [];
-  const screen = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api, policy, settings: { ...screenSettings({}), ...over }, log: (m) => logs.push(m), now: () => NOW });
+  const screen = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api, policy, settings: { ...screenSettings({}), ...over }, log: (m, level = "info") => logs.push(`${level} ${m}`), now: () => NOW });
   return { screen, requests, logs };
 }
 
@@ -131,7 +131,7 @@ test("a review that times out or meets a down API fails closed with a retry, and
   const down = setup([() => Promise.reject(new Anthropic.InternalServerError(529, undefined, "overloaded", new Headers())), answer()]);
   assert.equal((await down.screen.screen(terms())).decision, "retry");
   assert.equal((await down.screen.screen(terms())).decision, "take");
-  assert.match(down.logs[0]!, /answered 529/);
+  assert.match(down.logs[0]!, /^warn screen: the review answered 529/);
   const dir = mkdtempSync(join(tmpdir(), "sa-screen-"));
   dirs.push(dir);
   const keyless = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api: null, policy, now: () => NOW });

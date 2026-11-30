@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { DOCUMENT_LIMITS, guard, type GuardOptions } from "./net.ts";
+import type { Note } from "./log.ts";
 import { holdingKey, type Holding } from "./runs.ts";
 import type { Sealer } from "./seal.ts";
 import { inboxAddress, inboxTag } from "./seats.ts";
@@ -592,7 +593,7 @@ export interface MailOptions {
   holder: (agentId: string) => string | null;
   /** Called when mail should start a run of the seat; the seats owner decides how. Errors are logged, never fatal. */
   onMail?: (holding: Holding, wake: Wake) => Promise<void> | void;
-  log?: (message: string) => void;
+  log?: Note;
   now?: () => number;
 }
 
@@ -649,7 +650,9 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
   }
   const suppressed = (seat: string, address: string) => one<{ reason: string; scope: string }>("select reason, scope from mail_suppressed where peer_hash = ? and scope in ('*', ?) limit 1", peer(address), seat) ?? null;
   const suppress = (scope: string, address: string, reason: string) => run("insert into mail_suppressed (scope, peer_hash, reason, at) values (?, ?, ?, ?) on conflict do nothing", scope, peer(address), reason, now());
-  const pause = (seat: string, reason: string) => run("insert into mail_paused (seat, reason, at) values (?, ?, ?) on conflict do nothing", seat, reason, now());
+  const pause = (seat: string, reason: string) => {
+    if (Number(run("insert into mail_paused (seat, reason, at) values (?, ?, ?) on conflict do nothing", seat, reason, now()).changes) === 1) log(`mail: sending paused for seat ${seat.split(":")[0]} because ${reason}`, "warn");
+  };
 
   /** The thread a message joins: the one its references point into, else a recent one with its subject and peer. */
   function threadFor(seat: string, mail: { inReplyTo: string | null; references: string[]; subject: string }, peerHash: string, at: number): string {
@@ -759,7 +762,7 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
     try {
       await onMail?.(holding, w);
     } catch (error) {
-      log(`mail: waking seat ${holding.agentId} failed: ${(error as Error).message.slice(0, 200)}`);
+      log(`mail: waking seat ${holding.agentId} failed: ${(error as Error).message.slice(0, 200)}`, "warn");
     }
   }
 

@@ -3,6 +3,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
+import type { Note } from "./log.ts";
 import type { AssetRule, Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
 
@@ -319,7 +320,7 @@ const sentence = (text: string) => {
  * so a retried accept never pays for a second review. Every way the review can fail (a refusal aside, which declines)
  * ends in `retry`: the desk never takes a brief nobody reviewed.
  */
-export function createScreen({ db, api, policy, settings = screenSettings(), margin = 900, maxSeconds = 7_200, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; settings?: ScreenSettings; margin?: number; maxSeconds?: number; log?: (message: string) => void; now?: () => number }) {
+export function createScreen({ db, api, policy, settings = screenSettings(), margin = 900, maxSeconds = 7_200, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; settings?: ScreenSettings; margin?: number; maxSeconds?: number; log?: Note; now?: () => number }) {
   db.exec(DB);
   const inflight = new Map<string, Promise<Verdict>>();
 
@@ -361,7 +362,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
         message = await api.create(params, { signal: AbortSignal.timeout(settings.timeoutMs), timeout: settings.timeoutMs, maxRetries: 1 });
       } catch (error) {
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
-        log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`);
+        log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");
         return retry("screen_unavailable", UNAVAILABLE, 60);
       }
       if (message.stop_reason === "refusal") return { decision: "decline", code: "refused", reason: "The desk does not take this brief.", deliverable: null, caps: null, by: "model", retryAfter: null };
@@ -376,7 +377,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
         }
       }
       if (parsed) return verdictOf(parsed);
-      log(`screen: the review's answer could not be read (attempt ${attempt}, stop ${message.stop_reason})`);
+      log(`screen: the review's answer could not be read (attempt ${attempt}, stop ${message.stop_reason})`, "warn");
       if (attempt >= 2) return retry("screen_unclear", "The desk could not reach a clear verdict on this brief. Try again, or reword it.", 60);
     }
   }
