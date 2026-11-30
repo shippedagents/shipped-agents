@@ -182,6 +182,17 @@ test("a TDX checkpoint binds agent, count and heads into the quote, and the quot
   assert.deepEqual(loose.open.map((c) => c.name), ["checkpoint_compose", "checkpoint_app"]);
 });
 
+test("an agent provisioned after boot gets its first checkpoint within moments, not at the next hourly pass", async () => {
+  const agents: string[] = [];
+  const r = openRecord({ db: new DatabaseSync(":memory:"), books: ledgers, key, agents: () => agents, enclave: { attest: dev }, chainId: 4663, identity: async () => identity, now: () => 1_900_000_000 });
+  r.start({ first: 20 });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  agents.push("3");
+  for (let i = 0; i < 100 && !r.latest("3"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  await r.stop();
+  assert.deepEqual(r.checkpoints("3").map((c) => [c.n, c.count, c.reason]), [[0, 0, "schedule"]]);
+});
+
 test("one checkpoint per head: the same head is refreshed in place, a new head adds one, and ticks skip fresh ones", async () => {
   let clock = 1_900_000_000;
   const r = openRecord({ db: new DatabaseSync(":memory:"), books: ledgers, key, agents: () => ["1"], enclave: { attest: async () => ({ type: "dev", quote: null, attestation: null }) }, chainId: 4663, identity: async () => identity, now: () => clock });
