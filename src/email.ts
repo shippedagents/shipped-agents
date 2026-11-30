@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { DOCUMENT_LIMITS, guard, type GuardOptions } from "./net.ts";
 import type { Note } from "./log.ts";
+import { plural } from "./plural.ts";
 import { holdingKey, type Holding } from "./runs.ts";
 import type { Sealer } from "./seal.ts";
 import { inboxAddress, inboxTag } from "./seats.ts";
@@ -513,7 +514,7 @@ const TEXT_NAMES = /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|log|ics|vcf|htm
 const normalSubject = (subject: string) => subject.replace(/^\s*((re|fwd?|aw|sv|antw)\s*(\[\d+\])?\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 const replySubject = (subject: string) => (/^\s*re\s*:/i.test(subject) ? subject : `Re: ${subject}`).slice(0, 200);
 const emailsIn = (text: string) => [...new Set((text.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+/gi) ?? []).map((a) => a.toLowerCase().replace(/[.]+$/, "")))].filter((a) => EMAIL.test(a));
-const minutes = (seconds: number) => `${Math.max(1, Math.ceil(seconds / 60))} minutes`;
+const minutes = (seconds: number) => plural(Math.max(1, Math.ceil(seconds / 60)), "minute");
 
 export type ContactSource = "client" | "named" | "sent" | "wrote";
 

@@ -12,6 +12,7 @@ import type { TaskHooks } from "./hooks.ts";
 import type { Books } from "./ledger.ts";
 import { seconds, type Limiter } from "./limits.ts";
 import { scrub, silent, type Logger } from "./log.ts";
+import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import type { Catalog } from "./catalog.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
@@ -149,7 +150,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** A job left unfunded costs the agent its bond, as one left unreviewed after delivery does: both count. */
   function admit(client: Address) {
     const lapsed = store.tasks.outcomes(client, "silence", "unfunded");
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${lapsed} jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it.`);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet left ${plural(lapsed, "job")} unfunded, or unreviewed after delivery, so the desk takes no new work from it.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */

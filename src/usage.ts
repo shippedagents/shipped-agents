@@ -7,6 +7,7 @@ import { DeskError } from "./errors.ts";
 import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
 import { BRAND_CSS, LOCKUP } from "./pages.ts";
+import { plural } from "./plural.ts";
 import type { Usage as RunUsage } from "./runs.ts";
 import type { Till } from "./settlement.ts";
 import type { Bill, UsageBill } from "./shapes.ts";
@@ -388,7 +389,7 @@ export function statementPage(s: Statement, publicUrl: string): string {
       const spend = m.spend.items.map((i) => `<tr><td>${escape(LABELS[i.label] ?? i.label)} in ${escape(i.symbol)}</td><td class="n">${escape(i.cost === null ? `${i.amount} units, not billed` : money(i.cost))}</td></tr>`).join("");
       return `<h2>${escape(date(m.start))} to ${escape(date(m.endedAt ?? m.end))}</h2>
 <table><tbody>
-<tr><td>Model, ${m.model.turns} turns</td><td class="n">${escape(money(m.model.charge))} of ${escape(money(m.model.cap))}</td></tr>
+<tr><td>Model, ${plural(m.model.turns, "turn")}</td><td class="n">${escape(money(m.model.charge))} of ${escape(money(m.model.cap))}</td></tr>
 ${spend}
 <tr><td>Spending</td><td class="n">${escape(money(m.spend.charge))} of ${escape(money(m.spend.cap))}</td></tr>
 </tbody></table>`;

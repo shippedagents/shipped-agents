@@ -5,6 +5,7 @@ import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePayment
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { Envelope } from "./envelope.ts";
+import { plural } from "./plural.ts";
 import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { TermsBill } from "./shapes.ts";
@@ -782,7 +783,7 @@ export function createClient(options: ClientOptions = {}) {
     skills: {
       list: (agentId: string) => api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`),
       async install(agentId: string, bundle: { files: { path: string; content: string }[] }) {
-        const proof = await seatAction(agentId, contentHash.bundle(bundle), { title: `Install a skill on seat ${agentId}`, lines: [`Sign and upload a skill bundle of ${bundle.files.length} files to seat ${agentId}. The seat's public record shows its hash.`] });
+        const proof = await seatAction(agentId, contentHash.bundle(bundle), { title: `Install a skill on seat ${agentId}`, lines: [`Sign and upload a skill bundle of ${plural(bundle.files.length, "file")} to seat ${agentId}. The seat's public record shows its hash.`] });
         return api.post<{ name: string; version: string; hash: string; warnings: unknown[]; files: unknown[] }>(`/v1/seats/${agentId}/skills`, { bundle, ...proof });
       },
       async select(agentId: string, product: string) {
@@ -820,7 +821,7 @@ export function createClient(options: ClientOptions = {}) {
     async submit(product: { id: string; name: string; description: string; site: string; owner: string; payees: string[] }, bundle: { files: { path: string; content: string }[] }) {
       const s = await wallet();
       if (getAddress(product.owner) !== s.address) throw new CheckFailed("owner", `The product names ${product.owner} as its owner, and this wallet is ${s.address}. Sign with the owner wallet.`);
-      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${bundle.files.length} files for review.`, product.payees.length ? `Payments to ${product.payees.join(", ")} count toward it once each of those wallets signs for it; payments to this wallet count without a second signature.` : "It names no payees, so only payments to this wallet count toward it."], pays: 0n, details: { product } });
+      await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${plural(bundle.files.length, "file")} for review.`, product.payees.length ? `Payments to ${product.payees.join(", ")} count toward it once each of those wallets signs for it; payments to this wallet count without a second signature.` : "It names no payees, so only payments to this wallet count toward it."], pays: 0n, details: { product } });
       const proof = await signed((at) => catalogMessage(product.id, at, contentHash.submitProduct(product, bundle)));
       return api.post<unknown>("/v1/catalog/submissions", { product, bundle, ...proof });
     },

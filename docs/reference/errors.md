@@ -159,7 +159,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_a_party` | Only … can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
-| `not_taking_work` | … jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_taking_work` | This wallet left … unfunded, or unreviewed after delivery, so the desk takes no new work from it. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
 
 ### 404 Not found

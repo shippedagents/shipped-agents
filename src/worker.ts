@@ -16,6 +16,7 @@ import { modelSettings, type Driver, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
 import { resolve } from "./payments.ts";
+import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
 import { openMemory, openRuns, openUsage, usageOf, type Holding, type RunState } from "./runs.ts";
@@ -536,7 +537,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         log(`task ${task.id}: ${message}`, "warn");
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
-        if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${tries} times: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);

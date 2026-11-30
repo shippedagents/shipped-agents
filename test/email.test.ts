@@ -297,7 +297,9 @@ test("limits per hour, per day, per recipient and for the domain refuse and say 
   await assert.rejects(t.call("email_send", { to: ["a@acme.test"], subject: "Three", text: "3" }), (e: Error & { code?: string }) => e.code === "email_limit" && /a@acme\.test 2 times today/.test(e.message));
   await t.call("email_send", { to: ["b@acme.test"], subject: "Three", text: "3" });
   await assert.rejects(t.call("email_send", { to: ["c@acme.test"], subject: "Four", text: "4" }), (e: Error & { code?: string }) => e.code === "email_limit" && /3 of its 3 recipients for the hour\. Try again in 60 minutes/.test(e.message));
-  t.tick(3_601);
+  t.tick(3_570);
+  await assert.rejects(t.call("email_send", { to: ["c@acme.test"], subject: "Four", text: "4" }), (e: Error & { code?: string }) => e.code === "email_limit" && /Try again in 1 minute\.$/.test(e.message), "the last half minute is one minute");
+  t.tick(31);
   await t.call("email_send", { to: ["c@acme.test"], subject: "Four", text: "4" });
   await assert.rejects(t.call("email_send", { to: ["d@acme.test"], subject: "Five", text: "5" }), (e: Error & { code?: string }) => e.code === "email_limit" && /for the day/.test(e.message));
 

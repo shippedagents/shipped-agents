@@ -368,7 +368,7 @@ function verdictLine(taskId: string, { ok, checks, failures, notChecked }: Repor
   const names = (list: { name: string }[]) => list.map((c) => c.name).join(", ");
   const passed = checks.filter((c) => c.ok);
   const allowed = checks.filter((c) => !c.ok);
-  if (allowed.length === 0 && notChecked.length === 0) return `VERIFIED: task ${taskId}'s report passed all ${passed.length} checks, and nothing was left unchecked.`;
+  if (allowed.length === 0 && notChecked.length === 0) return `VERIFIED: task ${taskId}'s report passed ${passed.length === 1 ? "its only check" : `all ${passed.length} checks`}, and nothing was left unchecked.`;
   return [
     `NOT FULLY CHECKED: task ${taskId}'s report passed ${names(passed) || "no check"}.`,
     allowed.length ? `${names(allowed)} failed and ${allowed.length === 1 ? "was" : "were"} allowed by --allow-unattested.` : "",

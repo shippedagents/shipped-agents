@@ -258,7 +258,7 @@ test("a wallet has to hold what its jobs still need to be funded, and jobs it le
   d.store.tasks.move(id, "awaiting_funds", "refunded", { outcome: "unfunded" });
   const refused = await d.post("/v1/quotes", run(client.address), {}, "198.51.100.94");
   assert.equal(refused.status, 403);
-  assert.match(((await refused.json()) as { detail: string }).detail, /^2 jobs for this wallet were left unfunded/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet left 2 jobs unfunded, or unreviewed after delivery/);
 });
 
 test("a job whose agent stays short of what opening it takes fails and says the agent was short", async () => {

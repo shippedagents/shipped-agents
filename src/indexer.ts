@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { BaseError, getAddress, hexToBigInt, hexToBytes, parseAbiItem, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
+import { plural } from "./plural.ts";
 
 type AbiItem = (typeof engagementRegistryAbi)[number];
 const registryEvents = engagementRegistryAbi.filter((item): item is Extract<AbiItem, { type: "event" }> => item.type === "event");
@@ -585,7 +586,7 @@ export function indexer({
         const lag = (await head()) - (cursor() - 1n);
         const behind = lag < 0n ? 0n : lag;
         const error = state.lastError ? ` Last pass failed: ${state.lastError}` : "";
-        return { ok: behind <= maxLag, detail: `${behind} blocks behind the head.${error}` };
+        return { ok: behind <= maxLag, detail: `${plural(Number(behind), "block")} behind the head.${error}` };
       };
     },
     events(agentId: bigint | string, name?: EventName): IndexedEvent[] {
