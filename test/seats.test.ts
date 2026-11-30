@@ -501,14 +501,21 @@ test("an operator ending a seat early stops the messages it is running", async (
 
 test("cancelling renewal refunds a renewal paid for a month that has not started, and keeps the usage it paid for", async () => {
   const { client, agentId, holding } = await buy();
+  const view = async () => seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json());
+  const cancel = async () => d.post(`/v1/seats/${agentId}/renewal/cancel`, await act(client, agentId, hashJson({ action: "renewal.cancel" })));
+  assert.equal((await view()).renews, false, "nothing renews by itself");
+  const nothing = await cancel();
+  assert.equal(nothing.status, 409);
+  assert.deepEqual(await nothing.json(), { error: "no_renewal", detail: "This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote." });
   const msg = sentSchema.parse(await (await send(client, agentId, "One thing before the month ends.")).json());
   spendModel(agentId, msg.taskId, 0.5);
   finish(msg.taskId);
   const end = holding().ends_at;
   await d.travel(end - now() - 2 * DAY);
   const { taskId: next } = await renew(client, agentId);
+  assert.equal((await view()).renews, true, "a paid month follows this one");
   const before = await d.balance(client.address);
-  const res = await d.post(`/v1/seats/${agentId}/renewal/cancel`, await act(client, agentId, hashJson({ action: "renewal.cancel" })));
+  const res = await cancel();
   assert.equal(res.status, 200, await res.clone().text());
   const body = (await res.json()) as { seat: { renews: boolean; endsAt: number }; refunded: string[] };
   assert.deepEqual(body.refunded, [next]);

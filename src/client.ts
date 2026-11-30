@@ -752,9 +752,9 @@ export function createClient(options: ClientOptions = {}) {
       const answer = await x402(`/v1/seats/${agentId}/topups/${id(topup.id, "top-up")}/pay`, undefined, { amount: total, ceiling, what: "This top-up", s, f, till });
       return api.parse<{ topup: Record<string, unknown> }>(answer, "topup");
     },
-    /** Stops the seat renewing at the end of its month. */
+    /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */
     async cancelRenewal(agentId: string) {
-      const proof = await seatAction(agentId, hashJson({ action: "renewal.cancel" }), { title: `Cancel seat ${agentId}'s renewal`, lines: [`Sign to stop seat ${agentId} renewing when its month ends. A renewal already paid for is refunded.`] });
+      const proof = await seatAction(agentId, hashJson({ action: "renewal.cancel" }), { title: `Take back seat ${agentId}'s renewal`, lines: [`Sign to take back the renewal you paid for seat ${agentId}. Its month has not started, so its fee comes back in full and the seat ends with the month it is in.`] });
       return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/renewal/cancel`, proof);
     },
     /**

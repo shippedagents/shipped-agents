@@ -132,8 +132,6 @@ export interface HoldingRow {
   /** The end of the last paid month that opened. */
   ends_at: number;
   grace_until: number | null;
-  /** 0 once the client cancelled renewal. */
-  renew: number;
   ended_by: "expiry" | "operator" | "client" | null;
   reason: string | null;
   /** Usage up to here is on a paid bill or settled against top-ups. */
@@ -207,7 +205,7 @@ create table if not exists pending (
 );
 create table if not exists seat_holdings (
   id text primary key, agent_id text not null, client text not null, state text not null, opened_at integer not null,
-  ends_at integer not null, grace_until integer, renew integer not null default 1, ended_by text, reason text,
+  ends_at integer not null, grace_until integer, ended_by text, reason text,
   billed_through integer not null, retire integer not null default 0, wipe_attempts integer not null default 0,
   wipe_next integer not null default 0, wipe_error text, released_at integer, updated_at integer not null
 );

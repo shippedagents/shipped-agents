@@ -180,6 +180,8 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
 
   /** The month that covers `at`, if it has not been cut. */
   const covering = (h: HoldingRow, at: number) => store.seats.periods(h.id).find((p) => p.start_at <= at && at < p.end_at && p.ended_at === null) ?? null;
+  /** Paid months that start after `at` and have not been cut: the renewals a client can still take back. */
+  const ahead = (h: HoldingRow, at: number) => store.seats.periods(h.id).filter((p) => p.start_at > at && p.ended_at === null);
 
   /**
    * A seat month's engagement is on chain: the holding starts, or a renewal joins it. Runs in one transaction with the
@@ -201,7 +203,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
       store.seats.add({ id, agent_id: task.agent_id, client: task.client, opened_at: start, ends_at: end, billed_through: start });
       holding = store.seats.get(id)!;
     } else {
-      store.seats.set(holding.id, { ends_at: Math.max(holding.ends_at, end), renew: 1, ...(holding.state === "grace" && start <= at ? { state: "active", grace_until: null, ended_by: null } : {}) });
+      store.seats.set(holding.id, { ends_at: Math.max(holding.ends_at, end), ...(holding.state === "grace" && start <= at ? { state: "active", grace_until: null, ended_by: null } : {}) });
     }
     store.seats.addPeriod({ task_id: task.id, holding_id: holding.id, agent_id: task.agent_id, start_at: start, end_at: end, fee: bill.fee, usage: bill.usage?.due ?? "0" });
     usage.billed(store.seats.get(holding.id)!, bill);
@@ -422,7 +424,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         const tasks = cut(h, at, () => true, message);
         // Its messages stop with it: the worker ends a run whose task is no longer working.
         for (const task of live(h)) store.tasks.move(task.id, "working", "failed", { error: message });
-        move(h, grace ? "grace" : "releasing", { ends_at: Math.min(h.ends_at, at), grace_until: grace ? at + settings.grace : null, ended_by: "operator", reason, renew: 0, retire: retire ? 1 : h.retire });
+        move(h, grace ? "grace" : "releasing", { ends_at: Math.min(h.ends_at, at), grace_until: grace ? at + settings.grace : null, ended_by: "operator", reason, retire: retire ? 1 : h.retire });
         store.quotes.expireFor(agentId);
         status(agentId, "reserved");
         return tasks;
@@ -434,17 +436,20 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     },
 
     /**
-     * The client cancels renewal: a renewal paid for a month that has not started is cut at its start and its fee goes
-     * back in full (the past usage it paid for stays paid), and the seat ends with the month it is in.
+     * The client takes back a renewal it paid for a month that has not started: the month is cut at its start and its
+     * fee goes back in full (the past usage it paid for stays paid), and the seat ends with the month it is in. Nothing
+     * renews by itself, so without such a month there is nothing to take back.
      */
     async cancelRenewal(agentId: string) {
       const h = holdingOf(agentId);
       if (h.state !== "active" && h.state !== "grace") throw new DeskError(410, "seat_released", "This seat has ended and is being released.");
       const at = now();
+      if (store.tasks.forAgent(agentId).some((t) => t.product === "seat" && t.parent === null && (t.state === "paying" || t.state === "opening"))) throw new DeskError(409, "busy", "A renewal of this seat is being recorded. Try again in a minute.", 60);
+      if (!ahead(h, at).length) throw new DeskError(409, "no_renewal", "This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote.");
       const cutTasks = store.tx(() => {
         const tasks = cut(h, at, (p) => p.start_at > at, "Renewal cancelled by the client before the month started.");
         const kept = store.seats.periods(h.id).filter((p) => p.ended_at === null).reduce((end, p) => Math.max(end, p.end_at), h.opened_at);
-        store.seats.set(h.id, { renew: 0, ends_at: Math.min(h.ends_at, Math.max(kept, at)) });
+        store.seats.set(h.id, { ends_at: Math.min(h.ends_at, Math.max(kept, at)) });
         return tasks;
       });
       await endAll(cutTasks);
@@ -507,7 +512,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         since: h.opened_at,
         endsAt: h.ends_at,
         graceUntil: h.grace_until,
-        renews: h.renew === 1,
+        renews: ahead(h, at).length > 0,
         endedBy: h.ended_by,
         inbox,
         periods,

@@ -115,7 +115,7 @@ export const seatViewSchema = z.strictObject({
   since: at,
   endsAt: at,
   graceUntil: nullable(at),
-  renews: z.boolean().describe("False once the client cancelled renewal."),
+  renews: z.boolean().describe("True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."),
   endedBy: nullable(z.enum(["expiry", "operator", "client"])),
   inbox: nullable(text),
   periods: z.array(z.strictObject({ taskId: text, engagementId: nullable(text), start: at, end: at, endedAt: nullable(at), fee: units, usage: units, paid: nullable(units), released: units, refunded: units })),

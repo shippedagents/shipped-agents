@@ -4780,7 +4780,7 @@
                     },
                     "renews": {
                       "type": "boolean",
-                      "description": "False once the client cancelled renewal."
+                      "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
                     },
                     "endedBy": {
                       "anyOf": [
@@ -8087,7 +8087,7 @@
     },
     "/v1/seats/{agentId}/renewal/cancel": {
       "post": {
-        "summary": "Cancel renewal. A renewal paid for a month that has not started is refunded in full. Sign hashJson({ action: \"renewal.cancel\" }).",
+        "summary": "Take back a paid renewal whose month has not started; its fee is refunded in full. Nothing renews by itself. Sign hashJson({ action: \"renewal.cancel\" }).",
         "tags": [
           "seats"
         ],
@@ -8179,7 +8179,7 @@
                         },
                         "renews": {
                           "type": "boolean",
-                          "description": "False once the client cancelled renewal."
+                          "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
                         },
                         "endedBy": {
                           "anyOf": [
@@ -8465,7 +8465,7 @@
             }
           },
           "409": {
-            "description": "That signature was already used.",
+            "description": "No paid renewal to take back, one is being recorded, or that signature was already used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15960,7 +15960,7 @@
           },
           "renews": {
             "type": "boolean",
-            "description": "False once the client cancelled renewal."
+            "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
           },
           "endedBy": {
             "anyOf": [

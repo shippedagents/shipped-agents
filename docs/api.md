@@ -581,7 +581,7 @@ Answers:
 
 ### `POST /v1/seats/{agentId}/renewal/cancel`
 
-Cancel renewal. A renewal paid for a month that has not started is refunded in full. Sign hashJson({ action: "renewal.cancel" }).
+Take back a paid renewal whose month has not started; its fee is refunded in full. Nothing renews by itself. Sign hashJson({ action: "renewal.cancel" }).
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -600,7 +600,7 @@ Answers:
 - `400` A field needs changing; detail names it.
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
-- `409` That signature was already used.
+- `409` No paid renewal to take back, one is being recorded, or that signature was already used.
 - `410` The seat's month ended. Renew to continue.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
