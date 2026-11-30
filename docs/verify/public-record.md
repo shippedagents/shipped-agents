@@ -201,7 +201,7 @@ wallet or has signed for the product, and the page marks each one: "The owner's 
 or "Not signed for this product, so payments to it are not counted here."
 
 The page leads with two figures, never added together. "Earned: …" is followed by "This is the figure that counts as
-demand." and leaves out Earned payments on work for wallets Shipped runs. "Commissioned: …" is followed by "Paid for by
+demand." and leaves out Earned payments on work for wallets Shipped Agents runs. "Commissioned: …" is followed by "Paid for by
 the product's own team; never counted as demand." Both count settled payments, per asset; pending payments are listed
 and not counted. Then come the label definitions, the 25 newest payments under each label, with a link to all of them
 (`?label=earned` or `?label=commissioned`, 50 a page with `?page=N`), and the listing: site, date and version, owner
@@ -212,7 +212,7 @@ says "This product is not listed in the catalog. Payments to its declared wallet
 | --- | --- |
 | `id`, `name` | The product |
 | `listing` | The catalog listing (site, owner, payees, skill, versions), or `null` |
-| `totals.earned` | `totals` (`[{chainId, asset, amount, display}]`), `payments`, `agents`, `clients` and `pending`, plus `shippedClients`: Earned payments left out because the client is a wallet Shipped runs |
+| `totals.earned` | `totals` (`[{chainId, asset, amount, display}]`), `payments`, `agents`, `clients` and `pending`, plus `shippedClients`: Earned payments left out because the client is a wallet Shipped Agents runs |
 | `totals.commissioned` | The same, without `shippedClients` |
 | `payments.earned`, `payments.commissioned` | `{total, page, pages, items}`, each item as on the agent page |
 | `shown` | The label `?label=` asked for, or `null` |

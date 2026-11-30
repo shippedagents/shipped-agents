@@ -127,7 +127,7 @@ export async function verifyDomains(chains: Chains): Promise<string[]> {
       const expected = domainSeparator({ domain: { ...domain, chainId: id, verifyingContract: asset.address } });
       try {
         const actual = await net.reads.readContract({ address: asset.address, abi: domainAbi, functionName: "DOMAIN_SEPARATOR" });
-        if (actual.toLowerCase() !== expected.toLowerCase()) problems.push(`${asset.symbol} on ${spec!.name} signs under another domain than ${domain.name} version ${domain.version}.`);
+        if (actual.toLowerCase() !== expected.toLowerCase()) problems.push(`${asset.symbol} on ${spec!.name} does not sign under the ${domain.name} version ${domain.version} domain.`);
       } catch (error) {
         problems.push(`${asset.symbol} on ${spec!.name}: its domain could not be read (${(error as Error).message.slice(0, 120)}).`);
       }

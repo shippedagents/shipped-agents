@@ -243,7 +243,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     try {
       entries = fromBundle(bundle);
     } catch {
-      throw new CatalogError(400, "bad_bundle", "The bundle is { files: [{ path, content }] } with each file's content in base64. skills pack writes it.");
+      throw new CatalogError(400, "bad_bundle", "The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it.");
     }
     const checked = checkSkill(entries);
     problems.push(...checked.problems);
@@ -480,7 +480,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const bundle = JSON.parse(row.bundle) as Bundle;
       const input: ProductInput = { id: row.product, name: row.name, description: row.description, site: row.site, owner: row.owner, payees: list(row.payees) };
       const { checked, problems } = review(input, bundle);
-      if (problems.length > 0) throw new CatalogError(422, "refused", `It no longer passes: ${problems[0]!.path}: ${problems[0]!.message}`, problems);
+      if (problems.length > 0) throw new CatalogError(422, "refused", `The submission no longer passes review. ${problems[0]!.path}: ${problems[0]!.message}`, problems);
       if (checked.hash !== row.skill_hash) throw new CatalogError(409, "changed", "The stored bundle does not match its hash.");
       const at = now();
       const version = (one<{ v: number | null }>("select max(version) as v from catalog_submissions where product = ?", row.product)!.v ?? 0) + 1;
@@ -594,7 +594,7 @@ export function mountCatalog(app: Hono, { catalog, requireOperator }: CatalogRou
   app.get("/v1/catalog/:id/bundle", (c) => {
     const version = c.req.query("version");
     const bundle = catalog.bundle(c.req.param("id"), version && /^\d+$/.test(version) ? Number(version) : undefined);
-    return bundle ? c.json(bundle) : c.json({ error: "not_found", detail: "No listed version has that id." }, 404);
+    return bundle ? c.json(bundle) : c.json({ error: "not_found", detail: "No listed product has that id and version." }, 404);
   });
   app.post("/v1/catalog/:id/withdraw", async (c) => {
     try {

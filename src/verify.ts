@@ -844,7 +844,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   }
   // The page shows every published figure, so one this verifier does not compute is listed, never passed over.
   for (const f of doc.figures.filter((f) => !recomputed.some((mine) => mine.id === f.id))) unchecked.push({ name: `figure_${f.id}`, ok: false, detail: `${f.title}: the desk publishes ${canonical(f.value)}, and this verifier does not compute that figure.` });
-  warnings.push("A wallet Shipped runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.");
+  warnings.push("A wallet Shipped Agents runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.");
   return finish();
 }
 

@@ -592,7 +592,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       log.warn("desk: opening step failed", { task: task.id, attempts, error });
       if (error instanceof Permanent) await failOpening(current, error.message);
       else if (revert) await failOpening(current, `Robinhood Chain refused to record this: ${revert.data?.errorName ?? "the contract reverted"}.`);
-      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Ask for a new quote." : "Robinhood Chain did not take the engagement after several tries.");
+      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Ask for a new quote." : "The engagement could not be recorded on Robinhood Chain after several tries. Ask for a new quote.");
       else store.tasks.update(task.id, { attempts, next_at: now() + backoff(attempts) });
     } finally {
       busy.delete(task.id);

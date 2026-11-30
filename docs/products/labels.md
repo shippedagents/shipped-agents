@@ -206,7 +206,7 @@ curl -s "$DESK/products/price-history/data.json" | jq '{id, name, totals, legend
 }
 ```
 
-`shippedClients` counts Earned payments left out of the total because the client was a wallet Shipped runs.
+`shippedClients` counts Earned payments left out of the total because the client was a wallet Shipped Agents runs.
 
 ## Related
 

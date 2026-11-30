@@ -27,7 +27,7 @@ const run = (id: string, client: Address, amount: bigint, refunded = 0n, payer =
 const job = (id: string, client: Address): Hire => ({ engagementId: id, agentId: "2", agentWallet: a(0xa2), client, provider: desk, product: "job", openedAt: Number(id), price: { chainId: 4663, asset: USDG, amount: "10000000" }, payment: null, moves: [], job: { id: `j${id}`, outcome: null } });
 const facts = (ruling: number, remainderBps: number, settled = true, funded = true): JobFacts => ({ worker: a(0xa2), client: a(1), amount: 10_000_000n, remainderBps, ruling, ruledBy: zeroAddress, settled, funded });
 
-test("each figure follows its method and leaves out wallets Shipped runs", () => {
+test("each figure follows its method and leaves out wallets Shipped Agents runs", () => {
   const ours = a(0x5e1f);
   const hires = [
     run("1", a(1), 40_000_000n),

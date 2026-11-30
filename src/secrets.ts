@@ -37,7 +37,10 @@ export interface SecretInfo {
   name: string;
   createdAt: number;
   updatedAt: number;
-  /** Its sealed file does not open, so nothing can send it until the client stores it again. Both times are the file's. */
+  /**
+   * Its sealed file does not open, so nothing can send it until the client stores it again. Both times are the file's
+   * last modification time.
+   */
   unreadable?: true;
 }
 

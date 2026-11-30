@@ -182,7 +182,7 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
       title: "Distinct paying hirers",
       value: hirers,
       display: String(hirers),
-      method: "Client wallets that paid for at least one hire and were not refunded in full, each counted once. Wallets Shipped runs are left out.",
+      method: "Client wallets that paid for at least one hire and were not refunded in full, each counted once. Wallets Shipped Agents runs are left out.",
     },
     {
       id: "repeat_rate",
@@ -200,7 +200,7 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
     },
     {
       id: "fees",
-      title: "Fees from wallets Shipped does not run",
+      title: "Fees from wallets Shipped Agents does not run",
       value: fees,
       display: amounts(fees),
       method: "What hirers paid for hires and did not get back: a run's or a seat's x402 payment less the till's refunds, and a job's amount times the share its ruling gave the agent.",
@@ -210,7 +210,7 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
       title: "Agent payments by label",
       value: labels,
       display: `Earned: ${amounts(labels.earned)}. Commissioned: ${amounts(labels.commissioned)}.`,
-      method: "Settled purchases in every agent's public ledger, summed per label and asset. Earned payments on jobs for wallets Shipped runs are left out of the earned total. The labels are never added together.",
+      method: "Settled purchases in every agent's public ledger, summed per label and asset. Earned payments on jobs for wallets Shipped Agents runs are left out of the earned total. The labels are never added together.",
     },
   ];
 }
@@ -370,7 +370,7 @@ export function numbersPage(doc: NumbersDocument): string {
   const demand = doc.figures.filter((f) => f.id !== "payments_by_label");
   const labels = doc.figures.find((f) => f.id === "payments_by_label");
   const wallets = doc.excluded.length
-    ? table(`${doc.excluded.length} wallets Shipped runs`, ["Wallet", "Role"], doc.excluded.map((w) => [`<code>${escape(w.address)}</code>`, escape(ROLES[w.role])]))
+    ? table(`${doc.excluded.length} wallets Shipped Agents runs`, ["Wallet", "Role"], doc.excluded.map((w) => [`<code>${escape(w.address)}</code>`, escape(ROLES[w.role])]))
     : "<p>No wallets are listed.</p>";
   return layout(
     "Numbers · Shipped Agents",
@@ -380,7 +380,7 @@ export function numbersPage(doc: NumbersDocument): string {
 ${demand.map(block).join("")}
 ${labels ? `<section><h2>${escape(labels.title)}</h2><p class="totals"><strong>${escape(labels.display)}</strong></p><p class="muted">${escape(labels.method)}</p><p>Only earned payments count as demand for the product paid. Commissioned payments are disclosed here and never counted as demand. A count of agents is not demand for anyone's product either, so none is shown.</p></section>` : ""}
 <h2>Wallets left out of every figure</h2>
-<p>These are the wallets Shipped runs. Hires from them, payments from them and earned payments on their jobs count toward nothing above.</p>
+<p>These are the wallets Shipped Agents runs. Hires from them, payments from them and earned payments on their jobs count toward nothing above.</p>
 ${wallets}
 <h2>Sources</h2>
 <dl>

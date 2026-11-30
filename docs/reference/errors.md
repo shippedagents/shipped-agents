@@ -113,12 +113,12 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_amount` | A job's amount is USDG units, as a bigint above zero. (and 2 more) | `POST /v1/quotes` |
 | `bad_backup` | Varies. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `bad_brief` | The brief is too long for Shipped's registry once the link to its terms is added. Shorten it. | `POST /v1/quotes` |
-| `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64. skills pack writes it. (and 1 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills` |
+| `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it. (and 1 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills` |
 | `bad_cursor` | That page cursor is not one this desk gave out. Start from the first page. | `/v1/seats` |
 | `bad_deadline` | The deadline is the last unix second the desk takes the statement: in the future and at most … days ahead. Sign again with a new one. (and 2 more) | `/v1/catalog`; `POST /v1/quotes` |
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
 | `bad_name` | Varies. | `/v1/seats/{agentId}/secrets` |
-| `bad_payees` | List payees other than the client; the client itself is always its own. | `POST /v1/quotes` |
+| `bad_payees` | List payees other than the client. The client's own address always counts as one of its payees. | `POST /v1/quotes` |
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |

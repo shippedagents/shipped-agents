@@ -36,7 +36,7 @@ function distance(a: string, b: string): number {
 export function imitates(name: string, builtins: readonly string[]): string | null {
   const flat = squash(name);
   const tokens = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  if (flat.startsWith(BRAND) || flat.endsWith(BRAND) || tokens.some((t) => squash(t) === BRAND)) return `${name} uses the Shipped name, which is kept for Shipped's own skills.`;
+  if (flat.startsWith(BRAND) || flat.endsWith(BRAND) || tokens.some((t) => squash(t) === BRAND)) return `${name} uses the Shipped name, which is kept for the built-in skills of Shipped Agents.`;
   for (const builtin of builtins) {
     const base = squash(builtin);
     if (flat === base) return `${name} reads as the built-in ${builtin} skill.`;

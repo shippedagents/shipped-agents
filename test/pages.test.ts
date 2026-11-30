@@ -257,7 +257,7 @@ test("a product page shows earned first, commissioned apart, and the listing", (
   const commissioned = page.indexOf("Commissioned: 3 USDG");
   assert.ok(earned >= 0 && commissioned > earned);
   assert.doesNotMatch(page, /(^|[^.\d])(5|3\.5|6\.5) USDG/, "totals are never added together");
-  assert.ok(page.includes("1 earned payment made on jobs for wallets Shipped runs is left out of it."));
+  assert.ok(page.includes("1 earned payment made on jobs for wallets Shipped Agents runs is left out of it."));
   assert.ok(page.includes("Sells <data> for research.") && page.includes("shop.example.com") && page.includes("Approved versions"));
   assert.ok(!page.includes("Related"), "two labels only");
   assert.ok(page.includes("Earned payments") && page.includes("Commissioned payments"));

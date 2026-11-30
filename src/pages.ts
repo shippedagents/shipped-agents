@@ -637,7 +637,7 @@ export function pages(options: PagesOptions) {
       control,
       "What the agent sends out. Prompts go to the model vendor, and payments, mail and requests leave the enclave.",
       ...(secrets ? ["Settings kept as encrypted secrets, such as the RPC endpoint and the model key. They are not measured, so whoever deploys can change them."] : []),
-      "Attacks with physical access to the hardware, or every side channel. Intel publishes advisories for the known ones.",
+      "Protection against physical access to the hardware, or against every side channel. Intel publishes advisories for the known ones.",
     ];
     return `<h3>What this evidence shows</h3><p>${escape(shows)}</p><h3>What it does not show</h3><ul>${limits.map((l) => `<li>${escape(l)}</li>`).join("")}</ul>`;
   }
@@ -880,7 +880,7 @@ export function productDocument(
   let sections = "";
   if (d.totals && d.payments) {
     const t = d.totals;
-    const excluded = t.earned.shippedClients ? ` ${plural(t.earned.shippedClients, "earned payment")} made on jobs for wallets Shipped runs ${t.earned.shippedClients === 1 ? "is" : "are"} left out of it.` : "";
+    const excluded = t.earned.shippedClients ? ` ${plural(t.earned.shippedClients, "earned payment")} made on jobs for wallets Shipped Agents runs ${t.earned.shippedClients === 1 ? "is" : "are"} left out of it.` : "";
     totals = `<div class="totals">${figureLine("Earned", t.earned, notes.earned + excluded, true)}${figureLine("Commissioned", t.commissioned, notes.commissioned)}</div><p class="muted">Totals count settled payments in each asset. They are never added together.</p>`;
     const rowsOf = (items: PaymentView[]) => items.map((p) => [escape(dateOf(p.at)), `<a href="/agents/${escape(p.agentId)}">Agent ${escape(p.agentId)}</a>`, escape(p.amount.display), p.client ? addressLink(p.client) : "None", txCell(p)]);
     const block = (mark: Mark) => {
