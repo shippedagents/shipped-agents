@@ -82,7 +82,8 @@ contract RegistryHandler is Test {
             agents.push(identity.register(parties[i]));
         }
         // Every run starts with a signed provider and an open engagement on each agent, the contract signer as one of
-        // the providers, so that every kind of call can succeed from the first one. The counters count the run only.
+        // the providers, so that every kind of call can succeed from the first one. The counters are reset below so
+        // that they count the run's own calls.
         for (uint256 i = 0; i < AGENTS; i++) {
             address named = parties[AGENTS + i];
             uint256 deadline = block.timestamp + 1 days;
@@ -234,8 +235,9 @@ contract RegistryHandler is Test {
         if (accepted) replaysAccepted++;
     }
 
-    /// @dev Transfers, approves, re-wallets or changes the contract signer's answer. One action between them keeps
-    ///      the world from changing so often that no provider record survives long enough to be used.
+    /// @dev Transfers an agent, changes an approval, sets a new agent wallet or flips the contract signer's answer. The
+    /// four share one handler function, so the world changes rarely enough for provider records to last until they are
+    /// used.
     function mutate(uint256 seed) external {
         seed = _mix(seed);
         uint256 agentId = _agent(seed);
@@ -466,8 +468,8 @@ contract RegistryHandler is Test {
         return (false, 0);
     }
 
-    /// @dev A clean call takes the first nonce from a random point on that the signer has not spent; any other call
-    ///      takes the one it draws, spent or not.
+    /// @dev A clean call starts at a random nonce and takes the first one the signer has not spent; any other call
+    /// takes the nonce it draws, spent or not.
     function _nonce(address signer, uint256 seed, bool clean) internal view returns (uint256 nonce) {
         nonce = seed % NONCES;
         if (!clean) return nonce;
@@ -522,9 +524,9 @@ contract RegistryHandler is Test {
         return _caller(e.agentId, seed >> 3);
     }
 
-    /// @dev Outside a clean call one id in eight is unknown and the rest are drawn at random. A clean call takes the
-    ///      first engagement from a random point on that can still be ended, so that ends keep landing as the record
-    ///      fills up with ended ones.
+    /// @dev Outside a clean call one id in eight is unknown and the rest are drawn at random. A clean call starts at a
+    /// random id and takes the first engagement that can still be ended, so that ends keep landing as the record fills
+    /// up with ended ones.
     function _engagementId(uint256 seed, bool clean) internal view returns (uint256) {
         uint256 count = ghost.length;
         if (count == 0 || (!clean && seed % 8 == 0)) return (seed >> 3) % 2 * (count + 1);

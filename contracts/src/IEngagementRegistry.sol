@@ -52,16 +52,12 @@ interface IEngagementRegistry {
 
     function getIdentityRegistry() external view returns (address identityRegistry);
 
-    // Provider
-
     function setProvider(uint256 agentId, address provider, uint256 nonce, uint256 deadline, bytes calldata signature)
         external;
 
     function unsetProvider(uint256 agentId) external;
 
     function providerOf(uint256 agentId) external view returns (address provider);
-
-    // Engagements
 
     function openEngagement(
         uint256 agentId,
@@ -85,8 +81,6 @@ interface IEngagementRegistry {
 
     function isEngaged(uint256 agentId, address client, uint64 timestamp) external view returns (bool);
 
-    // Runtime evidence
-
     function bindingOf(uint256 agentId) external view returns (bytes32 binding);
 
     function setRuntime(
@@ -101,8 +95,6 @@ interface IEngagementRegistry {
         external
         view
         returns (string memory evidenceType, bytes32 measurement, bytes32 evidenceHash, bytes32 binding, uint64 setAt);
-
-    // Signatures
 
     function DOMAIN_SEPARATOR() external view returns (bytes32);
 

@@ -68,18 +68,18 @@ The terms URI and the evidence URI are emitted and not stored, so readers take t
 
 ## Invariants
 
-The handler drives the registry and the Identity Registry with random sequences of calls. Each run starts with a
-signed provider and an open engagement on each of three agents. The handler names, replaces and removes providers;
-opens engagements with every kind of term; ends them; records evidence; and resubmits signatures that were already
-used. Signatures come in valid, forged, expired, high-s and wrong-length forms, and callers include owners, approved
-addresses, operators, providers, clients and strangers. Between those calls it transfers agents, changes approvals and
-wallets, switches a contract signer's answer off and on, moves time forward and sends ether. Three calls in four are
-built to succeed, which gives every run records to check. The fourth draws each input from its full range, so every
-error keeps coming up.
+The invariant suite drives the registry and the Identity Registry through a handler that makes random sequences of
+calls. Each run starts with a signed provider and an open engagement on each of three agents. The handler names,
+replaces and removes providers; opens engagements with every kind of term; ends them; records evidence; and resubmits
+signatures that were already used. Signatures come in valid, wrong-key, expired, high-s and wrong-length forms, and
+callers include owners, approved addresses, operators, providers, clients and strangers. Between those calls it
+transfers agents, changes approvals and wallets, switches a contract signer's answer off and on, moves time forward
+and sends ether. Three calls in four are built to succeed, which gives every run records to check. The fourth draws
+each input from its full range, so every error keeps coming up.
 
 Before each call the handler predicts the outcome from a ghost copy of the registry: success with its event, or the
 exact error. A call that reverts where success was predicted, succeeds where an error was predicted, or reverts with
-other data than the predicted error fails the run. After every call these hold:
+data other than the predicted error fails the run. After every call these hold:
 
 1. Engagement ids run 1, 2, 3 with no gaps. Each id appears exactly once, in order, in its agent's list and in its
    client's list. No id is reused and no engagement is deleted.
@@ -157,7 +157,7 @@ runtime record at once by changing what `ownerOf` or `getAgentWallet` return, br
 make every read and write that consults it revert. Even then, ending by the client or the stored provider keeps
 working, as do all reads of stored engagements. No upgrade can change a stored engagement except to shorten it,
 delete one, backdate one, record a provider or client that did not sign, or reuse a nonce
-(`test_hostileIdentityUpgradeCannotRewriteRecordsOrForgeConsent`).
+(`test_identityRegistryUpgradeCannotRewriteRecordsOrSkipConsent`).
 
 **Agents that do not exist.** `ownerOf` reverts for an id that was never minted. Such an agent has no records, so
 `providerOf` returns zero, `runtimeOf` returns empty values and `setProvider` reverts with the Identity Registry's
@@ -172,12 +172,11 @@ sets within the rollup's limits.
 **Ether.** There is no payable function, `receive` or `fallback`, so any transfer of ether to the registry reverts.
 
 **Records that can come back.** Naming a provider deletes the agent's runtime record, so evidence recorded under one
-provider never returns when that provider is named again; this costs `setProvider` about 11,000 gas. Two changes in
-the Identity Registry cannot be seen from here. A provider record is suspended while another
-owner holds the agent and applies again if the stored owner holds it again, so a provider that stops running a
-transferred agent should call `unsetProvider`. Evidence is void while the agent's wallet differs from the one it is
-bound to and counts again if that wallet returns, so readers should treat any change of `agentWallet` after `setAt`
-as retiring it.
+provider never returns when that provider is named again; this costs `setProvider` about 11,000 gas. This registry
+cannot see two kinds of change in the Identity Registry. A provider record is suspended while another owner holds the
+agent and applies again if the stored owner holds it again, so a provider that stops running a transferred agent
+should call `unsetProvider`. Evidence is void while the agent's wallet differs from the one it is bound to and counts
+again if that wallet returns, so readers should treat any change of `agentWallet` after `setAt` as retiring it.
 
 ## For contributors
 

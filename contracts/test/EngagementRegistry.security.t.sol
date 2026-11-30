@@ -192,7 +192,7 @@ contract EngagementRegistrySecurityTest is Test {
         registry.openEngagement(agentId, address(wallet), 0, 0, "", bytes32(0), 1, block.timestamp, low);
     }
 
-    function test_stolenProviderSignatureGivesTheThiefNothing() public {
+    function test_providerSignatureWorksOnceForTheOwnerOrAnApprovedOperator() public {
         bytes memory sig = _providerSig(agentId, owner, 1);
         vm.prank(stranger);
         vm.expectRevert(IEngagementRegistry.NotAuthorized.selector);
@@ -210,7 +210,7 @@ contract EngagementRegistrySecurityTest is Test {
         assertEq(registry.providerOf(agentId), provider);
     }
 
-    function test_stolenClientSignatureWorksOnlyForTheProviderAndAgentItNames() public {
+    function test_clientSignatureWorksOnlyForTheProviderAndAgentItNames() public {
         _nameProvider();
         bytes memory sig = _clientSig(clientKey, agentId, client, provider, 1);
         vm.prank(stranger);
@@ -271,7 +271,7 @@ contract EngagementRegistrySecurityTest is Test {
         assertLt(perEngagement, 5_000);
     }
 
-    function test_identityRegistryOutage() public {
+    function test_storedRecordsStayReadableAndEndableWhileTheIdentityRegistryIsDown() public {
         _nameProvider();
         uint256 id = _openFor(client, clientKey, 1);
         _setRuntime();
@@ -315,29 +315,29 @@ contract EngagementRegistrySecurityTest is Test {
         registry.unsetProvider(agentId);
     }
 
-    function test_hostileIdentityUpgradeCannotRewriteRecordsOrForgeConsent() public {
+    function test_identityRegistryUpgradeCannotRewriteRecordsOrSkipConsent() public {
         _nameProvider();
         uint256 id = _openFor(client, clientKey, 1);
         bytes memory pending = _clientSig(clientKey, agentId, client, provider, 2);
-        address attacker = makeAddr("attacker");
-        identity.takeOver(attacker);
+        address newOwner = makeAddr("newOwner");
+        identity.setOverrideOwner(newOwner);
         assertEq(registry.providerOf(agentId), address(0));
 
-        vm.prank(attacker);
+        vm.prank(newOwner);
         vm.expectRevert(IEngagementRegistry.InvalidSignature.selector);
         registry.setProvider(agentId, provider, 1, block.timestamp, "");
 
-        vm.prank(attacker);
-        registry.setProvider(agentId, attacker, 0, 0, "");
-        vm.prank(attacker);
+        vm.prank(newOwner);
+        registry.setProvider(agentId, newOwner, 0, 0, "");
+        vm.prank(newOwner);
         vm.expectRevert(IEngagementRegistry.InvalidSignature.selector);
         registry.openEngagement(agentId, client, 0, 0, "", bytes32(0), 2, block.timestamp, pending);
-        vm.prank(attacker);
-        uint256 own = registry.openEngagement(agentId, attacker, 0, 0, "", bytes32(0), 0, 0, "");
+        vm.prank(newOwner);
+        uint256 own = registry.openEngagement(agentId, newOwner, 0, 0, "", bytes32(0), 0, 0, "");
         assertEq(own, id + 1);
 
         vm.warp(block.timestamp + 1 days);
-        vm.prank(attacker);
+        vm.prank(newOwner);
         registry.endEngagement(id);
         IEngagementRegistry.Engagement memory e = registry.getEngagement(id);
         assertEq(e.client, client);
@@ -345,12 +345,12 @@ contract EngagementRegistrySecurityTest is Test {
         assertEq(e.start, 1_800_000_000);
         assertEq(e.end, block.timestamp);
         assertTrue(registry.isEngaged(agentId, client, uint64(block.timestamp - 1)));
-        vm.prank(attacker);
+        vm.prank(newOwner);
         vm.expectRevert(IEngagementRegistry.AlreadyEnded.selector);
         registry.endEngagement(id);
     }
 
-    function test_agentThatNoLongerExists() public {
+    function test_afterABurnTheClientCanEndAndTheProviderCanResign() public {
         _nameProvider();
         uint256 id = _openFor(client, clientKey, 1);
         _setRuntime();
