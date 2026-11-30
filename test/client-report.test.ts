@@ -4,11 +4,11 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { bytesToHex, hexToBytes, keccak256, stringToBytes, zeroHash, type Hash, type Hex } from "viem";
+import { bytesToHex, ContractFunctionExecutionError, ContractFunctionRevertedError, encodeAbiParameters, encodeEventTopics, getAddress, hexToBytes, HttpRequestError, keccak256, parseAbiItem, stringToBytes, TransactionReceiptNotFoundError, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { submitHash, withdrawHash } from "../src/catalog.ts";
 import { contentHash } from "../src/client/messages.ts";
-import { deliverableReportData, enclaveChecks, offlineChecks, parseReport, quoteFields, verdictOf } from "../src/client/report.ts";
+import { chainChecks, deliverableReportData, enclaveChecks, offlineChecks, parseReport, quoteFields, verdictOf, type Report } from "../src/client/report.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { checkReport, envelopeOf } from "../src/envelope.ts";
 import { parseQuote, reportDataOf } from "../src/evidence.ts";
@@ -38,6 +38,7 @@ async function made(attest?: (data: Hash) => Promise<{ type: string; quote: Hex 
 }
 
 const failed = (checks: { name: string; ok: boolean }[]) => checks.filter((c) => !c.ok).map((c) => c.name);
+const transferEvent = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
 
 test("a report as delivered passes every offline check, and matches the desk's own envelope check", async () => {
   const { report, envelope } = await made();
@@ -143,6 +144,54 @@ test("a TDX attestation is held to its report data, the agent's recorded runtime
 
   const { report: forged } = await made(async () => ({ type: "tdx", quote: quoteFor(`0x${"77".repeat(32)}`), attestation: null }));
   assert.deepEqual(failed((await enclaveChecks(parseReport(forged), { evidence, allowUnattested: false })).checks), ["enclave"], "a quote over other report data");
+});
+
+test("payments are read on their own chain and from the wallet that paid; a read that fails is not checked, not failed", async () => {
+  const agentWallet = getAddress("0x00000000000000000000000000000000000000a1");
+  const card = getAddress("0x00000000000000000000000000000000000000ca");
+  const shop = getAddress("0x00000000000000000000000000000000000000b1");
+  const usdg = getAddress("0x00000000000000000000000000000000000000d6");
+  const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
+  const transferLog = (from: Address, to: Address, value: bigint, logIndex: number) => ({ address: usdg, logIndex, topics: encodeEventTopics({ abi: [transferEvent], eventName: "Transfer", args: { from, to } }), data: encodeAbiParameters([{ type: "uint256" }], [value]) });
+  const receipts = new Map<Hash, { status: "success"; logs: ReturnType<typeof transferLog>[] }>([
+    [tx(1), { status: "success", logs: [transferLog(agentWallet, shop, 2_000_000n, 0)] }],
+    [tx(2), { status: "success", logs: [transferLog(card, shop, 5_000_000n, 3)] }],
+  ]);
+  let down = false;
+  const reads = {
+    getTransactionReceipt: async ({ hash }: { hash: Hash }) => {
+      if (down) throw new HttpRequestError({ url: "https://rpc.example", status: 503 });
+      const receipt = receipts.get(hash);
+      if (!receipt) throw new TransactionReceiptNotFoundError({ hash });
+      return receipt;
+    },
+    readContract: async () => {
+      if (down) throw new HttpRequestError({ url: "https://rpc.example", status: 429 });
+      throw new ContractFunctionExecutionError(new ContractFunctionRevertedError({ abi: [], functionName: "getEngagement", message: "execution reverted" }), { abi: [], functionName: "getEngagement" });
+    },
+  } as unknown as PublicClient;
+  const payment = (p: Partial<Report["deliverable"]["payments"][number]>) => ({ mark: "earned", product: "shop", chainId: 4663, amount: "2000000", asset: usdg, to: shop, via: null, purpose: "data", tx: tx(1), status: "settled", ...p });
+  const report = (payments: ReturnType<typeof payment>[], engagementId: string | null = null) => ({ deliverable: { agentId: "12", agentWallet, client: task.client, engagementId, jobId: null, termsHash: `0x${"aa".repeat(32)}`, payments } }) as unknown as Report;
+  const check = (r: Report) => chainChecks("", "", r, "public", { reads, chainId: 4663, registry: getAddress("0x00000000000000000000000000000000000000e9") });
+
+  const mixed = await check(report([payment({}), payment({ chainId: 8453, tx: tx(9), asset: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913") }), payment({ amount: "5000000", via: card, tx: tx(2) })]));
+  assert.deepEqual(mixed.checks.map((c) => [c.name, c.ok]), [["payments", true]], mixed.checks[0]?.detail);
+  assert.deepEqual(mixed.notChecked.map((c) => c.name), ["other_chains"]);
+  assert.match(mixed.notChecked[0]!.detail, /^1 settled payment is on chain 8453, which this check does not read\./);
+  assert.ok(mixed.warnings.some((w) => w.includes("card wallet")));
+  assert.equal(verdictOf(mixed.checks, mixed.notChecked, mixed.warnings).ok, true, "a report paid on Base and by card is not a failed report");
+
+  const notFromCard = await check(report([payment({ amount: "5000000", tx: tx(2) })]));
+  assert.match(notFromCard.checks[0]!.detail, /holds no transfer of 5000000 from the agent/);
+  assert.deepEqual(failed((await check(report([payment({}), payment({})]))).checks), ["payments"], "one transfer backs one payment");
+  assert.deepEqual(failed((await check(report([payment({ tx: tx(7) })]))).checks), ["payments"], "a transaction the chain does not have");
+  assert.deepEqual(failed((await check(report([], "5"))).checks), ["engagement"], "an engagement the registry refuses");
+
+  down = true;
+  const unread = await check(report([payment({})], "5"));
+  assert.deepEqual(unread.checks, []);
+  assert.deepEqual(unread.notChecked.map((c) => c.name), ["engagement", "payments"]);
+  assert.equal(verdictOf(unread.checks, unread.notChecked, unread.warnings).ok, true, "an RPC that is down fails nothing");
 });
 
 test("the client core imports nothing that needs Node, so it runs in a browser", () => {
