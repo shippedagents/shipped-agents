@@ -156,6 +156,11 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const signed = signatures(db, { verify: verifier(reads), now });
   const SCHEDULES = config.seats.schedules;
+  /** The least gap between a schedule's times, in words. Times are whole minutes, so the setting rounds up to one. */
+  const apart = () => {
+    const minutes = Math.ceil(SCHEDULES.gap / 60);
+    return minutes === 60 ? "an hour" : minutes % 60 === 0 ? plural(minutes / 60, "hour") : plural(minutes, "minute");
+  };
 
   /** The client who may act on the seat: its holder, while it is active or in grace. */
   function holding(agentId: string): HoldingRow {
@@ -275,7 +280,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     if (minutes.length !== plan.times.length) throw new DeskError(400, "bad_schedule", "List each time once.");
     for (let i = 0; i < minutes.length; i++) {
       const gap = i === 0 ? minutes[0]! + 1_440 - minutes.at(-1)! : minutes[i]! - minutes[i - 1]!;
-      if (minutes.length > 1 && gap * 60 < SCHEDULES.gap) throw new DeskError(400, "too_often", "Times in a schedule are at least an hour apart.");
+      if (minutes.length > 1 && gap * 60 < SCHEDULES.gap) throw new DeskError(400, "too_often", `Times in a schedule are at least ${apart()} apart.`);
     }
     const existing = schedules(h.id);
     if (existing.length >= SCHEDULES.max) throw new DeskError(409, "too_many_schedules", `A seat keeps at most ${SCHEDULES.max} schedules. Delete one first.`);

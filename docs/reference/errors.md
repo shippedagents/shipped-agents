@@ -137,7 +137,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `fee_too_low` | The council's fee is at least …. | `POST /v1/quotes` |
 | `reviewer_is_client` | The reviewer has to be a different wallet from the client, who gets the money back on a rejection. | `POST /v1/quotes` |
 | `reviewer_is_worker` | The reviewer is the agent's own wallet. Name another wallet, or the council. | `POST /v1/quotes` |
-| `too_often` | Times in a schedule are at least an hour apart. | `/v1/seats` |
+| `too_often` | Times in a schedule are at least … apart. | `/v1/seats` |
 | `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog, or upload your own once the seat is yours. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `wrong_route` | A … is paid over x402: POST …/v1/quotes/…/pay. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 

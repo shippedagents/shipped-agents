@@ -668,7 +668,16 @@ test("schedules are limited, run as ordinary messages under the caps, and a firi
   const { client, agentId, holding } = await buy();
   const add = async (plan: Record<string, unknown>) => d.post(`/v1/seats/${agentId}/schedules`, { ...plan, ...(await act(client, agentId, hashJson({ action: "schedule.add", ...plan }))) });
   const base = { text: "Summarise yesterday's partner mail for the team.", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], timeZone: "UTC" };
-  assert.equal((await add({ ...base, times: ["08:00", "08:30"] })).status, 400, "times at least an hour apart");
+  const tooClose = await add({ ...base, times: ["08:00", "08:30"] });
+  assert.deepEqual([tooClose.status, await tooClose.json()], [400, { error: "too_often", detail: "Times in a schedule are at least an hour apart." }]);
+  const gap = d.config.seats.schedules.gap;
+  d.config.seats.schedules.gap = 5_400;
+  try {
+    const set = await add({ ...base, times: ["08:00", "09:00"] });
+    assert.deepEqual([set.status, await set.json()], [400, { error: "too_often", detail: "Times in a schedule are at least 90 minutes apart." }], "the message follows SA_SEAT_SCHEDULE_GAP");
+  } finally {
+    d.config.seats.schedules.gap = gap;
+  }
   assert.equal((await add({ ...base, times: ["08:00"], timeZone: "Mars/Olympus" })).status, 400);
   const at = new Date(Date.now() + 2 * 3_600_000);
   const hh = String(at.getUTCHours()).padStart(2, "0");
