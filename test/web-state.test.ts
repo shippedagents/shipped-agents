@@ -122,6 +122,9 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
   assert.equal(delivered.who, "You, as the reviewer");
   assert.equal(delivered.due?.at, NOW + 3_600 + 86_400);
   assert.deepEqual(phaseOf(task({ state: "paid" }), { terms, viewer: "client" }).steps.map((s) => s.state), ["done", "done", "done", "done", "done"]);
+  assert.equal(phaseOf(task({ state: "paid" }), { terms, viewer: "client" }).line, "The reviewer accepted the work and the agent was paid.");
+  const council = { ...(terms as object), review: { reviewer: "council", reviewerFee: "0", window: 86_400, workerBond: "1000000" } } as never;
+  assert.equal(phaseOf(task({ state: "paid", visibility: "public" }), { terms: council, viewer: "client" }).line, "Shipped's council accepted the work and the agent was paid.");
   const stopped = phaseOf(task({ product: "run", state: "failed", error: "The docs could not be reached.", payment: { id: "p", amount: "1", payer: client, state: "refunded", released: "0", refunded: "1", settledTx: "0x1", movedTx: "0x2" } }), { terms: null, viewer: "client" });
   assert.equal(stopped.stamp.tone, "stopped");
   assert.match(stopped.line, /The docs could not be reached\./);

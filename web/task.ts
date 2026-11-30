@@ -130,7 +130,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered and waits for review.", next, actor: council ? "council" : viewer === "reviewer" ? "you" : "reviewer", who: council ? "Shipped's council" : viewer === "reviewer" ? "You, as the reviewer" : "The reviewer", due: closes ? { at: closes, what: "Review window closes" } : null };
     }
     case "paid":
-      return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? "The reviewer accepted the work and the agent was paid." : "The work is done and paid for.", next: null, actor: null, who: null };
+      return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? `${council ? "Shipped's council" : "The reviewer"} accepted the work and the agent was paid.` : "The work is done and paid for.", next: null, actor: null, who: null };
     case "refunded":
       if (task.product !== "job") return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The payment went back to the wallet that paid.", next: null, actor: null, who: null };
       return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client through Shipped's registry.", next: you ? "The registry holds it for your wallet until you withdraw it." : "The registry holds it for the client's wallet until the client withdraws it.", actor: you ? "you" : null, who: you ? "You" : null };
