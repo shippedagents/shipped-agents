@@ -133,6 +133,13 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
       payments.push({ quoteId: quote.terms.quoteId, authorization: payload.authorization });
       return json({ task: task(quote, "paying") }, 202);
     }
+    const held = /^\/v1\/quotes\/([0-9a-f-]{36})$/.exec(path);
+    if (held && request.method === "GET") {
+      const quote = quotes.get(held[1]!);
+      if (!quote) return refuse(404, "unknown_quote", "No quote has that id. Ask for a quote first.");
+      const taskId = byQuote.get(held[1]!);
+      return json({ quote: quoteView(quote, config), status: taskId ? "accepted" : "open", task: taskId ? tasks.get(taskId) : null });
+    }
     const sealed = /^\/v1\/tasks\/([0-9a-f-]{36})\/envelope$/.exec(path);
     if (sealed) {
       const envelope = envelopes.get(sealed[1]!);

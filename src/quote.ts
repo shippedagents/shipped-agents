@@ -4,6 +4,7 @@ import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
+import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
 import type { Product } from "./store.ts";
 import type { Bill } from "./shapes.ts";
@@ -115,6 +116,38 @@ export class QuoteError extends Error {
   }
 }
 
+/** Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together. */
+const REVIEWER_SHARE = 10n;
+
+/** The least price a job needs for `fee` to fit within the registry's share, with the agent's bond at `bps` of the price. */
+export function priceFloor(fee: bigint, bps: number): bigint {
+  const need = fee * REVIEWER_SHARE;
+  const scale = 10_000n + BigInt(bps);
+  let price = (need * 10_000n + scale - 1n) / scale;
+  while (price + (price * BigInt(bps)) / 10_000n < need) price++;
+  return price;
+}
+
+const usdg = (units: bigint) => format(units, { decimals: 6, symbol: "USDG" });
+
+/** What Shipped's registry would refuse in a job's terms, in words that name this product's parties. */
+function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: number }): QuoteError {
+  switch (error.code) {
+    case "fee_over_cap":
+      return new QuoteError(error.code, `A job the council reviews needs a price of at least ${usdg(priceFloor(fee, bps))}. Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together, and the council's fee is ${usdg(fee)}. Raise the price, or name a reviewer wallet of your own.`);
+    case "bad_title":
+      return new QuoteError(error.code, "The title is longer than the 96 bytes Shipped's registry holds. Shorten it.");
+    case "bad_brief":
+      return new QuoteError(error.code, "The brief is too long for Shipped's registry once the link to its terms is added. Shorten it.");
+    case "client_is_worker":
+      return new QuoteError(error.code, "The client is the agent's own wallet. Hire from another wallet.");
+    case "reviewer_is_worker":
+      return new QuoteError(error.code, "The reviewer is the agent's own wallet. Name another wallet, or the council.");
+    default:
+      return new QuoteError(error.code, error.message);
+  }
+}
+
 export function visibilityOf(request: QuoteRequest): Visibility {
   if (request.product === "job" && request.reviewer === "council") {
     if (request.visibility === "parties") throw new QuoteError("council_reads_public", "Shipped's council reads the report without signing in, so a job it reviews has a public report. To keep the report to you and your reviewer, name a reviewer wallet instead.");
@@ -187,7 +220,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
         { worker: ctx.agentWallet, now },
       );
     } catch (error) {
-      if (error instanceof CallsError) throw new QuoteError(error.code, error.message);
+      if (error instanceof CallsError) throw registryRefusal(error, { fee: BigInt(terms.review.reviewerFee), bps: config.workerBondBps });
       throw error;
     }
   }

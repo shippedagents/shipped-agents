@@ -104,17 +104,20 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
         who: you ? "You" : "The client",
         due: deadline ? { at: deadline, what: "Work due" } : null,
       };
-    case "working":
+    case "working": {
       if (task.product === "seat") return { ...base, stamp: { word: "Active", tone: "live" }, line: "The seat is active.", next: you ? "Send it work from the seat console. Each message is a task of its own." : "The seat works for the wallet that holds it.", actor: you ? "you" : null, who: you ? "You" : null };
+      // Only a job's deadline binds the work; a run's terms carry one that nothing enforces.
+      const due = task.product === "job" ? deadline : null;
       return {
         ...base,
         stamp: { word: "Working", tone: "live" },
-        line: deadline ? `The agent is working. The report is due ${dateTime(deadline)}.` : "The agent is working.",
-        next: task.visibility === "parties" ? "When the report is delivered, the client and the reviewer can read it here with a wallet signature." : "When the report is delivered, anyone with this page's address can read it.",
+        line: due ? `The agent is working. The report is due ${dateTime(due)}.` : "The agent is working.",
+        next: task.visibility === "parties" ? `When the report is delivered, ${task.product === "job" ? "the client and the reviewer" : "the client"} can read it here with a wallet signature.` : "When the report is delivered, anyone with this page's address can read it.",
         actor: "agent",
         who: "The agent",
-        due: deadline ? { at: deadline, what: "Report due" } : null,
+        due: due ? { at: due, what: "Report due" } : null,
       };
+    }
     case "delivered": {
       if (task.product !== "job") return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered.", next: task.product === "run" ? "Read it and check it in your browser. The payment moved from the till to the desk on delivery." : "Read it and check it in your browser.", actor: null, who: null };
       const window = terms?.review?.window ?? null;
@@ -129,12 +132,13 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
     case "paid":
       return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? "The reviewer accepted the work and the agent was paid." : "The work is done and paid for.", next: null, actor: null, who: null };
     case "refunded":
-      return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client.", next: null, actor: null, who: null };
+      if (task.product !== "job") return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The payment went back to the wallet that paid.", next: null, actor: null, who: null };
+      return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client through Shipped's registry.", next: you ? "The registry holds it for your wallet until you withdraw it." : "The registry holds it for the client's wallet until the client withdraws it.", actor: you ? "you" : null, who: you ? "You" : null };
     case "ended":
       return { ...base, stamp: { word: "Ended", tone: "plain" }, line: "The seat ended before its month ran out.", next: refundedPayment ? "The unused part of the month went back to the wallet that paid." : null, actor: null, who: null };
     default: {
       const why = task.error ? task.error.replace(/\s+$/, "") : "The desk gave no reason.";
-      const money = task.product === "job" ? (task.jobId ? "If the job was funded, its money goes back to the client through Shipped." : "Nothing was funded.") : refundedPayment ? "The payment went back to the wallet that paid." : task.payment ? "The payment goes back to the wallet that paid." : "Nothing was charged.";
+      const money = task.product === "job" ? (task.jobId ? "If the job was funded, its money goes back to the client through Shipped's registry, which holds it until the client withdraws it." : "Nothing was funded.") : refundedPayment ? "The payment went back to the wallet that paid." : task.payment ? "The payment goes back to the wallet that paid." : "Nothing was charged.";
       return { ...base, live: false, stamp: { word: "Stopped", tone: "stopped" }, line: `The task stopped. ${why}`, next: money, actor: null, who: null };
     }
   }

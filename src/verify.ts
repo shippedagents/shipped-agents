@@ -7,6 +7,7 @@ import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 import { connect, USDG } from "./chain.ts";
 import { chainRegistry, USDC_BASE } from "./chains.ts";
 import { brokenAt, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
+import { CLI } from "./cli-name.ts";
 import type { Kind } from "./ledger.ts";
 import { checkEvidence, CollateralError, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
@@ -838,9 +839,9 @@ export function numbersReport(v: NumbersVerification): string {
 }
 
 const USAGE = `Usage:
-  shipped-agents verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
-  shipped-agents verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
-  shipped-agents verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  ${CLI} verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
+  ${CLI} verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  ${CLI} verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
 
 Every command reads public data only: Robinhood Chain, the Engagement Registry, Intel's collateral and the desk's
 public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or

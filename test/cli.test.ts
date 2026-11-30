@@ -1,11 +1,12 @@
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { concat, keccak256, type Hex } from "viem";
+import { concat, getAddress, keccak256, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { CallsError } from "@shippedcalls/sdk";
 import { EXIT, main } from "../src/bin/cli.ts";
 import { submitHash } from "../src/catalog.ts";
 import type { ClientOptions } from "../src/client.ts";
@@ -30,7 +31,8 @@ after(() => {
 });
 
 const fund: string[] = [];
-const jobs: ClientOptions["jobs"] = () =>
+const owed = new Map<string, bigint>();
+const jobs: ClientOptions["jobs"] = (signer) =>
   ({
     get: async (id: string) => ({ id, funded: fund.includes(`fund ${id}`), state: fund.some((c) => c.startsWith(`accept ${id}`)) ? "paid" : "in_review" }),
     check: async () => ({ ok: true, problems: [] }),
@@ -44,10 +46,15 @@ const jobs: ClientOptions["jobs"] = () =>
       return { id, tx: { hash: `0x${"cd".repeat(32)}` } };
     },
     reject: async (id: string) => ({ id, tx: { hash: `0x${"ef".repeat(32)}` } }),
+    owed: async () => String(owed.get(signer.address) ?? 0n),
+    collect: async () => {
+      owed.delete(signer.address);
+      return { tx: { hash: `0x${"0c".repeat(32)}` } };
+    },
   }) as never;
 
 /** A terminal played by the test: answers come from a queue, output is collected. */
-function terminal(key: Hex | null, { answers = [] as string[], interactive = false, env = {} as Record<string, string>, stdin = "" } = {}) {
+function terminal(key: Hex | null, { answers = [] as string[], interactive = false, env = {} as Record<string, string>, stdin = "", fetch = h.fetcher(), sdk = jobs } = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const asked: string[] = [];
@@ -64,11 +71,11 @@ function terminal(key: Hex | null, { answers = [] as string[], interactive = fal
     },
     interactive,
     env: { SHIPPED_AGENTS_URL: "http://desk.test", SHIPPED_AGENTS_RPC: h.w.url, SHIPPED_AGENTS_CHAIN_ID: "31337", SHIPPED_AGENTS_HOME: home, ...(key ? { SHIPPED_AGENTS_KEY: key } : {}), ...env },
-    fetch: h.fetcher(),
+    fetch,
     stdin: async () => stdin,
   };
   const text = () => [...out, ...err].join("\n");
-  return { io, out, err, asked, text, run: (argv: string[]) => main(argv, io, { jobs, maxWait: 1 }) };
+  return { io, out, err, asked, text, run: (argv: string[]) => main(argv, io, { jobs: sdk, maxWait: 1 }) };
 }
 
 const taskIn = (text: string) => /Task\s+([0-9a-f-]{36})/.exec(text)![1]!;
@@ -83,6 +90,9 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.match(t.text(), /Sign the engagement for the job "Market scan" with agent \d+/);
   assert.match(t.text(), /Total: 10 USDG\./);
   assert.match(t.text(), /Funded job \d+: 0x(ab){32}/);
+  assert.match(t.text(), /State +The job is funded\. The agent starts once the desk sees the funding on chain, usually within a minute\./);
+  assert.match(t.text(), /^Follow it: npm run cli -- status [0-9a-f-]{36} --wait$/m);
+  assert.doesNotMatch(t.text(), /Fund it|--resume|waits for the client to fund it/, "a funded job is not offered for funding again");
   assert.doesNotMatch(t.text(), new RegExp(clientKey.slice(2)), "the key is never printed");
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
@@ -101,6 +111,15 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   const strict = terminal(reviewerKey);
   assert.equal(await strict.run(["report", taskId]), EXIT.check, "a development report fails unless allowed");
   assert.match(strict.text(), /NOT VERIFIED: enclave failed/);
+
+  const refused = terminal(reviewerKey);
+  assert.equal(await refused.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes"]), EXIT.check, refused.text());
+  assert.match(refused.text(), new RegExp(`^The report failed verification \\(enclave\\)\\. Nothing was sent\\. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force\\.$`, "m"));
+  assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
+
+  const unused = terminal(reviewerKey);
+  assert.equal(await unused.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested"]), EXIT.usage, "reject takes no flag that only accepting uses");
+  assert.match(unused.text(), /There is no option --allow-unattested/);
 
   const accept = terminal(reviewerKey);
   assert.equal(await accept.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.ok, accept.text());
@@ -122,6 +141,11 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   const scripted = terminal(generatePrivateKey());
   assert.equal(await scripted.run(["hire", "job", "--title", "Gas report"]), EXIT.usage);
   assert.match(scripted.text(), /Pass --brief\./);
+
+  const late = terminal(generatePrivateKey());
+  assert.equal(await late.run(["hire", "job", "--title", "Gas report", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "8", "--deadline", "next friday", "--reviewer", reviewer]), EXIT.usage, late.text());
+  assert.match(late.text(), /^--deadline: "next friday" is not a time\. Write 3d, 48h or 90m from now, a date such as 2026-12-03, or unix seconds\.$/m);
+  assert.doesNotMatch(late.text(), /Something went wrong/);
 });
 
 test("hire run pays over x402 with a ceiling, and the public report verifies as JSON", async () => {
@@ -130,6 +154,10 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   const noMax = terminal(key);
   assert.equal(await noMax.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes"]), EXIT.usage);
   assert.match(noMax.text(), /With --yes, pass --max/);
+
+  const unattended = terminal(key);
+  assert.equal(await unattended.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call."]), EXIT.usage);
+  assert.match(unattended.text(), /There is no terminal to confirm the price in\. Pass --yes and --max/);
 
   const low = terminal(key);
   assert.equal(await low.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "1"]), EXIT.check);
@@ -160,7 +188,23 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   const status = terminal(null);
   assert.equal(await status.run(["status", taskId]), EXIT.ok);
   assert.match(status.text(), /State +The report is delivered\./);
-  assert.match(status.text(), /Read and verify the report: shipped-agents report/);
+  assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
+});
+
+test("in a terminal, hire run shows the quoted price to confirm and pays it without --max", async () => {
+  const key = generatePrivateKey();
+  await h.mint(privateKeyToAccount(key).address, 10_000_000n);
+  const declined = terminal(key, { interactive: true, answers: ["n"] });
+  assert.equal(await declined.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call."]), EXIT.declined, declined.text());
+  assert.equal(await h.balance(privateKeyToAccount(key).address), 10_000_000n);
+
+  const t = terminal(key, { interactive: true, answers: ["y"] });
+  assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call."]), EXIT.ok, t.text());
+  assert.deepEqual(t.asked, ["Sign and pay? [y/N] "]);
+  assert.match(t.text(), /^Quote [0-9a-f-]{36}: agent \d+, 2 USDG, open until /m);
+  assert.match(t.text(), /Total: 2 USDG\./);
+  assert.doesNotMatch(t.text(), /limit_required|spending limit/);
+  assert.equal(await h.balance(privateKeyToAccount(key).address), 8_000_000n, "exactly the quoted price was paid");
 });
 
 test("hire seat, then message it from a keystore wallet", async () => {
@@ -177,6 +221,9 @@ test("hire seat, then message it from a keystore wallet", async () => {
   const t = terminal(null, { answers: ["correct horse"] });
   assert.equal(await t.run(["hire", "seat", "--brief", "Answer our partner inbox and keep notes on every thread.", "--max", "3", "--yes", "--keystore", file]), EXIT.ok, t.text());
   assert.match(t.asked[0]!, /^Passphrase for /);
+  assert.match(t.text(), /The till releases the month's fee to the desk in steps as the month passes/);
+  assert.match(t.text(), new RegExp(`Then send it work: npm run cli -- seat message ${seatId} "<instruction>"`));
+  assert.doesNotMatch(t.text(), /--wait/, "a seat is not followed until its month ends");
   const taskId = taskIn(t.text());
   await until(() => h.store.tasks.get(taskId)!.state === "working", "the seat to start");
 
@@ -185,6 +232,11 @@ test("hire seat, then message it from a keystore wallet", async () => {
   assert.match(m.text(), /Sent\. Task [0-9a-f-]{36}\./);
   assert.doesNotMatch(m.text() + t.text(), /correct horse/, "the passphrase is never printed");
   assert.ok(!(m.text() + t.text()).includes(key.slice(2)), "nor the key");
+
+  h.store.tasks.update(taskIn(m.text()), { state: "failed" });
+  const wiped = terminal(null, { answers: ["correct horse"] });
+  assert.equal(await wiped.run(["seat", "delete-data", seatId, "--yes", "--keystore", file]), EXIT.ok, wiped.text());
+  assert.match(wiped.text(), new RegExp(`Sign to wipe what seat ${seatId} holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages\\. The seat keeps running, empty, until its month ends\\.`));
 });
 
 test("catalog sign-payee and release-payee sign as the payee wallet, and the listing counts it in between", async () => {
@@ -225,12 +277,98 @@ test("usage errors, help and exit codes", async () => {
   const overview = terminal(null);
   assert.equal(await overview.run(["--help"]), EXIT.ok);
   assert.match(overview.text(), /Exit codes:\n  0  Done/);
-  for (const name of [["hire", "job"], ["hire", "run"], ["hire", "seat"], ["status"], ["report"], ["accept"], ["reject"], ["seat"], ["catalog"], ["agents"], ["quote"]]) {
+  assert.match(overview.text(), /^  withdraw +Withdraw a refund Shipped's registry holds for your wallet\.$/m);
+  for (const name of [["hire", "job"], ["hire", "run"], ["hire", "seat"], ["status"], ["report"], ["accept"], ["reject"], ["withdraw"], ["seat"], ["catalog"], ["agents"], ["quote"]]) {
     const one = terminal(null);
     assert.equal(await one.run([...name, "--help"]), EXIT.ok, name.join(" "));
-    assert.match(one.text(), /\nExample:\n  /, `${name.join(" ")} has an example`);
-    assert.doesNotMatch(one.text(), /—/, `${name.join(" ")}: no em dashes`);
+    assert.match(one.text(), /\nExample:\n[^\n]*(\n  [^\n]*)*npm run cli -- [^\n]*\n\nEvery command also takes:/, `${name.join(" ")} has an example to run from a checkout`);
+    assert.match(one.text(), /^Usage: npm run cli -- /, `${name.join(" ")} names the command as it runs from a checkout`);
+    assert.doesNotMatch(one.text(), /\u2014|shipped-agents /, `${name.join(" ")}: no em dashes, no command that is not installed`);
   }
+  const seatHelp = terminal(null);
+  await seatHelp.run(["hire", "seat", "--help"]);
+  for (const flag of ["--max", "--visibility", "--payee", "--wait", "--resume"]) assert.match(seatHelp.text(), new RegExp(`^  ${flag} `, "m"), `hire seat --help lists ${flag}`);
+  assert.match(seatHelp.text(), /^  --max <ceiling> +The most you allow it to cost, in USDG; a renewal can include usage\. Needed with --yes or\s+without a terminal/m);
+  assert.doesNotMatch(seatHelp.text(), /--max \d/, "an example ceiling is a placeholder, not a figure");
+  const acceptHelp = terminal(null);
+  await acceptHelp.run(["accept", "--help"]);
+  for (const flag of ["--reason", "--force", "--allow-unattested"]) assert.match(acceptHelp.text(), new RegExp(`^  ${flag} `, "m"), `accept --help lists ${flag}`);
+  const skillsList = terminal(null);
+  assert.equal(await skillsList.run(["seat", "skills", seatId]), EXIT.ok, skillsList.text());
+  assert.ok(Array.isArray((JSON.parse(skillsList.out.join("\n")) as { skills: unknown[] }).skills), "the public skills list needs no wallet");
+  const seatTools = terminal(null);
+  await seatTools.run(["seat", "--help"]);
+  assert.match(seatTools.text(), /delete-data <agentId> +Wipe what the seat holds now: notes, memory, mail and mail contacts,/);
+
+  const printed: string[] = [];
+  const log = mock.method(console, "log", (text: string) => printed.push(text));
+  try {
+    assert.equal(await t.run(["skills", "--help"]), EXIT.ok);
+    assert.equal(await t.run(["skills", "check", "--help"]), EXIT.ok);
+    assert.equal(await t.run(["ops", "--help"]), EXIT.ok);
+    assert.equal(await t.run(["ops", "tasks", "-h"]), EXIT.ok);
+  } finally {
+    log.mock.restore();
+  }
+  assert.match(printed[0]!, /^Usage: npm run cli -- skills <command> <dir>/);
+  assert.match(printed[2]!, /^Usage: npm run cli -- ops <command>/);
+  assert.match(printed[2]!, /tasks \[--state s\] .*\[--limit n\] \[--before next\]/);
+  assert.match(printed[2]!, /accounts \[--task taskId\] \[--limit n\]/);
+});
+
+test("agents prints each agent from the nested fields of its public record", async () => {
+  const wallet = getAddress(privateKeyToAccount(generatePrivateKey()).address);
+  const provider = getAddress(privateKeyToAccount(generatePrivateKey()).address);
+  const record = { agentId: "26694", runBy: { name: "Shipped Agents", provider, since: 1_800_000_000 }, service: { kind: "pool", status: "active" }, identity: { owner: provider, wallet }, history: [], runtime: { state: "verified" }, hirers: [{ client: wallet, engagements: [] }], record: null, skills: null, payments: { total: 3, page: 1, pages: 1, pageSize: 50, items: [] }, ledger: null, legend: [] };
+  const desk = h.fetcher();
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(input instanceof Request ? input.url : input).pathname;
+    if (path === "/.well-known/agent-registration.json") return Response.json({ registrations: [{ agentId: 26694 }] });
+    if (path === "/agents/26694/data.json") return Response.json(record);
+    return desk(input, init);
+  }) as typeof globalThis.fetch;
+
+  const all = terminal(null, { fetch });
+  assert.equal(await all.run(["agents"]), EXIT.ok, all.text());
+  assert.equal(all.out.join("\n"), "Agent 26694  jobs and runs  active  runtime verified  1 hirer  3 payments");
+
+  const one = terminal(null, { fetch });
+  assert.equal(await one.run(["agents", "26694"]), EXIT.ok, one.text());
+  assert.match(one.text(), new RegExp(`^Wallet +${wallet}$`, "m"));
+  assert.match(one.text(), /^Kind +jobs and runs$/m);
+  assert.match(one.text(), /^Status +active$/m);
+  assert.match(one.text(), new RegExp(`^Provider +Shipped Agents, ${provider}$`, "m"));
+  assert.match(one.text(), /^Payments +3$/m);
+  assert.match(one.text(), /Check it from public data: npm run cli -- verify agent 26694/);
+  assert.doesNotMatch(one.text() + all.text(), /undefined|none named/);
+});
+
+test("a refused funding prints this product's own message, and the client withdraws a refund the registry holds", async () => {
+  const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+  const broke = ((signer: Parameters<NonNullable<ClientOptions["jobs"]>>[0], maxFund: bigint) => ({
+    ...(jobs!(signer, maxFund) as object),
+    fund: async () => {
+      throw new CallsError("This wallet holds 1 USDG, and this needs 10 USDG.", "insufficient_usdg");
+    },
+  })) as never;
+  const key = generatePrivateKey();
+  const address = privateKeyToAccount(key).address;
+  const t = terminal(key, { sdk: broke });
+  assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
+  assert.match(t.text(), new RegExp(`^${address} holds 1 USDG, and funding job \\d+ needs 10 USDG\\. Nothing was funded\\. Add USDG to it and run the hire again\\.$`, "m"));
+  assert.doesNotMatch(t.text(), /Something went wrong|\bCall\b|CALLS_/);
+
+  owed.set(address, 11_000_000n);
+  const w = terminal(key, { interactive: true, answers: ["y"] });
+  assert.equal(await w.run(["withdraw"]), EXIT.ok, w.text());
+  assert.match(w.text(), /^Withdraw 11 USDG from Shipped's registry$/m);
+  assert.match(w.text(), new RegExp(`Shipped's job registry holds 11 USDG for ${address} from jobs that settled\\.`));
+  assert.deepEqual(w.asked, ["Sign? [y/N] "]);
+  assert.match(w.text(), new RegExp(`^Withdrew 11 USDG to ${address}: 0x(0c){32}$`, "m"));
+
+  const none = terminal(key);
+  assert.equal(await none.run(["withdraw"]), EXIT.ok, none.text());
+  assert.equal(none.out.join("\n"), `Shipped's registry holds no USDG for ${address}. Nothing was sent.`);
 });
 
 /** A Web3 Secret Storage v3 keystore, as cast wallet import writes one (scrypt, kept small for the test). */

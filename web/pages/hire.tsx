@@ -563,7 +563,7 @@ function SeatPage({ renew }: { renew: string | null }) {
               <span class="step-no">1</span>
               <h2 id="seat-for">What the seat is for</h2>
             </header>
-            <Field id="seat-brief" label="Brief" hint="What the seat works on this month. It keeps this in mind for every message you send, so say who it works for and what it must never do. The brief is public: it is part of the terms the agent's record links to." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>
+            <Field id="seat-brief" label="Brief" hint="What the seat is for this month, on the record in its terms. Messages carry the work itself, so say who it works for and what it must never do in each message that needs it. The brief is public: it is part of the terms the agent's record links to." error={err("brief")} count={count(form.brief, LIMITS.brief[1])}>
               <textarea {...described("seat-brief", { hint: true, error: err("brief") })} value={form.brief} rows={6} onInput={(e) => set({ brief: e.currentTarget.value })} placeholder="Each week, find new x402 sellers on Base and keep notes on what each one charges." />
             </Field>
           </section>

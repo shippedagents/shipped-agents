@@ -37,6 +37,8 @@ The runtime fills in the key on the way to `api.crm.example.com` and nowhere els
 ## When a call is refused or fails
 
 - `secret_missing`: the client has not stored the secret yet. Report it as stuck and name the secret.
+- `secret_unreadable`: the stored secret can no longer be opened. Report it as stuck and name the secret, so the
+  client stores it again.
 - A 401 from the API: the stored key is wrong or expired. Report it as stuck. Do not retry.
 - An MCP server that is not connected: the client has not stored CRM_MCP_TOKEN. Report it as stuck.
 

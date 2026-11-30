@@ -1,5 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical } from "@shippedcalls/sdk";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
@@ -83,10 +85,14 @@ it("a run paid over x402 to a report verified in the page", async () => {
   const { page, problems, context } = await world.open({ wallet: client });
   await fillRun(page);
   await getQuote(page);
+  assert.equal(await page.getByText("Report due").count(), 0, "a run's quote shows no report deadline");
+  assert.match(await page.locator(".sign-steps").textContent() ?? "", /releases it to the desk when the report is delivered, and sends it back to you if the run fails/);
   await reviewAndSign(page);
   const id = await taskId(page);
   assert.equal((await world.balance(client.account.address)).toString(), "8000000", "exactly the quoted 2 USDG left the wallet");
   await reaches(world, id, "working");
+  await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByText(/Report due|report is due/).count(), 0, "a run shows no deadline while it works");
   const shop = privateKeyToAccount(generatePrivateKey()).address;
   const own = privateKeyToAccount(generatePrivateKey()).address;
   const earned = await world.pay(shop, 1_000_000n);
@@ -116,11 +122,15 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   const { page, problems, context } = await world.open({ wallet: client });
   await fillSeat(page);
   await getQuote(page);
+  const steps = (await page.locator(".sign-steps").textContent()) ?? "";
+  assert.match(steps, /The till releases the month's fee to the desk in steps as the month passes\./);
+  assert.doesNotMatch(steps, /when the seat starts/);
   await reviewAndSign(page);
   const id = await taskId(page);
   await reaches(world, id, "working");
   await page.getByRole("link", { name: "Open the seat console" }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.getByText("The agent reads it with its memory of your earlier messages, its notes and its skills, so write it to stand on its own.").waitFor();
   await page.getByLabel("Send the seat a message").fill("Draft replies to the three newest partner threads.");
   await page.getByRole("button", { name: "Sign and send" }).click();
   await page.locator(".thread .msg").first().waitFor({ timeout: 20_000 });
@@ -132,6 +142,35 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.getByText("price-notes passes the check").waitFor();
   await page.getByRole("button", { name: "Sign and upload price-notes" }).click();
   await page.getByText("Installed price-notes").waitFor({ timeout: 20_000 });
+
+  const seatId = world.store.tasks.get(id)!.agent_id;
+  world.vault.put(seatId, "price-notes", "PRICES_KEY", "sk-test-1");
+  writeFileSync(join(world.dataDir, "secrets", seatId, "price-notes", "PRICES_KEY.sealed"), "cut short");
+  await page.getByRole("link", { name: "Secrets" }).click();
+  await page.getByRole("button", { name: "Sign and show the names" }).click();
+  await page.getByText("The stored value can no longer be opened, so requests that need it are refused. Store it again to use it.").waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Store it again" }).click();
+  assert.equal(await page.locator("#secret-name").inputValue(), "PRICES_KEY");
+  assert.equal(await page.locator("#secret-skill").inputValue(), "price-notes");
+  assert.equal(await page.evaluate("document.activeElement?.id"), "secret-value");
+
+  world.notes(seatId).write("weekly-sellers", "Three new sellers this week, each with a **source**.");
+  await page.getByRole("link", { name: "Notes" }).click();
+  await page.getByText(/^weekly-sellers · /).click();
+  await page.locator(".disclosure-body strong").getByText("source").waitFor({ timeout: 20_000 });
+  const note = (await page.locator(".disclosure-body").first().textContent()) ?? "";
+  assert.match(note, /Three new sellers this week, each with a source\./);
+  assert.doesNotMatch(note, /https?:\/\//, "the note, not its address");
+
+  // The desk stops serving a seat once its release starts, so the test serves that state itself.
+  await page.route(`${DESK}/v1/seats/${seatId}`, async (route) => {
+    const request = route.request();
+    const seat = (await (await world.fetcher()(new Request(request.url(), { headers: request.headers() }))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...seat, state: "releasing" } });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.getByText("The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else.").waitFor({ timeout: 20_000 });
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -228,5 +267,35 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await page.getByRole("button", { name: /Fund the job with 10 USDG/ }).click();
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(client.calls.filter((c) => c === "eth_signTypedData_v4").length, 1, "the engagement was signed once");
+
+  world.store.tasks.update(id, { state: "delivered" });
+  world.store.tasks.update(id, { state: "refunded" });
+  world.owed.set(client.account.address, 11_000_000n);
+  await page.reload();
+  await page.getByText("Shipped's job registry holds 11 USDG for this wallet.").waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Withdraw 11 USDG" }).click();
+  await page.getByText("You withdrew 11 USDG").waitFor({ timeout: 20_000 });
+  assert.deepEqual(world.jobs.filter((j) => j.op === "collect").map((j) => j.args[0]), [client.account.address]);
+  await page.reload();
+  await page.getByText("Shipped's registry holds no USDG for this wallet.").waitFor({ timeout: 20_000 });
+  await context.close();
+});
+
+it("a submission closed before review is stamped by why it closed", async () => {
+  const { submission } = await listProduct(world, "closed-prices");
+  const { page, context } = await world.open();
+  const closed = (reason: string) => world.store.db.prepare("update catalog_submissions set state = 'cancelled', reason = ? where id = ?").run(reason, submission);
+  closed("Withdrawn by its owner.");
+  await page.goto(`${DESK}/list/${submission}`);
+  await heading(page, "closed-prices");
+  assert.match(await page.locator(".lede").textContent() ?? "", /Its owner withdrew the product before this submission was reviewed\./);
+  assert.equal(await page.getByText("Replaced", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("The reviewer's reason").count(), 0, "a closure has no reviewer");
+  closed("Another wallet listed this id first.");
+  await page.reload();
+  await page.getByText("Another wallet listed a product with this id first").waitFor();
+  closed("Replaced by a newer submission.");
+  await page.reload();
+  await page.getByText("A later submission of the same product replaced this one before it was reviewed.").waitFor();
   await context.close();
 });

@@ -269,9 +269,11 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Term
     );
   }
 
-  if (!task.report) return null;
+  const refund = task.product === "job" && viewer === "client" && (task.state === "refunded" || (task.state === "failed" && task.jobId !== null));
+  if (!task.report) return refund ? <Withdraw /> : null;
   return (
     <section class="stack">
+      {refund && <Withdraw />}
       <div class="btn-row">
         <A href={href.report(task.id)} class="btn btn-solid btn-lg">
           Read the report
@@ -281,6 +283,86 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Term
         </a>
       </div>
       {task.product === "job" && task.state === "delivered" && viewer === "reviewer" && terms && <Review task={task} terms={terms} refresh={refresh} />}
+    </section>
+  );
+}
+
+/** What Shipped's registry holds for the connected wallet, shown before the wallet is asked to withdraw it. */
+function Withdraw() {
+  const { session, onChain, config } = useApp();
+  const [owed, setOwed] = useState<bigint | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ amount: bigint; tx: string } | null>(null);
+
+  useEffect(() => {
+    if (!session || !onChain) return;
+    let stop = false;
+    setError(null);
+    session.client.owed().then(
+      (amount) => !stop && setOwed(amount),
+      (e: unknown) => !stop && setError(e),
+    );
+    return () => {
+      stop = true;
+    };
+  }, [session?.account, onChain]);
+
+  if (!session) return null;
+  if (done) {
+    const tx = txLink(config.chainId, done.tx);
+    return (
+      <Notice tone="gold" role="status" title={`You withdrew ${usdg(done.amount)}`}>
+        <p>
+          It is in your wallet <span class="addr">{session.account}</span>.{" "}
+          {tx ? (
+            <a href={tx} target="_blank" rel="noopener">
+              The transaction
+            </a>
+          ) : (
+            <span class="addr">{done.tx}</span>
+          )}
+        </p>
+      </Notice>
+    );
+  }
+
+  const withdraw = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await session.client.withdraw();
+      if (result.tx) setDone({ amount: result.amount, tx: result.tx });
+      else setOwed(0n);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section class="stack" aria-labelledby="withdraw-head">
+      <h2 id="withdraw-head" style={{ fontSize: "30px" }}>
+        Your refund
+      </h2>
+      {error !== null && <ProblemNotice error={error} />}
+      {!onChain ? (
+        <p class="field-hint">Switch your wallet to the desk's chain to see what Shipped's registry holds for it.</p>
+      ) : owed === null ? (
+        error === null && <Loading what="Reading what Shipped's registry holds for this wallet" />
+      ) : owed === 0n ? (
+        <p class="muted">Shipped's registry holds no USDG for this wallet. A refund shows here once its job settles.</p>
+      ) : (
+        <>
+          <p>Shipped's job registry holds {usdg(owed)} for this wallet. Withdrawing sends all of it to your wallet in one transaction, which needs a little ETH for gas.</p>
+          <div class="btn-row">
+            <Button kind="solid" busy={busy} onClick={withdraw}>
+              Withdraw {usdg(owed)}
+            </Button>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -295,6 +377,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Terms;
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<{ state: string; tx: string | null } | null>(null);
   const price = usdg(terms.price.amount);
+  const credited = usdg(BigInt(terms.price.amount) + BigInt(terms.review?.workerBond ?? "0") - BigInt(terms.review?.reviewerFee ?? "0"));
 
   const rule = async (which: "accept" | "reject") => {
     if (!session) return;
@@ -317,7 +400,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Terms;
   if (done) {
     return (
       <Notice tone="gold" role="status" title={done.state === "paid" ? "You accepted the work" : done.state === "refunded" ? "You rejected the work" : `The job is ${done.state}`}>
-        <p>{done.state === "paid" ? `${price} is released to the agent, less Shipped's fee.` : done.state === "refunded" ? `${price} goes back to the client.` : "Nothing more to do here."}</p>
+        <p>{done.state === "paid" ? `${price} is released to the agent, less Shipped's fee.` : done.state === "refunded" ? `Shipped's registry credits ${credited} to the client, the price and the agent's bond. The client withdraws it from there.` : "Nothing more to do here."}</p>
       </Notice>
     );
   }
@@ -334,7 +417,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Terms;
         <dd>{price} is released to the agent, less Shipped's fee. This is final.</dd>
         <dt>Reject</dt>
         <dd>
-          {price} goes back to the client <span class="addr">{short(terms.client)}</span>. Rejecting needs a reason.
+          Shipped's registry credits {credited} to the client <span class="addr">{short(terms.client)}</span>, the price and the agent's bond, for the client to withdraw. Rejecting needs a reason and is open once the deadline has passed.
         </dd>
         <dt>Neither</dt>
         <dd>If nobody rules before the review window closes, the client is refunded.</dd>

@@ -260,7 +260,7 @@ function SeatHead() {
           ? `This month runs from ${date(seat.since)} to ${dateTime(seat.endsAt)}, ${relative(seat.endsAt, now)}. ${seat.renews ? "It renews when you pay the renewal quote." : "Renewal is cancelled; the seat is released after the month."}`
           : seat.state === "grace"
             ? `The month ended. Messages wait and your data is kept until ${dateTime(until)}, ${relative(until, now)}. Renew to continue.`
-            : "The seat is being released. Its notes, inbox, skills and secrets are wiped before the agent works for anyone else."}
+            : "The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else."}
       </p>
       {seat.next && (
         <Notice tone="gold" title="Next">
@@ -383,7 +383,7 @@ function MessagesTab() {
   return (
     <>
       <form class="composer" onSubmit={send}>
-        <Field id="seat-message" label="Send the seat a message" hint="Each message becomes a task of its own. The agent reads it with the seat's brief, its notes and its skills." count={{ n: length, max: 10_000 }}>
+        <Field id="seat-message" label="Send the seat a message" hint="Each message becomes a task of its own. The agent reads it with its memory of your earlier messages, its notes and its skills, so write it to stand on its own." count={{ n: length, max: 10_000 }}>
           <textarea {...described("seat-message", { hint: true })} value={text} onInput={(e) => setText(e.currentTarget.value)} rows={4} disabled={closed} placeholder="Draft replies to the three newest partner threads." />
         </Field>
         {sendError !== null &&
@@ -737,13 +737,31 @@ function NotesTab() {
       ) : (
         <div class="stack">
           {data.notes.map((n) => (
-            <Disclosure key={n.name} summary={`${n.name} · ${bytes(n.bytes)}`}>
-              <Markdown source={n.markdown} />
-            </Disclosure>
+            <Note key={n.name} name={n.name} size={n.bytes} />
           ))}
         </div>
       )}
     </>
+  );
+}
+
+/** One note, read from the desk the first time it is opened. */
+function Note({ name, size }: { name: string; size: number }) {
+  const { agentId, read } = useSeat();
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const load = () => {
+    if (text !== null) return;
+    setError(null);
+    read((r) => r.seat.notes.read(agentId, name)).then((markdown) => setText(markdown.replace(/^# .*\n+/, "")), setError);
+  };
+  return (
+    <details class="disclosure" onToggle={(e) => e.currentTarget.open && load()}>
+      <summary>
+        {name} · {bytes(size)}
+      </summary>
+      <div class="disclosure-body">{error !== null ? <ProblemNotice error={error} onRetry={load} /> : text === null ? <Loading what="Reading the note" /> : <Markdown source={text} />}</div>
+    </details>
   );
 }
 

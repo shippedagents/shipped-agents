@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { canonical } from "@shippedcalls/sdk";
-import { CheckFailed, createClient, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions } from "../src/client.ts";
+import { CallsError, canonical } from "@shippedcalls/sdk";
+import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { checkAuthorization } from "../src/client/checks.ts";
+import { jobError, watched } from "../src/client/shipped.ts";
 import { fakeDesk, recording, TILL } from "./fake-desk.ts";
 
 const deadline = () => Math.floor(Date.now() / 1000) + 2 * 86_400;
@@ -13,9 +14,10 @@ const jobOf = (client: Address, extra: Record<string, unknown> = {}) => ({ produ
 const runOf = (client: Address) => ({ product: "run" as const, client, docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck." });
 const seatOf = (client: Address) => ({ product: "seat" as const, client, brief: "Answer our partner inbox and keep notes on every thread." });
 
-function fakeJobs({ funded = false, problems = [] as { code: string; message: string }[] } = {}) {
+function fakeJobs({ funded = false, problems = [] as { code: string; message: string }[], owed = 0n, fails = {} as Record<string, CallsError> } = {}) {
   const calls: string[] = [];
   let isFunded = funded;
+  let held = owed;
   const jobs = () =>
     ({
       get: async (id: string) => ({ id, funded: isFunded, state: isFunded ? "in_progress" : "awaiting_funds" }),
@@ -24,12 +26,19 @@ function fakeJobs({ funded = false, problems = [] as { code: string; message: st
         return { ok: problems.length === 0, problems };
       },
       fund: async (id: string, agreement: { amount: bigint }, { maxFund }: { maxFund: bigint }) => {
+        if (fails.fund) throw fails.fund;
         calls.push(`fund ${id} ${agreement.amount} ${maxFund}`);
         isFunded = true;
         return { id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: agreement.amount.toString() };
       },
       accept: async () => ({ id: "77", tx: { hash: `0x${"cd".repeat(32)}` } }),
       reject: async () => ({ id: "77", tx: { hash: `0x${"ef".repeat(32)}` } }),
+      owed: async () => held.toString(),
+      collect: async () => {
+        calls.push(`collect ${held}`);
+        held = 0n;
+        return { tx: { hash: `0x${"0c".repeat(32)}` } };
+      },
     }) as never;
   return { jobs, calls };
 }
@@ -223,7 +232,7 @@ test("the payment signer refuses any typed data other than the checked authoriza
 
 test("every payment needs a ceiling, and the session limit holds across calls", async () => {
   const none = setup({ limit: undefined });
-  await assert.rejects(none.client.commissionRun(runOf(none.signer.address)), (e: unknown) => e instanceof ShippedError && e.code === "limit_required");
+  await assert.rejects(none.client.commissionRun(runOf(none.signer.address)), (e: unknown) => e instanceof ShippedError && e.code === "limit_required" && /^This run needs a spending limit: set limit when you create the client, or maxPrice on this call\./.test(e.message));
   assert.equal(none.signer.signed.length, 0);
   await none.client.commissionRun(runOf(none.signer.address), { maxPrice: "2" });
 
@@ -311,4 +320,108 @@ test("signs and pays through an EIP-1193 wallet, as a browser does", async () =>
   assert.equal(task.state, "paying");
   assert.equal(desk.payments[0]!.authorization.from!.toLowerCase(), account.address.toLowerCase());
   assert.deepEqual(methods.filter((m) => m.startsWith("eth_sign")), ["eth_signTypedData_v4", "eth_signTypedData_v4"]);
+});
+
+test("a resumed hire that has a signature and no task id continues from the task the desk holds, even past its quote's end", async () => {
+  const desk = fakeDesk();
+  const { client, signer } = setup({}, desk);
+  let saved: Hire | null = null;
+  const { task } = await client.commissionRun(runOf(signer.address), { onProgress: (p) => p.step === "signed" && (saved = structuredClone(p.hire!)) });
+  assert.equal(saved!.taskId, null, "the hire was saved before the desk answered with the task");
+
+  const later = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, limit: "1000", now: () => saved!.quote.terms.validUntil - 60 });
+  const steps: string[] = [];
+  const again = await later.commissionRun(runOf(signer.address), { resume: saved!, onProgress: (p) => steps.push(p.step) });
+  assert.equal(again.task.id, task.id);
+  assert.equal(again.hire.taskId, task.id);
+  assert.deepEqual(steps, ["accepted"]);
+  assert.equal(desk.payments.length, 1, "nothing paid twice");
+
+  const unsigned = { ...saved!, signature: null };
+  await assert.rejects(later.commissionRun(runOf(signer.address), { resume: unsigned }), QuoteExpired, "an unsigned hire still needs an open quote");
+});
+
+test("the confirm step says how a run's and a seat's payment moves, and who reads the report", async () => {
+  const seen: Step[] = [];
+  const { client, signer } = setup({ confirm: (step) => (seen.push(step), false) });
+  await assert.rejects(client.commissionRun(runOf(signer.address)), Declined);
+  await assert.rejects(client.takeSeat({ ...seatOf(signer.address), visibility: "parties" }), Declined);
+  const [run, seat] = seen.map((s) => s.lines.join("\n"));
+  assert.match(run!, /It moves to the desk when the report is delivered, and comes back to you if the run fails\./);
+  assert.match(seat!, /The till releases the month's fee to the desk in steps as the month passes\. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does\./);
+  assert.doesNotMatch(seat!, /seat's start|seat starts/);
+  assert.match(seat!, /Report: readable by you only\./);
+  assert.doesNotMatch(seat!, /reviewer/);
+});
+
+test("errors from Shipped's SDK come back as the client's own, saying what did not happen", async () => {
+  const usdg = fakeJobs({ fails: { fund: new CallsError("This wallet holds 1 USDG, and this needs 10 USDG.", "insufficient_usdg") } });
+  const { client, signer } = setup({ jobs: usdg.jobs });
+  const error = await client.hireJob(jobOf(signer.address)).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof ShippedError && error.code === "no_usdg", String(error));
+  assert.equal(error.message, `${signer.address} holds 1 USDG, and funding job 77 needs 10 USDG. Nothing was funded. Add USDG to it and run the hire again.`);
+  assert.equal(client.spent(), 0n, "the failed funding is not counted against the limit");
+
+  const address = signer.address;
+  const sdk = (message: string, code: string) => new CallsError(message, code);
+  const cases: [CallsError, Parameters<typeof jobError>[1], string, RegExp][] = [
+    [sdk("Robinhood Chain did not answer on any RPC endpoint. Try again, or set CALLS_RPC_URL.", "rpc_unavailable"), { step: "fund", address, jobId: "77" }, "chain_unavailable", /^Robinhood Chain did not answer on any RPC endpoint\. Nothing was funded\. Try again in a minute/],
+    [sdk("Not enough ETH for gas. A USDG Call takes its stake in USDG and its gas in ETH.", "insufficient_funds"), { step: "rule", address, jobId: "77" }, "no_gas", /has too little ETH for gas on Robinhood Chain\. No ruling was sent\./],
+    [sdk("Before the deadline a reviewer can only accept.", "TooEarly"), { step: "rule", address, jobId: "77", deadline: 1_900_000_000 }, "too_early", /Reject job 77 after 2030-03-17T17:46:40\.000Z\./],
+    [sdk("The reviewer's window has closed. Anyone can now refund the client.", "WindowClosed"), { step: "rule", address, jobId: "77" }, "window_closed", /review window of job 77 has closed/],
+    [sdk("This job has already been ruled on.", "NotOpen"), { step: "fund", address, jobId: "77" }, "job_closed", /^Job 77 is closed: it was ruled on or refunded\. Nothing was funded\.$/],
+    [sdk("Nothing to collect for this wallet.", "NothingOwed"), { step: "withdraw", address }, "nothing_owed", /owes 0x[0-9a-fA-F]{40} no USDG\. Nothing was withdrawn\./],
+    [sdk(`Transaction 0x${"12".repeat(32)} was sent and its receipt could not be read. Check it before sending this again.`, "receipt_unknown"), { step: "fund", address, jobId: "77" }, "receipt_unknown", /^Transaction 0x(12){32} was sent, and its receipt could not be read\..*never funds it twice\.$/],
+    [sdk("The transaction failed onchain.", "reverted"), { step: "withdraw", address }, "chain_refused", /failed on chain\. Nothing was withdrawn\./],
+    [sdk("This RPC endpoint serves chain 1, not chain 4663.", "wrong_chain"), { step: "read", address }, "wrong_chain", /serves chain 1, not Robinhood Chain/],
+    [sdk("The request did not go through.", "unknown"), { step: "rule", address, jobId: "77" }, "chain_refused", /did not go through\. No ruling was sent\./],
+  ];
+  for (const [raised, context, code, message] of cases) {
+    const mapped = jobError(raised, context);
+    assert.ok(mapped instanceof ShippedError, `${raised.code} becomes a ShippedError`);
+    assert.equal(mapped.code, code, raised.code);
+    assert.match(mapped.message, message);
+    assert.doesNotMatch(mapped.message, /\bCall\b|CALLS_/, `${raised.code} names nothing of another product`);
+  }
+  const changed = jobError(sdk("Not funded. The job asks for 12 USDG, not the 10 USDG you agreed.", "wrong_amount"), { step: "fund", address, jobId: "77" });
+  assert.ok(changed instanceof CheckFailed && changed.check === "job" && /^Job 77 on chain does not match the terms you signed: The job asks for 12 USDG/.test(changed.message));
+  const plain = new Error("not from the SDK");
+  assert.equal(jobError(plain, { step: "read", address }), plain);
+});
+
+test("a transaction declined in the wallet reads as declined, not as an unreachable chain", async () => {
+  const refusal = Object.assign(new Error("User rejected the request."), { code: 4001 });
+  const wallet = watched((() => ({ config: {}, request: async () => { throw refusal; }, value: {} })) as never);
+  await assert.rejects(wallet.transport({} as never).request({ method: "eth_sendTransaction" } as never), refusal);
+  const mapped = jobError(new CallsError("Robinhood Chain did not answer on any RPC endpoint. Try again, or set CALLS_RPC_URL.", "rpc_unavailable"), { step: "fund", address: "0x00000000000000000000000000000000000000c1", jobId: "77", refusal: wallet.take() });
+  assert.ok(mapped instanceof Declined && /declined in your wallet\. Nothing was funded\./.test(mapped.message), String(mapped));
+  assert.equal(wallet.take(), null, "a refusal is read once");
+});
+
+test("withdraw shows what Shipped's registry holds before it sends, and sends nothing when nothing is held", async () => {
+  const seen: Step[] = [];
+  const held = fakeJobs({ owed: 5_500_000n });
+  const { client, signer } = setup({ jobs: held.jobs, confirm: (step) => (seen.push(step), true) });
+  assert.equal(await client.owed(), 5_500_000n);
+  const result = await client.withdraw();
+  assert.deepEqual(result, { amount: 5_500_000n, tx: `0x${"0c".repeat(32)}` });
+  assert.equal(seen[0]!.kind, "withdraw");
+  assert.equal(seen[0]!.title, "Withdraw 5.5 USDG from Shipped's registry");
+  assert.match(seen[0]!.lines[0]!, new RegExp(`holds 5\\.5 USDG for ${signer.address} from jobs that settled`));
+  assert.deepEqual(held.calls, ["collect 5500000"]);
+
+  assert.deepEqual(await client.withdraw(), { amount: 0n, tx: null });
+  assert.equal(seen.length, 1, "nothing to confirm when nothing is held");
+  assert.deepEqual(held.calls, ["collect 5500000"]);
+
+  const declining = setup({ jobs: fakeJobs({ owed: 1n }).jobs, confirm: () => false });
+  await assert.rejects(declining.client.withdraw(), Declined);
+});
+
+test("a task's state reads by product: a run or a seat has no job, and a job's refund waits in the registry", () => {
+  assert.equal(describeState({ state: "opening", product: "job", error: null }), "The engagement is being recorded and the job opened.");
+  assert.equal(describeState({ state: "opening", product: "run", error: null }), "The payment settled, and the engagement is being recorded.");
+  assert.equal(describeState({ state: "working", product: "seat", error: null }), "The seat is active.");
+  assert.equal(describeState({ state: "refunded", product: "job", error: null }), "Shipped's registry holds the job's money for the client to withdraw.");
+  assert.equal(describeState({ state: "refunded", product: "run", error: null }), "The payment went back to the wallet that paid.");
 });
