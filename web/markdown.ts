@@ -180,67 +180,145 @@ function readList(lines: string[], from: number, depth: number): [Block, number]
 
 const PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
 
-function bracket(text: string, open: number): number {
-  let level = 0;
-  for (let i = open; i < text.length; i++) {
-    const c = text[i];
-    if (c === "\\") {
-      i++;
-      continue;
-    }
-    if (c === "`") {
-      const run = text.slice(i).match(/^`+/)![0];
-      const close = text.indexOf(run, i + run.length);
-      if (close !== -1) i = close + run.length - 1;
-      continue;
-    }
-    if (c === "[") level++;
-    if (c === "]" && --level === 0) return i;
-  }
-  return -1;
-}
+/**
+ * Lookups over one text that remember their answers. Without them every unclosed `[`, `(`, `*`, `_` or `~` starts its
+ * own scan to the end of the text, which is quadratic in the length of a report; with them each stretch of text is
+ * scanned once.
+ */
+function scanner(text: string) {
+  const found = new Map<string, { from: number; at: number }>();
+  /** The first `needle` at or after `from`. */
+  const find = (needle: string, from: number): number => {
+    const hit = found.get(needle);
+    if (hit && from >= hit.from && (hit.at === -1 || from <= hit.at)) return hit.at;
+    const at = text.indexOf(needle, from);
+    found.set(needle, { from, at });
+    return at;
+  };
 
-/** `(dest "title")` after a link's text: the destination, and where the parenthesis closes. */
-function destination(text: string, at: number): { href: string; end: number } | null {
-  if (text[at] !== "(") return null;
-  let i = at + 1;
-  while (text[i] === " ") i++;
-  let href = "";
-  if (text[i] === "<") {
-    const close = text.indexOf(">", i);
-    if (close === -1) return null;
-    href = text.slice(i + 1, close);
-    i = close + 1;
-  } else {
-    let level = 0;
-    while (i < text.length && !/\s/.test(text[i]!)) {
-      if (text[i] === "(") level++;
-      if (text[i] === ")") {
-        if (level === 0) break;
-        level--;
+  const brackets = new Map<number, number>();
+  /** Where the `[` at `open` closes, or -1. A scan settles every `[` it passes, so none is scanned for twice. */
+  function bracket(open: number): number {
+    const known = brackets.get(open);
+    if (known !== undefined) return known;
+    const stack: number[] = [];
+    for (let i = open; i < text.length; i++) {
+      const c = text[i];
+      if (c === "\\") {
+        i++;
+        continue;
       }
-      href += text[i++];
+      if (c === "`") {
+        const run = text.slice(i).match(/^`+/)![0];
+        const close = find(run, i + run.length);
+        if (close !== -1) i = close + run.length - 1;
+        continue;
+      }
+      if (c === "[") stack.push(i);
+      if (c === "]") {
+        brackets.set(stack.pop()!, i);
+        if (!stack.length) return i;
+      }
     }
+    for (const at of stack) brackets.set(at, -1);
+    return -1;
   }
-  while (text[i] === " ") i++;
-  if (text[i] === '"' || text[i] === "'") {
-    const close = text.indexOf(text[i]!, i + 1);
-    if (close === -1) return null;
-    i = close + 1;
+
+  const groups = new Map<number, number>();
+  /** Just past the `)` that closes the `(` at `open` in a link destination, or where the destination ends if none does. */
+  function group(open: number): number {
+    const known = groups.get(open);
+    if (known !== undefined) return known;
+    const stack: number[] = [];
+    let i = open;
+    for (; i < text.length && !/\s/.test(text[i]!); i++) {
+      if (text[i] === "(") stack.push(i);
+      if (text[i] === ")") {
+        groups.set(stack.pop()!, i + 1);
+        if (!stack.length) return i + 1;
+      }
+    }
+    for (const at of stack) groups.set(at, i);
+    return i;
+  }
+
+  /** `(dest "title")` after a link's text: the destination, and where the parenthesis closes. */
+  function destination(at: number): { href: string; end: number } | null {
+    if (text[at] !== "(") return null;
+    let i = at + 1;
     while (text[i] === " ") i++;
+    let href: string;
+    if (text[i] === "<") {
+      const close = find(">", i);
+      if (close === -1) return null;
+      href = text.slice(i + 1, close);
+      i = close + 1;
+    } else {
+      const start = i;
+      while (i < text.length && !/\s/.test(text[i]!) && text[i] !== ")") i = text[i] === "(" ? group(i) : i + 1;
+      href = text.slice(start, i);
+    }
+    while (text[i] === " ") i++;
+    if (text[i] === '"' || text[i] === "'") {
+      const close = find(text[i]!, i + 1);
+      if (close === -1) return null;
+      i = close + 1;
+      while (text[i] === " ") i++;
+    }
+    return text[i] === ")" ? { href, end: i + 1 } : null;
   }
-  return text[i] === ")" ? { href, end: i + 1 } : null;
+
+  const closers = new Map<string, number>();
+  /**
+   * The first `marker` at or after `from` that can close emphasis, or -1. Whether one can depends only on where it
+   * stands, so the answer for every marker passed on the way is kept too.
+   */
+  function closer(c: string, size: number, from: number): number {
+    const marker = c.repeat(size);
+    const passed: number[] = [];
+    let at = find(marker, from);
+    let result = -1;
+    while (at !== -1) {
+      const known = closers.get(`${marker}:${at}`);
+      if (known !== undefined) {
+        result = known;
+        break;
+      }
+      const pair = size === 1 && text[at + 1] === c;
+      if (!(/\s/.test(text[at - 1]!) || (c === "_" && /\w/.test(text[at + size] ?? "")) || pair)) {
+        result = at;
+        break;
+      }
+      passed.push(at);
+      at = find(marker, at + (pair ? 2 : 1));
+    }
+    for (const p of passed) closers.set(`${marker}:${p}`, result);
+    return result;
+  }
+
+  return { find, bracket, destination, closer };
 }
 
-const URL_RUN = /^https?:\/\/[^\s<]+/;
+/** Bare web addresses longer than this stay text: a link that long is not one a reader follows. */
+const MAX_URL = 2_048;
+const URL_RUN = new RegExp(`^https?://[^\\s<]{1,${MAX_URL}}`);
+const TRAILING = new Set([...".,;:!?'\"*_~"]);
 
 function trimUrl(url: string) {
-  let out = url.replace(/[.,;:!?'"*_~]+$/, "");
-  while (out.endsWith(")") && (out.match(/\(/g)?.length ?? 0) < (out.match(/\)/g)?.length ?? 0)) out = out.slice(0, -1);
-  return out;
+  let end = url.length;
+  while (end > 0 && TRAILING.has(url[end - 1]!)) end--;
+  let opens = 0;
+  let closes = 0;
+  for (let i = 0; i < end; i++) {
+    if (url[i] === "(") opens++;
+    if (url[i] === ")") closes++;
+  }
+  for (; url[end - 1] === ")" && opens < closes; end--) closes--;
+  return url.slice(0, end);
 }
 
 export function inline(text: string, depth = 0): Inline[] {
+  const scan = scanner(text);
   const out: Inline[] = [];
   let buffer = "";
   const flush = () => {
@@ -275,7 +353,7 @@ export function inline(text: string, depth = 0): Inline[] {
     }
     if (c === "`") {
       const run = rest.match(/^`+/)![0];
-      const close = text.indexOf(run, i + run.length);
+      const close = scan.find(run, i + run.length);
       if (close !== -1 && text[close + run.length] !== "`") {
         let code = text.slice(i + run.length, close).replace(/\n/g, " ");
         if (/^ .* $/.test(code) && code.trim()) code = code.slice(1, -1);
@@ -289,8 +367,8 @@ export function inline(text: string, depth = 0): Inline[] {
     }
     if ((c === "!" && text[i + 1] === "[") || c === "[") {
       const open = c === "!" ? i + 1 : i;
-      const close = bracket(text, open);
-      const dest = close === -1 ? null : destination(text, close + 1);
+      const close = scan.bracket(open);
+      const dest = close === -1 ? null : scan.destination(close + 1);
       if (dest) {
         const label = text.slice(open + 1, close);
         if (c === "!") push({ type: "image", src: dest.href, alt: label.replace(/[*_`[\]]/g, "") });
@@ -319,7 +397,7 @@ export function inline(text: string, depth = 0): Inline[] {
     }
     if ((c === "h" || c === "H") && !/[\w/]$/.test(buffer)) {
       const run = rest.match(URL_RUN);
-      if (run) {
+      if (run && !/[^\s<]/.test(text[i + run[0].length] ?? " ")) {
         const url = trimUrl(run[0]);
         const href = safeHref(url);
         if (href) {
@@ -336,9 +414,7 @@ export function inline(text: string, depth = 0): Inline[] {
       const after = text[i + size] ?? " ";
       const opens = size > 0 && !/\s/.test(after) && !(c === "_" && /\w/.test(before));
       if (opens && depth < MAX_DEPTH) {
-        const marker = c.repeat(size);
-        let close = text.indexOf(marker, i + size + 1);
-        while (close !== -1 && (/\s/.test(text[close - 1]!) || (c === "_" && /\w/.test(text[close + size] ?? "")) || (size === 1 && text[close + 1] === c))) close = text.indexOf(marker, close + (size === 1 && text[close + 1] === c ? 2 : 1));
+        const close = scan.closer(c, size, i + size + 1);
         if (close !== -1) {
           const children = inline(text.slice(i + size, close), depth + 1);
           push({ type: c === "~" ? "del" : size === 2 ? "strong" : "em", children });
