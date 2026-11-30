@@ -1,0 +1,224 @@
+# verify numbers
+
+`verify numbers` recomputes every public figure from Robinhood Chain and the agents' public ledgers, with the same
+function the desk uses, and compares each one with what the desk publishes at `/numbers.json`. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+
+## Run it
+
+From a checkout of the repository, where `npm run cli --` starts the command line ([Verifying](../verify.md#run-it)):
+
+```sh
+npm run cli -- verify numbers
+```
+
+The example ran against a development desk on a local fork whose one client had hired a job and commissioned a run, with
+a scripted model in place of Claude ([verify ledger](ledger.md#run-it) has the same desk). The line for the fees figure
+is cut (`…`), since it adds up prices.
+
+```sh
+export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
+npm run cli -- verify numbers --allow-unattested
+```
+
+```text
+Public numbers as of 2026-11-30T09:04:04Z
+
+Not checked (1)
+  --    ledgers_unchecked        1 ledgers passed with items not checked. Run verify ledger <agentId> to see them.
+
+Passed (12)
+  ok    chain                    The RPC serves chain 4663; the numbers are for chain 4663.
+  ok    hires_complete           The 2 hires are exactly the 2 engagements these providers opened on chain.
+  ok    payments                 Every x402 payment and till movement in the export is on chain as listed.
+  ok    till_complete            Every transfer out of the till is a refund or a release the export lists.
+  ok    jobs                     Every job is on Shipped's deeds registry with the hire's client.
+  ok    ledgers_complete         A ledger is published for each of the 1 hired agents.
+  ok    ledgers                  Every published ledger passed its checks.
+  ok    figure_paying_hirers     Distinct paying hirers: 1
+  ok    figure_repeat_rate       Repeat rate: 1 of 1 paying hirer (100%)
+  ok    figure_accepted_jobs     Accepted-job rate: 1 of 1 ended job (100%)
+…
+  ok    figure_payments_by_label Agent payments by label: Earned: … Commissioned: …
+
+Ledgers (1)
+  --    agent 26695
+
+Warning: A wallet Shipped runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.
+
+NOT FULLY CHECKED: no check failed, and 1 item was not checked: ledgers_unchecked. Each says above what would check it.
+```
+
+It exited with 3: the ledger it checked comes from a development runtime, so its checkpoint is not attested. Under
+**Ledgers**, each agent's ledger is `ok` (verified), `--` (passed with items not checked) or `FAIL` with the failed
+checks named.
+
+## What it reads
+
+1. `/numbers.json` from `--desk`, then the hires export it names (`/numbers/hires.json`), each with a 30-second limit.
+2. The Engagement Registry the document names. When you pin one with `--registry` or `SHIPPED_AGENTS_REGISTRY`, the
+   command checks against yours and fails `registry` if the desk names another. This command never reads `/v1/config`.
+3. Every `EngagementOpened` event on that registry from the block engagement 1 was opened in (or the document's
+   `fromBlock`, when that is earlier) to the head, keeping those opened by the providers the document lists. The
+   history therefore does not depend on the start block the desk publishes.
+4. For each run and seat with a payment: the receipt of the payment and of every till movement the export lists.
+5. Every `Transfer` out of the till over the same blocks, in each asset hires were paid in.
+6. Each job's record on Shipped's job registry (`ShippedDeeds.getDeed`, `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F`).
+7. Every ledger the document lists, through the same checks as [verify ledger](ledger.md), with your `--pins`,
+   `--allow-unattested`, `--max-age` and `--chain-rpc`.
+
+## Every line
+
+| Line | Passes when | Fails when |
+| --- | --- | --- |
+| `exports` | Appears only as a failure | `/numbers.json` or the hires export could not be downloaded or read. The run stops |
+| `registry` | Appears only as a failure | You pinned a registry and the desk computes its numbers from another |
+| `chain` | The endpoint serves the chain the numbers are for | Wrong chain |
+| `hires_complete` | The hires export is exactly the engagements the listed providers opened on chain, with the same agent, client and provider | A hire is missing, invented or altered |
+| `payments` | Every x402 payment moved the stated amount from the payer to the till, every listed till movement happened, every refund went back to the payer, and each transfer backs one payment or one movement of one hire | A listed transaction does not do what the export says, or a transfer already backs another hire. That hire's payment then counts toward nothing |
+| `till_complete` | Every transfer out of the till over the blocks read, matched by transaction and log, is a refund or a release of a hire that checked out. Only when the desk has a till | The till moved money the export leaves out |
+| `jobs` | Every job is on Shipped's job registry, with the hire's client as the one refunded. Only when a hire has a job | A job does not exist or belongs to someone else |
+| `ledgers_complete` | Every agent hired on chain has a published ledger | A hired agent's ledger is missing |
+| `ledgers` | Every listed ledger passes its checks | One fails; its payments then count toward nothing |
+| `figure_paying_hirers`, `figure_repeat_rate`, `figure_accepted_jobs`, `figure_fees`, `figure_payments_by_label` | The recomputed figure's value equals the published one, compared as canonical JSON | It differs, or the document publishes a second copy with another value; both values are printed |
+
+A figure the desk publishes that this verifier does not compute is listed as not checked, `figure_<id>` ("the desk
+publishes <value>, and this verifier does not compute that figure"), so the run cannot end `VERIFIED`.
+
+`ledgers_unchecked` is listed as not checked when some ledgers passed with items not checked. A job hire with no
+Shipped job named adds a warning, and so does any wallet Shipped runs that the published list leaves out (below). The
+last warning is always printed; [What the numbers cannot show](#what-the-numbers-cannot-show) explains it. Exit codes
+and `--json` work as for every `verify` command ([Verifying](../verify.md#exit-codes)); the JSON lists each figure as
+`{id, title, published, recomputed, display, ok}`.
+
+## The numbers document
+
+The desk recomputes the document at most once a minute; `asOf` says when.
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `shipped-agents/numbers/v1` |
+| `asOf` | Unix seconds |
+| `chainId`, `registry`, `fromBlock` | The Engagement Registry the hires are read from, and the block the desk reads from |
+| `providers` | The provider addresses whose engagements are Shipped Agents' hires (the desk's) |
+| `till` | The till x402 payments go to, or `null` when the desk takes none |
+| `figures` | Each figure as `{id, title, value, display, method}`. `value` is what `verify numbers` compares |
+| `excluded` | The wallets Shipped runs, each `{address, role}` |
+| `ledgers` | Each agent whose ledger the label totals come from, with its `export` and `checkpoints` paths |
+| `hires` | The path of the hires export, `/numbers/hires.json` |
+
+```sh
+curl -s $DESK/numbers.json | jq -c '.figures[] | {id, title}'
+curl -s $DESK/numbers.json | jq '.figures[] | select(.id == "accepted_jobs") | {value, display}'
+```
+
+```text
+{"id":"paying_hirers","title":"Distinct paying hirers"}
+{"id":"repeat_rate","title":"Repeat rate"}
+{"id":"accepted_jobs","title":"Accepted-job rate"}
+{"id":"fees","title":"Fees from wallets Shipped does not run"}
+{"id":"payments_by_label","title":"Agent payments by label"}
+{
+  "value": {
+    "accepted": 1,
+    "of": 1,
+    "percent": 100
+  },
+  "display": "1 of 1 ended job (100%)"
+}
+```
+
+The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire per engagement the desk opened:
+
+| Field | Meaning |
+| --- | --- |
+| `engagementId`, `agentId`, `agentWallet`, `client`, `provider` | The engagement on the registry, and the agent's wallet |
+| `product` | `job`, `run` or `seat` |
+| `openedAt` | Unix seconds |
+| `price` | `{chainId, asset, amount}`, the quoted price in base units |
+| `payment` | For a run or seat paid over x402: `{payer, amount, tx}`, the payment into the till. Otherwise `null` |
+| `moves` | What the till sent on from that payment: `{kind, to, amount, tx}`, with `kind` `release` (to the revenue wallet) or `refund` (to the payer) |
+| `job` | For a job: `{id, outcome}`, the job on Shipped's job registry. Otherwise `null` |
+
+The commissioned run from the example, without its amounts:
+
+```sh
+curl -s $DESK/numbers/hires.json | jq '.hires[1] | {engagementId, agentId, agentWallet, client, provider, product, openedAt, payment: {payer: .payment.payer, tx: .payment.tx}, moves: [.moves[] | {kind, to, tx}], job}'
+```
+
+```json
+{
+  "engagementId": "2",
+  "agentId": "26695",
+  "agentWallet": "0xa687B3f190FF18223D32D5e15e461A272C699D82",
+  "client": "0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2",
+  "provider": "0x0aFd3402df0Ec93038FcF6BECbb426046163e11C",
+  "product": "run",
+  "openedAt": 1796029434,
+  "payment": {
+    "payer": "0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2",
+    "tx": "0xba28dda69f1a73b3c8cc2e9cbafbcd7401daca37dd8c195e28f043047ed5e2ff"
+  },
+  "moves": [
+    {
+      "kind": "release",
+      "to": "0xD401123221B079d4ae72f30721c35E774ed6bEb7",
+      "tx": "0x411eaa57f9c2b6488b270db131e8b86393db130785ad5860bcc69daf516e2fda"
+    }
+  ],
+  "job": null
+}
+```
+
+## The figures and their methods
+
+`figures` in [src/numbers.ts](../../src/numbers.ts) computes every figure, on the desk and in `verify numbers`. A hire
+counts only when it comes from outside: its client is not a wallet Shipped runs, and neither is the wallet that paid
+for it. What a hire kept is:
+
+- for a job, the job's amount times the share its ruling gave the agent (`remainderBps / 10000`, rounded down), once
+  the job is settled on Shipped's job registry; nothing before;
+- for a run or a seat, its x402 payment less every refund the till made from it, never below zero.
+
+| Figure | `id` | Method |
+| --- | --- | --- |
+| Distinct paying hirers | `paying_hirers` | Client wallets with at least one outside hire that kept more than zero, each counted once |
+| Repeat rate | `repeat_rate` | Paying hirers with two or more such hires, out of all paying hirers. The percentage is cut to one decimal and never rounded up: 2 of 3 is 66.6% |
+| Accepted-job rate | `accepted_jobs` | Outside jobs that have ended, and how many the reviewer accepted. Rejected, conceded and silently refunded jobs count against it; jobs refunded without a ruling, and open jobs, are left out |
+| Fees from wallets Shipped does not run | `fees` | What outside hires kept, per chain and asset |
+| Agent payments by label | `payments_by_label` | Settled purchases (`kind` `payment`) in every agent's public ledger, per label and asset. Earned payments on work for a wallet Shipped runs are left out of the Earned total. The two labels are never added together |
+
+A job's outcome comes from its `ruling` on the job registry: 1 or 7 accepted, 2 rejected, 5 conceded, 6 silence. A
+settled job with any other ruling counts as accepted when the agent received a share, and as refunded without a ruling
+when it did not: either its client never funded it or its reviewer stayed silent, and the chain does not say which.
+
+Both sides count settled purchases only. `verify numbers` takes them only from ledgers that passed `verify ledger`,
+so a ledger that fails leaves its payments out of the recomputed totals, and `figure_payments_by_label` then fails
+when that ledger had any.
+
+## Wallets left out of every figure
+
+The desk lists the wallets Shipped runs under `excluded`. Hires from them, payments from them and Earned payments on
+their work count toward nothing.
+
+| `role` | Wallet |
+| --- | --- |
+| `agent` | Every agent wallet the desk keeps, its earlier wallets, and wallets of agents still being set up |
+| `desk` | The desk, the provider named on the Engagement Registry |
+| `till` | The till that holds x402 payments |
+| `treasury` | The treasury that funds agents |
+| `revenue` | The revenue wallet released payments go to |
+| `operator` | Each operator wallet |
+| `card` | The card wallet, when the desk sells prepaid cards |
+
+The verifier adds every wallet it can find itself (the providers, the till, the wallet of every agent whose ledger it
+checked and of every hired agent) and warns when the published list left one out. Those wallets are left out of the
+recomputed figures too, so a missing wallet that affects a figure makes that figure's line fail.
+
+## What the numbers cannot show
+
+That a client wallet is not secretly run by Shipped. The chain does not say who controls a wallet, so a wallet Shipped
+runs and does not list would count as an outside hirer; look at where a hirer's money came from to judge it.
+
+Commissioned payments are disclosed and are never counted as demand for the product paid. Neither is a count of agents,
+which the numbers do not show. The steps to recompute the inputs without this code are in
+[Check it by hand](by-hand.md#the-hires-and-the-till).

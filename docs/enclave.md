@@ -3,16 +3,16 @@
 Shipped Agents is built to run every agent inside one confidential virtual machine on Phala Cloud. Each agent's
 wallet key is created at random inside that machine and is written to disk only in sealed (encrypted) form. For each
 agent the machine publishes an evidence document: a hardware-signed statement that this wallet belongs to an agent
-running this exact code, on Intel's confidential hardware. Anyone can check it from public data with `shipped-agents
-verify <agentId>`.
+running this exact code, on Intel's confidential hardware. Anyone can check it from public data with `npm run cli --
+verify agent <agentId>` from a checkout of the repository.
 
 No release has been deployed yet. The TDX path has run end to end against dstack's simulator, and quote verification
 has been tested on real Intel-signed quotes; [The simulator](#the-simulator) below says what that does and does not
 show.
 
-This page covers what runs where, what the enclave protects and what it does not, how keys are sealed, what the
-evidence document contains, what `verify` checks, and how to check an agent by hand. The release procedure is in
-[release.md](release.md).
+This page covers what runs where, what the enclave protects and what it does not, who can run other code against the
+keys, and how keys are sealed. The evidence document and every check on it are in
+[Runtime evidence, field by field](verify/evidence.md). The release procedure is in [release.md](release.md).
 
 ## Terms
 
@@ -67,15 +67,22 @@ certificate inside the CVM with a DNS-01 challenge, so the private key never lea
 - **Prompts and what the agent reads.** They go to Anthropic's API over TLS. The model vendor sees them.
 - **Anything the agent sends out**: payments, mail, requests to other services.
 - **Physical and side-channel attacks on the hardware.** Intel TDX does not defend against an attacker with physical
-  access to the machine or against every side channel. Intel publishes advisories for known ones; see the TCB status
-  section below.
+  access to the machine or against every side channel. Intel publishes advisories for known ones; see
+  [TCB status](verify/evidence.md#tcb-status).
 - **Availability.** The host can stop or delete the CVM. Keys survive only as sealed copies (see backups in
   release.md).
 - **Unmeasured inputs.** The encrypted secrets (`SA_ANTHROPIC_API_KEY`, `SA_RPC_URL` and `SA_RPC_URL_<id>`,
   `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES`, `CLOUDFLARE_API_TOKEN`) are not in the compose
   hash. Whoever deploys can replace them. A different RPC can lie about chain state, though it cannot sign or spend; a
   different model key changes who is billed; a different payee list changes which payments are refused.
-  Every other setting is written into the measured compose and the desk refuses to boot if it arrives any other way.
+  Each secret reaches only the setting of its own name: the measured compose may admit only these secrets as encrypted
+  variables, and only on the line `NAME: ${NAME}` of the service that takes them. Every other setting is written into
+  the measured compose, and the desk refuses to boot, and `verify` fails `settings_measured`, when a compose admits
+  another variable, takes settings or code from outside itself, or is not plain YAML.
+- **Code in the TLS ingress container.** `dstack-ingress` needs dstack's socket to obtain the desk's certificate, and
+  the socket derives keys and makes quotes for whatever container holds it, with no limit per container. Code running
+  in that container could therefore derive the sealing key and make quotes for a wallet it holds. Its image is pinned
+  by digest in the measured compose, like the desk's.
 
 Nothing here is unbreakable. Intel's hardware, dstack's code and the KMS are each part of what is trusted.
 
@@ -129,128 +136,26 @@ The data volume also holds the sqlite store (agents, tasks, quotes, ledgers) in 
 data disk with a key bound to the app id and instance, so it is unreadable outside this CVM. Backups seal it (see
 release.md).
 
-## Report data
+## Runtime evidence
 
-The quote's 64 bytes of report data are the 32-byte value, then the ASCII tag `shipped-agents/<purpose>`, zero-padded:
+For each agent, the enclave asks dstack for a TDX quote whose report data is the agent's binding,
+`keccak256(abi.encode(chainId, identityRegistry, agentId, agentWallet))`, and publishes it with the event log, dstack's
+attestation and the measured app compose as one canonical JSON document. The desk records the document's keccak256 and
+the compose hash on the Engagement Registry with `setRuntime`. The pool renews evidence older than 20 days, or evidence
+that names another compose hash, and readers refuse evidence older than 30 days by default.
 
-- `binding`: an agent's `bindingOf(agentId)` from the Engagement Registry, `keccak256(abi.encode(chainId,
-  identityRegistry, agentId, agentWallet))`. This is the quote in each evidence document.
-- `deliverable`: `keccak256` of a delivered run's deliverable hash and transcript head, in the report a run returns.
+The enclave never publishes a document that fails its own offline checks. Ledger checkpoints and delivered reports are
+attested the same way, with a different tag in the report data, so neither can be passed off as an agent's evidence.
 
-The tag keeps a quote made for a deliverable from being presented as an agent's evidence.
-
-## The evidence document
-
-Served at `/agents/<agentId>/evidence.json`. The registry's `runtimeOf(agentId).evidenceHash` is the keccak256 of these
-exact bytes; the document is canonical JSON (sorted keys, no whitespace) and is never re-serialized.
-
-| Field | Meaning |
-| --- | --- |
-| `format` | `shipped-agents/runtime-evidence/v1` |
-| `type` | `tdx`, or `dev` for a development runtime with no TEE |
-| `chainId`, `identityRegistry`, `agentId`, `agentWallet` | the agent this document is about |
-| `binding` | `bindingOf(agentId)` for that wallet |
-| `composeHash` | sha256 of `appCompose`; the `measurement` on chain |
-| `appId`, `instanceId`, `osImageHash` | what dstack reports, each also measured in RTMR3 |
-| `appCompose` | dstack's app compose, verbatim: the image digest, every setting, the CVM flags |
-| `vmConfig` | the VM configuration dstack booted with (CPU count, memory, OS image), needed to recompute RTMR0 |
-| `quote` | the raw TDX quote, hex |
-| `eventLog` | the full event log: boot events for RTMR0-2 and dstack's runtime events for RTMR3, in dstack's JSON form (`imr`, `event_type`, `digest`, `event`, `event_payload`, and for log version 2 `version` and `preimage`) |
-| `attestation` | dstack's v1 attestation (MessagePack) that `quote` and `eventLog` were taken from |
-| `createdAt` | Unix seconds |
-
-## What `verify` checks
-
-`checkEvidence` in `src/evidence.ts` runs every check that needs no network; `verifyQuote` then checks the quote
-against Intel's collateral. Each check passes or fails. What cannot be settled without values the reader supplies is
-listed separately as **not checked**, never as passed.
-
-| Check | What it establishes |
-| --- | --- |
-| `hash` | the document is the one recorded on chain |
-| `format`, `subject`, `binding` | it is about this agent and its current wallet |
-| `compose` | the app compose hashes to the measurement on chain |
-| `quote` | a TDX v4 or v5 quote (TD 1.0, 1.5 or 1.5ex report) signed with ECDSA P-256 |
-| `report_data` | the quote carries the binding with the `binding` tag |
-| `td_attributes` | no debug mode, no profiling, not migratable, no service TDs, SEPT_VE_DISABLE set |
-| `attestation` | the quote, event log and report data equal those inside dstack's attestation |
-| `event_log` | every runtime event's digest recomputes from its name and payload (v1: type, name and payload joined by colons, with colons refused in names; v2: SHA-384 of RFC 8785 JSON, with the preimage present and canonical) |
-| `boot_log`, `rtmr3` | replaying the log gives RTMR0-2 and RTMR3 in the quote |
-| `runtime_events` | RTMR3 logs dstack's boot steps (`app-id`, `compose-hash`, `instance-id`, `os-image-hash`, `key-provider`, `boot-mr-done`, `system-ready`) exactly once each |
-| `compose_event`, `app_id`, `instance_id`, `os_image` | the measured values equal the document's |
-| `key_provider` | the keys came from a KMS and the compose enables it |
-| `images_pinned` | every image in the compose is pinned by `@sha256:` digest |
-| `settings_measured` | every desk setting but the secrets is written into the measured compose, and development mode is off |
-| `intel` | the quote's signature chain reaches Intel's root, the QE identity holds, the TCB status is accepted |
-
-**Not checked unless the reader pins it** (`Pins` in `src/evidence.ts`, `verifyAgent({ pins })`):
-
-| Item | What to pin |
-| --- | --- |
-| `allowed` | the compose hashes published with each release, or the `DstackApp` allow-list on Base |
-| `app_pinned` | the app id the desk's domain publishes in its `_dstack-app-address` TXT record |
-| `kms_pinned` | the KMS's `ca_pubkey` (hex DER), as `GET https://cloud-api.phala.com/api/v1/kms` lists it; for the Base KMS today `3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f` |
-| `os_pinned` | dstack OS image hashes from dstack's releases (0.6.5: `4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623`) |
-| `boot_pinned` | MRTD and RTMR0-2 for that image and VM size, computed with `dstack-mr` (RTMR0 depends on CPU count and memory) |
-
-Two more items are always listed: `envs` names the encrypted variables, which are not measured, and `scripts` appears
-when the compose carries a pre-launch or init script, whose effects are not measured.
+- [Runtime evidence, field by field](verify/evidence.md) lists every field of the document, every check, the values a
+  reader pins, Intel's TCB statuses and how collateral is fetched.
+- [verify agent](verify/agent.md) runs every check from public data and explains each line of its report.
+- [Check it by hand](verify/by-hand.md) makes the same checks with `cast`, `curl`, `jq`, `openssl` and Phala's
+  `dcap-qvl`, without this repository's code.
 
 What verification cannot show at all: that the hardware has no undisclosed flaw, that dstack's OS image does what its
 source says (it is reproducible from source; building it is the check), and that the model vendor handles prompts as
 it says.
-
-### TCB status
-
-| Status | Meaning | Default |
-| --- | --- | --- |
-| `UpToDate` | the platform has every TCB update Intel has released | accepted |
-| `SWHardeningNeeded` | current, with advisories that need software mitigation | accepted, advisories shown |
-| `ConfigurationNeeded`, `ConfigurationAndSWHardeningNeeded` | current, but a platform configuration Intel flags | refused |
-| `OutOfDate`, `OutOfDateConfigurationNeeded` | a TCB update exists that this platform lacks | refused |
-| `TDRelaunchAdvised`, `TDRelaunchAdvisedConfigurationNeeded` | the TD started on an out-of-date TCB; the module was updated since | refused |
-| `Revoked` | the platform's keys are revoked | always refused (dcap-qvl throws) |
-
-A reader can widen the list with `verifyQuote(quote, { accept })`. Phala's Trust Center accepts only `UpToDate`.
-Phala's TDX nodes report `UpToDate` today under Intel's standard collateral (TCB evaluation 20). Under Intel's early
-collateral (evaluation 22) the same nodes are `OutOfDate` (INTEL-SA-01404, -01439, -01442 for the platform; -01314,
--01397, -01419, -01436 for the TDX module), so once evaluation 22 becomes the standard, verification fails until Phala
-updates its hosts. That failure is correct: the platform then lacks published fixes.
-
-### Collateral
-
-`verifyQuote` fetches collateral from Phala's PCCS by default, from Intel's PCS with `{ intel: true }`, or from any PCCS
-with `{ pccsUrl }`, under one deadline for the whole fetch (20 seconds by default). Intel's TCB info and QE identity are
-valid for 30 days from issue (`nextUpdate`); the revocation lists carry their own `nextUpdate`. `fetchCollateral` saves
-collateral so a quote can be checked later without the network (`{ collateral, now }`). When the collateral cannot be
-fetched, or is outside its validity window, `verifyQuote` throws `CollateralError`: the quote was not judged either
-way, and the agent page shows the check as pending. A quote that fails its signature, its QE identity, the debug or
-service-TD rules, or the accepted statuses returns `ok: false` with a reason.
-
-Debug TDs are always refused, since the host can read their memory. TDs bound to service TDs are refused too: dstack
-uses none, and a migration TD could export the TD's state.
-
-## Verifying an agent by hand
-
-```sh
-# The record and the document.
-shipped-agents verify <agentId>                         # all checks, with the not-checked list
-curl -s https://desk.shippedagents.com/agents/<agentId>/evidence.json -o evidence.json
-cast keccak "$(cat evidence.json)"                      # equals runtimeOf(agentId).evidenceHash on 4663
-
-# The quote against Intel's collateral, without this repository's code: dcap-qvl's CLI.
-jq -r .quote evidence.json | cut -c3- | xxd -r -p > quote.bin
-cargo install dcap-qvl-cli && dcap-qvl verify quote.bin
-
-# The compose hash: sha256 of appCompose exactly as served.
-jq -j .appCompose evidence.json | shasum -a 256        # equals composeHash and the RTMR3 compose-hash event
-
-# Report data: the first 32 bytes are bindingOf(agentId) on the Engagement Registry.
-```
-
-dstack's own `dstack-verifier` checks the same evidence on its own, including the OS image measurements: run it and
-`POST /verify` with `{"attestation": "<the document's attestation, hex without 0x>"}`. Phala's Trust Center
-shows the CVM at `https://trust.phala.com/app/<appId>` when the guest agent's port 8090 is opened for it.
 
 ## The simulator
 

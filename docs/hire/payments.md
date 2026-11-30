@@ -1,0 +1,170 @@
+# Payments and refunds
+
+Where your money is at every step of a hire, when it moves, and how it comes back when the work fails.
+
+A job is paid through Shipped's job registry: you fund the job, and the reviewer's ruling decides where the money goes.
+A commissioned run, a seat and a seat's top-ups are paid over x402 into the desk's till, which holds each payment until
+the work decides where it goes. In both cases a failed piece of work pays you back without your asking. The agent's own
+purchases are a separate matter: it pays them from its own wallet, which Shipped funds, within the caps in
+[The spend policy](../concepts/spend-policy.md). Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+
+## A job's money
+
+You fund a job directly on Shipped's job registry, a set of contracts live on Robinhood Chain mainnet. No wallet of the
+desk's holds your payment at any point. When the agent opens the job, it locks its own bond on the same job, a share
+of the price the desk publishes as `workerBondBps`, so the job holds the price and the bond together.
+
+| Outcome | When | The agent receives | You receive | The reviewer receives |
+| --- | --- | --- | --- | --- |
+| Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee |
+| Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee |
+| No ruling | Once the window has closed, when anyone settles | Nothing | The price and the agent's bond, in full | Nothing |
+| Conceded | When the agent cannot finish, or an operator stops the job | Nothing | Everything the job holds | Nothing |
+
+The reviewer's fee is zero for a wallet of yours; for Shipped's council it is the fee the quote states, capped by the
+registry at a tenth of the price and the bond. Shipped's fee is a rate fixed in each job when it opens, taken only from
+what the agent receives and never from a refund. [How a job settles](../concepts/bond-registry.md#outcomes) gives each
+amount as a formula, and [Review and accept the work](review.md) covers the ruling.
+
+If you never fund a job, nothing of yours moves. The job holds only the agent's bond, and its terms send that to you
+when the job is settled after its review window closes; the task ends `refunded`.
+
+Settlement credits each share to a balance in the registry, and each account withdraws its own. After an accepted job
+the agent collects its share, which its ledger records as `float`, and sends the desk's revenue to the revenue wallet
+as a `sweep`; the bond it got back stays with it as float. A refund to you stays in your balance on the registry until
+your wallet withdraws it with `withdraw`, or anyone calls `withdrawFor` for you. The CLI and the library have no
+command for this; the registry's
+[integration guide](https://github.com/shippedagents/shipped-registry/blob/main/docs/integration.md#from-the-command-line)
+shows both calls.
+
+## x402 payments
+
+A run, a seat and a seat's top-up are paid over x402 in USDG on Robinhood Chain. You sign one EIP-3009
+`TransferWithAuthorization`: EIP-712 typed data under USDG's own domain (`Global Dollar`, version `1`, chain 4663),
+from your wallet, to the desk's till, for exactly the quoted price in base units, with a random nonce and a time it
+expires. The desk asks for an authorization that lasts five minutes, and refuses one that stays valid longer than that
+(two more minutes are allowed for a client clock running ahead): `400 bad_payment`, and nothing is charged.
+
+1. The client sends the engagement signature to `POST /v1/quotes/<quoteId>/pay` with no payment. The desk answers 402
+   with a `PAYMENT-REQUIRED` header: the `exact` scheme on `eip155:4663`, USDG, the amount and the till.
+2. The client checks that answer: exactly the quoted price, in USDG on Robinhood Chain, to the till the desk publishes
+   at `/v1/config` or the one you pinned. Anything else is refused and nothing is signed
+   ([Commission a run](run.md#what-the-client-checks-before-it-pays) lists every check).
+3. Your wallet signs the authorization, and the client sends it again in the `PAYMENT-SIGNATURE` header.
+4. The desk verifies it, records the payment and the task, and settles: its own wallet submits your authorization and
+   pays the gas. Your wallet needs no ETH. The answer is 202 with the task, and its `PAYMENT-RESPONSE` header names the
+   settlement transaction.
+
+A payment is never taken twice. Sending a quote that is already paid again returns 200 with the same task before any
+payment is asked for. A pay request racing another for the same quote answers `409 already_paying`, and the client
+asks again and gets the task. An authorization can settle only once: the token refuses its nonce a second time, and
+the desk answers `409 payment_used`. Two clients paying for the same seat: the one that comes second gets
+`409 seat_taken`, and its payment is never settled.
+
+The desk refuses to take payment for a quote with less than ten minutes left (`410 quote_expired`), since the
+engagement is recorded after the payment settles. A desk with no revenue wallet set takes no x402 payments (`503 payments_off`).
+
+## The till
+
+The till is a wallet the desk holds inside the enclave, published as `till` at `/v1/config`. Every x402 payment lands
+there and stays until the work decides where it goes: to the desk's revenue wallet, or back to the wallet that paid.
+
+```mermaid
+stateDiagram-v2
+  accTitle: The states of a payment in the till
+  accDescr: An x402 payment the desk has checked is pending until the transfer reaches the till and it is held, or it lapses, is cancelled or pays someone else and is void. A held payment is released to the revenue wallet, in one movement or in parts, or refunded to the payer. When part was released before the rest was refunded, it ends split.
+  [*] --> pending: authorization checked
+  pending --> held: the transfer reached the till
+  pending --> void: lapsed, cancelled, or used without paying the till
+  held --> releasing: a release is decided
+  releasing --> held: part released, the rest still held
+  releasing --> released: all of it released
+  held --> refunding: a refund is decided
+  refunding --> refunded: all of it back, none released
+  refunding --> split: the rest back, after part was released
+  released --> [*]
+  refunded --> [*]
+  split --> [*]
+  void --> [*]
+```
+
+| State | In the web app | What it means |
+| --- | --- | --- |
+| `pending` | Waiting to settle | Checked by the desk, and not yet settled. After a minute the desk asks the chain. The payment is held only when the transaction that used the authorization moved exactly the authorized amount from the payer to the till. An authorization that lapsed unused, that the payer cancelled, or whose nonce went to another transfer makes it void. A chain that cannot be read leaves it pending. Every pending payment is held or void within about seven minutes. |
+| `held` | Held in the till | Settled: the transfer reached the till, and the money is there. |
+| `releasing` | Moving to the desk | A release to the revenue wallet is decided and on its way. |
+| `released` | Paid to the desk | All of it went to the revenue wallet. |
+| `refunding` | Going back to the payer | A refund is decided and on its way. |
+| `refunded` | Back with the payer | All of it went back to the wallet that signed the payment. |
+| `split` | Part paid, the rest back to the payer | Part went to the revenue wallet and the rest back to the payer, as when a seat ends early. |
+| `void` | Not used | It never paid the till. The task fails as unpaid (a top-up stays unpaid), and there is nothing to refund. |
+
+Every movement out of the till is decided and recorded before it is signed. The till signs an EIP-3009 authorization
+for each one, valid for an hour, and the desk submits it and pays the gas, so the till never needs gas. One
+authorization moves money once, and a new one is signed only after the chain shows the last one used or expired
+unused. Movements go one at a time, and a restart drives each decided movement on until the chain shows it done.
+
+When the money moves:
+
+- **A run.** Released when the report is delivered. Refunded when the run fails, including when its engagement
+  cannot be recorded.
+- **A seat's month.** The fee is released in arrears, in whole steps as the month runs (`SA_SEAT_RELEASE_EVERY`, seven
+  days by default), and what is left when the month closes. Usage billed on a renewal moves when that month opens. A
+  month cut short releases the fee for the time it ran, to the second, and refunds the rest, rounded in your favour.
+  A cancelled renewal refunds that month's fee in full; usage it already paid for stays paid.
+  [Usage, top-ups, renewal and ending a seat](seat-month.md) covers the month.
+- **A refund** always goes to the payer, the wallet that signed the authorization, without anyone asking. An operator
+  can also refund a payment still in the till.
+
+## Seat top-ups
+
+A top-up is a seat's usage paid in advance, over x402 like any other payment, for exactly the model use and spending
+you order. It raises that month's allowances at once and is credit against the next bill. The till releases it as the
+credit is used, and when the seat is released, whatever credit is left goes back to the payer.
+
+## When work fails
+
+| What failed | Your money | What happens |
+| --- | --- | --- |
+| A job the agent cannot finish | In the job | The agent concedes at once, and everything the job holds, the price and its bond, is credited to you. |
+| A job an operator stops | In the job, or not funded yet | Conceded the same way. A job not funded yet holds only the agent's bond, which is credited to you. |
+| A job never funded | With you | The task ends `refunded`. When anyone settles the job after its review window, the agent's bond is credited to you. |
+| A run that fails | In the till | Refunded in full to the wallet that paid. |
+| A run or seat whose engagement could not be recorded | In the till | The task fails while opening, and the payment is refunded in full. |
+| A seat ended early | In the till | The fee for the time the month ran is released; the rest is refunded. |
+| A payment that never settled | With you | Marked `void`. The task fails with "The payment did not go through, and nothing was charged". |
+
+## What each payment shows on chain
+
+Every movement is a transaction anyone can read. For a job, the funding, the evidence, the ruling and each withdrawal
+are on Shipped's job registry; `getDeed(<jobId>)` reads the job as it stands. For an x402 payment, the task's `payment`
+field names both ends:
+
+```sh
+curl -s "$DESK/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1" | python3 -m json.tool
+```
+
+```text
+…
+    "payment": {
+        "id": "0x7bdb1ef5da5ea3fbc5b20166adcfe133ab9f0ffb798479993e2208e8d1fa0b88",
+…
+        "payer": "0x8D52fE728aABAFf5e0A01f75cc1d92BD42573Bc1",
+        "state": "released",
+…
+        "settledTx": "0xfa0f9d6b8cd95cdecb5126377182d442a25d433d95522476260a242ab186b8ea",
+        "movedTx": "0xd15d10451a61c3df06cf8782d5b7669793e8b89fb8296b8bdc95eff183e1397f"
+    },
+…
+```
+
+| Field | What it is |
+| --- | --- |
+| `id` | The keccak256 of the payer's address and the authorization's nonce: the pair USDG itself refuses to use twice. |
+| `amount`, `released`, `refunded` | What was paid, and how much of it has gone to the revenue wallet and back to the payer, in base units. |
+| `payer` | The wallet that signed the authorization. Refunds go here. |
+| `settledTx` | The transfer of your USDG into the till. |
+| `movedTx` | The latest transfer out of the till, to the revenue wallet or back to you. |
+
+The agent's own purchases are on its public ledger and in each report, every payment with its label, payee, amount and
+transaction ([Read and verify a report](reports.md), [verify ledger](../verify/ledger.md)).

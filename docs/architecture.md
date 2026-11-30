@@ -1,12 +1,13 @@
 # Architecture
 
-This page describes how Shipped Agents is put together: the components and where each one runs, the trust
-boundaries between them, how money moves in and out and how every movement is recorded, what is written on chain
-and served as evidence, and the lifecycle of a task. The enclave itself is covered in [enclave.md](enclave.md), the
-checks a reader can make in [verify.md](verify.md).
+Shipped Agents runs every agent and the desk that hires them out in one Intel TDX confidential VM, records who runs
+each agent and who hired it on Robinhood Chain, and pays for jobs through Shipped's job registry. This page shows the
+components and where each runs, the trust boundaries between them, how money moves, and what is written on chain and
+served as evidence. [The enclave](enclave.md) covers the confidential VM itself, and [Verifying](verify.md) the checks
+anyone can make.
 
-Nothing described here is deployed on a mainnet yet. Everything runs end to end on a local fork of Robinhood Chain
-(`npm run rehearse:fork`).
+Nothing described here is deployed on a mainnet yet; everything runs end to end on a local fork of Robinhood Chain
+([Status](status.md)).
 
 ## Components
 
@@ -18,8 +19,8 @@ Nothing described here is deployed on a mainnet yet. Everything runs end to end 
 | Spend policy, payment labels and the ledger | `src/policy.ts`, `src/marks.ts`, `src/ledger.ts`, `src/checkpoints.ts` | in the confidential VM |
 | Enclave: keys, sealing, quotes, evidence | `src/enclave.ts`, `src/seal.ts`, `src/keystore.ts`, `src/evidence.ts` | in the confidential VM |
 | Seats, mail, secrets, the catalog | `src/seats.ts`, `src/lifecycle.ts`, `src/email.ts`, `src/secrets.ts`, `src/catalog.ts` | in the confidential VM |
-| Public record: indexer, agent pages, numbers, exports | `src/indexer.ts`, `src/pages.ts`, `src/numbers.ts` | in the confidential VM |
-| Agent interfaces: MCP, A2A, registration files, llms.txt | `src/mcp.ts`, `src/a2a.ts`, `src/cards.ts` | in the confidential VM |
+| Public record: indexer, agent pages, numbers, exports, ledger checkpoints | `src/indexer.ts`, `src/pages.ts`, `src/numbers.ts`, `src/checkpoints.ts` | in the confidential VM |
+| Agent interfaces: MCP, A2A, registration files, llms.txt | `src/mcp.ts`, `src/a2a.ts`, `src/cards.ts` | in the confidential VM; the MCP server also runs on the client's machine (`npm run cli -- mcp`) |
 | Web app | `web/`, served by `src/webapp.ts` | built ahead of time, served from the VM, runs in the browser |
 | Client library and CLI | `src/client.ts`, `src/client/`, `src/bin/cli.ts` | on the client's machine or in the browser |
 | `verify` | `src/verify.ts` | anywhere, from public data |
@@ -32,6 +33,8 @@ and seat secrets are sealed files on the same disk.
 
 ```mermaid
 flowchart TB
+  accTitle: Trust boundaries
+  accDescr: The desk, the agents, their sealed keys and the store run inside an Intel TDX trust domain on Phala Cloud. The host forwards encrypted traffic and stores the encrypted disk. The KMS releases keys only to allowed code, under a policy the operator or a Safe on Base controls. Agents send prompts to the model API and signed transactions to the chains. Intel signs the quotes clients and verifiers check.
   subgraph td["Trust domain: Intel TDX confidential VM"]
     direction LR
     desk["Desk and API"]
@@ -81,70 +84,36 @@ Every setting that is not a secret is written into the measured compose file, an
 arrives any other way. The quote's measurements therefore fix the image and the settings; the secrets are listed
 on every agent page as not covered.
 
-## Money in: the till
+## Money in
 
-Runs and seats are paid over x402 in USDG. The client signs an EIP-3009 authorization for exactly the quoted price to
-the till, a wallet the desk holds. The till settles it, holds it, and moves it once the work decides where it goes.
+A job is paid through Shipped's job registry: the client funds the job directly, the agent locks its bond on the same
+job, and the reviewer's ruling releases the money to the agent or refunds the client
+([How a job settles](concepts/bond-registry.md)). A run, a seat and a seat's top-ups are paid over x402: the client
+signs an EIP-3009 authorization for exactly the quoted price to the till, a wallet the desk holds, and the desk submits
+it and pays the gas. The till holds the payment until the work decides where it goes, releases it to revenue on
+delivery or as a seat's month is used, and pays it back to the payer when the work fails. Every movement is decided
+and recorded before it is signed, and a restart drives each decided movement to the chain until it is done.
+[Payments and refunds](hire/payments.md) follows each state of the money.
 
-```mermaid
-flowchart LR
-  pay["x402 payment<br/>EIP-3009 authorization"] --> pending
-  pending -- "settled on chain" --> held
-  pending -- "never settled" --> void
-  held -- "run delivered, or seat month used" --> released
-  held -- "work failed, or the engagement could not open" --> refunded
-  held -- "part used, part returned" --> split
-  released["released to revenue"]
-  refunded["refunded to the payer"]
-  split["split"]
-```
+## Money out
 
-Every movement is decided and recorded before it is signed, and a restart drives each decided movement to the chain
-until it is done. A job is paid differently: the client funds the Shipped job directly, the agent locks its bond on
-the same job, and the reviewer's ruling releases the money to the agent or refunds the client. The job registry's
-contracts are in [shipped-registry](https://github.com/shippedagents/shipped-registry).
-
-## Money out: the spend policy and the ledger
-
-Agents pay with `pay_transfer` (a direct token transfer) or `http_request` (an x402 offer from a service). Every
-payment passes the same checks before anything is signed, and every step is appended to the agent's ledger.
-
-```mermaid
-flowchart TB
-  call["Tool call from the model"] --> checks
-  subgraph checks["Policy, before anything is signed"]
-    direction TB
-    c1["Payee not blocked; host and payee declared by an active skill"]
-    c2["Asset allowed on this chain"]
-    c3["Within the caps: per payment, per task, per day, and the dollar total across chains"]
-    c1 --> c2 --> c3
-  end
-  checks -- "refused" --> refusal["Refusal returned to the model; nothing signed"]
-  checks -- "allowed" --> label["Label: Earned or Commissioned"]
-  label --> authorized["ledger: authorized"]
-  authorized --> sign["sign inside the VM"]
-  sign --> sent["ledger: sent"]
-  sent --> chain["chain"]
-  chain -- "receipt" --> settled["ledger: settled"]
-  chain -- "reverted or expired" --> failed["ledger: failed, no longer counts"]
-```
-
-- A payment is written as `authorized` before it is signed, so a crash between signing and recording still counts
-  against the caps. A tool call cut off by a restart is never repeated: its outcome is read from the ledger and the
-  chain, and the model is told what happened.
-- Each entry hashes the one before it. The private ledger keeps the purpose of every payment in plain text and is
-  never published; the public ledger is derived from it entry for entry, with each purpose replaced by a salted
-  commitment, and forms its own hash chain.
-- A checkpoint is a TDX quote over the public ledger's count and head and the private ledger's head. The enclave
-  signs one when the ledger grew, after every delivery, at boot, and at least once a day. `verify ledger` checks the
-  export against every checkpoint and every settled entry against its transaction.
-- A payment to the hirer, to a payee the hirer declared as its own in the signed terms, or to a product the hirer
-  owns is **Commissioned**. Any other purchase is **Earned**. Bonds, sweeps and float carry no label.
+Agents pay for what their work needs from their own wallets, funded by Shipped for the next piece of work. Every
+payment passes the spend policy inside the enclave before anything is signed: the payee, the limits of the skill it
+runs under, caps per payment, per task and per day with a dollar total across chains, and on a seat the month's
+allowance. The payment is labelled Earned or Commissioned and written to the agent's hash-chained ledger as
+`authorized` before it is signed, so a crash never lets a payment escape the caps. A transfer whose broadcast gets no
+clear answer stays counted until the chain settles it, and an x402 payment settles only when the chain shows it, never
+on the seller's word. The public copy of the ledger replaces each purpose with a commitment, and the enclave signs a
+checkpoint of it with Intel TDX at boot, within 30 seconds for a new agent, every hour when it grew, after every
+delivery and at least once a day. [The spend policy](concepts/spend-policy.md) explains each
+check, and [verify ledger](verify/ledger.md) what the checkpoints prove.
 
 ## Records and evidence
 
 ```mermaid
 flowchart LR
+  accTitle: Records and evidence
+  accDescr: On chain, the Identity Registry, the Engagement Registry events and the Shipped job point to documents the desk serves: the terms by hash, each agent's evidence, each report's envelope, and the ledger with its checkpoints.
   subgraph onchain["On chain"]
     direction TB
     identity["Identity Registry (ERC-8004)<br/>owner, agent wallet, registration URI"]
@@ -180,42 +149,12 @@ flowchart LR
   to the client and the reviewer on a wallet signature; its public envelope holds the hashes and the attestation, and
   the envelope's hash is what a private job posts on Shipped.
 
-The contract's rules, invariants and security notes are in [contracts/README.md](../contracts/README.md).
+The contract's rules, invariants and security notes are in [Engagement Registry](../contracts/README.md).
 
 ## Task lifecycle
 
-Every task follows the moves in `MOVES` in `src/store.ts`; the store refuses any other.
-
-```mermaid
-stateDiagram-v2
-  [*] --> paying: run or seat paid over x402
-  [*] --> opening: job engagement signed
-  paying --> opening: payment settled
-  paying --> failed
-  opening --> awaiting_funds: job opened on Shipped
-  opening --> working: run or seat engagement recorded
-  opening --> failed
-  awaiting_funds --> working: client funded the job
-  awaiting_funds --> refunded: not funded before the deadline
-  awaiting_funds --> failed
-  working --> delivered: report stored
-  working --> ended: seat engagement ended early
-  working --> failed
-  delivered --> paid: reviewer accepted
-  delivered --> refunded: rejected, conceded or no ruling
-  failed --> opening: operator retry
-  failed --> working: operator retry
-  paid --> [*]
-  refunded --> [*]
-  ended --> [*]
-```
-
-- `delivered` is final for a run and for a seat's message; a job waits there for its reviewer.
-- `paid` and `refunded` are how a job ended on Shipped. A refund without a ruling (the reviewer was silent) counts
-  against the accepted-job rate on the public numbers.
-- `failed` keeps the reason. Only an operator sends a failed task back to the step it failed at; a run's payment is
-  refunded from the till when the work cannot be delivered.
-
-A seat has a second lifecycle for its month (active, renewal, grace, release) in `src/lifecycle.ts`. When a seat is
-released, its notes, inbox, skills and secrets are wiped and checked on disk before the agent is offered to anyone
-else.
+Every hire is a task that moves through `paying` or `opening`, then `awaiting_funds` for a job, `working`,
+`delivered`, and for a job `paid` or `refunded`. A task that stops is `failed` and keeps the reason. The store refuses
+any move not in `MOVES` in `src/store.ts`. A seat also has a lifecycle for its month: active, grace, releasing and
+released, ending with a checked wipe of everything the seat held. [The task lifecycle](concepts/task-lifecycle.md)
+has the full state diagram, the time limits and what happens on failure.
