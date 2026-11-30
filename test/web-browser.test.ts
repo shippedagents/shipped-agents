@@ -512,6 +512,22 @@ it("seat usage and billing: the statement from the first bill on, a top-up paid,
   await context.close();
 });
 
+it("the top strip of a scripted desk says its work is canned, and a development desk's that reports are not attested", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/`);
+  await heading(page, "Hire an agent");
+  assert.equal(await page.locator(".topline .dev").textContent(), "Development desk: reports are not attested");
+  await page.route(`${DESK}/v1/config`, async (route) => {
+    const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...config, work: "scripted" } });
+  });
+  await page.reload();
+  await heading(page, "Hire an agent");
+  assert.equal(await page.locator(".topline .dev").textContent(), "Scripted development desk: the work is canned and reports are not attested");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("a payee wallet signs for a listed product, which then counts payments to it, and releases itself", async () => {
   const payee = await world.wallet();
   await listProduct(world, "payee-prices", payee.account.address);
