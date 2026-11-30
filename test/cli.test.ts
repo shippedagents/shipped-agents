@@ -84,6 +84,7 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();
   const reviewer = privateKeyToAccount(reviewerKey).address;
+  await h.mint(privateKeyToAccount(clientKey).address, 10_000_000n);
   const t = terminal(clientKey);
   const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]);
   assert.equal(code, EXIT.ok, t.text());
@@ -135,7 +136,9 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   assert.match(declined.text(), /Give the price as a number of USDG/);
   assert.match(declined.text(), /Nothing was signed or paid/);
 
-  const agreed = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "y"] });
+  const agreedKey = generatePrivateKey();
+  await h.mint(privateKeyToAccount(agreedKey).address, 8_000_000n);
+  const agreed = terminal(agreedKey, { interactive: true, answers: [...answers, "y"] });
   assert.equal(await agreed.run(["hire", "job"]), EXIT.ok, agreed.text());
 
   const scripted = terminal(generatePrivateKey());
@@ -353,6 +356,7 @@ test("a refused funding prints this product's own message, and the client withdr
   })) as never;
   const key = generatePrivateKey();
   const address = privateKeyToAccount(key).address;
+  await h.mint(address, 10_000_000n);
   const t = terminal(key, { sdk: broke });
   assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
   assert.match(t.text(), new RegExp(`^${address} holds 1 USDG, and funding job \\d+ needs 10 USDG\\. Nothing was funded\\. Add USDG to it and run the hire again\\.$`, "m"));

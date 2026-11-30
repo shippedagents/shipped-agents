@@ -345,8 +345,10 @@ export function openStore(dataDir: string) {
         const where = filters.length ? `where ${filters.map(([sql]) => sql).join(" and ")}` : "";
         return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.map(([, v]) => v as Value), limit);
       },
-      /** Jobs this client was refunded on in the given way after the agent had delivered. */
-      outcomes: (client: string, outcome: Outcome) => Number(one<{ n: number }>("select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome = ? and report is not null", client, outcome)!.n),
+      /** This client's jobs that ended in any of these ways. */
+      outcomes: (client: string, ...outcomes: Outcome[]) => Number(one<{ n: number }>(`select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome in (${outcomes.map(() => "?").join(",")})`, client, ...outcomes)!.n),
+      /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
+      unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */
       openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid', 'refunded') order by created_at"),
       /** Failed tasks whose engagement is on chain and not ended yet. */

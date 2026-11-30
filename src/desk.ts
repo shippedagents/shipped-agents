@@ -142,9 +142,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
   }
 
+  /** A job left unfunded costs the agent its bond, as one left unreviewed after delivery does: both count. */
   function admit(client: Address) {
-    const silences = store.tasks.outcomes(client, "silence");
-    if (silences >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${silences} jobs delivered to this wallet were left unreviewed until they refunded it, so the desk takes no new work from it.`);
+    const lapsed = store.tasks.outcomes(client, "silence", "unfunded");
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `${lapsed} jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it.`);
   }
 
   /** Nothing proves the client a quote request names, so its open quotes count per address that asks. */
@@ -249,6 +250,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return null;
   }
 
+  /**
+   * The agent locks its bond when it opens a job, before the client funds it, so the client's wallet has to hold the
+   * price of this job and of every other job of its that is not funded yet.
+   */
+  function canFund(client: string, price: bigint, held: bigint) {
+    const waiting = store.tasks.unfunded(client).reduce((sum, t) => sum + BigInt(termsOf(t).price.amount), 0n);
+    if (held >= price + waiting) return;
+    const others = waiting > 0n ? `, plus ${usdg(waiting)} for its jobs still waiting to be funded` : "";
+    throw new DeskError(409, "insufficient_usdg", `This wallet holds ${usdg(held)}. Funding this job takes ${usdg(price)}${others}. Nothing was recorded: add USDG to the wallet and accept again before the quote expires.`);
+  }
+
   /** A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund. */
   async function acceptJob(quoteId: string, signature: Hex): Promise<TaskRow> {
     const { row, prior } = await signedQuote(quoteId, signature, "accept");
@@ -257,10 +269,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const terms = JSON.parse(row.terms) as Terms;
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
-    const held = await balances(agent, bond);
+    const [held, wallet] = await Promise.all([balances(agent, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
+      canFund(row.client, BigInt(terms.price.amount), wallet);
       // Jobs accepted and not open yet still need their bonds: accepts at the same moment must not count the same
       // money twice.
       const opening = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "opening" && !t.job_id);

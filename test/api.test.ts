@@ -47,7 +47,7 @@ test("every route the app serves is in the OpenAPI document, and nothing else is
 });
 
 test("answers match their schemas exactly, so the document cannot drift from them", async () => {
-  const client = await d.client();
+  const client = await d.client(10_000_000n);
   const reviewer = await d.client();
   const quote = await d.quote(job(client.address, reviewer.address));
   quoteViewSchema.parse(quote);
@@ -64,7 +64,7 @@ test("answers match their schemas exactly, so the document cannot drift from the
 });
 
 test("accepting a job twice with the same signature returns the same task and opens one engagement and one job", async () => {
-  const client = await d.client();
+  const client = await d.client(10_000_000n);
   const reviewer = await d.client();
   const quote = await d.quote(job(client.address, reviewer.address));
   const signature = await d.sign(client, quote);
@@ -85,7 +85,7 @@ test("accepting a job twice with the same signature returns the same task and op
 });
 
 test("a job whose opening hits a network error waits and opens on a later pass", async () => {
-  const client = await d.client();
+  const client = await d.client(10_000_000n);
   const reviewer = await d.client();
   const quote = await d.quote(job(client.address, reviewer.address));
   failOpen = 1;
@@ -200,7 +200,7 @@ test("the envelope route serves the same bytes every time, and keeps them", asyn
 });
 
 test("a delivered job its reviewer left past the window is refunded to the client by the agent", async () => {
-  const client = await d.client();
+  const client = await d.client(10_000_000n);
   const reviewer = await d.client();
   const quote = await d.quote(job(client.address, reviewer.address));
   const res = await d.post(`/v1/quotes/${quote.quoteId}/accept`, { signature: await d.sign(client, quote) });
