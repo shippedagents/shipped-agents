@@ -573,7 +573,8 @@ async function catalog(argv: string[], ctx: Context): Promise<number> {
     show(await (await clientFor(values, ctx, { needsWallet: true })).catalog.releasePayee(positionals[0]));
     return EXIT.ok;
   }
-  throw new Usage(`catalog ${action} needs its argument; see ${CLI} catalog --help.`);
+  const known = ["show", "submission", "submit", "withdraw", "sign-payee", "release-payee"];
+  throw new Usage(known.includes(action) ? `catalog ${action} needs its argument; see ${CLI} catalog --help.` : `There is no catalog command ${action}; see ${CLI} catalog --help.`);
 }
 
 async function agents(argv: string[], ctx: Context): Promise<number> {
