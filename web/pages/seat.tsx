@@ -244,6 +244,8 @@ export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
 }
 
 const STATE_WORD: Record<SeatView["state"], string> = { active: "Active", grace: "Month over", releasing: "Releasing", released: "Released" };
+/** An operator ended the seat before its month was over: it cannot be renewed. */
+const endedEarly = (seat: SeatView) => seat.endedBy === "operator";
 
 function SeatHead() {
   const { seat, agentId } = useSeat();
@@ -257,10 +259,14 @@ function SeatHead() {
       </div>
       <p class="lede">
         {seat.state === "active"
-          ? `This month runs from ${date(seat.since)} to ${dateTime(seat.endsAt)}, ${relative(seat.endsAt, now)}. ${seat.renews ? "It renews when you pay the renewal quote." : "Renewal is cancelled; the seat is released after the month."}`
-          : seat.state === "grace"
-            ? `The month ended. Messages wait and your data is kept until ${dateTime(until)}, ${relative(until, now)}. Renew to continue.`
-            : "The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else."}
+          ? seat.renews
+            ? `Paid through ${dateTime(seat.endsAt)}, ${relative(seat.endsAt, now)}, including the renewal you paid for. Nothing renews by itself after that.`
+            : `This month ends ${dateTime(seat.endsAt)}, ${relative(seat.endsAt, now)}. Nothing renews by itself: the seat continues only if you pay a renewal quote.`
+          : seat.state === "grace" && endedEarly(seat)
+            ? `This seat was ended early and cannot be renewed. It takes no new messages, and your data is kept until ${dateTime(until)}, ${relative(until, now)}, then wiped. To continue, take a new seat.`
+            : seat.state === "grace"
+              ? `The month ended. The seat takes no new messages, and your data is kept until ${dateTime(until)}, ${relative(until, now)}. Renew before then to continue.`
+              : "The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else."}
       </p>
       {seat.next && (
         <Notice tone="gold" title="Next">
@@ -407,7 +413,7 @@ function MessagesTab() {
             Sign and send
           </Button>
         </div>
-        {closed && <p class="field-error">The seat's month is over, so it takes no messages. Renew it from Usage and billing.</p>}
+        {closed && <p class="field-error">{seat.state !== "grace" ? "This seat has ended, so it takes no messages." : endedEarly(seat) ? "This seat was ended early, so it takes no messages." : "The seat's month is over, so it takes no messages. Renew it from Usage and billing."}</p>}
       </form>
 
       {paused && (
@@ -511,7 +517,7 @@ interface Statement {
 }
 
 function BillingTab() {
-  const { session } = useApp();
+  const { session, config } = useApp();
   const { agentId, seat, reload } = useSeat();
   const { data, error, reload: again } = useSeatData((r) => r.seat.usage(agentId) as unknown as Promise<Statement>, [agentId]);
   const [model, setModel] = useState("");
@@ -550,7 +556,7 @@ function BillingTab() {
     setProblem(null);
     try {
       await session.client.seat.cancelRenewal(agentId);
-      setDone("Renewal is cancelled. The seat is released when this month ends.");
+      setDone("The renewal is taken back. Its fee goes back to the wallet that paid, and the seat ends with this month.");
       reload();
     } catch (e) {
       setProblem(e);
@@ -598,21 +604,27 @@ function BillingTab() {
 
       <section class="stack section">
         <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Renewal</h3>
-        {seat.renews ? (
+        {(seat.state === "active" || seat.state === "grace") && !endedEarly(seat) ? (
           <>
-            <p class="muted">The seat renews when you pay a renewal quote. Renewal opens a few days before the month ends; the quote itemises the usage since your last bill.</p>
+            <p class="muted">
+              {seat.renews ? "A renewal you paid for starts when this month ends. Nothing renews by itself after it." : "Nothing renews by itself. To keep the seat, pay a renewal quote."} Renewal opens {span(config.seats.renewWindow)} before the month ends, and stays open while the seat is in grace. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.
+            </p>
             <div class="btn-row">
               <A href={href.hire("seat", agentId)} class="btn btn-solid">
                 Renew seat {agentId}
               </A>
-              <Button busy={busy === "cancel"} disabled={busy !== null || seat.state !== "active"} onClick={cancel}>
-                Cancel renewal
-              </Button>
+              {seat.renews && (
+                <Button busy={busy === "cancel"} disabled={busy !== null} onClick={cancel}>
+                  Cancel renewal
+                </Button>
+              )}
             </div>
-            <p class="field-hint">Cancelling stops the seat renewing. A renewal already paid for a month that has not started is refunded in full.</p>
+            {seat.renews && <p class="field-hint">Cancelling takes back the renewal you paid for. Its month has not started, so its fee comes back in full and the seat ends with this month.</p>}
           </>
+        ) : seat.state === "grace" ? (
+          <p class="muted">This seat was ended early and cannot be renewed. Its data is wiped when the grace period ends. To continue, take a new seat.</p>
         ) : (
-          <p class="muted">Renewal is cancelled. The seat is released when this month ends, and its data is wiped before the agent works for anyone else.</p>
+          <p class="muted">This seat has ended. Its data is wiped before the agent works for anyone else.</p>
         )}
       </section>
 
