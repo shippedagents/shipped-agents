@@ -319,4 +319,10 @@ test("over stdio it stays read-and-quote until both a key and a limit are set", 
       await mcp.close();
     }
   }
+  const zero = await stdio({ SHIPPED_AGENTS_KEY: key, SHIPPED_AGENTS_MAX_SPEND: "0" });
+  try {
+    assert.match(zero.getInstructions() ?? "", /A wallet is configured but SHIPPED_AGENTS_MAX_SPEND is 0, so this server does not sign or pay\./);
+  } finally {
+    await zero.close();
+  }
 });
