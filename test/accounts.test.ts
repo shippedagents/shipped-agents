@@ -230,7 +230,7 @@ const parse = (l: Line) => {
 };
 
 test("every figure of a desk that ran a job, a run, a refunded run and a seat month reconciles with the chain and the ledger", async () => {
-  const accounts = accountsOf({ config: d.config, store: d.store, books: d.books, gas });
+  const accounts = accountsOf({ config: d.config, store: d.store, books: d.books });
   const period: Period = { from: start - 60, to: now() + 60, label: "test" };
   const report = accounts.report(period, {}, { prices: pricesOf("ETH=3000,USDG=1") });
   const t = report.totals as Line[];

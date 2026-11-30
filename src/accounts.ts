@@ -67,15 +67,9 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
     const l1Fee = l1 === undefined || l1 === null ? 0n : BigInt(l1);
     const fee = receipt.gasUsed * receipt.effectiveGasPrice + l1Fee;
     const tx = receipt.transactionHash.toLowerCase();
-    db.exec("begin immediate");
-    try {
-      const mined = run("update gas set state = 'mined', reverted = ?, gas_used = ?, price = ?, l1_fee = ?, fee = ?, block = ? where chain_id = ? and tx = ?", receipt.status === "success" ? 0 : 1, receipt.gasUsed.toString(), receipt.effectiveGasPrice.toString(), l1Fee.toString(), fee.toString(), Number(receipt.blockNumber), chainId, tx);
-      if (Number(mined.changes) === 1) run("update gas set state = 'replaced' where chain_id = ? and wallet = (select wallet from gas where chain_id = ? and tx = ?) and nonce = (select nonce from gas where chain_id = ? and tx = ?) and tx != ? and state = 'sent'", chainId, chainId, tx, chainId, tx, tx);
-      db.exec("commit");
-    } catch (error) {
-      db.exec("rollback");
-      throw error;
-    }
+    const mined = run("update gas set state = 'mined', reverted = ?, gas_used = ?, price = ?, l1_fee = ?, fee = ?, block = ? where chain_id = ? and tx = ?", receipt.status === "success" ? 0 : 1, receipt.gasUsed.toString(), receipt.effectiveGasPrice.toString(), l1Fee.toString(), fee.toString(), Number(receipt.blockNumber), chainId, tx);
+    // A stop between the two leaves the other versions sent; `reconcile` finds the mined one and finishes the job.
+    if (Number(mined.changes) === 1) run("update gas set state = 'replaced' where chain_id = ? and wallet = (select wallet from gas where chain_id = ? and tx = ?) and nonce = (select nonce from gas where chain_id = ? and tx = ?) and tx != ? and state = 'sent'", chainId, chainId, tx, chainId, tx, tx);
   }
 
   const meter: Meter = {
@@ -137,7 +131,6 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   return {
     meter,
     reconcile,
-    rows: (taskId: string) => all<GasRow>("select * from gas where task_id = ? order by at", taskId),
     /** The registry's split of a job the agent swept revenue for, so the accounts can state the registry's fee. */
     settled(row: { taskId: string; jobId: string; price: bigint; remainderBps: number; feeBps: number; revenue: bigint }) {
       run("insert into job_settlements (task_id, job_id, price, remainder_bps, fee_bps, revenue, at) values (?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing", row.taskId, row.jobId, row.price.toString(), row.remainderBps, row.feeBps, row.revenue.toString(), clock());
@@ -197,7 +190,6 @@ const LOST = new Set(["rejected", "silence", "conceded", "unfunded"]);
 const amount = (line: Pick<Line, "units" | "decimals">) => formatUnits(line.units, line.decimals);
 const iso = (unix: number) => new Date(unix * 1000).toISOString().replace(".000Z", "Z");
 
-
 /** A period from the operator's words: a UTC month or day, or a range in unix seconds or dates; this month by default. */
 export function periodOf(q: { month?: string; day?: string; from?: string; to?: string }, at = now()): Period {
   const date = (value: string, key: string) => {
@@ -243,7 +235,7 @@ export function pricesOf(value: string | undefined): Map<string, bigint> | null 
 
 export const CSV_COLUMNS = ["period_from", "period_to", "task_id", "product", "agent_id", "client", "task_state", "item", "label", "chain_id", "asset", "symbol", "amount"] as const;
 
-export function accountsOf({ config, store, books, gas, registry = chainRegistry() }: { config: Pick<Config, "chainId" | "caps">; store: Store; books: Books; gas: GasBook; registry?: Registry }) {
+export function accountsOf({ config, store, books, registry = chainRegistry() }: { config: Pick<Config, "chainId" | "caps">; store: Store; books: Books; registry?: Registry }) {
   const { db } = store;
   const all = <T>(sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as T[];
 
@@ -431,7 +423,7 @@ export function accountsOf({ config, store, books, gas, registry = chainRegistry
     return { text: `${[CSV_COLUMNS.join(","), ...rows].join("\n")}\n`, rows: rows.length };
   }
 
-  return { report, csv, lines };
+  return { report, csv };
 }
 
 export type Accounts = ReturnType<typeof accountsOf>;

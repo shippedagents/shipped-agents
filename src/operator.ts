@@ -99,7 +99,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
-  const accounts = accountsOf({ config, store, books, gas, registry: chains.registry });
+  const accounts = accountsOf({ config, store, books, registry: chains.registry });
   const view = (task: TaskRow) => taskView(task, sources);
   const taskOf = (id: string) => {
     const task = UUID.test(id) ? store.tasks.get(id) : undefined;

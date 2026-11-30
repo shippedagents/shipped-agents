@@ -427,7 +427,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // returned bond is float and stays.
     const price = BigInt(termsOf(task).price.amount);
     const revenue = (price * BigInt(deed.remainderBps) * BigInt(10_000 - deed.feeBps)) / 100_000_000n;
-    gas?.settled({ taskId: task.id, jobId: task.job_id!, price, remainderBps: deed.remainderBps, feeBps: deed.feeBps, revenue: config.revenueWallet ? revenue : 0n });
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, price, remainderBps: deed.remainderBps, feeBps: deed.feeBps, revenue });
     if (!config.revenueWallet || revenue === 0n) {
       store.tasks.move(task.id, "delivered", "paid", { outcome: "accepted" });
       return;
