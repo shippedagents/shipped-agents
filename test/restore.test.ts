@@ -46,8 +46,8 @@ const configOf = (data: string, env: Record<string, string> = {}) =>
 /** A fetch that reaches `desk` in process for the desk's own URLs, as the network would. */
 const reach = (desk: (typeof desks)[number]) =>
   (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input instanceof Request ? input.url : input);
-    return url.startsWith(DESK) ? desk.booted.app.request(url.slice(DESK.length), init) : fetch(input, init);
+    const url = new URL(input instanceof Request ? input.url : input);
+    return url.origin === DESK ? desk.booted.app.request(`${url.pathname}${url.search}`, init) : fetch(input, init);
   }) as typeof fetch;
 
 before(async () => {
