@@ -30,7 +30,7 @@ export const taskQuery = z.strictObject({
   product: z.enum(["job", "run", "seat"]).optional(),
   client: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
   agent: z.string().regex(/^\d+$/).optional(),
-  before: z.coerce.number().int().positive().optional(),
+  before: z.string().regex(/^\d+:[0-9a-f-]{36}$/i, "Pass the next value the page before ended with.").optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 export const accountsQuery = z.strictObject({ task: z.uuid().optional(), limit: z.coerce.number().int().min(1).max(500).optional() });
@@ -102,8 +102,11 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
 
   app.get("/tasks", (c) => {
     const q = parse(taskQuery, c.req.query());
-    const rows = store.tasks.list({ state: q.state as TaskRow["state"] | undefined, product: q.product, client: q.client, agentId: q.agent, before: q.before, limit: q.limit ?? 50 });
-    return c.json({ tasks: rows.map(view), next: rows.length === (q.limit ?? 50) ? (rows.at(-1)?.created_at ?? null) : null });
+    const [at, id] = q.before?.split(":") ?? [];
+    const limit = q.limit ?? 50;
+    const rows = store.tasks.list({ state: q.state as TaskRow["state"] | undefined, product: q.product, client: q.client, agentId: q.agent, before: at && id ? { at: Number(at), id } : undefined, limit });
+    const last = rows.at(-1);
+    return c.json({ tasks: rows.map(view), next: rows.length === limit && last ? `${last.created_at}:${last.id}` : null });
   });
 
   app.get("/tasks/:id", (c) => {

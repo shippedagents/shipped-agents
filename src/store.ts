@@ -356,10 +356,12 @@ export function openStore(dataDir: string) {
       inState: (...states: TaskState[]) => all<TaskRow>(`select * from tasks where state in (${states.map(() => "?").join(",")}) order by created_at`, ...states),
       forAgent: (agentId: string) => all<TaskRow>("select * from tasks where agent_id = ? order by created_at", agentId),
       children: (parent: string) => all<TaskRow>("select * from tasks where parent = ? order by created_at", parent),
-      list: ({ state, product, client, agentId, before, limit = 50 }: { state?: TaskState; product?: Product; client?: string; agentId?: string; before?: number; limit?: number }) => {
-        const filters = ([["state = ?", state], ["product = ?", product], ["lower(client) = lower(?)", client], ["agent_id = ?", agentId], ["created_at < ?", before]] as const).filter(([, v]) => v !== undefined);
+      /** Newest first. `before` is the cursor after which a page goes on: the last row's created_at and id. */
+      list: ({ state, product, client, agentId, before, limit = 50 }: { state?: TaskState; product?: Product; client?: string; agentId?: string; before?: { at: number; id: string }; limit?: number }) => {
+        const filters: [string, Value[]][] = ([["state = ?", state], ["product = ?", product], ["lower(client) = lower(?)", client], ["agent_id = ?", agentId]] as const).filter(([, v]) => v !== undefined).map(([sql, v]) => [sql, [v as Value]]);
+        if (before) filters.push(["(created_at < ? or (created_at = ? and id > ?))", [before.at, before.at, before.id]]);
         const where = filters.length ? `where ${filters.map(([sql]) => sql).join(" and ")}` : "";
-        return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.map(([, v]) => v as Value), limit);
+        return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.flatMap(([, v]) => v), limit);
       },
       /** This client's jobs that ended in any of these ways. */
       outcomes: (client: string, ...outcomes: Outcome[]) => Number(one<{ n: number }>(`select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome in (${outcomes.map(() => "?").join(",")})`, client, ...outcomes)!.n),

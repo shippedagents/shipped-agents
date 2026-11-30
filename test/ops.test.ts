@@ -95,6 +95,24 @@ test("an operator lists and inspects tasks, refunds a held payment and reads the
   assert.match(metrics, /^shipped_agents_tasks\{product="run",state="working"\} \d+$/m);
 });
 
+test("the task listing pages through tasks created in the same second without skipping any", async () => {
+  const { quoteId } = await d.quote({ product: "run", client: d.w.accounts.clientA.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." });
+  const task = (id: string, parent: string | null) => d.store.tasks.add({ id, product: "run", quote_id: parent ? crypto.randomUUID() : quoteId, engagement_id: null, agent_id: parent ? "909" : "908", client: d.w.accounts.clientA.address, job_id: null, payment_key: null, signature: null, parent, brief: null, state: "working" });
+  const parent = crypto.randomUUID();
+  task(parent, null);
+  const ids = [0, 1, 2].map(() => crypto.randomUUID());
+  for (const id of ids) task(id, parent);
+  d.store.db.prepare("update tasks set created_at = 1000 where agent_id = '909'").run();
+  const page = async (query: string) => (await (await get(`/v1/ops/tasks?agent=909&limit=2${query}`)).json()) as { tasks: { id: string }[]; next: string | null };
+  const first = await page("");
+  assert.equal(first.tasks.length, 2);
+  assert.match(first.next!, /^1000:[0-9a-f-]{36}$/);
+  const second = await page(`&before=${first.next}`);
+  assert.deepEqual([...first.tasks, ...second.tasks].map((t) => t.id).sort(), [...ids].sort());
+  assert.equal(second.next, null);
+  assert.equal((await get("/v1/ops/tasks?before=1000")).status, 400, "a cursor is the next value a page gave");
+});
+
 test("failing a working run refunds it, and a refunded task is not retried", async () => {
   const { buyer, taskId } = await paidRun();
   const before = await d.balance(buyer.address);
