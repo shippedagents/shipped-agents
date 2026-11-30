@@ -9,7 +9,7 @@ import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type W
 import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
-import { connect, DEEDS, meterSends, spending, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
+import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
@@ -151,10 +151,7 @@ export async function boot(config: Config, options: BootOptions) {
   const seatSkills = openSeatSkills({ db: store.db, dataDir: config.dataDir, catalog, vault, sealer: enclave.sealer, policy });
   const usage = seatUsage({ store, books, runs: openUsage(store.db), till, settings: config.seats, log });
   const wipers: Wiper[] = [];
-  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => {
-    const task = store.tasks.byEngagement(id.toString());
-    return spending({ purpose: "engagement", taskId: task?.id ?? null, agentId: task?.agent_id ?? null }, () => pool.deskWrites.endEngagement(id));
-  }, skills: seatSkills, wipers, log });
+  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: seatSkills, wipers, log });
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings, gas };
   const { margin, maxSeconds } = workerSettings();

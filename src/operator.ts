@@ -468,8 +468,8 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     if (exported && response.ok) {
       writeFileSync(`${exported}.part`, text, { mode: 0o600 });
       renameSync(`${exported}.part`, exported);
-      const rows = flags.has("csv") ? text.split("\n").length - 2 : (JSON.parse(text) as { taskCount: number }).taskCount;
-      out(`Wrote ${rows} ${flags.has("csv") ? "rows" : "tasks"} of accounts to ${exported}.`);
+      const n = flags.has("csv") ? text.split("\n").length - 2 : (JSON.parse(text) as { taskCount: number }).taskCount;
+      out(flags.has("csv") ? `Wrote ${n} ${n === 1 ? "row" : "rows"} of accounts to ${exported}.` : `Wrote the accounts of ${n} ${n === 1 ? "task" : "tasks"} to ${exported}.`);
       return 0;
     }
     if (path === "/metrics" && response.ok) out(text);
