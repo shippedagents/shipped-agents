@@ -38,7 +38,7 @@ The `Dockerfile` builds the image in three stages:
 
 | Stage | Base | What it does |
 | --- | --- | --- |
-| `web` | `node:24.14.0-bookworm-slim`, pinned by digest | installs every dependency from the lockfile with install scripts off, and builds the web app |
+| `web` | `node:24.22.3-bookworm-slim`, pinned by digest | installs every dependency from the lockfile with install scripts off, and builds the web app |
 | `build` | the same image | installs the production dependencies only, without optional ones and with install scripts off, and copies `src/`, `skills/` and the web build |
 | runtime | `gcr.io/distroless/nodejs24-debian12:nonroot`, pinned by digest | the result: no shell and no package manager, running as user 65532, `/data` writable by that user, port 8080, `src/bin/desk.ts` as the command |
 
