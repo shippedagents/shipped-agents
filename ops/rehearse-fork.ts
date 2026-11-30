@@ -4,7 +4,8 @@
 //   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts [--only <name>,<name>] [--list]
 //
 // FORK_RPC_URL is the Robinhood Chain mainnet RPC to fork (required, never printed). ANVIL_BIN names the anvil to start;
-// CI pins 1.5.1, the version tested on a Robinhood Chain fork, and the script prints which anvil it starts.
+// CI pins 1.5.1, the version tested on a Robinhood Chain fork, and the script prints which anvil it starts. An RPC that
+// refuses or does not answer while the fork starts stops it within a minute, with one line that says so.
 //
 // One desk, opened as src/bin/desk.ts opens it with its public record, plays every scenario; a script stands in for the
 // model and the brief review applies the rules only. Each scenario uses wallets of its own, checks money and state end
@@ -43,7 +44,7 @@ import { messageHash, seatMessage } from "../src/seats.ts";
 import { tokenAbi } from "../src/settlement.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
-import { anvilBin } from "./anvil.ts";
+import { anvilBin, forkFailed, forkTrouble, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
 // Agents pay on the home chain only here: nothing in the rehearsal reads or writes Base.
@@ -685,7 +686,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const offered = (await call("/v1/quotes", { product: "seat", client: fresh().address, brief: "Watch our support inbox and summarise it every morning." })) as Quoted;
       const clean = ((await call(`/v1/seats/${offered.terms.agentId}/skills`)) as { skills: { source: string }[] }).skills.filter((s) => s.source !== "built-in");
       assert.deepEqual(clean, []);
-      return `seat ${seatId} picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its ${usdg(3_000_000n)} reached revenue in ${moves.length} steps`;
+      return `seat ${seatId} picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its ${usdg(3_000_000n)} reached revenue in ${moves.length} ${moves.length === 1 ? "step" : "steps"}`;
     },
   },
 ];
@@ -714,9 +715,10 @@ const usdg = (units: bigint | string) => `${formatUnits(BigInt(units), 6)} USDG`
 const fresh = () => privateKeyToAccount(generatePrivateKey());
 const short = (hash: string) => `${hash.slice(0, 10)}…`;
 
+process.on("uncaughtException", forkFailed);
 const anvilFound = anvilBin();
 step(anvilFound.line);
-const anvil = spawn(anvilFound.path, ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+const anvil = await startFork(anvilFound.path, upstream(), PORT);
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-fork-"));
 const children = new Set<ChildProcess>();
 process.on("exit", () => {
@@ -724,15 +726,6 @@ process.on("exit", () => {
   anvil.kill("SIGTERM");
   rmSync(dataDir, { recursive: true, force: true });
 });
-for (let i = 0; ; i++) {
-  try {
-    await pub.getChainId();
-    break;
-  } catch {
-    if (i > 240) throw new Error("anvil did not start");
-    await sleep(500);
-  }
-}
 const started = performance.now();
 step(`fork up at block ${await pub.getBlockNumber()}`);
 
@@ -984,7 +977,7 @@ for (const scenario of scenarios.filter((s) => !only || only.has(s.name))) {
     line = await scenario.run();
   } catch (error) {
     ok = false;
-    line = (error as Error).stack ?? String(error);
+    line = forkTrouble(String(error)) ?? (error as Error).stack ?? String(error);
   }
   results.push({ name: scenario.name, ok, seconds: Math.round((performance.now() - at) / 1000), line });
   console.log(`${ok ? "PASS" : "FAIL"} ${scenario.name} (${results.at(-1)!.seconds} s): ${line}`);
