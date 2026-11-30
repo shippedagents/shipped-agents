@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync } from "node:fs";
+import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, truncateSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { zeroHash, type Hash } from "viem";
 import { canonical, hashJson } from "@shippedcalls/sdk";
@@ -19,13 +19,36 @@ export function redact(value: unknown): unknown {
   return out;
 }
 
+/** Appends `text` whole or not at all: a write the disk cuts short is truncated back off. */
+function append(path: string, text: string) {
+  const bytes = Buffer.from(text);
+  const fd = openSync(path, "a", 0o600);
+  try {
+    const size = fstatSync(fd).size;
+    try {
+      for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done);
+    } catch (error) {
+      // Half a line left behind would end up before the next line, where opening cannot drop it.
+      ftruncateSync(fd, size);
+      throw error;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * The lines of a transcript file. A final line cut short by a crash mid-append is cut off the file, and a whole final
  * line that lost only its newline gets it back; a line anywhere else that does not parse refuses the open.
  */
 function readLines(path: string, onRecover: (message: string) => void): Line[] {
-  if (!existsSync(path)) return [];
-  const raw = readFileSync(path);
+  let raw: Buffer;
+  try {
+    raw = readFileSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
   const end = raw.lastIndexOf(0x0a) + 1;
   const lines = raw
     .subarray(0, end)
@@ -49,7 +72,7 @@ function readLines(path: string, onRecover: (message: string) => void): Line[] {
     onRecover(`dropped a torn final line of ${raw.length - end} bytes from ${path}`);
     return lines;
   }
-  appendFileSync(path, "\n");
+  append(path, "\n");
   return [...lines, last];
 }
 
@@ -65,14 +88,7 @@ export function transcript(path: string, { now = () => Math.floor(Date.now() / 1
     add(step: Step): Line {
       const draft = { ...(redact(scrub(step)) as Step), seq: lines.length, at: now(), prev: lines.at(-1)?.hash ?? zeroHash };
       const line = { ...draft, hash: hashJson(draft) } as Line;
-      const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
-      try {
-        appendFileSync(path, `${canonical(line)}\n`, { mode: 0o600 });
-      } catch (error) {
-        // Half a line left by a failed write would end up before the next line, where opening cannot drop it.
-        if (existsSync(path)) truncateSync(path, size);
-        throw error;
-      }
+      append(path, `${canonical(line)}\n`);
       lines.push(line);
       return line;
     },

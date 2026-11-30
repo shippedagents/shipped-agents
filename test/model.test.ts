@@ -533,9 +533,11 @@ test("a transcript line the disk cuts short is undone, so the next line does not
   const path = join(temp(), "t.jsonl");
   const tx = transcript(path);
   tx.add({ type: "brief", text: "Do the work." });
-  const append = fs.appendFileSync;
-  t.mock.method(fs, "appendFileSync", (file: string, data: string) => {
-    append(file, data.slice(0, 20));
+  const write = fs.writeSync;
+  // The next write stops after twenty bytes, then the disk is full.
+  let calls = 0;
+  t.mock.method(fs, "writeSync", (fd: number, data: Uint8Array, offset = 0) => {
+    if (++calls === 1) return write(fd, data, offset, 20);
     throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
   });
   syncBuiltinESMExports();
