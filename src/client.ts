@@ -705,8 +705,8 @@ export function createClient(options: ClientOptions = {}) {
     /** The seat's usage by month, its bills and its caps. */
     usage: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/usage"),
     notes: {
-      /** The notes by name and size. `markdown` is the address of each note on the desk: `read` returns its text. */
-      list: (agentId: string) => seatGet<{ notes: { name: string; bytes: number; markdown: string }[]; notebook: string }>(agentId, "/notes"),
+      /** The notes by name and size, with each note's address on the desk: `read` returns its text. */
+      list: (agentId: string) => seatGet<{ notes: { name: string; bytes: number; url: string }[]; notebook: string }>(agentId, "/notes"),
       /** One note, as Markdown. */
       read: (agentId: string, name: string) => seatText(agentId, `/notes/${encodeURIComponent(name)}`),
       /** Every note in one Markdown file. */

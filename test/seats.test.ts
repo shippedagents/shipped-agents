@@ -587,8 +587,9 @@ test("the notebook exports as Markdown, one note at a time and as one document",
   const { client, agentId } = await buy();
   d.notes(agentId).write("partners", "Acme prefers mail before noon.");
   d.notes(agentId).write("open-questions", "- Pricing for Q1\n- Who signs");
-  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: { name: string; markdown: string }[] };
+  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: Record<string, unknown>[] };
   assert.deepEqual(list.notes.map((n) => n.name), ["open-questions", "partners"]);
+  assert.deepEqual(list.notes[1], { name: "partners", bytes: 30, url: `http://desk.test/v1/seats/${agentId}/notes/partners` });
   const one = await read(client, agentId, `/v1/seats/${agentId}/notes/partners`);
   assert.equal(one.headers.get("content-type"), "text/markdown; charset=utf-8");
   assert.equal(await one.text(), "# partners\n\nAcme prefers mail before noon.\n");

@@ -442,7 +442,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const agentId = c.req.param("agentId");
       await reader(c, agentId);
       const book = notebook(agentId);
-      return c.json({ notes: book.list().map((name) => ({ name, bytes: Buffer.byteLength(book.read(name) ?? ""), markdown: `${config.publicUrl}/v1/seats/${agentId}/notes/${name}` })), notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
+      return c.json({ notes: book.list().map((name) => ({ name, bytes: Buffer.byteLength(book.read(name) ?? ""), url: `${config.publicUrl}/v1/seats/${agentId}/notes/${name}` })), notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
     });
 
     app.get("/:agentId/notes/:name", async (c) => {
