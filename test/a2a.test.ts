@@ -102,6 +102,7 @@ test("a run is paid through the task: the requirement comes back as an artifact,
 
   const asked = (await send("message/send", [{ kind: "data", data: { signature } }], { taskId: started.id })).result;
   assert.equal(asked.status.state, "input-required");
+  assert.match(asked.status.message.parts[0].text, /^Pay over x402: /, "nothing was sent, so nothing was refused");
   const required = asked.artifacts.find((a: { artifactId: string }) => a.artifactId === "payment").parts[0].data;
   assert.equal(required.x402Version, 2);
   assert.equal(required.accepts[0].amount, "2000000");

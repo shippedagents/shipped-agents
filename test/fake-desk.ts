@@ -126,7 +126,8 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
       const requirement: Requirement = { scheme: "exact", network: `eip155:${chainId}`, asset: USDG, amount: quote.terms.price.amount, payTo: till ?? TILL, maxTimeoutSeconds: 300, extra: { name: "Global Dollar", version: "1" } };
       const offered = tamper.requirement ? tamper.requirement(requirement) : requirement;
       if (!header) {
-        const required = { x402Version: 2, resource: { url: request.url, description: "Shipped Agents", mimeType: "application/json" }, accepts: [offered] };
+        // As the x402 middleware answers: with an error even when no payment was sent.
+        const required = { x402Version: 2, error: "Payment required", resource: { url: request.url, description: "Shipped Agents", mimeType: "application/json" }, accepts: [offered] };
         return json({}, 402, { "payment-required": encodePaymentRequiredHeader(required as never) });
       }
       const payload = decodePaymentSignatureHeader(header).payload as { authorization: Record<string, string> };

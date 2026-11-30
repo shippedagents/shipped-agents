@@ -166,7 +166,8 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
       if (response.status === 402) {
         const header = response.headers.get("payment-required");
         const required = header ? decodePaymentRequiredHeader(header) : null;
-        const reason = required?.error ? `The payment was not taken: ${required.error}. ` : "";
+        // The x402 middleware names an error on every 402, including the first, when nothing was sent yet.
+        const reason = isObject(data.payment) && required?.error ? `The payment was not taken: ${required.error}. ` : "";
         return { ...still(`${reason}Pay over x402: sign the requirement in the payment artifact with the client wallet, then send { "signature", "payment": <x402 PaymentPayload> } on this task.`), artifacts: [...(known ? [quoteArtifact(known.quote)] : []), { artifactId: "payment", name: "Payment required", description: "The x402 payment requirement: an exact USDG authorization to the desk's till.", parts: [{ data: required }] }] };
       }
       const answer = (await response.json()) as { task?: TaskView; error?: string; detail?: string };
