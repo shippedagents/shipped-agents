@@ -127,7 +127,7 @@ for (const [what, check, tamper] of quoteTampers) {
   });
 }
 
-test("an amount that is not one is a ShippedError, as every error the client throws is", async () => {
+test("a malformed amount throws a ShippedError, like every error the client throws", async () => {
   assert.throws(() => setup({ limit: "ten" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount" && e.message === "The limit has to be a USDG amount with up to six decimals, such as 25 or 0.25.");
   const { client, signer } = setup();
   await assert.rejects(client.commissionRun(runOf(signer.address), { maxPrice: "2.0000001" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount");

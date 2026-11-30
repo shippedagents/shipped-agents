@@ -198,21 +198,21 @@ test("a payee counts toward a product only once its wallet signs for it, and the
 });
 
 test("a payee nobody proved never locks out the wallet's real owner, and the wallet can release any claim on it", async () => {
-  const squatter = privateKeyToAccount(generatePrivateKey());
+  const claimant = privateKeyToAccount(generatePrivateKey());
   const real = privateKeyToAccount(generatePrivateKey());
   const { catalog } = open();
-  catalog.approve((await catalog.submit(await body(squatter, product("squat", squatter), skill("squat")))).id);
+  catalog.approve((await catalog.submit(await body(claimant, product("squat", claimant), skill("squat")))).id);
   clock += 10;
   catalog.approve((await catalog.submit(await body(real, product("acme", real), skill("acme")))).id);
   assert.deepEqual(catalog.products().map((p) => [p.id, p.payees]), [["squat", []], ["acme", []]], "both name P1, and it counts toward neither");
 
   assert.deepEqual(await catalog.releasePayee("squat", P1, await releaseBody(K1, "squat")), { product: "squat", payee: P1, state: "released" });
   clock += 10;
-  await assert.rejects(catalog.submit(await body(squatter, product("squat", squatter, { name: "Squat Two" }), skill("squat"))), refusal(/signed that it is not a payee of squat/));
+  await assert.rejects(catalog.submit(await body(claimant, product("squat", claimant, { name: "Squat Two" }), skill("squat"))), refusal(/signed that it is not a payee of squat/));
 
   await sign(catalog, K1, "acme", real.address);
   assert.equal(markOf(P1, { client: P3, own: [] }, catalog.products()).product?.id, "acme", "its sales are its real owner's");
-  await assert.rejects(sign(catalog, K1, "squat", squatter.address), refusal(/count toward acme. Sign its release from acme/, 409));
+  await assert.rejects(sign(catalog, K1, "squat", claimant.address), refusal(/count toward acme. Sign its release from acme/, 409));
 
   const release = await releaseBody(K1, "acme");
   await catalog.releasePayee("acme", P1, release);
@@ -291,9 +291,9 @@ test("a signed submission or withdrawal takes effect once, however its signature
 
 test("another wallet's submission for the same id cannot cancel or block the owner's, and the first approved wins", async () => {
   const real = privateKeyToAccount(generatePrivateKey());
-  const squatter = privateKeyToAccount(generatePrivateKey());
+  const claimant = privateKeyToAccount(generatePrivateKey());
   const { catalog } = open();
-  const theirs = await catalog.submit(await body(squatter, product("acme", squatter, { payees: [P2] }), skill("acme", { payees: [P2] })));
+  const theirs = await catalog.submit(await body(claimant, product("acme", claimant, { payees: [P2] }), skill("acme", { payees: [P2] })));
   const ours = await catalog.submit(await body(real, product("acme", real), skill("acme")));
   assert.equal(catalog.submission(theirs.id)?.state, "pending");
   assert.equal(catalog.queue().length, 2);

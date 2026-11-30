@@ -34,7 +34,7 @@ export function Findings({ report, where = "on the seat's public record" }: { re
           {checked.ok && "."}
         </p>
       </Notice>
-      <ul class="files" aria-label="Files and findings">
+      <ul class="files" aria-label="Files, problems and warnings">
         {files.map((f) => (
           <li key={f.path}>
             <span class="path">{f.path === "." ? "The skill as a whole" : f.path}</span>

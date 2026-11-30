@@ -150,7 +150,7 @@ hire with nothing funded:
 | --- | --- | --- |
 | `<wallet> holds … USDG, and funding job <id> needs … USDG. Nothing was funded. Add USDG to it and run the hire again.` (`no_usdg`) | Too little USDG for the price. | Add USDG, then `npm run cli -- hire job --resume <quoteId>`. |
 | `<wallet> has too little ETH for gas on Robinhood Chain. Nothing was funded. Add a little ETH to it and run this again.` (`no_gas`) | Funding sends transactions. | Add a little ETH, then resume. |
-| `The desk asks you to fund a job whose … differ from the terms you signed. Nothing was funded.` (`CheckFailed`, check `agreement`) | The desk's funding agreement disagrees with your terms. | Do not fund it by hand. Report the task. |
+| `The desk asks you to fund a job that does not match the terms you signed (…). Nothing was funded.` (`CheckFailed`, check `agreement`) | The desk's funding agreement disagrees with your terms. | Do not fund it by hand. Report the task. |
 | `Job <id> on chain does not match the terms you signed: … Nothing was funded.` (check `job`) | The job on the registry differs from your terms, or its deadline is under ten minutes away. | Do not fund it. If only the deadline is close, the job can no longer be done in time. |
 | `Robinhood Chain did not answer on any RPC endpoint. Nothing was funded. Try again in a minute, or through another RPC endpoint.` (`chain_unavailable`) | No RPC answered. | Pass a working `--rpc` (or `rpc` in the library) and resume. |
 | `You declined in your wallet. Nothing was funded.` (exit 4) | The wallet declined the transaction. | Run the hire again with `--resume` when you are ready. |

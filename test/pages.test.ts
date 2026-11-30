@@ -257,7 +257,7 @@ test("a product page shows earned first, commissioned apart, and the listing", (
   const commissioned = page.indexOf("Commissioned: 3 USDG");
   assert.ok(earned >= 0 && commissioned > earned);
   assert.doesNotMatch(page, /(^|[^.\d])(5|3\.5|6\.5) USDG/, "totals are never added together");
-  assert.ok(page.includes("1 earned payment made on jobs for wallets Shipped runs is left out of it."));
+  assert.ok(page.includes("1 earned payment made on jobs for wallets Shipped Agents runs is left out of it."));
   assert.ok(page.includes("Sells <data> for research.") && page.includes("shop.example.com") && page.includes("Approved versions"));
   assert.ok(!page.includes("Related"), "two labels only");
   assert.ok(page.includes("Earned payments") && page.includes("Commissioned payments"));
@@ -328,7 +328,7 @@ test("the routes serve HTML and JSON with caching headers, the ledger export wit
   assert.equal((await app.request("/products/nope")).status, 404);
 });
 
-test("a blocked payee planted in the config never appears on a page, in a JSON twin or in an export", async () => {
+test("a blocked payee named in the config never appears on a page, in a JSON twin or in an export", async () => {
   const views = build();
   const app = new Hono();
   mountRecord(app, { site: views, record });
@@ -394,17 +394,17 @@ test("an evidence URI that is not a URL does not take its agent's page down", as
 });
 
 test("a provider's terms URIs are links only when they are web addresses, and every record page carries a policy that runs no script", async () => {
-  const hostile = await providedBy("https://hostile.example/evidence.json", ["javascript:alert(document.domain)", "data:text/html,<script>alert(1)</script>", "https://terms.example/hostile"]);
+  const unsafeLinks = await providedBy("https://hostile.example/evidence.json", ["javascript:alert(document.domain)", "data:text/html,<script>alert(1)</script>", "https://terms.example/hostile"]);
   const app = new Hono();
   mountRecord(app, { site: build(), record });
-  const html = await (await app.request(`/agents/${hostile}`)).text();
+  const html = await (await app.request(`/agents/${unsafeLinks}`)).text();
   assert.doesNotMatch(html, /javascript:|data:text/);
   assert.ok(html.includes('href="https://terms.example/hostile"') && html.includes('href="https://hostile.example/evidence.json"'));
   assert.equal(text(html).match(/Terms at an address that is not a web address/g)?.length, 2);
 
   const style = html.match(/<style>([\s\S]*?)<\/style>/)![1]!;
   const hash = `'sha256-${createHash("sha256").update(style).digest("base64")}'`;
-  for (const path of [`/agents/${hostile}`, "/agents", "/agents/1", "/products/shop", "/agents/99"]) {
+  for (const path of [`/agents/${unsafeLinks}`, "/agents", "/agents/1", "/products/shop", "/agents/99"]) {
     const r = await app.request(path);
     const policy = r.headers.get("content-security-policy") ?? "";
     assert.deepEqual(policy.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "font-src 'self'", "form-action 'none'", "frame-ancestors 'none'", `style-src ${hash}`], path);

@@ -309,7 +309,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     log.info("seats: released and wiped; the agent is offered again", { agent: h.agent_id, parts: report.parts.map((p) => p.name) });
   }
 
-  /** What each month's payment should have moved by now, and one step toward it. */
+  /** Moves each month's payment one step toward what it has earned by now (`plan`). */
   function settle(at: number) {
     for (const period of store.seats.unsettled()) {
       const payment = till.forTask(period.task_id).at(-1);

@@ -243,7 +243,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The mark and wordmark the web app's header carries, linking to the desk's home. */
-export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, start">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
+export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, home">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
 
 /** The record's one stylesheet and frame: catalog, agent, product and numbers pages all use it. */
 export function layout(title: string, body: string) {
@@ -310,7 +310,7 @@ export interface PagesOptions {
   desk: Address;
   /** Published values to check evidence against: release compose hashes, app id, KMS, OS images, boot measurements. */
   pins?: Pins;
-  /** Wallets Shipped runs. Payments on their jobs are kept out of a product's earned total. */
+  /** Wallets Shipped Agents runs. Payments on their jobs are kept out of a product's earned total. */
   excluded?: () => readonly { address: Address; role: string }[];
   verifyQuote?: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
   /** Fetches another provider's evidence document. Guarded against private addresses and large answers by default. */
@@ -637,7 +637,7 @@ export function pages(options: PagesOptions) {
       control,
       "What the agent sends out. Prompts go to the model vendor, and payments, mail and requests leave the enclave.",
       ...(secrets ? ["Settings kept as encrypted secrets, such as the RPC endpoint and the model key. They are not measured, so whoever deploys can change them."] : []),
-      "Attacks with physical access to the hardware, or every side channel. Intel publishes advisories for the known ones.",
+      "Protection against physical access to the hardware, or against every side channel. Intel publishes advisories for the known ones.",
     ];
     return `<h3>What this evidence shows</h3><p>${escape(shows)}</p><h3>What it does not show</h3><ul>${limits.map((l) => `<li>${escape(l)}</li>`).join("")}</ul>`;
   }
@@ -880,7 +880,7 @@ export function productDocument(
   let sections = "";
   if (d.totals && d.payments) {
     const t = d.totals;
-    const excluded = t.earned.shippedClients ? ` ${plural(t.earned.shippedClients, "earned payment")} made on jobs for wallets Shipped runs ${t.earned.shippedClients === 1 ? "is" : "are"} left out of it.` : "";
+    const excluded = t.earned.shippedClients ? ` ${plural(t.earned.shippedClients, "earned payment")} made on jobs for wallets Shipped Agents runs ${t.earned.shippedClients === 1 ? "is" : "are"} left out of it.` : "";
     totals = `<div class="totals">${figureLine("Earned", t.earned, notes.earned + excluded, true)}${figureLine("Commissioned", t.commissioned, notes.commissioned)}</div><p class="muted">Totals count settled payments in each asset. They are never added together.</p>`;
     const rowsOf = (items: PaymentView[]) => items.map((p) => [escape(dateOf(p.at)), `<a href="/agents/${escape(p.agentId)}">Agent ${escape(p.agentId)}</a>`, escape(p.amount.display), p.client ? addressLink(p.client) : "None", txCell(p)]);
     const block = (mark: Mark) => {
@@ -964,7 +964,7 @@ const missing = (c: Context, json: boolean, what: string) =>
   json ? c.json({ error: "not_found", detail: `${what} Every agent is listed at /agents.json.` }, 404, { "access-control-allow-origin": "*" }) : c.html(notFoundPage(what), 404, RECORD_HEADERS);
 
 /**
- * The record's routes. Mount after removing api.ts's own `/agents`, `/agents/:id` and `/agents/:id/data.json`:
+ * The record's routes, for a desk whose api.ts views leave out `agentsIndex`, `agentPage` and `agentData`:
  * - `GET /agents`, `/agents.json` (`?page`, `?provider=shipped|0x…`, `?sort=recent|id`)
  * - `GET /agents/:id`, `/agents/:id/data.json` (`?page`)
  * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`

@@ -292,11 +292,11 @@ test("a part cut off by a crash after its broadcast is found on chain and counte
 
 test("a payer who cancels the authorization is never booked as paid, and no refund pays them out of other clients' money", async () => {
   await paid(await d.client(20_000_000n), 10_000_000n);
-  const attacker = await d.client();
-  const { taskId, payment, message } = await paid(attacker, 2_000_000n, { settle: false });
-  const { v, r, s } = parseSignature(await attacker.signTypedData({ domain, types: { CancelAuthorization: [{ name: "authorizer", type: "address" }, { name: "nonce", type: "bytes32" }] }, primaryType: "CancelAuthorization", message: { authorizer: attacker.address, nonce: message.nonce } }));
-  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "cancelAuthorization", args: [attacker.address, message.nonce, Number(v), r, s] }) });
-  assert.equal(await d.used(attacker.address, message.nonce), true, "the token reports a cancelled nonce as used");
+  const spender = await d.client();
+  const { taskId, payment, message } = await paid(spender, 2_000_000n, { settle: false });
+  const { v, r, s } = parseSignature(await spender.signTypedData({ domain, types: { CancelAuthorization: [{ name: "authorizer", type: "address" }, { name: "nonce", type: "bytes32" }] }, primaryType: "CancelAuthorization", message: { authorizer: spender.address, nonce: message.nonce } }));
+  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "cancelAuthorization", args: [spender.address, message.nonce, Number(v), r, s] }) });
+  assert.equal(await d.used(spender.address, message.nonce), true, "the token reports a cancelled nonce as used");
   const pool = await d.balance(d.tillAddress);
   aged(payment.id);
   const held: string[] = [];
@@ -312,7 +312,7 @@ test("a payer who cancels the authorization is never booked as paid, and no refu
   assert.ok(!held.includes(payment.id));
   assert.ok(voided.includes(payment.id));
   assert.equal(d.till.get(payment.id)!.state, "void");
-  assert.equal(await d.balance(attacker.address), 0n);
+  assert.equal(await d.balance(spender.address), 0n);
   assert.equal(await d.balance(d.tillAddress), pool);
 });
 
@@ -322,9 +322,9 @@ for (const [what, units, spend] of [
 ] as const) {
   test(`a payer who spends the nonce on ${what} is never booked as paid, and no refund pays them out of other clients' money`, async () => {
     await paid(await d.client(20_000_000n), 10_000_000n);
-    const attacker = await d.client(units);
-    const { taskId, payment, message } = await paid(attacker, 2_000_000n, { settle: false });
-    await transfer(attacker, { ...message, ...spend(attacker) });
+    const spender = await d.client(units);
+    const { taskId, payment, message } = await paid(spender, 2_000_000n, { settle: false });
+    await transfer(spender, { ...message, ...spend(spender) });
     const pool = await d.balance(d.tillAddress);
     aged(payment.id);
     const held: string[] = [];
@@ -334,7 +334,7 @@ for (const [what, units, spend] of [
     assert.ok(!held.includes(payment.id));
     assert.ok(voided.includes(payment.id), "the nonce was spent on another transfer, so it is void at once");
     assert.equal(d.till.get(payment.id)!.state, "void");
-    assert.equal(await d.balance(attacker.address), 0n);
+    assert.equal(await d.balance(spender.address), 0n);
     assert.equal(await d.balance(d.tillAddress), pool);
   });
 }

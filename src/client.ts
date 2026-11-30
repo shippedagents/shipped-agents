@@ -105,7 +105,7 @@ export interface ClientOptions {
   verifyQuote?: QuoteVerifier;
   /** Verifies an agent from public data. Needs Node; `src/client/node.ts` supplies it. */
   verifyAgent?: (agentId: string, options: { allowUnattested: boolean; registry: Address; chainId: number }) => Promise<AgentCheck>;
-  /** The deeds contract Shipped jobs live on. Shipped's own by default. */
+  /** Shipped's job registry contract, where jobs live. Shipped's own by default. */
   deeds?: Address;
   now?: () => number;
 }
@@ -349,7 +349,7 @@ export function createClient(options: ClientOptions = {}) {
       served.maxReviewerFee !== agreement.maxReviewerFee!.toString() && "reviewer fee",
       served.minWorkerBond !== agreement.minWorkerBond!.toString() && "bond",
     ].filter(Boolean);
-    if (differs.length) throw new CheckFailed("agreement", `The desk asks you to fund a job whose ${differs.join(", ")} differ from the terms you signed. Nothing was funded.`);
+    if (differs.length) throw new CheckFailed("agreement", `The desk asks you to fund a job that does not match the terms you signed (${differs.join(", ")}). Nothing was funded.`);
     if (!fund.jobId) throw new ShippedError("not_open", "The desk has not opened the job yet. Run the hire again to continue.");
     const jobId = fund.jobId;
     const job = jobsFor(s, price);
@@ -469,7 +469,7 @@ export function createClient(options: ClientOptions = {}) {
         if (again.status !== 402) return again;
       }
       release();
-      throw new DeskRefusal(409, refusal.error ?? "conflict", refusal.detail ?? "Taken in the meantime. Nothing was charged.");
+      throw new DeskRefusal(409, refusal.error ?? "conflict", refusal.detail ?? "Another request took this in the meantime. Nothing was charged.");
     }
     if (answer.status === 402) {
       release();
@@ -547,17 +547,12 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
-   * Fetches a task's report and verifies it: against its public envelope, the job's evidence on chain, the attestation,
-   * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
-   * and `verdict.ok` false; it is never passed silently.
-   */
-  /**
    * The report and its envelope exactly as the desk serves them, unverified. A report only its parties read needs
    * `headers` holding a read proof, or the client's wallet to sign one.
    */
   async function readRaw(taskId: string, headers?: Record<string, string>) {
     const task = await getTask(taskId);
-    if (!task.report) throw new ShippedError("not_delivered", `Task ${taskId} has no report yet: ${describeState(task)} Follow it with waitFor.`);
+    if (!task.report) throw new ShippedError("not_delivered", `Task ${taskId} has no report yet: ${describeState(task)} Follow it until it is delivered (waitFor, or status --wait in the CLI).`);
     const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`)).text;
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
     const raw = (await api.send("GET", `/v1/tasks/${taskId}/report`, { headers: proof })).text;
@@ -571,6 +566,11 @@ export function createClient(options: ClientOptions = {}) {
     return { task, raw, envelopeRaw, report: parse(raw), envelope: parse(envelopeRaw) };
   }
 
+  /**
+   * Fetches a task's report and verifies it: against its public envelope, the job's evidence on chain, the attestation,
+   * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
+   * and `verdict.ok` false; it is never passed silently.
+   */
   async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
     const { task, raw, envelopeRaw } = await readRaw(taskId, headers);
     const f = await facts();
@@ -825,7 +825,7 @@ export function createClient(options: ClientOptions = {}) {
       return api.post<unknown>("/v1/catalog/submissions", { product, bundle, ...proof });
     },
     async withdraw(productId: string) {
-      await confirmed({ kind: "catalog", title: `Withdraw ${productId} from the catalog`, lines: [`Sign to take ${productId} out of the catalog. Seats that load it stop at their next task.`], pays: 0n, details: { productId } });
+      await confirmed({ kind: "catalog", title: `Withdraw ${productId} from the catalog`, lines: [`Sign to take ${productId} out of the catalog. Seats that picked it stop loading it from their next task.`], pays: 0n, details: { productId } });
       const proof = await signed((at) => catalogMessage(productId, at, contentHash.withdrawProduct(productId)));
       return api.post<{ withdrawn: string }>(`/v1/catalog/${encodeURIComponent(productId)}/withdraw`, proof);
     },

@@ -15,20 +15,20 @@ import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
 /**
  * What a seat uses, what it costs the client, and how that is paid.
  *
- * Usage is the model's cost for the seat's runs and what the agent spent from its wallet, which Shipped funds. Both
- * are counted over time windows of the seat's agent: one agent serves one client at a time, and it is wiped between
- * clients. Spend counts in dollar stablecoins at one dollar a token; anything else the agent pays is listed and not
- * billed. A charge is the cost plus the markup (SA_USAGE_MARKUP_BPS), rounded up to a whole unit.
+ * Usage is the model's cost for the seat's runs and what the agent spent from its wallet, which the desk's treasury
+ * funds. Both are counted over time windows of the seat's agent: one agent serves one client at a time, and it is wiped
+ * between clients. Spend counts in dollar stablecoins at one dollar a token; anything else the agent pays is listed and
+ * not billed. A charge is the cost plus the markup (SA_USAGE_MARKUP_BPS), rounded up to a whole unit.
  *
  * Caps apply to each paid month: the month's charges for the model and for spend, each against its cap plus the
  * top-ups paid in that month. At SA_SEAT_WARN_PERCENT (80%) the client is warned once; at the cap new messages and
  * scheduled work wait.
  *
- * Billing is in arrears. Each renewal bills the charges since the last bill (`billed_through`) up to the moment it
- * was quoted, less any credit from top-ups; what is used after that point goes on the next renewal. A top-up is usage
- * paid in advance: it raises the caps at once and is credited against the next bill. When the seat is released, what
- * was used since the last bill is settled against the credit left, and the rest of the credit goes back to the payer.
- * Usage nobody renews for beyond the credit is Shipped's cost, which the caps bound.
+ * Billing is in arrears. Each renewal bills the charges since the last bill (`billed_through`) up to the moment it was
+ * quoted, less any credit from top-ups; what is used after that point goes on the next renewal. A top-up is usage paid
+ * in advance: it raises the caps at once and is credited against the next bill. When the seat is released, what was
+ * used since the last bill is settled against the credit left, and the rest of the credit goes back to the payer. Usage
+ * nobody renews for beyond the credit is a cost to Shipped Agents, which the caps bound.
  *
  * Every amount is an integer in USDG's smallest unit (6 decimals).
  */

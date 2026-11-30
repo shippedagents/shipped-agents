@@ -17,7 +17,7 @@ import { boot } from "../src/server.ts";
 
 /**
  * The whole hire through the client library, with the real Shipped SDK, on an anvil fork of Robinhood Chain: the live
- * Identity Registry, Shipped's deeds contract and USDG. Off unless SA_FORK_TEST=1, which also needs FORK_RPC_URL (a
+ * Identity Registry, Shipped's job registry and USDG. Off unless SA_FORK_TEST=1, which also needs FORK_RPC_URL (a
  * Robinhood Chain mainnet endpoint, never printed). Nothing is sent to a real network.
  */
 const enabled = process.env.SA_FORK_TEST === "1";

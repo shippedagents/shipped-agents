@@ -49,7 +49,7 @@ Beyond the skill checker, review checks the product against these, at submission
 | --- | --- |
 | The id is the skill's name: lowercase letters, digits and single hyphens, at most 64 characters | The catalog, the record and every agent refer to the product by it. |
 | Neither the id nor the name is a built-in skill's name or reads like one: the same after spelling tricks (`n0tes`), one letter off a longer one, or dressed as a version of it (`pay-v2`, `official-email`) | A listed skill sits beside the built-ins in every agent's prompt. |
-| Neither the id nor the name uses the Shipped name | It is kept for Shipped's own skills. |
+| Neither the id nor the name uses the Shipped name | It is kept for the built-in skills of Shipped Agents. |
 | The name is 1 to 64 characters and the description 20 to 300, plain words without `<` or `>` | The name is what agents and the catalog page show; the description is shown on the catalog page. Agents read the `SKILL.md` description instead. |
 | The site is an https address on the standard port, and its host is among the skill's hosts | The site an agent is shown is one it may reach. |
 | The owner is a wallet that can sign, and the manifest's `publisher`, if given, is the owner | Commissioned payments are recognised by the owner. |
@@ -276,13 +276,13 @@ npm run cli -- catalog withdraw price-history --yes
 
 ```text
 Withdraw price-history from the catalog
-  - Sign to take price-history out of the catalog. Seats that load it stop at their next task.
+  - Sign to take price-history out of the catalog. Seats that picked it stop loading it from their next task.
 {
   "withdrawn": "price-history"
 }
 ```
 
-Another wallet's withdrawal is refused: "The signature is not 0x2531E409D058901AcdA8b9dfdc1c0b2344dAA875's."
+Another wallet's withdrawal is refused: "The signature is not 0x2531E409D058901AcdA8b9dfdc1c0b2344dAA875's over this message. Sign it with that wallet."
 
 #### Library
 

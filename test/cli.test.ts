@@ -283,7 +283,7 @@ test("catalog sign-payee and release-payee sign as the payee wallet, and the lis
   assert.deepEqual(h.catalog.get(id)!.provenPayees, []);
 });
 
-test("usage errors, help and exit codes", async () => {
+test("an unknown command or option exits as a usage error, and every command's help shows how to run it", async () => {
   const t = terminal(null);
   assert.equal(await t.run([]), EXIT.usage);
   assert.equal(await t.run(["frobnicate"]), EXIT.usage);
@@ -309,10 +309,10 @@ test("usage errors, help and exit codes", async () => {
   await seatHelp.run(["hire", "seat", "--help"]);
   for (const flag of ["--max", "--visibility", "--payee", "--wait", "--resume"]) assert.match(seatHelp.text(), new RegExp(`^  ${flag} `, "m"), `hire seat --help lists ${flag}`);
   assert.match(seatHelp.text(), /^  --max <ceiling> +The most you allow it to cost, in USDG; a renewal can include usage\. Needed with --yes or\s+without a terminal/m);
-  assert.doesNotMatch(seatHelp.text(), /--max \d/, "an example ceiling is a placeholder, not a figure");
+  assert.doesNotMatch(seatHelp.text(), /--max \d/, "the example ceiling is a placeholder");
   const jobHelp = terminal(null);
   await jobHelp.run(["hire", "job", "--help"]);
-  assert.doesNotMatch(jobHelp.text(), /--amount \d|The price, such as/, "an example price is a placeholder, not a figure");
+  assert.doesNotMatch(jobHelp.text(), /--amount \d|The price, such as/, "the example price is a placeholder");
   assert.match(jobHelp.text(), /--amount <USDG> --deadline/);
   const runHelp = terminal(null);
   await runHelp.run(["hire", "run", "--help"]);

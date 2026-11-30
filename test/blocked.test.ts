@@ -13,7 +13,7 @@ import { USDG } from "../src/chain.ts";
 
 after(cleanup);
 
-// A blocked payee as private configuration plants it. Every refusal and every public output is searched for it.
+// A payee blocked in private configuration. Every refusal and every public output is searched for it.
 const BLOCKED: Address = getAddress("0x00000000000000000000000000000000000b10c1");
 const leaks = (text: string) => text.toLowerCase().includes(BLOCKED.slice(2).toLowerCase());
 const blockedPolicy = () => policyOf([USDG_RULE, USDC_RULE], [BLOCKED], { registry: chainRegistry({}) });

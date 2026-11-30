@@ -84,10 +84,10 @@ test("a bucket spends its burst, refills at its rate, and keeps its count across
 
 test("the client address comes from the socket unless a trusted proxy forwarded it", () => {
   const header = "x-forwarded-for";
-  const spoofed = new Headers({ [header]: "1.1.1.1" });
-  assert.equal(clientIp("203.0.113.7", spoofed, { proxies: null, header }), "203.0.113.7", "no trusted proxy: the header is ignored");
+  const untrusted = new Headers({ [header]: "1.1.1.1" });
+  assert.equal(clientIp("203.0.113.7", untrusted, { proxies: null, header }), "203.0.113.7", "no trusted proxy: the header is ignored");
   const proxies = proxyList(["10.0.0.0/8", "fd00::/8"]);
-  assert.equal(clientIp("203.0.113.7", spoofed, { proxies, header }), "203.0.113.7", "a direct caller cannot claim an address");
+  assert.equal(clientIp("203.0.113.7", untrusted, { proxies, header }), "203.0.113.7", "a direct caller cannot claim an address");
   assert.equal(clientIp("10.1.2.3", new Headers({ [header]: "1.1.1.1, 198.51.100.4" }), { proxies, header }), "198.51.100.4", "the hop the proxy saw, not what the client wrote");
   assert.equal(clientIp("10.1.2.3", new Headers({ [header]: "198.51.100.4, 10.9.9.9" }), { proxies, header }), "198.51.100.4", "trusted hops are skipped");
   assert.equal(clientIp("::ffff:10.1.2.3", new Headers({ [header]: "198.51.100.4:5123" }), { proxies, header }), "198.51.100.4");
@@ -162,7 +162,7 @@ test("behind one proxy, each client it names spends its own quote budget", async
   server.close();
 });
 
-test("quotes are limited per address and in how many one address holds for a wallet; silence stops a wallet", async () => {
+test("quotes are limited per address and in how many one address holds for a wallet, and a wallet that leaves delivered jobs unreviewed gets no new work", async () => {
   const a = await d.client();
   const b = await d.client();
   assert.equal((await d.post("/v1/quotes", run(a.address), {}, "198.51.100.1")).status, 201);
@@ -197,7 +197,7 @@ test("quotes are limited per address and in how many one address holds for a wal
   assert.equal(((await refused.json()) as { error: string }).error, "not_taking_work");
 });
 
-test("a wallet's own limit counts the quotes it takes up, and accepts at once cannot share one bond", async () => {
+test("a wallet's own limit counts the quotes it takes up, and two accepts at the same moment cannot share one bond", async () => {
   const reviewer = await d.client();
   const quote = async (client: { address: string }, ip: string) => d.quote(job(client.address, reviewer.address), ip);
   const accept = async (client: Parameters<DeskWorld["sign"]>[0], q: Awaited<ReturnType<DeskWorld["quote"]>>, ip: string) => d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, ip);
@@ -261,7 +261,7 @@ test("a wallet has to hold what its jobs still need to be funded, and jobs it le
   assert.match(((await refused.json()) as { detail: string }).detail, /^2 jobs for this wallet were left unfunded/);
 });
 
-test("a job whose agent stays short of what opening it takes fails saying so, not blaming the chain", async () => {
+test("a job whose agent stays short of what opening it takes fails and says the agent was short", async () => {
   const client = await d.client();
   const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.80");
   const id = crypto.randomUUID();

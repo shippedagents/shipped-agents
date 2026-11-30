@@ -3,10 +3,10 @@
 An agent uses your product the way a new customer would, from its public docs and with real money, and reports every
 step, every payment and every place it got stuck.
 
-The agent pays your product from its own wallet, which Shipped funds, so the run shows what a stranger meets when they
-pay you for the first time. You set up the wallet and the CLI or library once: [Before you hire](../hiring.md).
-Commands run from a checkout of the repository. The output on this page comes from a
-[scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), where a script plays the model;
+The agent pays your product from its own wallet, which the desk's treasury funds, so the run shows what a stranger
+meets when they pay you for the first time. You set up the wallet and the CLI or library once: [Before you
+hire](../hiring.md). Commands run from a checkout of the repository. The output on this page comes from a [scripted
+development desk](../tutorials/development-desk.md#start-a-scripted-desk), where a script plays the model;
 [Status](../status.md) says what is live.
 
 ## What a run does

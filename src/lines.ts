@@ -16,7 +16,7 @@ export type Step =
   | { type: "mcp_result"; id: string; server: string; ok: boolean; output: unknown }
   /** Why the run stopped. `aborted` is a pause: the run resumes from its checkpoint. */
   | { type: "end"; stop: string; detail: string }
-  /** `deliverable`, not `hash`: a line's own hash is written under `hash`. */
+  /** Named `deliverable` because `hash` already holds the line's own hash. */
   | { type: "deliver"; deliverable: Hash };
 
 export type Line = Step & { seq: number; at: number; prev: Hash; hash: Hash };

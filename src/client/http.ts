@@ -67,7 +67,10 @@ function refusal(status: number, text: string, headers: Headers, base: string): 
   return new DeskRefusal(status, code, detail, retryAfter);
 }
 
-/** Restarts and gateways: worth a retry. A 503 with a reason of its own, such as no free agent, is the caller's. */
+/**
+ * A restart or a failing gateway is worth a retry. A 503 with a reason of its own, such as no free agent, goes back to
+ * the caller.
+ */
 const transient = (status: number, text: string) => status === 502 || status === 504 || (status === 503 && (!text.trim().startsWith("{") || /"shutting_down"/.test(text)));
 
 export function http(options: HttpOptions) {

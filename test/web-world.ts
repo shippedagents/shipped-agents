@@ -33,7 +33,7 @@ export interface JobCall {
   args: unknown[];
 }
 
-/** Playwright's browser, launched from the cache other projects filled, or null when there is none to launch. */
+/** Playwright's Chromium from the local cache (npx playwright-core install chromium), or null when it is not there. */
 export async function launch(): Promise<Browser | null> {
   let pw: typeof import("playwright-core");
   try {

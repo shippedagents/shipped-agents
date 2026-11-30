@@ -43,11 +43,11 @@ const link = (l: NavLink, active?: string) => `<a class="sa-nav-link" href="${es
 
 /** The header, for a page the server renders. `active` is a key from the nav lists. */
 export function headerHtml(active?: string) {
-  return `<header class="sa-header"><div class="sa-bar"><a class="sa-lockup" href="/" aria-label="${SITE.name}, start">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a><nav class="sa-nav" aria-label="Main">${PRODUCT_NAV.map((l) => link(l, active)).join("")}<span class="sa-nav-gap" aria-hidden="true"></span>${RECORD_NAV.map((l) => link(l, active)).join("")}</nav><a class="sa-work" href="${WORK_LINK.href}">${WORK_LINK.label}</a></div></header>`;
+  return `<header class="sa-header"><div class="sa-bar"><a class="sa-lockup" href="/" aria-label="${SITE.name}, home">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a><nav class="sa-nav" aria-label="Main">${PRODUCT_NAV.map((l) => link(l, active)).join("")}<span class="sa-nav-gap" aria-hidden="true"></span>${RECORD_NAV.map((l) => link(l, active)).join("")}</nav><a class="sa-work" href="${WORK_LINK.href}">${WORK_LINK.label}</a></div></header>`;
 }
 
 export function footerHtml() {
-  return `<footer class="sa-footer"><div class="sa-footer-row"><a class="sa-lockup" href="/" aria-label="${SITE.name}, start">${markSvg(20)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a><nav aria-label="Footer">${FOOTER_NAV.map((l) => link(l)).join("")}<a class="sa-nav-link" href="${SITE.home}">shippedagents.com</a></nav></div></footer>`;
+  return `<footer class="sa-footer"><div class="sa-footer-row"><a class="sa-lockup" href="/" aria-label="${SITE.name}, home">${markSvg(20)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a><nav aria-label="Footer">${FOOTER_NAV.map((l) => link(l)).join("")}<a class="sa-nav-link" href="${SITE.home}">shippedagents.com</a></nav></div></footer>`;
 }
 
 /** The styles `headerHtml` and `footerHtml` need on a page without the app's stylesheet. */

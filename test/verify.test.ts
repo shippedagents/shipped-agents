@@ -217,7 +217,7 @@ test("flags an ERC-8004 owner that is not the agent wallet", async () => {
   assert.ok(v.warnings.some((line) => line.includes("is not the agent wallet")));
 });
 
-test("an agent no desk on this registry runs is said to be that, plainly, by verify and by the record", async () => {
+test("verify and the record say plainly when no desk on this registry runs an agent", async () => {
   const foreign = await verify(ids.foreign, { allowUnattested: true });
   assert.deepEqual(foreign.failures, ["provider"], "one failure, not a provider, a wallet and a runtime");
   assert.equal(foreign.checks.find((c) => c.name === "provider")!.detail, `Agent ${ids.foreign} is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against.`);
@@ -234,7 +234,7 @@ test("missing evidence, unknown agents and tampered documents fail", async () =>
   assert.ok((await verify(ids.tampered, { allowUnattested: true })).failures.includes("hash"));
 });
 
-test("evidence is fetched through the network guard, by the CLI and by the desk's verify_agent, so no provider's URI reaches inside", async (t) => {
+test("evidence is fetched through the network guard, by the CLI and by the desk's verify_agent, so no provider's URI reaches a private address", async (t) => {
   const before = requested.length;
   const inside = await verifyAgent({ agentId: ids.inside, registry: w.registry, rpc: w.url, verifyQuote });
   assert.deepEqual(inside.failures, ["fetch"]);
@@ -306,7 +306,7 @@ test("a reason that carries viem's details reads as one sentence, without the RP
   assert.equal(reasonOf(new HttpRequestError({ url: `${w.url}/secret`, details: "fetch failed" })), "HTTP request failed: fetch failed");
 });
 
-test("verify reads the command line's environment names, and the desk's older names still work", async (t) => {
+test("verify reads the command line's environment names first, and falls back to the desk's", async (t) => {
   t.mock.method(console, "log", () => {});
   const errors: string[] = [];
   t.mock.method(console, "error", (line: string) => errors.push(line));
@@ -380,7 +380,7 @@ test("verify ledger recomputes the chain, checks it against an attested checkpoi
   assert.deepEqual(lenient.totals.commissioned.map((t) => t.amount), ["3000000"]);
 });
 
-test("--max-age holds the agent behind a ledger or the numbers to it", async (t) => {
+test("--max-age applies to the agent behind a ledger and to every agent behind the numbers", async (t) => {
   t.mock.method(console, "log", () => {});
   const ledger = (extra: string[]) => main(["ledger", ids.tdx.toString(), "--registry", w.registry, "--rpc", w.url, "--desk", DESK, ...extra], { fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, env: {} });
   await w.reads.request({ method: "evm_increaseTime", params: [60] } as never);
@@ -469,7 +469,7 @@ test("verify numbers lets one transfer back one hire only", async () => {
   const twice = await numbersRun();
   hires.splice(0, hires.length, ...original);
   assert.ok(twice.failures.includes("payments"), twice.report);
-  assert.match(twice.checks.find((c) => c.name === "payments")!.detail, new RegExp(`hire ${second!.id}: .* already backs another hire`));
+  assert.match(twice.checks.find((c) => c.name === "payments")!.detail, new RegExp(`hire ${second!.id} \\(.* already backs another hire`));
 });
 
 test("verify numbers reads hires from engagement 1 on, whatever block the desk says it reads from", async () => {
@@ -504,9 +504,9 @@ test("a rewritten ledger, a payment that never happened and a payment from anoth
     prev = hash;
     return { ...draft, hash };
   });
-  const forged = (async (url: string | URL | Request, init?: RequestInit) =>
+  const relabelled = (async (url: string | URL | Request, init?: RequestInit) =>
     String(url).endsWith(`/agents/${agentId}/ledger.jsonl`) ? new Response(rewritten.map((e) => `${canonical(e)}\n`).join("")) : deskFetch(url, init)) as typeof fetch;
-  const v = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: forged, fetchEvidence: plainFetch, verifyQuote });
+  const v = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: relabelled, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(v.checks.find((c) => c.name === "chain")?.ok, "the rebuilt chain holds by itself");
   assert.ok(v.failures.includes("checkpoint_head") && v.failures.includes("checkpoint_history"), v.report);
 

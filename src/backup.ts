@@ -102,8 +102,8 @@ export async function archive({ dataDir, sealer, log }: { dataDir: string; seale
 }
 
 /**
- * Clears what a stop left of a backup in the data directory, and finishes moving a restore that unpacked whole into
- * place, or drops one that did not. Runs before anything opens the data directory.
+ * Removes the staging folders an interrupted backup left in the data directory. A restore that unpacked completely is
+ * moved into place; one that did not is dropped. Runs before anything opens the data directory.
  */
 export function tidy(dataDir: string, log: Logger) {
   if (!existsSync(dataDir)) return;
@@ -153,7 +153,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
     const operator = await auth.check({ method: "POST", path: "/v1/ops/restore", digest, headers: c.req.raw.headers });
     const body = c.req.raw.body;
     if (!body) throw new DeskError(400, "bad_request", "Send the archive as the request body.");
-    if (busy) throw new DeskError(409, "busy", "A backup is being restored now.");
+    if (busy) throw new DeskError(409, "busy", "A backup is being restored now. Wait for it to finish before sending another.");
     busy = true;
     try {
       const { at, files } = await restore(signedBody(body, digest), config.dataDir, enclave.sealer, enclave.sealerAt);

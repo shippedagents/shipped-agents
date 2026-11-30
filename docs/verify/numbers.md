@@ -46,7 +46,7 @@ Ledgers (3)
   --    agent 26705
   --    agent 26706
 
-Warning: A wallet Shipped runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.
+Warning: A wallet Shipped Agents runs and does not list would count as an outside hirer. The chain cannot show who controls a wallet; look at where a hirer's money came from to judge it.
 
 NOT FULLY CHECKED: no check failed, and 1 item was not checked: ledgers_unchecked. Each says above what would check it.
 ```
@@ -91,7 +91,7 @@ A figure the desk publishes that this verifier does not compute is listed as not
 publishes <value>, and this verifier does not compute that figure"), so the run cannot end `VERIFIED`.
 
 `ledgers_unchecked` is listed as not checked when some ledgers passed with items not checked. A job hire with no
-Shipped job named adds a warning, and so does any wallet Shipped runs that the published list leaves out (below). A
+Shipped job named adds a warning, and so does any wallet Shipped Agents runs that the published list leaves out (below). A
 final warning, the one in the example above, is always printed;
 [What the numbers cannot show](#what-the-numbers-cannot-show) explains it.
 
@@ -110,7 +110,7 @@ The desk recomputes the document at most once a minute; `asOf` says when.
 | `providers` | The provider addresses whose engagements are Shipped Agents' hires (the desk's) |
 | `till` | The till x402 payments go to, or `null` when the desk takes none |
 | `figures` | Each figure as `{id, title, value, display, method}`. `value` is what `verify numbers` compares |
-| `excluded` | The wallets Shipped runs, each `{address, role}` |
+| `excluded` | The wallets Shipped Agents runs, each `{address, role}` |
 | `ledgers` | Each agent whose ledger the label totals come from, with its `export` and `checkpoints` paths |
 | `hires` | The path of the hires export, `/numbers/hires.json` |
 
@@ -123,7 +123,7 @@ curl -s $DESK/numbers.json | jq '.figures[] | select(.id == "accepted_jobs") | {
 {"id":"paying_hirers","title":"Distinct paying hirers"}
 {"id":"repeat_rate","title":"Repeat rate"}
 {"id":"accepted_jobs","title":"Accepted-job rate"}
-{"id":"fees","title":"Fees from wallets Shipped does not run"}
+{"id":"fees","title":"Fees from wallets Shipped Agents does not run"}
 {"id":"payments_by_label","title":"Agent payments by label"}
 {
   "value": {
@@ -180,7 +180,7 @@ curl -s $DESK/numbers/hires.json | jq '.hires[1] | {engagementId, agentId, agent
 ## The figures and their methods
 
 `figures` in [src/numbers.ts](../../src/numbers.ts) computes every figure, on the desk and in `verify numbers`. A hire
-counts only when it comes from outside: its client is not a wallet Shipped runs, and neither is the wallet that paid
+counts only when it comes from outside: its client is not a wallet Shipped Agents runs, and neither is the wallet that paid
 for it. What a hire kept is:
 
 - for a job, the amount in the job's terms times the share its ruling gave the agent (`remainderBps / 10000`, rounded
@@ -194,8 +194,8 @@ for it. What a hire kept is:
 | Distinct paying hirers | `paying_hirers` | Client wallets with at least one outside hire that kept more than zero, each counted once |
 | Repeat rate | `repeat_rate` | Paying hirers with two or more such hires, out of all paying hirers. The percentage is cut to one decimal and never rounded up: 2 of 3 is 66.6% |
 | Accepted-job rate | `accepted_jobs` | Outside jobs that were funded and have ended, and how many the reviewer accepted. Rejected, conceded and silently refunded funded jobs count against it; a job that never held its amount and the agent's bond, and an open job, are left out |
-| Fees from wallets Shipped does not run | `fees` | What outside hires kept, per chain and asset |
-| Agent payments by label | `payments_by_label` | Settled purchases (`kind` `payment`) in every agent's public ledger, per label and asset. Earned payments on work for a wallet Shipped runs are left out of the Earned total. The two labels are never added together |
+| Fees from wallets Shipped Agents does not run | `fees` | What outside hires kept, per chain and asset |
+| Agent payments by label | `payments_by_label` | Settled purchases (`kind` `payment`) in every agent's public ledger, per label and asset. Earned payments on work for a wallet Shipped Agents runs are left out of the Earned total. The two labels are never added together |
 
 A job's outcome comes from its `ruling` on the job registry: 1 or 7 accepted, 2 rejected, 5 conceded, 6 silence. A
 settled job with any other ruling counts as accepted when the agent received a share, and as refunded without a ruling
@@ -207,7 +207,7 @@ passed `verify ledger`, so a ledger that fails leaves its payments out of the re
 
 ## Wallets left out of every figure
 
-The desk lists the wallets Shipped runs under `excluded`. Hires from them, payments from them and Earned payments on
+The desk lists the wallets Shipped Agents runs under `excluded`. Hires from them, payments from them and Earned payments on
 their work count toward nothing.
 
 | `role` | Wallet |

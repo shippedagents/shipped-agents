@@ -8,7 +8,7 @@
   "servers": [
     {
       "url": "https://desk.shippedagents.com",
-      "description": "Shipped Agents is in pre-release: this is where the production desk will be served, and it does not answer yet. A development desk serves the same routes."
+      "description": "The production desk will be served here and does not answer yet. A development desk serves the same routes."
     }
   ],
   "paths": {
@@ -1196,7 +1196,7 @@
     },
     "/v1/quotes/{id}": {
       "get": {
-        "summary": "A quote as it was issued, where it stands, and the task it became: a hire picked up again after a restart.",
+        "summary": "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.",
         "tags": [
           "hire"
         ],
@@ -8343,7 +8343,7 @@
             }
           },
           "500": {
-            "description": "A part could not be wiped. Shipped is told and retries.",
+            "description": "A part could not be wiped. The desk logs it for its operator, and releasing the seat wipes it again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9086,7 +9086,7 @@
                     "type": "string"
                   },
                   "bundle": {
-                    "description": "{ files: [{ path, content }] } with each file in base64, as skills pack writes it. Sign hashJson(bundle)."
+                    "description": "{ files: [{ path, content }] } with each file in base64, as npm run cli -- skills pack writes it. Sign hashJson(bundle)."
                   }
                 },
                 "required": [
@@ -9772,7 +9772,7 @@
                             "maximum": 9007199254740991
                           },
                           "unreadable": {
-                            "description": "The sealed copy no longer opens: nothing can send it, and a run that needs it stops as stuck, until the holder stores it again. Both times are the file's.",
+                            "description": "The sealed copy no longer opens: nothing can send it, and a run that needs it stops as stuck, until the holder stores it again. Both times are then the file's last modification time.",
                             "type": "boolean",
                             "const": true
                           }
@@ -11430,7 +11430,7 @@
             }
           },
           "422": {
-            "description": "It no longer passes.",
+            "description": "The submission no longer passes review.",
             "content": {
               "application/json": {
                 "schema": {

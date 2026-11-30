@@ -17,9 +17,9 @@ import { engagementTypedData } from "../src/registry.ts";
 import { boot } from "../src/server.ts";
 
 /**
- * A job its client never funds, on an anvil fork of Robinhood Chain with Shipped's live deeds contract and USDG: what
- * the registry does with the agent's bond, and what the desk does about it. Off unless SA_FORK_TEST=1, which also
- * needs FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed). Every key is fresh.
+ * A job its client never funds, on an anvil fork of Robinhood Chain with Shipped's live job registry and USDG: what the
+ * registry does with the agent's bond, and what the desk does about it. Off unless SA_FORK_TEST=1, which also needs
+ * FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed). Every key is fresh.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8712;
@@ -111,7 +111,7 @@ after(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-test("Shipped's registry credits the bond of an unfunded job to the client, and gives the worker no way out that keeps it", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
+test("Shipped's registry credits the bond of an unfunded job to the client, and the worker has no way to take it back", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
   const snapshot = await anvilTest.snapshot();
   try {
     const [worker, client, reviewer] = [fresh(), fresh(), fresh()];

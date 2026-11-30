@@ -73,7 +73,7 @@ test("a run's payment lands in the till, its engagement opens after settlement, 
   assert.match(view.payment.movedTx, /^0x[0-9a-f]{64}$/);
 });
 
-test("a run that fails goes back to the wallet that paid, from the till, on its own", async () => {
+test("a failed run's payment goes back to the wallet that paid, from the till, on its own", async () => {
   const { buyer, taskId } = await paidRun();
   await until(() => d.store.tasks.get(taskId)!.state === "working", "the engagement to open");
   const after = await d.balance(buyer.address);

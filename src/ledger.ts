@@ -108,8 +108,8 @@ function alive(pid: number) {
 }
 
 /**
- * Reads a ledger file. A final line cut short by a crash mid-write is dropped (`torn` says how many bytes); anything
- * else that does not parse or chain is tampering, and the ledger refuses to open.
+ * Reads a ledger file. A final line cut short by a crash mid-write is dropped (`torn` says how many bytes); the ledger
+ * refuses to open on anything else that does not parse or chain.
  */
 export function readEntries(path: string): { entries: Entry[]; torn: number; size: number; unterminated: boolean } {
   if (!existsSync(path)) return { entries: [], torn: 0, size: 0, unterminated: false };
@@ -315,8 +315,9 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     /** Runs every check `authorize` runs and records nothing: for choosing among offers before one is paid. */
     preview: checks,
     /**
-     * Checks the policy and records the payment in one step, so two payments cannot both pass on the same headroom: the
-     * asset's own rule and the dollar total for a payment, the card limits (which a card purchase must bring) for a card.
+     * Checks the policy and records the payment in one step, so two payments cannot both pass on the same headroom. A
+     * payment is checked against its asset's rule and the dollar total, a card purchase against the card limits it must
+     * bring.
      */
     authorize(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits): Authorized {
       checks(policy, self, auth, cardLimits);

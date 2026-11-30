@@ -45,8 +45,6 @@ function splice(text: string, name: string, block: string): string {
   return `${text.slice(0, start + open.length)}\n\n${block.trim()}\n\n${text.slice(end)}`;
 }
 
-// The CLI, as a user runs it.
-
 const CLI_COMMANDS: [string, string[]][] = [
   ["shipped-agents", []],
   ["hire job", ["hire", "job"]],
@@ -79,8 +77,6 @@ function cliBlock(): string {
     return `### ${name === "shipped-agents" ? "Overview" : `\`${name}\``}\n\n\`\`\`text\n${text.replace(`Every command also takes:${common}`, "Every command also takes the options under Output and settings, above.")}\n\`\`\``;
   }).join("\n\n");
 }
-
-// Settings: .env.example is the catalogue, the code is the truth. Every variable one reads, the other lists.
 
 interface Setting {
   name: string;
@@ -164,6 +160,10 @@ function kindOf(s: Setting): string {
   return "Desk, measured";
 }
 
+/**
+ * Every setting the code reads must be listed in .env.example, and every listed setting must be read; a gap either way
+ * stops the generator.
+ */
 function configBlock(): string {
   const settings = settingsOf();
   const read = readByCode();
@@ -192,8 +192,6 @@ function configBlock(): string {
     })
     .join("\n\n");
 }
-
-// Errors: every code the desk answers with, found where it is thrown, with the routes it comes from.
 
 interface Failure {
   status: number;
@@ -335,6 +333,9 @@ function sdkFailures(): Failure[] {
   return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: desk.get(m[2]!) ?? detailOf(m[1]!), file: "Shipped's SDK, job terms", reach: "http" as const }));
 }
 
+/**
+ * Every error code the desk answers with, found where it is thrown. ROUTES and API_ROUTES say where a caller meets it.
+ */
 function failures(): Failure[] {
   const out: Failure[] = [];
   for (const file of files("src", /\.ts$/)) {
@@ -429,8 +430,7 @@ function errorsBlock(): string {
   ].join("\n\n");
 }
 
-// MCP: the tools each server lists, read from the servers themselves.
-
+/** The tools a server lists, read from the server itself over an in-memory transport. */
 async function toolsOf(options: Partial<McpOptions>) {
   const server = createMcpServer({ hiring: {} as McpOptions["hiring"], verify: async () => ({}), publicUrl: DESK, ...options });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -465,8 +465,6 @@ async function mcpBlocks(): Promise<[string, string]> {
   const added = local.filter((t) => !hosted.some((h) => h.name === t.name));
   return [toolTable(hosted), toolTable(added)];
 }
-
-// Writing and checking.
 
 export async function outputs(): Promise<Map<string, string>> {
   const out = new Map<string, string>();

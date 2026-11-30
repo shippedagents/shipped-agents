@@ -97,7 +97,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
     case "awaiting_funds":
       return {
         ...base,
-        stamp: { word: "Fund it", tone: "live" },
+        stamp: { word: "Waiting for funds", tone: "live" },
         line: you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
         next: `${you ? "Fund it with" : "The client funds it with"} ${price}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and comes back to the client if nobody does.`,
         actor: you ? "you" : null,
@@ -144,7 +144,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
   }
 }
 
-/** "Due in 2 days 4 hours (3 Dec 2026, 14:00 UTC)", or how long ago it passed. */
+/** "Work due in 2 days 4 hours, 3 Dec 2026, 14:00 UTC", or how long ago it passed. */
 export const dueLine = (due: { at: number; what: string }, now: number) => `${due.what} ${relative(due.at, now)}, ${dateTime(due.at)}`;
 
 /** Seconds until a quote can no longer be signed, and whether it is still worth starting. */

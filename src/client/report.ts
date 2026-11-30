@@ -125,7 +125,7 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
       : !delivery
         ? "The transcript does not end with the delivery of this deliverable."
         : !joins
-          ? "The deliverable names another transcript head than the one before its delivery."
+          ? "The deliverable names a transcript head other than the one before its delivery."
           : `The transcript's ${report.transcript.length} lines chain from the brief to the delivery.`,
   );
 
@@ -141,8 +141,8 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
     (t.jobId ?? null) !== (d.jobId ?? null) && "job",
     t.engagementId !== null && t.engagementId !== d.engagementId && "engagement",
   ].filter(Boolean);
-  add("task", mismatched.length === 0, mismatched.length ? `The report is not this task's: its ${mismatched.join(", ")} differ.` : `The report is task ${t.id}'s, for client ${t.client} and agent ${t.agentId}.`);
-  if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names other terms than the ones you signed.");
+  add("task", mismatched.length === 0, mismatched.length ? `The report is not this task's. It names another ${mismatched.join(", ")}.` : `The report is task ${t.id}'s, for client ${t.client} and agent ${t.agentId}.`);
+  if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names terms other than the ones you signed.");
   return { checks, report, envelope };
 }
 
@@ -167,7 +167,7 @@ export interface ChainContext {
   /** The chain `reads` serves. Payments the report lists on other chains are not checked here. */
   chainId: number;
   registry: Address;
-  /** The deeds contract jobs live on. Shipped's own unless a test says otherwise. */
+  /** Shipped's job registry contract, where jobs live. Shipped's own unless a test says otherwise. */
   deeds?: Address;
 }
 
@@ -223,7 +223,7 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
   const settled = d.payments.filter((p) => p.status === "settled" && p.tx);
   for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was still ${p.status} when the report was made.`);
   const elsewhere = settled.filter((p) => p.chainId !== chainId);
-  if (elsewhere.length) notChecked.push({ name: "other_chains", detail: `${elsewhere.length} settled ${elsewhere.length === 1 ? "payment is" : "payments are"} on chain ${[...new Set(elsewhere.map((p) => p.chainId))].join(", ")}, which this check does not read. npm run cli -- verify ledger ${d.agentId}, in a checkout of the repository, checks them against the agent's public ledger.` });
+  if (elsewhere.length) notChecked.push({ name: "other_chains", detail: `${elsewhere.length} settled ${elsewhere.length === 1 ? "payment is" : "payments are"} on chain ${[...new Set(elsewhere.map((p) => p.chainId))].join(", ")}, which this check does not read. To check them against the agent's public ledger, run npm run cli -- verify ledger ${d.agentId} in a checkout of the repository.` });
   const here = settled.filter((p) => p.chainId === chainId);
   if (here.length) {
     const used = new Set<string>();

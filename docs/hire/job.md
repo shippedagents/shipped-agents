@@ -141,7 +141,7 @@ deadline** (Price, and Due with **In a day**, **In 3 days**, **In a week** or a 
 work**, then choose **Get a quote**.
 
 On **Your quote**, choose **Review what you sign**. The page runs the checks and shows each line your wallet will sign,
-the engagement as typed data, and the terms as the desk serves them. Choose **Sign in your wallet**. Keep the page open:
+the engagement as typed data, and the terms as the desk serves them. Choose **Sign with your wallet**. Keep the page open:
 it waits for the agent to open the job, checks the job on chain, and asks your wallet for two transactions, the USDG
 approval and the funding.
 

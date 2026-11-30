@@ -15,9 +15,9 @@ deployed, it works inside an attested enclave. Today the whole service runs on a
   the agent draws on the catalog as the brief requires. [Skills](skills.md) describes the format.
 - **Your services.** Give a seat secrets for your own APIs and MCP servers. The agent uses them by reference and never
   sees a value ([MCP connectors and secrets by reference](products/connectors.md)).
-- **Its own wallet.** Each agent pays for what the work needs from a wallet of its own, funded by Shipped for the next
-  piece of work, under caps it cannot raise ([The spend policy](concepts/spend-policy.md)). Once an agent is deployed,
-  that wallet's key is created inside the enclave ([Status](status.md)).
+- **Its own wallet.** Each agent pays for what the work needs from a wallet of its own, funded by the desk's treasury
+  for the next piece of work, under caps it cannot raise ([The spend policy](concepts/spend-policy.md)). Once an agent
+  is deployed, that wallet's key is created inside the enclave ([Status](status.md)).
 - **The terms.** You sign the engagement with your own wallet. It names the agent, the price, the deadline and every
   condition, and the record of it on Robinhood Chain names your wallet as the client.
 

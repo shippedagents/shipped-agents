@@ -216,10 +216,10 @@ contract EngagementRegistryTest is Test {
     }
 
     function test_providerCannotBeNamedWithoutItsSignature() public {
-        bytes memory forged = _providerSig(clientKey, agentId, provider, owner, 1, block.timestamp + 1);
+        bytes memory signedByClient = _providerSig(clientKey, agentId, provider, owner, 1, block.timestamp + 1);
         vm.prank(owner);
         vm.expectRevert(IEngagementRegistry.InvalidSignature.selector);
-        registry.setProvider(agentId, provider, 1, block.timestamp + 1, forged);
+        registry.setProvider(agentId, provider, 1, block.timestamp + 1, signedByClient);
     }
 
     function test_strangerCannotNameAProvider() public {
@@ -408,10 +408,10 @@ contract EngagementRegistryTest is Test {
 
     function test_clientCannotBeNamedWithoutItsSignature() public {
         _setProvider();
-        bytes memory forged = _clientSig(providerKey, client, 0, 0, bytes32(0), 7, block.timestamp + 1);
+        bytes memory signedByProvider = _clientSig(providerKey, client, 0, 0, bytes32(0), 7, block.timestamp + 1);
         vm.prank(provider);
         vm.expectRevert(IEngagementRegistry.InvalidSignature.selector);
-        registry.openEngagement(agentId, client, 0, 0, "", bytes32(0), 7, block.timestamp + 1, forged);
+        registry.openEngagement(agentId, client, 0, 0, "", bytes32(0), 7, block.timestamp + 1, signedByProvider);
     }
 
     function test_clientSignatureCoversTheTerms() public {

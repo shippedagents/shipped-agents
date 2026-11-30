@@ -101,17 +101,17 @@ state of the money.
 
 ## Money out
 
-Agents pay for what their work needs from their own wallets, funded by Shipped for the next piece of work. The money
-comes from the treasury, a Safe the desk cannot move money out of: the desk lists what each of its wallets needs and
-writes the transfers as a file for the Safe's Transaction Builder, and the Safe's owners sign them there ([Operate a
-desk](operate/operations.md#fund-the-desk-and-its-agents)). The operator's accounts book what every task took in and
-cost, the gas of each transaction included ([Accounts and usage](operate/operations.md#accounts-and-usage)). Every
-payment passes the spend policy inside the enclave before anything is signed: the payee, the limits of the skill it
-runs under, caps per payment, per task and per day with a dollar total across chains, and on a seat the month's
-allowance. The payment is labelled Earned or Commissioned and written to the agent's hash-chained ledger as
-`authorized` before it is signed, so a crash never lets a payment escape the caps. A transfer whose broadcast gets no
-clear answer stays counted until the chain settles it, and an x402 payment settles only when the chain shows it, never
-on the seller's word.
+Agents pay for what their work needs from their own wallets, which the desk's treasury funds for the next piece of
+work. The money comes from the treasury, a Safe the desk cannot move money out of: the desk lists what each of its
+wallets needs and writes the transfers as a file for the Safe's Transaction Builder, and the Safe's owners sign them
+there ([Operate a desk](operate/operations.md#fund-the-desk-and-its-agents)). The operator's accounts book what every
+task took in and cost, the gas of each transaction included ([Accounts and
+usage](operate/operations.md#accounts-and-usage)). Every payment passes the spend policy inside the enclave before
+anything is signed: the payee, the limits of the skill it runs under, caps per payment, per task and per day with a
+dollar total across chains, and on a seat the month's allowance. The payment is labelled Earned or Commissioned and
+written to the agent's hash-chained ledger as `authorized` before it is signed, so a crash never lets a payment escape
+the caps. A transfer whose broadcast gets no clear answer stays counted until the chain settles it, and an x402
+payment settles only when the chain shows it, never on the seller's word.
 
 The public copy of the ledger replaces each purpose with a commitment. The enclave signs a checkpoint of it with Intel
 TDX at boot, within 30 seconds for a new agent, every hour when it grew, after every delivery and at least once a day.

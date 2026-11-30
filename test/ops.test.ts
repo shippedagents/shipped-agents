@@ -225,7 +225,7 @@ const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { n: 
 
 test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
   const sealed = await backup();
-  assert.ok(!sealed.includes(Buffer.from("SQLite format 3")), "nothing in it reads outside the enclave");
+  assert.ok(!sealed.includes(Buffer.from("SQLite format 3")), "the store is not in it as plain SQLite");
   assert.deepEqual(readdirSync(d.dataDir).filter((f) => f.startsWith(".backup")), [], "the staging folder is gone");
   const dir = join(mkdtempSync(join(tmpdir(), "sa-ops-restore-")), "data");
   try {
@@ -272,7 +272,7 @@ test("the desk keeps working while a backup is taken, and the archive holds the 
   }
 });
 
-test("a backup does not need the temporary directory, which the release keeps small", async (t) => {
+test("a backup does not need the temporary directory, which the container caps at 64 MB", async (t) => {
   t.mock.method(os, "tmpdir", () => join(d.dataDir, "no-such-dir"));
   syncBuiltinESMExports();
   try {
@@ -308,7 +308,7 @@ test("an operator reads what needs a person, as the last alerts pass found it", 
   assert.deepEqual(((await (await get("/v1/ops/alerts")).json()) as { alerts: unknown[] }).alerts, []);
 });
 
-test("evidence is renewed when it is old or names other code than the CVM runs", () => {
+test("evidence is renewed when it is old or names code other than what the CVM runs", () => {
   const now = 1_900_000_000;
   const doc = (createdAt: number, composeHash = "0xaa") => JSON.stringify({ createdAt, composeHash });
   assert.equal(staleEvidence(doc(now - 60), "0xAA", now), false);

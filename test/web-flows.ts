@@ -61,7 +61,7 @@ export async function getQuote(page: Page) {
 export async function reviewAndSign(page: Page) {
   await page.getByRole("button", { name: "Review what you sign" }).click();
   await heading(page, "Review what you sign");
-  await page.getByRole("button", { name: /^Sign in your wallet$|^Sign and pay/ }).click();
+  await page.getByRole("button", { name: /^Sign with your wallet$|^Sign and pay/ }).click();
 }
 
 export async function taskId(page: Page) {

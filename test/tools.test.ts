@@ -100,8 +100,8 @@ test("a seller's word that it settled is checked against the chain, and the chai
 });
 
 test("a seller that says the payment failed cannot free the cap before its authorization expires", async () => {
-  const liar = mockSeller([offer({ amount: "2000000", maxTimeoutSeconds: 60 })], { success: false, errorReason: "invalid_payload", transaction: "", network: "eip155:4663" });
-  const { call, book, ctx } = context({}, { seller: liar });
+  const failedClaim = mockSeller([offer({ amount: "2000000", maxTimeoutSeconds: 60 })], { success: false, errorReason: "invalid_payload", transaction: "", network: "eip155:4663" });
+  const { call, book, ctx } = context({}, { seller: failedClaim });
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Liar", skill: "acme-data" });
   assert.match(String((output(result).paid as { detail: string }).detail), /reports the payment failed.*until/s);
   assert.equal(book.payments()[0]!.status, "sent");
@@ -327,7 +327,7 @@ test("shipped_record reads a counterparty through the guard", async () => {
   assert.match(JSON.stringify((await call("shipped_record", { wallet: "nope" })).output), /bad_wallet/);
 });
 
-test("notes survive a restart check, and delivery happens once", async () => {
+test("an interrupted note write is recovered by checking what was saved, and delivery happens once", async () => {
   let done = false;
   const { call, tools } = context({ delivered: () => done, deliver: () => void (done = true) });
   assert.match(JSON.stringify((await call("notes_write", { name: "Bad Name", text: "x" })).output), /bad_note/);

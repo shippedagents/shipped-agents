@@ -114,7 +114,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <div class="wrap page">
           <header class="page-head">
             <h1 tabIndex={-1}>{notFound ? "No task has this id" : "The task could not be read"}</h1>
-            <p class="lede">{notFound ? `This desk has no task ${short(taskId)}. Check the address, or find your work on Your work.` : "The desk did not answer for this task."}</p>
+            <p class="lede">{notFound ? `This desk has no task ${short(taskId)}. Check the address, or find it under Your work.` : "The desk did not answer for this task."}</p>
           </header>
           {notFound ? (
             <A href={href.work()} class="btn btn-solid">
@@ -216,7 +216,7 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Term
     if (!hire) {
       return (
         <Notice title="Fund it from the browser you hired from">
-          <p>This browser has no record of the quote behind this job, which funding checks the job against. Open this page in the browser you hired from.</p>
+          <p>Funding checks the job against the quote you signed, and this browser has no record of it. Open this page in the browser you hired from.</p>
         </Notice>
       );
     }

