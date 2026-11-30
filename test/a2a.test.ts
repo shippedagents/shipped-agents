@@ -30,7 +30,7 @@ function setup() {
   const app = new Hono();
   app.post("/v1/quotes", async (c) => {
     const { product } = (await c.req.raw.clone().json()) as { product?: string };
-    if (product === "seat") return c.json({ error: "no_agent", detail: "No agent is free for this right now. Try again in a few minutes." }, 503);
+    if (product === "seat") return c.json({ error: "no_agent", detail: "No seat is free right now. Ask again in a few minutes." }, 503);
     return desk.fetch(c.req.raw);
   });
   app.all("/v1/*", (c) => desk.fetch(c.req.raw));
@@ -145,7 +145,7 @@ test("a refused quote request says why", async () => {
   assert.match(bad.result.message.parts[0].text, /^amount: /);
   assert.match(bad.result.message.parts[0].text, /To get a quote/);
   const busy = await send("SendMessage", [{ data: { product: "seat", client: buyer.address, brief: "Keep notes on new x402 sellers." } }]);
-  assert.equal(busy.result.message.parts[0].text, "No agent is free for this right now. Try again in a few minutes.");
+  assert.equal(busy.result.message.parts[0].text, "No seat is free right now. Ask again in a few minutes.");
 });
 
 test("malformed calls, unknown methods and unknown tasks get JSON-RPC errors, and a task cannot be cancelled", async () => {
