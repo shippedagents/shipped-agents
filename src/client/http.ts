@@ -52,7 +52,8 @@ const retryAfterOf = (headers: Headers): number | null => {
   return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000));
 };
 
-function refusal(status: number, text: string, headers: Headers, base: string): DeskRefusal | ShippedError {
+/** The error for a desk's non-2xx answer: its own code and detail when the body has them. */
+export function refusal(status: number, text: string, headers: Headers, base: string): DeskRefusal | ShippedError {
   let body: { error?: unknown; detail?: unknown } | null;
   try {
     body = JSON.parse(text) as { error?: unknown; detail?: unknown } | null;

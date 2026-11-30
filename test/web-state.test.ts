@@ -5,6 +5,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { readDir, toBundle } from "../src/skills/check.ts";
 import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreachable } from "../src/client/errors.ts";
 import { headerHtml, footerHtml } from "../web/chrome.ts";
+import { loadDesk } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
@@ -155,6 +156,15 @@ test("errors: wallet refusals by code through any wrapping, and the client's ref
   assert.equal(problemOf(new Unreachable("unreachable", "x")).kind, "network");
   assert.equal(problemOf({ shortMessage: "HTTP request failed", name: "HttpRequestError" }).kind, "network");
   assert.equal(problemOf(null).kind, "bug");
+});
+
+test("errors: a desk that answers its settings with an error is shown with its own message, not as a page fault", async (t) => {
+  const detail = "This desk is waiting for a backup and serves nothing else yet.";
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "restoring", detail }, { status: 503 }));
+  const error = await loadDesk("https://desk.test").catch((e: unknown) => e);
+  assert.ok(error instanceof DeskRefusal);
+  const problem = problemOf(error);
+  assert.deepEqual([problem.kind, problem.detail, problem.code], ["busy", detail, "restoring"]);
 });
 
 test("markdown: no raw HTML, only safe links, images kept as references", () => {

@@ -2,6 +2,7 @@ import { createContext, type ComponentChildren } from "preact";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Address } from "viem";
 import type { DeskConfig, ShippedAgents, Step } from "../src/client.ts";
+import { DeskRefusal } from "../src/client/errors.ts";
 import { FOOTER_NAV, PRODUCT_NAV, RECORD_NAV, SITE, WORK_LINK } from "./chrome.ts";
 import { anonymous, session, type Session, type Settings } from "./desk.ts";
 import { problemOf } from "./errors.ts";
@@ -366,14 +367,15 @@ export function Root({ origin, config, settings, wallets }: { origin: string; co
 /** Shown when the desk cannot be read at all: nothing on any page works without its settings. */
 export function Offline({ error, retry }: { error: unknown; retry: () => void }) {
   const problem = problemOf(error);
+  const answered = error instanceof DeskRefusal;
   return (
     <main id="main" class="wrap page">
       <div class="page-head">
         <span class="sa-lockup">
           <Lockup />
         </span>
-        <h1 tabIndex={-1}>The desk did not answer</h1>
-        <p class="lede">This page reads the desk's prices and addresses before it shows anything, and the desk could not be reached. Nothing was signed or paid.</p>
+        <h1 tabIndex={-1}>{answered ? "The desk could not open this page" : "The desk did not answer"}</h1>
+        <p class="lede">This page reads the desk's prices and addresses before it shows anything, and {answered ? "the desk answered with an error" : "the desk could not be reached"}. Nothing was signed or paid.</p>
       </div>
       <Notice title={problem.title} actions={<Button kind="solid" onClick={retry}>Try again</Button>}>
         <p>{problem.kind === "bug" ? "Check your connection, then try again." : problem.detail}</p>

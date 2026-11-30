@@ -521,6 +521,20 @@ it("the top strip says a development desk's reports are not attested, and a scri
   await context.close();
 });
 
+it("a desk that answers its settings with an error shows its own message, and one that cannot be reached says so", async () => {
+  const { page, context } = await world.open();
+  const detail = "This desk is waiting for a backup and serves nothing else yet.";
+  await page.route(`${DESK}/v1/config`, (route) => route.fulfill({ status: 503, json: { error: "restoring", detail } }));
+  await page.goto(`${DESK}/`);
+  await heading(page, "The desk could not open this page");
+  await page.getByText(detail).waitFor({ timeout: 20_000 });
+  await page.unroute(`${DESK}/v1/config`);
+  await page.route(`${DESK}/v1/config`, (route) => route.abort("connectionrefused"));
+  await page.reload();
+  await heading(page, "The desk did not answer");
+  await context.close();
+});
+
 it("a payee wallet signs for a listed product, which then counts payments to it, and releases itself", async () => {
   const payee = await world.wallet();
   await listProduct(world, "payee-prices", payee.account.address);
