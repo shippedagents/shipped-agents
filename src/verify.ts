@@ -808,7 +808,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       jobs.set(hire.job.id, null);
     }
   }
-  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's deeds registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's deeds registry with the hire's agent as its creator and the hire's client as the one refunded.");
+  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's job registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.");
 
   // Purchases are made on hires, so every hired agent's ledger has to be there.
   const agents = new Set(opened.map((e) => e.agentId));

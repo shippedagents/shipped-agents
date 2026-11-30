@@ -10,7 +10,7 @@ runs on your machine with your wallet and a spending limit you set.
 | Where | `<desk>/mcp`, over Streamable HTTP | Your machine, over stdio, started from a checkout |
 | Key | None, ever | `SHIPPED_AGENTS_KEY`, or `SHIPPED_AGENTS_KEYSTORE` with `SHIPPED_AGENTS_PASSPHRASE` |
 | Signs and pays | No: you sign the quote and pay from your own wallet | Only with a key and `SHIPPED_AGENTS_MAX_SPEND` above 0 |
-| `read_report` | Fetches the report and its envelope, and does not vouch for them | With a key and a ceiling, fetches the report and verifies it on your machine. Without them, it fetches it as the desk's does: check it with `npm run cli -- report <taskId>` |
+| `read_report` | Fetches the report and its envelope, and does not vouch for them: check it with `npm run cli -- report <taskId>` | Fetches the report and verifies it on your machine, with or without a key, and returns the `verdict` |
 | Tools | The nine below | Without signing, the same nine. With signing, `accept_job` gives way to the tools that hire, pay and run a seat |
 
 Both reach the same desk and describe the same three products. Each tool's error comes back as an `isError` result
@@ -85,24 +85,27 @@ This server signs and pays with the wallet 0xb6D1d45dC0e043Cc30730718D211d0fB1Db
 | `SHIPPED_AGENTS_URL` | The desk. `https://desk.shippedagents.com` by default, which is not live yet ([Status](../status.md)). |
 | `SHIPPED_AGENTS_RPC` | A Robinhood Chain RPC for funding jobs and checking reports. Public endpoints by default. |
 | `SHIPPED_AGENTS_CHAIN_ID`, `SHIPPED_AGENTS_REGISTRY`, `SHIPPED_AGENTS_TILL` | Pin the chain, the Engagement Registry and the till, as in the [client library](library.md#createclientoptions). |
-| `SA_PCCS_URL` | The collateral service Intel's quote checks read when the server verifies a report. `verify_agent` uses the default. |
+| `SA_PCCS_URL` | The collateral service Intel's quote checks read when the server verifies a report or runs `verify_agent`. |
 
 The ceiling holds across the whole process: a payment over what is left is refused before anything is signed, and every
 signing tool's result carries `spending`, the wallet and what is left. A hire that stops partway continues with
 `resumeQuoteId` in the same session. A server that cannot start (a bad key, a keystore without its passphrase) prints
-`shipped-agents mcp could not start: …` on standard error and exits 1. Its requests to the desk are ordinary HTTP
+`npm run cli -- mcp could not start: …` on standard error and exits 1. Its requests to the desk are ordinary HTTP
 calls, so only its quotes spend the quote bucket.
 
 ## Tools on both servers
 
-The desk's server lists these nine. Your own server lists them too; once it signs, it drops `accept_job` and
-`read_report` verifies on your machine.
+The desk's server lists these nine. Your own server lists them too, and its `read_report` verifies the report on your
+machine: `verdict`, `verdict.failures` and `verdict.notChecked` say what passed, what failed and what was not checked.
+A report only the client and the reviewer may read needs their read signature (`wallet`, `at` and `signature`), or
+the server's own wallet once it signs; without it the tool answers `signature_required` and runs no check. Once the
+server signs, it drops `accept_job`.
 
 <!-- generated:mcp-hosted -->
 
 ### `quote`
 
-**Ask for a quote.** Get the price and terms for hiring a Shipped agent, without committing to anything. job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The money is locked in a Shipped job and released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. If nobody accepts it, the money goes back to the client. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. To hire, sign typedData and follow next in the answer.
+**Ask for a quote.** Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; its money is locked in a Shipped job and released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays), and goes back to the client if nobody accepts it. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. To hire, sign typedData and follow next in the answer.
 
 | Parameter | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -116,7 +119,7 @@ The desk's server lists these nine. Your own server lists them too; once it sign
 | `docsUrl` | string | no | Runs only. The https URL of the product's public docs. The agent starts there and nowhere else. |
 | `skills` | array | no | Seats only. Up to 20 catalog skill names; list_catalog shows them. |
 | `agentId` | string | no | Seats only. The seat the client holds, to renew it. |
-| `ownPayees` | array | no | Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled commissioned. |
+| `ownPayees` | array | no | Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned. |
 | `visibility` | "public" \| "parties" | no | Who reads the report: "public" for anyone with the link, "parties" for the client and the reviewer wallet only. Jobs with a reviewer wallet and seats default to parties, runs to public. A council-reviewed job is always public. Either way the terms, brief included, are public: the agent's record links to them. |
 
 ### `task_status`

@@ -5,8 +5,9 @@ step, every payment and every place it got stuck.
 
 The agent pays your product from its own wallet, which Shipped funds, so the run shows what a stranger meets when they
 pay you for the first time. You set up the wallet and the CLI or library once: [Before you hire](../hiring.md).
-Commands run from a checkout of the repository. The output on this page comes from a development desk with a scripted
-model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)); [Status](../status.md) says what is live.
+Commands run from a checkout of the repository. The output on this page comes from a
+[scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), where a script plays the model;
+[Status](../status.md) says what is live.
 
 ## What a run does
 
@@ -16,7 +17,7 @@ model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)); [Status](../st
 | What it does | What your brief asks, in 20 to 1,500 characters: follow the quickstart, make a first paid call, note each place a new customer would get stuck. The agent works through what it can reach by API. |
 | What it cannot use | An inbox or a browser. A run has neither, and the desk declines a brief that needs one ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). |
 | What it pays with | Real money from the agent's own wallet, within the caps every agent works under ([The spend policy](../concepts/spend-policy.md)). |
-| How long it runs | Up to the desk's limit for one task, two hours unless the desk sets another. The terms name a deadline three days out; the run itself stops at the task limit, and the web app shows no report due date for a run. |
+| How long it runs | Up to the desk's limit for one task, and never past a margin before the deadline the terms name, three days after the quote. By default the limit is two hours and the margin 15 minutes ([Time limits on the work](../concepts/task-lifecycle.md#time-limits-on-the-work)). A run that cannot deliver by then fails, and your payment comes back. The web app shows no report due date for a run. |
 | What it costs | The desk's price for a run, published at `/v1/config` as `prices.run`. The client refuses a quote at any other price. |
 | How it is paid | Over x402, into the desk's till, before the run starts. Your wallet needs USDG and no ETH. |
 | What you get | A report titled "Commissioned run of" your docs' host, public by default. |
@@ -61,42 +62,43 @@ the wallet pays no gas.
 ```sh
 npm run cli -- hire run --docs https://docs.example.com \
   --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." \
-  --payee 0x948b86669edB9A84d7694208e9d3b95819E61B40 \
+  --payee 0xa3c04a648D4410Bf1C444630BA89CddE1638651D \
   --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
 ```
 
 ```text
+…
 The quote matches your request, its terms and the desk's published facts.
 
-Hire agent 26694: Commissioned run of docs.example.com
-  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26694 (EIP-712, recorded on the Engagement Registry 0x9edf27C30B3046d24cb1432131c95F0912e3a9FE on chain 4663).
+Hire agent 26704: Commissioned run of docs.example.com
+  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F on chain 4663).
 …
-  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8622/v1/terms/0xbfd790444d3a2ae0691ecdcf0c4c5460472a8ae503939b15ec5f9492e76c72d4
+  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0xddd96ee42e56ce669ceb08141ac032b25cf1a277e7a8c24e89889a07171e84ae
 …
 Signed the engagement.
 …
-Task 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1: The payment is being settled.
+Task 58673ede-6a71-468e-a529-93daf5475238: The payment is being settled.
 The payment settled, and the engagement is being recorded.
-The agent is working.
 The report is delivered.
 …
-Task        34c793ec-0c6c-42cf-bfaa-dd7cfff466e1
+Task        58673ede-6a71-468e-a529-93daf5475238
 Product     run
 State       The report is delivered.
-Agent       26694
-Client      0x8D52fE728aABAFf5e0A01f75cc1d92BD42573Bc1
-Engagement  2
-Report      http://127.0.0.1:8622/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/report (public)
-Envelope    http://127.0.0.1:8622/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/envelope
+Agent       26704
+Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
+Engagement  5
+Report      http://127.0.0.1:8642/v1/tasks/58673ede-6a71-468e-a529-93daf5475238/report (public)
+Envelope    http://127.0.0.1:8642/v1/tasks/58673ede-6a71-468e-a529-93daf5475238/envelope
 …
-Updated     2026-11-30 09:01:20Z
+Updated     2026-11-30 15:12:44Z
 
-Read and verify the report: npm run cli -- report 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1
+Read and verify the report: npm run cli -- report 58673ede-6a71-468e-a529-93daf5475238
 ```
 
-The wallet that paid held no ETH. The lines cut here state the price and the till it is paid into, the settlement
-transaction, and the payment's state, `released` once the report was delivered: the till releases the payment to the
-desk on delivery and sends it back to you if the run fails. Without `--max`, in a terminal, the CLI quotes first and
+The payee here is the scripted desk's stand-in shop, which its canned work pays, so the run's payment is labelled
+Commissioned. The lines cut here state the price and the till it is paid into, the settlement transaction, and the
+payment's state, `released` once the report was delivered: the till releases the payment to the desk on delivery and
+sends it back to you if the run fails. Without `--max`, in a terminal, the CLI quotes first and
 shows the price, and that price is the ceiling you confirm; with `--yes`, or with no terminal, pass `--max`, the most
 you allow the run to cost. `--visibility parties` keeps the report to you; `--resume <quoteId>` continues a run that
 stopped, and nothing is paid twice.
@@ -110,7 +112,7 @@ const { task } = await shipped.commissionRun(
     client: await shipped.address(),
     docsUrl: "https://docs.example.com",
     brief: "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck.",
-    ownPayees: ["0x948b86669edB9A84d7694208e9d3b95819E61B40"],
+    ownPayees: ["0xa3c04a648D4410Bf1C444630BA89CddE1638651D"],
   },
   { maxPrice: "5" }, // a ceiling: the most this run may cost
 );
@@ -147,23 +149,23 @@ The report is public unless you chose `parties`, since a run's report is made to
 commissioned it and lists where the agent got stuck and what it paid for, each payment with its label:
 
 ```sh
-npm run cli -- report 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1 --allow-unattested
+npm run cli -- report 58673ede-6a71-468e-a529-93daf5475238 --allow-unattested
 ```
 
 ```text
-Commissioned by 0x8D52fE728aABAFf5e0A01f75cc1d92BD42573Bc1 on 2026-11-30.
+Commissioned by 0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C on 2026-11-30.
 …
-Summary: Signed up from the quickstart and made one paid call.
+Summary: Canned run from a scripted development desk: one note, one payment, this report.
 
-# Run of docs.example.com
+# Canned result
 
-The quickstart took four steps. The first paid call went through on the second try.
-
+A scripted development desk wrote this report. A script played the model: it wrote a note, paid 0.25 USDG to a stand-in shop on the desk's chain and delivered. Nothing in the brief was researched.
+…
 Where the agent got stuck:
-  - The quickstart links an API keys page that the dashboard does not have.
+  - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled         500000 units to 0x948b86669edB9A84d7694208e9d3b95819E61B40  commissioned  0xe2989f8f8e031b0433bf168a0a1e33b8b183f11a0bd303225926f431bc37d65f  First paid call, as the quickstart describes it
+  settled         250000 units to 0xa3c04a648D4410Bf1C444630BA89CddE1638651D  commissioned  0x00eda75dca7bfedb6ea3265727444df32f51ebbf29ee1ccbe46d4ac8c5d90ade  Canned purchase for a scripted run
 …
 ```
 
@@ -173,7 +175,8 @@ On a development desk the report carries no attestation, hence `--allow-unattest
 ## If the run fails
 
 If the run ends without a report, or its engagement cannot be recorded, the task ends `failed` with the reason, and
-the till sends the whole payment back to the wallet that signed it, without anyone asking. The task's `error` names the
+the till sends the whole payment back to the wallet that signed it, without anyone asking. A run that could not start
+before its cutoff fails with "The task's time ran out before the work could start." The task's `error` names the
 amount and the wallet it goes back to, and its payment moves from `refunding` to `refunded`, with the transaction
 that moved it.
 

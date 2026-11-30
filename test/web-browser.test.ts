@@ -654,7 +654,7 @@ it("seat mail contacts on a desk without mail say so before anything is signed, 
   await seatTab(page, "Mail contacts");
   await page.getByText("No contacts yet.").waitFor({ timeout: 20_000 });
   await page.getByText("This seat has no inbox yet. It writes only to the addresses allowed here, and only mail from them wakes it.", { exact: true }).waitFor();
-  assert.equal(await page.getByText("This desk has no mail yet").count(), 1, "the desk's mail is off, and the page says so up front");
+  assert.equal(await page.getByText("This desk has no mail").count(), 1, "the desk's mail is off, and the page says so up front");
   await page.getByText("Seat inboxes are not switched on here, so contacts cannot be added. Messages and schedules work as usual.").waitFor();
   assert.equal(await page.getByRole("button", { name: /^Sign and allow/ }).count(), 0, "no action the desk always refuses");
   assert.equal(await page.getByLabel("Allow addresses").count(), 0);

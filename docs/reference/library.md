@@ -69,8 +69,9 @@ and your script's imports (such as `viem/accounts`) need those packages in your 
 | `deeds` | address | Shipped's job registry | The contract Shipped jobs live on, read by the report's `evidence` check. |
 | `now` | `() => number` | the system clock | Unix seconds, for signed times and quote margins. |
 
-An amount option that is not a USDG decimal with at most six decimals throws the error Shipped's SDK raises, with code
-`bad_amount`.
+An amount in `limit`, `maxPrice` or a top-up that is not a USDG decimal with at most six decimals throws a
+`ShippedError` with code `bad_amount`, such as "The limit has to be a USDG amount with up to six decimals, such as 25
+or 0.25."
 
 ### `nodeChecks(options)`
 
@@ -174,7 +175,8 @@ already funded on chain is left alone. If the task leaves `opening` for any stat
 returns it as it is.
 
 Funding sends transactions, so the wallet needs USDG and a little ETH on Robinhood Chain. Errors from the chain or the
-SDK while funding pass through unchanged, and the amount is given back to `limit`.
+SDK while funding come back as this client's own, such as `no_usdg`, `no_gas` or `chain_unavailable`, and the amount is
+given back to `limit`.
 
 ### `commissionRun(request, options?)` and `takeSeat(request, options?)`
 
@@ -182,8 +184,9 @@ Commission a run, or take or renew a seat: quote, check, `confirm`, sign the eng
 `hireJob` options and `maxPrice`, the most this payment may be in USDG. They return `{ hire, task }`: the task
 is in `paying` after a new payment, and as it stands when a hire is resumed.
 
-Beyond the quote checks, a run's price must be the desk's published run price, and a seat's bill its published fee plus
-any usage it itemises (usage appears only on a renewal). The payment is checked before the wallet signs it:
+Beyond the quote checks, a run's price must be the desk's published run price. A seat's terms carry its bill as
+totals, `bill: { fee, usage: { due } | null, total }`: the fee must be the published one, the total the fee plus
+`usage.due`, and only a renewal may bill usage. The payment is checked before the wallet signs it:
 
 - the desk's `402` must offer an x402 v2 `exact` payment of exactly the quoted price, in USDG on the desk's chain, to
   the till (published or pinned), for this resource, with the USDG token domain;
@@ -301,17 +304,18 @@ gives the exact messages and hashes.
 | `seat.message(agentId, text)` | `POST /v1/seats/{id}/messages` | `{ taskId, status, warnings }`. A message the desk already has throws `already_sent`. |
 | `seat.results(agentId, { before?, limit? })` | `GET /v1/seats/{id}/messages` | `{ messages, next }`, newest first; `limit` 1 to 100, 20 by default; pass `next` as `before`. |
 | `seat.result(agentId, taskId)` | `GET /v1/seats/{id}/messages/{taskId}` | One message and what came of it. |
-| `seat.usage(agentId)` | `GET /v1/seats/{id}/usage` | Usage by month, bills and caps. |
-| `seat.notes.list(agentId)` | `GET /v1/seats/{id}/notes` | `{ notes: [{ name, bytes, markdown }], notebook }`. |
-| `seat.notes.read(agentId, name)` | `GET /v1/seats/{id}/notes/{name}` | One note, as Markdown text. |
-| `seat.notes.export(agentId)` | `GET /v1/seats/{id}/notebook` | Every note in one Markdown file. |
+| `seat.usage(agentId)` | `GET /v1/seats/{id}/usage` | Usage by month, bills and caps. Each paid bill's `usage` itemises what the renewal billed; the renewal's terms carry only the usage due. |
+| `seat.notes.list(agentId)` | `GET /v1/seats/{id}/notes` | `{ notes: [{ name, bytes, url }], notebook }`. `url` is each note's download address. A note whose stored copy cannot be opened is listed with `bytes: null` and `unreadable: true`. |
+| `seat.notes.read(agentId, name)` | `GET /v1/seats/{id}/notes/{name}` | One note, as Markdown text. An unreadable note answers `409 note_unreadable`. |
+| `seat.notes.export(agentId)` | `GET /v1/seats/{id}/notebook` | Every readable note in one Markdown file, which names any it left out. |
+| `seat.notes.remove(agentId, name)` | `POST /v1/seats/{id}/notes/{name}/delete` | Signs a seat action and removes the note, `{ deleted }`. The agent can write it again. |
 | `seat.contacts.list(agentId)` | `GET /v1/seats/{id}/contacts` | `{ contacts }`. |
 | `seat.contacts.allow(agentId, addresses)` | `POST /v1/seats/{id}/contacts` | `{ added, contacts }`: the addresses the seat may write to and be woken by. |
 | `seat.schedules.list(agentId)` | `GET /v1/seats/{id}/schedules` | `{ schedules }`. |
 | `seat.schedules.add(agentId, { text, days?, times, timeZone? })` | `POST /v1/seats/{id}/schedules` | `{ schedule }`. `days` defaults to all seven (`sun` to `sat`), `timeZone` to `UTC`; every field is sent and signed. |
 | `seat.schedules.delete(agentId, scheduleId)` | `POST /v1/seats/{id}/schedules/{scheduleId}/delete` | `{ deleted }`. |
 | `seat.topup(agentId, { model?, spend? }, { maxPrice? })` | `POST /v1/seats/{id}/topups`, then its `pay` | `{ topup }`. Orders model use and spending in USDG with a signed request, checks the desk priced it at exactly the sum (`CheckFailed` `price`), then pays over x402 under the checks a hire's payment gets. |
-| `seat.cancelRenewal(agentId)` | `POST /v1/seats/{id}/renewal/cancel` | `{ seat, refunded }`: the seat, and the renewals refunded. |
+| `seat.cancelRenewal(agentId)` | `POST /v1/seats/{id}/renewal/cancel` | `{ seat, refunded }`: the seat, and the renewals refunded. Takes back a paid renewal whose month has not started; with none, throws `DeskRefusal` `no_renewal`. |
 | `seat.deleteData(agentId)` | `POST /v1/seats/{id}/data/delete` | `{ deleted, parts: [{ name, clean }], at }`. It cannot be undone. |
 | `seat.skills.list(agentId)` | `GET /v1/seats/{id}/skills` | `{ skills }`. Public, unsigned. |
 | `seat.skills.install(agentId, bundle)` | `POST /v1/seats/{id}/skills` | `{ name, version, hash, warnings, files }`. `bundle` is `{ files: [{ path, content }] }` with base64 content, as `npm run cli -- skills pack` writes it from a checkout. |
@@ -353,9 +357,8 @@ covers review.
 
 ## Errors
 
-Every error the client throws itself is a `ShippedError` with a stable `code` and a message that says what to do. The
-classes are exported from `src/client.ts`. Amount options and the funding step can also throw the error of Shipped's
-job SDK, `CallsError`, which carries a `code` too.
+Every error the client throws is a `ShippedError` with a stable `code` and a message that says what to do; an error
+from Shipped's job SDK comes back as one too. The classes are exported from `src/client.ts`.
 
 | Class | `code` | Extra fields | When |
 | --- | --- | --- | --- |
@@ -379,6 +382,7 @@ job SDK, `CallsError`, which carries a `code` too.
 | `wallet_refused` | The EIP-1193 wallet shared no address. |
 | `no_rpc` | No RPC for a chain other than 4663. |
 | `no_registry` | The desk publishes no Engagement Registry. |
+| `bad_amount` | An amount in `limit`, `maxPrice` or a top-up that is not USDG with at most six decimals. |
 | `limit_required` | A payment with neither `limit` nor `maxPrice`. |
 | `bad_resume` | The saved hire is of another product. |
 | `not_open` | The desk gave no job to fund yet. Run the hire again. |

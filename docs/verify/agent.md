@@ -12,56 +12,60 @@ From a checkout of the repository with Node 24, where `npm run cli --` starts th
 npm run cli -- verify agent <agentId>
 ```
 
-`npm run cli -- verify <agentId>` is the same command. No agent is deployed yet ([Status](../status.md)), so every example
-on this page ran against a development desk on a local fork of Robinhood Chain. That desk answered on port 8672 and its
-fork on 8671. A desk from [Run a development desk](../tutorials/development-desk.md) answers on 8642, with its fork on
-8641 and a registry address of its own. These environment variables point `verify` at the example desk:
+`npm run cli -- verify <agentId>` is the same command. No agent is deployed yet ([Status](../status.md)), so the
+examples on this page ran against a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk)
+on a local fork of Robinhood Chain, after the hires that page walks through and a few more. Its
+`ops/out/scripted-desk.env` sets these variables, which point `verify` at that desk, its fork and its registry:
 
 ```sh
-export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
-export SHIPPED_AGENTS_REGISTRY=0x37a08b8F0F977C6DFaAa03FE1866b9367E405c73
-npm run cli -- verify agent 26695 --allow-unattested
+export SHIPPED_AGENTS_URL=http://127.0.0.1:8642 SHIPPED_AGENTS_RPC=http://127.0.0.1:8641
+export SHIPPED_AGENTS_REGISTRY=0xf25cd8e23a70ad0c2c0eed6ae440e2aab94b4d4f
+npm run cli -- verify agent 26704 --allow-unattested
 ```
 
 ```text
-Agent 26695 on chain 4663
+Agent 26704 on chain 4663
 
-Registry     0x37a08b8F0F977C6DFaAa03FE1866b9367E405c73
+Registry     0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F
 Identity     0x8004A169FB4a3325136EB29fA0ceB6D2e539a432
-Provider     0x0aFd3402df0Ec93038FcF6BECbb426046163e11C
-Owner        0xa687B3f190FF18223D32D5e15e461A272C699D82
-Wallet       0xa687B3f190FF18223D32D5e15e461A272C699D82
-Agent URI    http://127.0.0.1:8672/agents/26695/registration.json
-Runtime      dev, recorded 2026-11-30T09:01:45Z
+Provider     0x903A58265692Bc7067d47171195365A28484Fe7c
+Owner        0xf6214aD3ec260C456987415A89a7488b5BdF2542
+Wallet       0xf6214aD3ec260C456987415A89a7488b5BdF2542
+Agent URI    http://127.0.0.1:8642/agents/26704/registration.json
+Runtime      dev, recorded 2026-11-30T15:08:46Z
 Measurement  0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
-Evidence     http://127.0.0.1:8672/agents/26695/evidence.json
+Evidence     http://127.0.0.1:8642/agents/26704/evidence.json
 
 Not checked (2)
   --    allowed                No list of released compose hashes was given, so any measured compose is accepted. Pass the hashes published with each release.
   --    attested               Not attested: the evidence comes from a development runtime, accepted because --allow-unattested was given.
 
 Passed (12)
-  ok    agent                  Agent 26695 exists on the Identity Registry.
-  ok    provider               The registry names 0x0aFd3402df0Ec93038FcF6BECbb426046163e11C as the provider.
-  ok    wallet                 The agent wallet is 0xa687B3f190FF18223D32D5e15e461A272C699D82.
+  ok    agent                  Agent 26704 exists on the Identity Registry.
+  ok    provider               The registry names 0x903A58265692Bc7067d47171195365A28484Fe7c as the provider.
+  ok    wallet                 The agent wallet is 0xf6214aD3ec260C456987415A89a7488b5BdF2542.
   ok    runtime                The registry holds a current runtime record.
   ok    age                    The evidence was recorded 0 days ago; the limit is 30.
   ok    event                  Found the RuntimeSet event that published the record.
-  ok    fetch                  Fetched the evidence from http://127.0.0.1:8672/agents/26695/evidence.json.
+  ok    fetch                  Fetched the evidence from http://127.0.0.1:8642/agents/26704/evidence.json.
   ok    hash                   The document hashes to the evidenceHash on chain.
   ok    format                 Format shipped-agents/runtime-evidence/v1.
-  ok    subject                Agent 26695 on chain 4663, wallet 0xa687B3f190FF18223D32D5e15e461A272C699D82.
+  ok    subject                Agent 26704 on chain 4663, wallet 0xf6214aD3ec260C456987415A89a7488b5BdF2542.
   ok    binding                The document carries the binding the registry computes for this agent and wallet now.
   ok    compose                sha256 of the app compose is the measurement on chain.
 
-Engagements (2)
-  #1  0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2  from 2026-11-30T09:02:20Z to 2026-12-04T11:02:20Z  active
-  #2  0xa39AD6Cb4c4A326a5ffCE19Da57866a240DEE9B2  from 2026-11-30T09:03:54Z to 2026-12-10T09:03:49Z  active
+Engagements (5)
+  #1  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:09:48Z to 2026-12-06T15:09:49Z  active
+  #2  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:10:59Z to 2026-12-10T15:10:59Z  active
+  #4  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:12:31Z to 2026-12-04T16:17:32Z  active
+  #5  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:12:41Z to 2026-12-10T15:12:42Z  active
+  #6  0x1683F8960E02D927978D10a6aFB02540B32DFBFA  from 2026-11-30T15:13:25Z to 2026-12-06T15:13:18Z  active
 
 NOT FULLY CHECKED: no check failed, and 2 items were not checked: allowed, attested. Each says above what would check it.
 ```
 
-The command exited with 3. The header names what was read: the Engagement Registry, the Identity Registry it is bound
+The command exited with 3. The list skips engagement 3, which hired the desk's seat agent. The header names what was
+read: the Engagement Registry, the Identity Registry it is bound
 to, the provider, the agent's owner and wallet, its `tokenURI`, and the runtime record. Then come the checks, grouped
 as failed, not checked and passed, then every engagement on the registry with its client and period, any warnings, and
 one verdict line.
@@ -80,9 +84,13 @@ one verdict line.
 6. Intel's collateral for the quote, from Phala's PCCS unless `SA_PCCS_URL` names another.
 
 Pass `--registry` (or set `SHIPPED_AGENTS_REGISTRY`) with an address you trust from elsewhere, so the desk does not
-choose the registry you check against. A variable that is not an address is ignored, so check the `Registry` line of
-the report. `--rpc` (or `SHIPPED_AGENTS_RPC`) is any Robinhood Chain endpoint; public endpoints are used when you give
-none, and any honest node gives the same answers.
+choose the registry you check against. `--registry` comes first; a variable that is not an address stops the command
+with exit 2 before anything is read. `--rpc` (or `SHIPPED_AGENTS_RPC`) is any Robinhood Chain endpoint; public
+endpoints are used when you give none, and any honest node gives the same answers.
+
+When no registry is given and the desk cannot be reached, the command stops with exit 4 and names the desk it tried:
+"Verification could not run: The desk at … (…) could not be reached. Name the desk with --desk <url> or
+SHIPPED_AGENTS_URL." ([Exit codes](../verify.md#exit-codes) has an example.)
 
 ## Every line
 
@@ -91,16 +99,16 @@ Lines run in this order. Where a line says the run stops, the lines after it do 
 | Line | Passes when | Fails when |
 | --- | --- | --- |
 | `agent` | The Identity Registry has an owner for the id | No such agent: the registry reverts the read. The run stops. An RPC that fails ends the run as `Verification could not run` (exit 4) instead |
-| `provider` | The Engagement Registry names a provider now | No provider: none was named, or the agent was transferred since |
+| `provider` | The Engagement Registry names a provider now | No provider on this Engagement Registry: the agent was never set up on it, as with an id from another desk, or it was transferred since. The detail reads "Agent … is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against." The run stops, so this is the one failed line |
 | `wallet` | The agent has a wallet on the Identity Registry | The wallet was cleared, which a transfer does |
-| `runtime` | The registry holds a runtime record for the current provider and wallet | None was recorded, or the provider or wallet changed since. If any of these three fail, the run stops |
+| `runtime` | The registry holds a runtime record for the current provider and wallet | None was recorded, or the provider or wallet changed since. If `wallet` or `runtime` fails, the run stops here |
 | `age` | The record is at most `--max-age` days old by the chain's clock (30 by default) | It is older. Intel's TCB data changes, so old evidence says less |
 | `event` | A `RuntimeSet` event with the record's hash exists | The record has no matching event. The run stops |
 | `fetch` | The document could be downloaded from the event's URI | The URI did not answer, answered with an error, or was refused by the network guard. The run stops |
 | `hash`, `format`, `subject`, `binding`, `compose` | As in [What the checks establish](evidence.md#what-the-checks-establish) | The document was changed after it was recorded, is about another agent or an earlier wallet, or describes other code |
 | `attested` | Appears only as a failure | The evidence comes from a development runtime. The evidence checks stop here |
 | `quote`, `report_data`, `td_attributes` | The quote parses, carries this agent's binding, and the TD runs without debug, profiling, migration or service TDs and with SEPT_VE_DISABLE | The quote is for something else, or the TD's attributes let the host read or move it |
-| `attestation`, `event_log`, `boot_log`, `rtmr3`, `runtime_events` | The quote, the event log and dstack's attestation agree, and the log replays to the quote's measurements | Any of them was edited |
+| `attestation`, `event_log`, `boot_log`, `rtmr3`, `runtime_events` | The quote, the event log, the VM configuration and dstack's attestation agree, and the log replays to the quote's measurements | Any of them was edited |
 | `compose_event`, `app_id`, `instance_id`, `os_image` | The measured values are the document's | The document claims values the hardware did not measure |
 | `key_provider` | Keys come from a key management service | Keys came from somewhere else |
 | `images_pinned` | Every container image is pinned by digest | An image could change without changing the measurement |
@@ -143,7 +151,7 @@ development desk's compose hash pinned, `allowed` moves from not checked to pass
 
 ```sh
 echo '{"composeHashes":["0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe"]}' > pins.json
-npm run cli -- verify agent 26695 --allow-unattested --pins pins.json
+npm run cli -- verify agent 26704 --allow-unattested --pins pins.json
 ```
 
 ```text
@@ -157,7 +165,7 @@ A file that is not a pins file stops the command with exit 2 before anything is 
 
 ```sh
 echo '{"composeHashes":["0x12"],"extra":1}' > pins.json
-npm run cli -- verify agent 26695 --pins pins.json
+npm run cli -- verify agent 26704 --pins pins.json
 ```
 
 ```text
@@ -219,8 +227,9 @@ FAILED: attested
 
 With it, `attested` is listed as not checked, so a development desk reaches exit 3 at best and never `VERIFIED`.
 
-When the document the runtime record points to does not answer, the run stops at `fetch`. On the same fork, agent
-26694 was registered by a desk whose data had since been deleted:
+When the document the runtime record points to does not answer, the run stops at `fetch`. A scripted desk serves
+every agent it registered, so this example comes from an earlier development desk on a fork, where agent 26694 had been
+registered by a desk whose data was since deleted:
 
 ```text
 Failed (1)

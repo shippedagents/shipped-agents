@@ -163,7 +163,7 @@ export function priceOf(request: QuoteRequest, config: Config): bigint {
   if (request.product === "seat") return config.prices.seat;
   const amount = usdgToUnits(request.amount, "amount");
   if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${Number(config.prices.jobMin) / 1e6} USDG.`);
-  if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${Number(config.prices.jobMax) / 1e6} USDG for now.`);
+  if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${Number(config.prices.jobMax) / 1e6} USDG.`);
   return amount;
 }
 

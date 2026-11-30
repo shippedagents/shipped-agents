@@ -59,8 +59,15 @@ when the matching option is not given:
 | `SA_PCCS_URL` | | The PCCS Intel's collateral is fetched from. Phala's by default |
 
 The rest of the command line reads the same names. When they are unset, `SA_RPC_URL` and `SA_ENGAGEMENT_REGISTRY` are
-read instead. A registry variable that is not an address is ignored, and the desk then names the registry;
-`--registry` refuses a malformed address with exit 2.
+read instead. `--registry` comes first, and refuses a malformed address with exit 2. Without it, a registry variable
+that is not an address stops the command with exit 2 before anything is read:
+
+```text
+SHIPPED_AGENTS_REGISTRY is not an address. Set it to the Engagement Registry's address, or unset it to read the registry from the desk.
+```
+
+A `--desk` or `SHIPPED_AGENTS_URL` that is not a URL stops it the same way: "--desk is the desk's address, such as
+https://desk.shippedagents.com."
 
 ### Options
 
@@ -85,10 +92,24 @@ Every command uses the same codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | Every check passed, and nothing was left unchecked. The last line starts `VERIFIED` |
-| 1 | A check failed. The last line starts `FAILED` and names the checks. A desk export or an evidence address that does not answer, or that the network guard refuses, is a failed check (`export`, `exports`, `fetch`) |
-| 2 | The command line was wrong: an unknown option, a missing or malformed agent id, or a bad `--registry`, `--max-age`, `--chain-rpc` or pins file. Nothing was checked. A desk whose `/v1/config` names a registry that is not an address ends here too |
+| 1 | A check failed. The last line starts `FAILED` and names the checks. A desk export that answers with an error is a failed check (`export`, `exports`), and so is an evidence address that does not answer or that the network guard refuses (`fetch`) |
+| 2 | The command line was wrong: an unknown option, a missing or malformed agent id, a bad `--registry`, `--desk`, `--max-age`, `--chain-rpc` or pins file, or a `SHIPPED_AGENTS_URL` or registry variable that is not a URL or an address. Nothing was checked. A desk whose `/v1/config` names a registry that is not an address ends here too |
 | 3 | No check failed, and some items were not checked. The last line starts `NOT FULLY CHECKED` and names them. Intel's collateral that could not be fetched leaves `intel` here |
-| 4 | The check could not run: the RPC failed (a timeout, a 429, a 503), or no registry was given and the desk's `/v1/config` could not be read or names none. The command prints `Verification could not run: …` and judges nothing. Only a contract revert means an agent does not exist |
+| 4 | The check could not run: the desk could not be reached or did not answer in time, the RPC failed (a timeout, a 429, a 503), or no registry was given and the desk's `/v1/config` answered with an error or names none. The command prints `Verification could not run: …` and judges nothing. Only a contract revert means an agent does not exist |
+
+A desk that cannot be reached stops `verify ledger` and `verify numbers` at exit 4, and `verify agent` too when the
+registry has to be read from it. The message names the address and where it came from (`from --desk`,
+`from SHIPPED_AGENTS_URL` or `the default`):
+
+```sh
+npm run cli -- verify agent 1 --desk http://127.0.0.1:9
+```
+
+```text
+Verification could not run: The desk at http://127.0.0.1:9 (from --desk) could not be reached. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.
+```
+
+A desk that does not answer within 30 seconds reads "did not answer in time" instead.
 
 ## Reading the report
 
@@ -120,9 +141,11 @@ model did one job and one run; no single script in the repository sets that up. 
 within 30 seconds of being provisioned.
 
 The agent ids, addresses and ports on these pages come from the development desks the examples ran on. The same ids
-belong to other agents on the live Identity Registry, so checking one of them against the public chain fails on its
-provider and runtime records. Use the ids, registry and address your own desk prints, and pass its address with
-`--desk` or `SHIPPED_AGENTS_URL`: `verify agent` reads the registry from the desk when you name none.
+belong to other agents on the live Identity Registry, so checking one of them against another Engagement Registry
+fails one check, `provider`: "Agent … is on the Identity Registry but not on this Engagement Registry, so no desk that
+uses this registry runs it. Check the agent id, or the desk you verify against." Use the ids, registry and address your
+own desk prints, and pass its address with `--desk` or `SHIPPED_AGENTS_URL`: `verify agent` reads the registry from the
+desk when you name none.
 
 Each command's page states what it cannot show on any desk:
 [verify agent](verify/agent.md#what-a-passing-agent-shows-and-what-it-does-not),

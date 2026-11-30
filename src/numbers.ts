@@ -193,7 +193,7 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
       title: "Accepted-job rate",
       value: { accepted, of: ended.length, percent: acceptedShare },
       display: of(accepted, ended.length, ended.length === 1 ? "ended job" : "ended jobs", acceptedShare),
-      method: "Funded jobs that have ended, and how many of them the reviewer accepted, as Shipped's deeds registry records each ruling. Rejected, conceded and silently refunded jobs count against it; jobs refunded without a ruling are left out.",
+      method: "Funded jobs that have ended, and how many of them the reviewer accepted, as Shipped's job registry records each ruling. Rejected, conceded and silently refunded jobs count against it; jobs refunded without a ruling are left out.",
     },
     {
       id: "fees",

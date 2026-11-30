@@ -52,9 +52,12 @@ the history of every change ([Skills](../skills.md#the-skill-hash-and-the-record
 
 ## Pick a catalog skill
 
-Name products in `skills` when you take the seat (up to 20), or add them later. A pick loads the version listed when
-you picked it and stays on it until you pick it again, which moves it to the version listed then, or until a renewal
-names it in its `skills`. When a product is withdrawn from the catalog, seats that picked it stop loading it.
+Name products in `skills` when you take the seat (up to 20), or add them later. The products in the seat's quote are
+picked once, when the seat opens. A pick loads the version listed when you picked it and stays on it until you pick
+it again, which moves it to the version listed then, or until a renewal names it in its `skills`; a renewal that names
+a product the seat has not picked adds it when the new month opens. When its publisher withdraws a product from the
+catalog, seats that picked it stop loading it, and it drops off the list above and the record's `current`. The
+record's `history` keeps it.
 
 <!-- tabs -->
 
@@ -285,9 +288,10 @@ await shipped.seat.secrets.delete(seatId, "crm-lookup", "CRM_API_KEY");
 ## When the seat ends
 
 A released seat's uploads, picks and secrets are wiped, and checked gone, before the agent works for anyone else.
-Deleting the seat's data wipes them at once and leaves the seat running empty; catalog products you named when you
-took the seat are picked again by its next message, so remove them after that message if you want none
-([Delete the seat's data now](seat-month.md#delete-the-seats-data-now)).
+Deleting the seat's data wipes them as soon as no message is running, and leaves the seat running empty
+([Delete the seat's data now](seat-month.md#delete-the-seats-data-now)). The picks from the seat's quote were made
+once, when it opened, so the next message does not bring them back; only a renewal quote that names products adds them
+again, when its month opens.
 
 ## The routes
 

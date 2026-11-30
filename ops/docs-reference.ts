@@ -143,7 +143,7 @@ const MONEY: Record<string, [string, string | null]> = {
   SA_PRICE_RUN: ["The price of a commissioned run, in USDG. Required outside development mode.", "`prices.run`"],
   SA_PRICE_SEAT: ["The price of a month of a seat, in USDG. Required outside development mode.", "`prices.seat`"],
   SA_CAPS: ["Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base.", "`caps`"],
-  SA_CAPS_TOTAL: ["A dollar total across chains, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules.", null],
+  SA_CAPS_TOTAL: ["Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules.", null],
   SA_SEAT_MODEL_CAP: ["What a seat may spend on model use in a month before new work waits for a top-up, in USDG.", "`seats.modelCap`"],
   SA_SEAT_SPEND_CAP: ["What a seat's agent may spend in a month before new work waits for a top-up, in USDG.", "`seats.spendCap`"],
   SA_USAGE_MARKUP_BPS: ["Added to a seat's model cost and spend when they are billed, in basis points.", "`seats.markupBps`"],
@@ -313,13 +313,26 @@ const THROWN: [RegExp, (m: RegExpMatchArray) => { status: number; code: string; 
   [/json\(\{ error: "([a-z_]+)", detail: (?=([\s\S]{0,300}?) \}(?:, (\d{3}))?\))/g, (m) => ({ status: Number(m[3] ?? 200), code: m[1]!, raw: m[2]! })],
 ];
 
-/** The pre-flight checks of Shipped's SDK, which a job quote answers with as 400 (src/quote.ts turns them into QuoteError). */
+/** The words src/quote.ts's registryRefusal answers each SDK refusal it rewrites with, by code. */
+function deskWording(): Map<string, string> {
+  const text = readFileSync(at("src/quote.ts"), "utf8");
+  const start = text.indexOf("function registryRefusal(");
+  if (start < 0) throw new Error("ops/docs-reference.ts: registryRefusal is no longer in src/quote.ts. Update deskWording.");
+  const body = text.slice(start, text.indexOf("\n}\n", start));
+  return new Map([...body.matchAll(/case "([a-z_]+)":\s*return new QuoteError\(error\.code,\s*(?=([\s\S]{0,400}))/g)].map((m) => [m[1]!, detailOf(m[2]!)]));
+}
+
+/**
+ * The pre-flight checks of Shipped's SDK, which a job quote answers with as 400. src/quote.ts rewords most of them for
+ * this product's parties, and a caller receives those words; the rest pass through as the SDK wrote them.
+ */
 function sdkFailures(): Failure[] {
   const file = "node_modules/@shippedcalls/sdk/src/jobs.ts";
   const text = readFileSync(at(file), "utf8");
   const start = text.indexOf("export function jobTerms(");
   const body = text.slice(start, text.indexOf("\nexport function", start + 1));
-  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: detailOf(m[1]!), file: "Shipped's SDK, job terms", reach: "http" as const }));
+  const desk = deskWording();
+  return [...body.matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)].map((m) => ({ status: 400, code: m[2]!, detail: desk.get(m[2]!) ?? detailOf(m[1]!), file: "Shipped's SDK, job terms", reach: "http" as const }));
 }
 
 function failures(): Failure[] {
@@ -394,7 +407,7 @@ function errorsBlock(): string {
   const limits = [
     "| Limit | Applies to | Burst | Refill |",
     "| --- | --- | --- | --- |",
-    `| \`ip\` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes count apart, with the same numbers | ${DEFAULT_LIMITS.ip.burst} | ${DEFAULT_LIMITS.ip.perMinute} a minute |`,
+    `| \`ip\` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes have a bucket of their own, with the same numbers | ${DEFAULT_LIMITS.ip.burst} | ${DEFAULT_LIMITS.ip.perMinute} a minute |`,
     `| \`quoteIp\` | Quotes from one network address, on top of \`ip\` | ${DEFAULT_LIMITS.quoteIp.burst} | ${DEFAULT_LIMITS.quoteIp.perMinute} a minute |`,
     `| \`quoteClient\` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | ${DEFAULT_LIMITS.quoteClient.burst} | ${DEFAULT_LIMITS.quoteClient.perMinute} a minute |`,
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,

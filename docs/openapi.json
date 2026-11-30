@@ -5814,7 +5814,7 @@
             }
           },
           "503": {
-            "description": "This desk has no mail yet.",
+            "description": "This desk has no mail.",
             "content": {
               "application/json": {
                 "schema": {

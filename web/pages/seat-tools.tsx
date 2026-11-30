@@ -466,7 +466,7 @@ export function ContactsTab() {
         </ul>
       )}
       {noMail ? (
-        <Notice title="This desk has no mail yet">
+        <Notice title="This desk has no mail">
           <p>Seat inboxes are not switched on here, so contacts cannot be added. Messages and schedules work as usual.</p>
         </Notice>
       ) : (

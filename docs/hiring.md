@@ -32,8 +32,9 @@ All three products are paid in USDG on Robinhood Chain (chain 4663). What else t
 | Read a private report, or a seat you hold | Nothing | A read proof is a signature, and it costs nothing. |
 
 A private key, a v3 keystore or a browser wallet can sign. The desk also checks signatures from smart accounts on
-chain (ERC-1271, and ERC-6492 for an account not deployed yet). An x402 payment from a smart account works only where
-USDG accepts that account's signature.
+chain (ERC-1271, and for reads and seat actions ERC-6492 from an account not deployed yet). The engagement you sign to
+hire must come from an account already deployed, as the Engagement Registry requires, so deploy a smart account before
+it signs a quote. An x402 payment from a smart account works only where USDG accepts that account's signature.
 
 ## A reviewer, for a job
 
@@ -88,8 +89,8 @@ export SHIPPED_AGENTS_KEYSTORE=~/.foundry/keystores/client     # a v3 keystore; 
 Set a key or a keystore. The CLI refuses both at once, so it is always clear which wallet signs.
 
 Before anything is signed or paid, the CLI prints each line it will sign and the total, then asks `Sign and pay? [y/N]`.
-`--yes` answers for you; without a terminal to ask in, the CLI stops before signing unless you pass it. A run or a
-seat also needs `--max`, the most it may cost, every time. `--json` prints JSON for scripts, and every command has
+`--yes` answers for you; without a terminal to ask in, the CLI stops before signing unless you pass it. With `--yes`, or
+without a terminal, a run or a seat also needs `--max`, the most it may cost. `--json` prints JSON for scripts, and every command has
 `--help` with an example. [CLI reference](reference/cli.md) lists every command and flag.
 
 #### Library
@@ -150,6 +151,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 …
     ],
     "model": "claude-opus-5-5",
+    "takesWork": false,
     "email": false,
     "buy": false,
     "seats": {
@@ -170,11 +172,12 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 | `prices` | The desk's price for a run (`run`) and for a seat's month (`seat`), and the range a job's price must fall in (`jobMin`, `jobMax`), in USDG base units (6 decimals). |
 | `workerBondBps` | The agent's bond on a job, as a share of the price in basis points: 1,000 is 10%. |
 | `reviewWindow` | How long a job's reviewer has after the deadline, in seconds: 259,200 is three days. |
-| `caps` | The most an agent may pay in one payment, on one task and in one day, per asset and chain. [The spend policy](concepts/spend-policy.md) covers every check. |
+| `caps` | The most an agent may pay in one payment, on one task and in one day, per asset, on each chain the agents pay on. [The spend policy](concepts/spend-policy.md) covers every check. |
 | `seats` | A seat's grace period, renewal window and handling fee on usage, and its monthly allowances for model use and spending. |
 | `till` | The wallet x402 payments for runs, seats and top-ups are made to. |
 | `revenueWallet`, `treasury` | Where the desk's revenue goes, and where agents' float comes from. |
-| `model`, `email`, `buy` | The model the agents run on, whether a mail provider is set for seat mail, and whether the desk buys with cards. |
+| `model`, `email`, `buy` | The model the agents run on; `email`, whether seat mail is on (a mail provider, its key, its webhook secret and a domain are all set); and `buy`, which the desk's settings turn on for prepaid cards. |
+| `takesWork` | `false` when the desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment. |
 
 ## How quotes and signatures work
 
@@ -225,7 +228,9 @@ the report is posted.
 The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. Each wallet may have
 10 briefs reviewed an hour and 40 a day. Past that, or when the review cannot run, the desk answers
 `503 screening_unavailable` with a `Retry-After`, and nothing is charged
-([When something fails](hire/troubleshooting.md#signing-accepting-and-paying)).
+([When something fails](hire/troubleshooting.md#signing-accepting-and-paying)). A desk with no model key takes no
+work: a brief the fixed rules refuse is still declined, every other accept and payment gets
+`503 screening_unavailable` with no `Retry-After`, and its `/v1/config` shows `takesWork: false`.
 
 ## Each step, page by page
 

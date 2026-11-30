@@ -95,7 +95,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
     "quote",
     {
       title: "Ask for a quote",
-      description: `Get the price and terms for hiring a Shipped agent, without committing to anything. ${PRODUCTS.split("\n")[1]?.slice(2)} Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
+      description: `Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; its money is locked in a Shipped job and released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays), and goes back to the client if nobody accepts it. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
       inputSchema: z.object({
         product: z.enum(["job", "run", "seat"]),
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
@@ -107,7 +107,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         docsUrl: z.string().optional().describe("Runs only. The https URL of the product's public docs. The agent starts there and nowhere else."),
         skills: z.array(z.string()).optional().describe("Seats only. Up to 20 catalog skill names; list_catalog shows them."),
         agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
-        ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled commissioned."),
+        ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned."),
         visibility: z.enum(["public", "parties"]).optional().describe(VISIBILITY),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

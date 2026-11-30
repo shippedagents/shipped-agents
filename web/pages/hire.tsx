@@ -457,7 +457,7 @@ function RunPage() {
               <span class="step-no">2</span>
               <h2 id="run-payees">Where your product is paid</h2>
             </header>
-            <p>Payments the agent makes to your own product are labelled commissioned on its public record, so they never count as demand. Payments to your product's site count as yours already; add any other address you are paid at.</p>
+            <p>Payments the agent makes to your own product are labelled Commissioned on its public record, so they never count as demand. Payments to your product's site count as yours already; add any other address you are paid at.</p>
             <Field id="run-payees-input" label="Payment addresses" optional hint="One address per line, at most 20." error={err("payees")}>
               <textarea class="mono" {...described("run-payees-input", { hint: true, error: err("payees") })} value={form.payees} rows={3} onInput={(e) => set({ payees: e.currentTarget.value })} placeholder="0x…" spellcheck={false} />
             </Field>
