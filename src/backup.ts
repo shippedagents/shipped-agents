@@ -126,7 +126,7 @@ async function* signedBody(body: ReadableStream<Uint8Array>, digest: string) {
  * a backup (`ops restore`), restore it, and return so the desk boots from it. Until then the desk's port answers
  * /health, /ready and `POST /v1/ops/restore` only. A data directory that holds a desk boots as it is.
  */
-export async function awaitRestore({ config, enclave, reads, log }: { config: Config; enclave: Pick<Enclave, "sealer" | "sealerAt">; reads: Pick<PublicClient, "verifyMessage">; log: Logger }) {
+export async function awaitRestore({ config, enclave, reads, log }: { config: Config; enclave: Pick<Enclave, "sealer" | "sealerAt">; reads: Pick<PublicClient, "verifyMessage" | "getCode">; log: Logger }) {
   const holding = occupied(config.dataDir);
   if (holding.length) {
     log.info("restore: the data directory holds a desk, which starts as it is");
@@ -175,7 +175,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
   // A backup can take a while to upload; Node's five-minute default would cut it off.
   server.requestTimeout = 3_600_000;
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
-  await new Promise<void>((resolve) => server.listen(config.port, resolve));
+  await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
   log.warn("restore: waiting for a backup", { port: config.port });
   await restored;
   await new Promise<void>((resolve) => {

@@ -48,6 +48,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const cache = new Map<string, Agent>();
   /** The evidence hash the registry is known to hold for each agent, so the chain is read once per document. */
   const recorded = new Map<string, Hash>();
+  /** Agents whose attestation has failed on every pass since `since`, with the last error. */
+  const failing = new Map<string, { since: number; error: string }>();
 
   function load(row: AgentRow): Agent {
     const hit = cache.get(row.agent_id);
@@ -187,6 +189,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
       const rows = kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat");
       return rows[0] ? load(rows[0]) : null;
     },
+    /** Agents whose attestation keeps failing: since when, and the last error. */
+    failing: () => [...failing].map(([agentId, { since, error }]) => ({ agentId, since, error })),
     /** Wallets waiting for gas from the treasury, as [address, kind]. */
     waiting: () => store.pending.list().map((p) => ({ wallet: p.wallet as Address, kind: p.kind })),
     /**
@@ -201,7 +205,9 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
           // Readers reject evidence after 30 days, and evidence that names other code than the CVM runs, so both
           // renew; so does evidence whose hash never reached the registry.
           else if (staleEvidence(row.evidence, enclave.composeHash) || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address);
+          failing.delete(row.agent_id);
         } catch (error) {
+          failing.set(row.agent_id, { since: failing.get(row.agent_id)?.since ?? Math.floor(Date.now() / 1000), error: (error as Error).message.slice(0, 300) });
           log.error("pool: agent not attested", { agent: row.agent_id, error });
         }
       }

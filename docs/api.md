@@ -1157,7 +1157,7 @@ Answers:
 
 ### `GET /metrics`
 
-Prometheus metrics.
+Prometheus metrics. An operator signature, or the scraper's bearer token whose sha256 is SA_METRICS_TOKEN_SHA256.
 
 Signed: **operator**.
 
@@ -1170,7 +1170,7 @@ Signed: **operator**.
 Answers:
 
 - `200` Text exposition format.
-- `401` Not signed by an operator.
+- `401` Not signed by an operator, and no valid scraper token.
 - `403` Not an operator wallet.
 - `404` No operator is set on this desk.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
@@ -1267,7 +1267,7 @@ Signed: **operator**.
 | `product` | query | "job" \| "run" \| "seat" | no |
 | `client` | query | address | no |
 | `agent` | query | string | no |
-| `before` | query | integer | no |
+| `before` | query | string | no |
 | `limit` | query | integer | no |
 | `X-Wallet` | header | string | yes |
 | `X-Wallet-At` | header | string | yes |
@@ -1275,7 +1275,7 @@ Signed: **operator**.
 
 Answers:
 
-- `200` Tasks and the cursor for the next page. Fields: `tasks`, `next`.
+- `200` Tasks and the cursor for the next page: pass next as before. Fields: `tasks`, `next`.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
@@ -1622,6 +1622,37 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `POST /v1/ops/seats/{agentId}/mail/resume`
+
+Let a seat send mail again after its sending was paused for bounces or a complaint, with the reason the pause was reviewed and lifted.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `agentId` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3 to 300 characters. |
+
+Answers:
+
+- `200` Sending is resumed. Fields: `resumed`.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No client holds that seat.
+- `409` Sending from the seat is not paused.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `POST /v1/ops/seats/{agentId}/release`
 
 Try a stuck release again now.
@@ -1685,6 +1716,28 @@ Signed: **operator**.
 Answers:
 
 - `200` Funding needs.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/alerts`
+
+What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` Each condition with its kind, key, what it means and since when. Fields: `alerts`, `checkedAt`.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.

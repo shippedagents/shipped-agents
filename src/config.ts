@@ -8,6 +8,8 @@ import type { AssetRule } from "./policy.ts";
 export interface Config {
   dataDir: string;
   dev: boolean;
+  /** The address the desk listens on: loopback in development, every interface otherwise. */
+  host: string | undefined;
   port: number;
   publicUrl: string;
   chainId: number;
@@ -31,6 +33,8 @@ export interface Config {
   pccsUrl: string | undefined;
   /** Wallets whose signatures open /v1/ops and /metrics. */
   operators: Address[];
+  /** The sha256 of a bearer token that reads /metrics, for a scraper that cannot sign; null when none is set. */
+  metricsToken: Buffer | null;
   /** Proxies trusted to name the client, as addresses or CIDR ranges. Empty: the socket address is the client. */
   trustedProxies: string[];
   clientIpHeader: string;
@@ -42,6 +46,8 @@ export interface Config {
   shutdownGrace: number;
   /** With an empty data directory, wait for an operator to send a backup before making any key. */
   restore: boolean;
+  /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
+  alerts: { webhook: string | null; secret: string | null };
   seats: SeatSettings;
 }
 
@@ -160,7 +166,8 @@ const list = (value: string | undefined): Address[] =>
 /**
  * Every setting is an environment variable. Read here:
  *
- * - Runtime: SA_DATA_DIR (./data), SA_DEV (1 outside a TEE), SA_PORT (8080), SA_PUBLIC_URL, SA_CHAIN_ID (4663),
+ * - Runtime: SA_DATA_DIR (./data), SA_DEV (1 outside a TEE), SA_HOST (127.0.0.1 in development, every interface
+ *   otherwise), SA_PORT (8080), SA_PUBLIC_URL, SA_CHAIN_ID (4663),
  *   SA_RPC_URL (comma-separated; never printed), SA_PCCS_URL.
  * - Record and money: SA_ENGAGEMENT_REGISTRY, SA_REGISTRY_FROM_BLOCK, SA_REVENUE_WALLET (x402 is off without it),
  *   SA_TREASURY; SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN and SA_PRICE_SEAT in USDG, required outside development
@@ -174,11 +181,13 @@ const list = (value: string | undefined): Address[] =>
  * - Model: SA_ANTHROPIC_API_KEY, SA_MODEL, SA_EFFORT (high), SA_MAX_ITERATIONS (40).
  * - Mail and cards: SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_DOMAIN, SA_EMAIL_WEBHOOK_SECRET, SA_EMAIL_PER_DAY (20),
  *   SA_BUY_SELLER_URL.
- * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
+ * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_METRICS_TOKEN_SHA256 (the sha256 of a
+ *   bearer token that also reads /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
  *   ranges trusted to name the client; empty means the socket address is the client), SA_CLIENT_IP_HEADER
  *   (x-forwarded-for), SA_PROXY_PROTOCOL (0; 1 when the trusted proxies send a PROXY protocol v2 header instead),
  *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds), SA_RESTORE (0; 1 waits for
- *   a backup before the first start on an empty data directory).
+ *   a backup before the first start on an empty data directory), SA_ALERT_WEBHOOK_URL and SA_ALERT_WEBHOOK_SECRET (where
+ *   what needs a person is also sent, signed).
  *
  * Read by the modules that use them: SA_CHAINS, SA_PAY_CHAINS and SA_RPC_URL_<id> (never printed) in chains.ts;
  * SA_CAPS_TOTAL and SA_DOLLAR_ASSETS in policy.ts; SA_CARD_SELLER, SA_CARD_LASO_URL, SA_CARD_LASO_PAY_TO, SA_CARD_MAX,
@@ -191,8 +200,8 @@ const list = (value: string | undefined): Address[] =>
  *
  * In a TDX release every setting but the secrets is written into the measured compose (ops/release-compose.ts) and the
  * desk refuses to boot otherwise. Secrets, from encrypted variables only: SA_ANTHROPIC_API_KEY, SA_RPC_URL and each
- * SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET, and the blocked payees (SA_BLOCKED_PAYEES or
- * BLOCKED_PAYEES). Everything else here is measured.
+ * SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET, SA_ALERT_WEBHOOK_SECRET, and the blocked payees
+ * (SA_BLOCKED_PAYEES or BLOCKED_PAYEES). Everything else here is measured.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const caps: AssetRule[] = env.SA_CAPS
@@ -224,11 +233,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
   if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
   if (proxyProtocol === "1" && !trustedProxies.length) throw new Error("SA_PROXY_PROTOCOL needs SA_TRUSTED_PROXIES: the proxies whose PROXY protocol header names the client.");
+  const metricsToken = env.SA_METRICS_TOKEN_SHA256 || null;
+  if (metricsToken !== null && !/^[0-9a-f]{64}$/i.test(metricsToken)) throw new Error("SA_METRICS_TOKEN_SHA256 is the sha256 of the scraper's token, 64 hex characters.");
+  const host = env.SA_HOST || (dev ? "127.0.0.1" : undefined);
+  if (host !== undefined && isIP(host) === 0) throw new Error("SA_HOST is an IP address to listen on, such as 127.0.0.1 or 0.0.0.0.");
+  const webhook = env.SA_ALERT_WEBHOOK_URL || null;
+  const webhookSecret = env.SA_ALERT_WEBHOOK_SECRET || null;
+  if (webhook !== null && !(URL.canParse(webhook) && (webhook.startsWith("https://") || (dev && webhook.startsWith("http://"))))) throw new Error("SA_ALERT_WEBHOOK_URL is an https URL.");
+  if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   return {
     dataDir: env.SA_DATA_DIR ?? "./data",
     dev,
+    host,
     port: int(env, "SA_PORT", 8080, 1),
     publicUrl: (env.SA_PUBLIC_URL ?? "http://localhost:8080").replace(/\/$/, ""),
     chainId: int(env, "SA_CHAIN_ID", CHAIN_ID, 1),
@@ -248,6 +266,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     buy: { sellerUrl: env.SA_BUY_SELLER_URL ?? null },
     pccsUrl: env.SA_PCCS_URL || undefined,
     operators: list(env.SA_OPERATORS),
+    metricsToken: metricsToken === null ? null : Buffer.from(metricsToken, "hex"),
     trustedProxies,
     clientIpHeader: (env.SA_CLIENT_IP_HEADER ?? "x-forwarded-for").toLowerCase(),
     proxyProtocol: proxyProtocol === "1",
@@ -255,6 +274,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     limits: limits(env.SA_LIMITS),
     shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),
     restore: restore === "1",
+    alerts: { webhook, secret: webhookSecret },
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600),
       renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600),

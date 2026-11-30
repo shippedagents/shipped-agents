@@ -3,6 +3,7 @@ import { createAdaptorServer, type ServerType } from "@hono/node-server";
 import { getAddress, type Address, type LocalAccount, type Transport } from "viem";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
+import { attention, type Attention } from "./alerts.ts";
 import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
 import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
@@ -142,7 +143,7 @@ export async function boot(config: Config, options: BootOptions) {
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings };
   const { margin, maxSeconds } = workerSettings();
-  const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message) => log.info(message) }).screen;
+  const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message, level = "info") => log[level](message) }).screen;
   const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log });
   const parts: Parts = { ...early, desk };
 
@@ -173,7 +174,7 @@ export async function boot(config: Config, options: BootOptions) {
     onMail: (holding, wake) => {
       seats?.wake(holding, wake);
     },
-    log: (message) => log.info(message),
+    log: (message, level = "info") => log[level](message),
   });
   /** What a seat's run may still pay, in dollars at 18 decimals: nothing outside a month the seat holds. */
   const seatAllowance = (agentId: string) => {
@@ -181,7 +182,7 @@ export async function boot(config: Config, options: BootOptions) {
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
-  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message) => log.info(message), vault, cards, seatAllowance, ...(options.net ? { net: options.net } : {}) });
+  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, ...(options.net ? { net: options.net } : {}) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer);
@@ -203,6 +204,8 @@ export async function boot(config: Config, options: BootOptions) {
   const lifecycle: Lifecycle = { draining: false, inflight: 0 };
   /** Checks other modules add, such as the indexer's lag. */
   const probes = new Map<string, Probe>();
+  const funding = async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), log });
 
   async function ready(): Promise<Readiness> {
     const checks: Readiness["checks"] = settingChecks(config);
@@ -224,6 +227,9 @@ export async function boot(config: Config, options: BootOptions) {
       run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
+    const { alerts: open, checkedAt } = alerts.list();
+    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts.
+    checks.attention = checkedAt === null ? { ok: true, detail: "Not checked yet." } : open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
     return { ok: Object.values(checks).every((c) => c.ok), checks };
   }
 
@@ -244,7 +250,7 @@ export async function boot(config: Config, options: BootOptions) {
     ];
   }
 
-  const booted = { ...parts, worker, seats, lifecycle, probes };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts };
   const views = options.views(booted);
   const app = createApi({
     config,
@@ -263,7 +269,7 @@ export async function boot(config: Config, options: BootOptions) {
     facilitator,
     limits,
     auth,
-    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }) },
+    ops: { pool, books, funding, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail, alerts },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -283,9 +289,9 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; alerts?: Pick<Attention, "loop" | "pass">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
-  const { till } = booted;
+  const { till, alerts } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
   const loop = (parts: [string, () => Promise<unknown>][]) => {
     let current: Promise<void> | null = null;
@@ -297,9 +303,11 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
           if (stopped) return;
           try {
             await step();
+            alerts?.loop(name);
           } catch (error) {
             booted.log.error(`${name} loop failed`, { error });
             booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+            alerts?.loop(name, error);
           }
         }
       })().finally(() => {
@@ -318,6 +326,7 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
       ["pool", () => booted.pool.keep()],
     ]),
     ...(till ? [loop([["till", () => till.push()]])] : []),
+    ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];
   const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});
   const timer = setInterval(() => void tick(), every);
@@ -341,7 +350,7 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
   const { config, log, lifecycle } = booted;
   const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
-  server.listen(config.port);
+  server.listen(config.port, config.host);
   const running = loops(booted);
   let closing: Promise<void> | null = null;
 

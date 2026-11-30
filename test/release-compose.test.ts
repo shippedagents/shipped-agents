@@ -19,12 +19,12 @@ const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
 
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
-  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints, the required prices, the
-  // ingress without tappd.sock and the PROXY protocol path that carries each client's address to the desk. The first
-  // two arrive as encrypted variables and the rest is measured; comments aside, the next simulator recording measures
-  // all of them and nothing else changes.
+  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints, the alert webhook's secret, the
+  // required prices, the ingress without tappd.sock and the PROXY protocol path that carries each client's address to
+  // the desk. The first three arrive as encrypted variables and the rest is measured; comments aside, the next
+  // simulator recording measures all of them and nothing else changes.
   const added =
-    /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]*\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
+    /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]*\}\n|^ {6}SA_ALERT_WEBHOOK_SECRET: \$\{SA_ALERT_WEBHOOK_SECRET\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
   const comments = /^ *#.*\n/gm;
   const recorded = (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file;
   assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");
@@ -79,6 +79,7 @@ test("a release refuses names the desk does not read, a data directory off the v
   assert.doesNotThrow(with_({ SA_DATA_DIR: "/data/desk" }));
   assert.throws(with_({ SA_PORT: "9090" }), /SA_PORT must be 8080/);
   assert.doesNotThrow(with_({ SA_PORT: "" }), "an empty setting is left out and the desk listens on 8080");
+  assert.throws(with_({ SA_HOST: "127.0.0.1" }), /SA_HOST is left out of a release/);
   assert.match(template, /^ {6}- shipped-agents-data:\/data$/m, "the volume the data directory has to be on");
   assert.match(template, /TARGET_ENDPOINT: "shipped-agents:8080"/);
   assert.match(template, /http:\/\/127\.0\.0\.1:8080\/health/);

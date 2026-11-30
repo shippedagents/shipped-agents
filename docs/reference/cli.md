@@ -410,12 +410,14 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   funding
+  alerts
   accounts [--task taskId] [--limit n]
   usage [--from unix] [--to unix]
   seats
   seat <agentId>
   end-seat <agentId> <reason> [--now]
   release <agentId>
+  resume-mail <agentId> <reason>
   rotate <agentId> <reason>
   backup --out <file>
   restore <file>

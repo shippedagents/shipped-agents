@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { keccak256, stringToBytes } from "viem";
 import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskViewSchema } from "../src/hiring.ts";
 import { openapi, openapiPath, ROUTES } from "../src/openapi.ts";
@@ -7,13 +8,14 @@ import { messageFromJson } from "../src/quote.ts";
 import { loops, run } from "../src/server.ts";
 import { deskWorld, until, type DeskWorld, type Jobs } from "./desk-world.ts";
 
+const SCRAPER = "scrape-token-0123456789abcdef";
 let d: DeskWorld;
 let poolId: string;
 const opened: unknown[] = [];
 let failOpen = 0;
 
 before(async () => {
-  d = await deskWorld({ env: { SA_EMAIL_DOMAIN: "mail.agents.test", SA_EMAIL_WEBHOOK_SECRET: `whsec_${Buffer.from("k".repeat(24)).toString("base64")}` } });
+  d = await deskWorld({ env: { SA_EMAIL_DOMAIN: "mail.agents.test", SA_EMAIL_WEBHOOK_SECRET: `whsec_${Buffer.from("k".repeat(24)).toString("base64")}`, SA_METRICS_TOKEN_SHA256: createHash("sha256").update(SCRAPER).digest("hex") } });
   poolId = await d.addAgent("pool");
   await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 50_000_000n);
   const jobs: Jobs = {
@@ -149,6 +151,18 @@ test("errors say what to do, and nothing private reaches the logs", async () => 
   assert.ok(!/0x[0-9a-f]{130}/i.test(all), "no signature reaches the logs");
 });
 
+test("a scraper reads /metrics with its bearer token, and nothing else opens it without an operator's signature", async () => {
+  const scrape = (authorization?: string) => d.request("/metrics", { headers: authorization ? { authorization } : {} });
+  const ok = await scrape(`Bearer ${SCRAPER}`);
+  assert.equal(ok.status, 200);
+  assert.match(await ok.text(), /# TYPE shipped_agents_http_requests_total counter/);
+  assert.equal((await scrape(`Bearer ${SCRAPER}x`)).status, 401);
+  assert.equal((await scrape(`Basic ${SCRAPER}`)).status, 401);
+  assert.equal((await scrape()).status, 401);
+  assert.equal((await d.request("/metrics", { headers: await d.opsHeaders("GET", "/metrics") })).status, 200, "an operator's signature still reads it");
+  assert.equal((await d.request("/v1/ops/tasks", { headers: { authorization: `Bearer ${SCRAPER}` } })).status, 401, "the token opens /metrics only");
+});
+
 test("while draining, requests get 503 and health still answers", async () => {
   d.lifecycle.draining = true;
   try {
@@ -255,7 +269,7 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   });
   let closed = false;
   const booted = {
-    config: { port, shutdownGrace: 5 },
+    config: { port, host: "127.0.0.1", shutdownGrace: 5 },
     log: { info: () => {}, error: () => {} },
     lifecycle,
     app,
@@ -267,6 +281,7 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   };
   const served = run(booted as never);
   await new Promise((r) => setTimeout(r, 50));
+  assert.equal((served.server.address() as { address: string }).address, "127.0.0.1", "the desk listens where SA_HOST says");
   const slow = fetch(`http://127.0.0.1:${port}/slow`).then((r) => r.text());
   await until(() => lifecycle.inflight === 1, "the request to arrive");
   const stopping = served.shutdown("test");
