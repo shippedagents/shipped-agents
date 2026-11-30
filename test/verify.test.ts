@@ -431,6 +431,10 @@ test("verify numbers recomputes every figure from the chain and the exports, and
   hires[1] = hidden;
   jobs.set("41", { ...jobs.get("41")!, client: clientB.address === third!.client ? clientA.address : clientB.address });
   assert.ok((await run()).failures.includes("jobs"));
+  jobs.set("41", { ...jobs.get("41")!, client: third!.client, worker: clientB.address });
+  const stranger = await run();
+  assert.match(stranger.checks.find((c) => c.name === "jobs")!.detail, new RegExp(`its creator is ${clientB.address}, which was never agent \\d+'s wallet`), "a job someone else opened is not the agent's");
+  jobs.set("41", { ...jobs.get("41")!, worker: w.accounts.owner.address });
 });
 
 /** The numbers export with `change` made to it, as a desk could publish it. */

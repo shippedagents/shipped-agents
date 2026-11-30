@@ -785,6 +785,13 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const readJob = jobOf ?? deedJobs(reads);
   const jobs = new Map<string, JobFacts | null>();
   const jobProblems: string[] = [];
+  // A job's creator is the wallet the agent had when it opened the job, which a rotation may since have replaced.
+  const identity = hires.some((h) => h.job) ? getAddress(await readRegistry(reads, registry).identity()) : null;
+  const walletsOf = new Map<string, Promise<Set<string>>>();
+  const wallets = (hire: Hire) => {
+    if (!walletsOf.has(hire.agentId)) walletsOf.set(hire.agentId, walletHistory(reads, identity!, BigInt(hire.agentId), fromBlock).then((all) => new Set([...all, hire.agentWallet].map((w) => w.toLowerCase()))));
+    return walletsOf.get(hire.agentId)!;
+  };
   for (const hire of hires) {
     if (!hire.job) {
       if (hire.product === "job") warnings.push(`Hire ${hire.engagementId} is a job with no Shipped job named, so it counts toward no figure.`);
@@ -794,13 +801,14 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       const facts = await readJob(hire.job.id);
       if (!facts) throw new Error("no such job on Shipped");
       if (facts.client !== getAddress(hire.client)) throw new Error(`its client is ${facts.client}`);
+      if (!(await wallets(hire)).has(facts.worker.toLowerCase())) throw new Error(`its creator is ${facts.worker}, which was never agent ${hire.agentId}'s wallet`);
       jobs.set(hire.job.id, facts);
     } catch (error) {
       jobProblems.push(`job ${hire.job.id} of hire ${hire.engagementId}: ${reasonOf(error)}`);
       jobs.set(hire.job.id, null);
     }
   }
-  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's deeds registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's deeds registry with the hire's client.");
+  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's deeds registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's deeds registry with the hire's agent as its creator and the hire's client as the one refunded.");
 
   // Purchases are made on hires, so every hired agent's ledger has to be there.
   const agents = new Set(opened.map((e) => e.agentId));
