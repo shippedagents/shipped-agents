@@ -110,3 +110,20 @@ test("a webhook is an https URL with a shared secret of at least 32 characters",
   assert.deepEqual(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_ALERT_WEBHOOK_URL: "http://127.0.0.1:9000/hook", SA_ALERT_WEBHOOK_SECRET: SECRET }).alerts, { webhook: "http://127.0.0.1:9000/hook", secret: SECRET }, "plain http in development");
   assert.deepEqual(loadConfig({ ...DEV_PRICES }).alerts, { webhook: null, secret: null });
 });
+
+test("a wallet that just came to need money raises the funding alert at once, and passes at the same moment raise it once", async () => {
+  const { alerts, lines, state } = setup({ webhook: null });
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, []);
+  const seat: Need = { address: "0x00000000000000000000000000000000000000a7", amount: "1", token: "USDG", chain: "Robinhood Chain", why: "seat agent 7: what it may still spend for its client this month, up to a day of its caps" };
+  state.needs = [seat];
+  state.clock += 60;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "with nothing open, the funding needs are read every ten minutes");
+  await Promise.all([alerts.recheck(), alerts.pass()]);
+  assert.deepEqual(alerts.list().alerts.map((a) => [a.kind, a.detail]), [["funding", `${seat.why}: send 1 USDG on Robinhood Chain to ${seat.address}.`]]);
+  assert.equal(lines.filter((l) => l.msg === "alert: funding").length, 1, "raised once");
+  state.needs = [];
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "an open need is read again every pass, so it clears once the money arrives");
+});

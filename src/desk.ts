@@ -86,9 +86,11 @@ export interface DeskDeps {
   catalog?: Pick<Catalog, "resolve">;
   screen?: Screening;
   log?: Logger;
+  /** A seat started or a top-up settled, so the seat's agent needs float from the treasury now. */
+  needsFunds?: () => void;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -360,11 +362,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const payment = till.get(paymentKeyOf(payload));
     if (!payment) return;
     const topup = topupOf(payment);
-    store.tx(() => {
-      if (!till.settled(payment.id, { payer: result.payer, tx: result.transaction })) return;
-      if (topup) usage.paid(topup);
-      else store.tasks.move(payment.task_id, "paying", "opening");
+    const raised = store.tx(() => {
+      if (!till.settled(payment.id, { payer: result.payer, tx: result.transaction })) return false;
+      if (topup) return usage.paid(topup);
+      store.tasks.move(payment.task_id, "paying", "opening");
+      return false;
     });
+    if (raised) needsFunds();
     if (!topup) kick(payment.task_id);
   }
 
@@ -529,11 +533,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       return;
     }
     const engagement = await pool.reader.engagement(BigInt(task.engagement_id!));
-    store.tx(() => {
-      if (!store.tasks.move(task.id, "opening", "working")) return;
+    const started = store.tx(() => {
+      if (!store.tasks.move(task.id, "opening", "working")) return false;
       const refused = holdings.opened(store.tasks.get(task.id)!, engagement);
       if (refused) throw new Permanent(refused);
+      return true;
     });
+    if (started) needsFunds();
   }
 
   async function endEngagement(task: TaskRow) {
@@ -649,8 +655,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     await till.reconcile({
       onHeld: (p) => {
-        const taken = topupOf(p) ? usage.paid(topupOf(p)!) : store.tasks.move(p.task_id, "paying", "opening");
+        const topup = topupOf(p);
+        const taken = topup ? usage.paid(topup) : store.tasks.move(p.task_id, "paying", "opening");
         if (!taken) returnLate(p);
+        else if (topup) needsFunds();
       },
       onVoid: (p) => {
         if (topupOf(p)) usage.voided(topupOf(p)!);

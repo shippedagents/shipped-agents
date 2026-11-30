@@ -108,6 +108,20 @@ export function attention({ config, store, till, mail, pool, funding, indexer, l
     pending.push(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
   }
 
+  let passing: Promise<void> = Promise.resolve();
+  function pass(): Promise<void> {
+    const next = passing.catch(() => {}).then(async () => {
+      const found = new Map((await current()).map((a) => [a.key, a]));
+      for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
+      for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
+      raised = found;
+      checkedAt = now();
+      await deliver();
+    });
+    passing = next;
+    return next;
+  }
+
   return {
     /** What one loop pass did: failures in a row raise `loop_failing`; a pass that works clears it. */
     loop(name: string, error?: unknown) {
@@ -115,14 +129,15 @@ export function attention({ config, store, till, mail, pool, funding, indexer, l
       const prior = loops.get(name);
       loops.set(name, { failures: (prior?.failures ?? 0) + 1, since: prior?.since ?? now(), error: ((error as Error).message ?? String(error)).slice(0, 300) });
     },
-    /** One pass: what needs a person now, against what did before. */
-    async pass() {
-      const next = new Map((await current()).map((a) => [a.key, a]));
-      for (const [key, alert] of next) if (!raised.has(key)) event("raised", alert);
-      for (const [key, alert] of raised) if (!next.has(key)) event("cleared", alert);
-      raised = next;
-      checkedAt = now();
-      await deliver();
+    /** One pass: what needs a person now, against what did before. Passes run one after another. */
+    pass,
+    /**
+     * Something just made a wallet need money, such as a seat that started or a top-up that settled: the funding needs
+     * are read again and a pass runs now, rather than at the next scheduled read.
+     */
+    recheck() {
+      needs = null;
+      return pass();
     },
     /** What needed a person at the last pass. */
     list: () => ({ alerts: [...raised.values()], checkedAt }),

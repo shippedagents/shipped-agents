@@ -5067,6 +5067,13 @@
                               "null"
                             ]
                           },
+                          "notice": {
+                            "description": "What the desk tells you about how the message ran, such as a payment that waited for funds from the desk and charged you nothing.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "result": {
                             "anyOf": [
                               {
@@ -5118,6 +5125,7 @@
                           "createdAt",
                           "updatedAt",
                           "error",
+                          "notice",
                           "result",
                           "report"
                         ],
@@ -5318,6 +5326,13 @@
                         "null"
                       ]
                     },
+                    "notice": {
+                      "description": "What the desk tells you about how the message ran, such as a payment that waited for funds from the desk and charged you nothing.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "result": {
                       "anyOf": [
                         {
@@ -5369,6 +5384,7 @@
                     "createdAt",
                     "updatedAt",
                     "error",
+                    "notice",
                     "result",
                     "report"
                   ],
@@ -8439,9 +8455,22 @@
                             "type": "string"
                           },
                           "bytes": {
-                            "type": "integer",
-                            "minimum": -9007199254740991,
-                            "maximum": 9007199254740991
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Null for a note that cannot be opened."
+                          },
+                          "unreadable": {
+                            "description": "The note's stored copy can no longer be opened: it is left out of the notebook export until it is removed or written again.",
+                            "type": "boolean",
+                            "const": true
                           },
                           "url": {
                             "type": "string",
@@ -8628,6 +8657,181 @@
           },
           "404": {
             "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The note's stored copy can no longer be opened (note_unreadable). Remove it; the agent can write it again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/notes/{name}/delete": {
+      "post": {
+        "summary": "Remove one note from the notebook, such as one that can no longer be opened. Sign hashJson({ action: \"note.delete\", name }).",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
             "content": {
               "application/json": {
                 "schema": {

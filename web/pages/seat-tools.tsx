@@ -398,7 +398,7 @@ const CONTACT_SOURCE: Record<Contact["source"], string> = { client: "Added by yo
 const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 export function ContactsTab() {
-  const { session } = useApp();
+  const { config, session } = useApp();
   const { agentId, seat } = useSeat();
   const { data, error, reload, setData } = useSeatData((r) => r.seat.contacts.list(agentId) as Promise<{ contacts: Contact[] }>, [agentId]);
   const [text, setText] = useState("");
@@ -422,7 +422,8 @@ export function ContactsTab() {
     }
   };
 
-  const noMail = (problem as { status?: number } | null)?.status === 503;
+  // The desk publishes whether mail is on, so a desk without it is never asked for a signature it would refuse.
+  const noMail = !config.email || (problem as { status?: number } | null)?.status === 503;
   return (
     <>
       <p class="muted">
@@ -464,29 +465,29 @@ export function ContactsTab() {
           ))}
         </ul>
       )}
-      <form
-        class="stack section"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (addresses.length && !bad.length) void allow(addresses);
-        }}
-      >
-        <Field id="contacts-add" label="Allow addresses" hint="One or more email addresses, separated by commas or new lines. At most 50 at a time." error={bad.length ? `${bad[0]} is not an email address.` : null}>
-          <textarea {...described("contacts-add", { hint: true, error: bad.length ? "x" : null })} rows={3} value={text} onInput={(e) => setText(e.currentTarget.value)} placeholder="partner@example.com" spellcheck={false} />
-        </Field>
-        {noMail ? (
-          <Notice title="This desk has no mail yet">
-            <p>Seat inboxes are not switched on here, so contacts cannot be added. Messages and schedules work as usual.</p>
-          </Notice>
-        ) : (
-          problem !== null && <ProblemNotice error={problem} />
-        )}
-        <div>
-          <Button kind="solid" type="submit" busy={busy} disabled={seat.state !== "active" || addresses.length === 0 || bad.length > 0 || addresses.length > 50}>
-            Sign and allow {addresses.length > 1 ? plural(addresses.length, "address", "addresses") : ""}
-          </Button>
-        </div>
-      </form>
+      {noMail ? (
+        <Notice title="This desk has no mail yet">
+          <p>Seat inboxes are not switched on here, so contacts cannot be added. Messages and schedules work as usual.</p>
+        </Notice>
+      ) : (
+        <form
+          class="stack section"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (addresses.length && !bad.length) void allow(addresses);
+          }}
+        >
+          <Field id="contacts-add" label="Allow addresses" hint="One or more email addresses, separated by commas or new lines. At most 50 at a time." error={bad.length ? `${bad[0]} is not an email address.` : null}>
+            <textarea {...described("contacts-add", { hint: true, error: bad.length ? "x" : null })} rows={3} value={text} onInput={(e) => setText(e.currentTarget.value)} placeholder="partner@example.com" spellcheck={false} />
+          </Field>
+          {problem !== null && <ProblemNotice error={problem} />}
+          <div>
+            <Button kind="solid" type="submit" busy={busy} disabled={seat.state !== "active" || addresses.length === 0 || bad.length > 0 || addresses.length > 50}>
+              Sign and allow {addresses.length > 1 ? plural(addresses.length, "address", "addresses") : ""}
+            </Button>
+          </div>
+        </form>
+      )}
     </>
   );
 }

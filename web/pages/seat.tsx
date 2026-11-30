@@ -39,6 +39,7 @@ interface Message {
   createdAt: number;
   updatedAt: number;
   error: string | null;
+  notice: string | null;
   result: { summary: string; body: string; stuck: string[]; payments: unknown[] } | null;
   report: string | null;
 }
@@ -460,6 +461,11 @@ function MessageItem({ message: m }: { message: Message }) {
         </div>
         <p class="text">{m.text ?? "No text is kept for this message."}</p>
       </div>
+      {m.notice && (
+        <Notice role="status">
+          <p>{m.notice}</p>
+        </Notice>
+      )}
       {m.result ? (
         <div class="msg-reply">
           <p class="summary">{m.result.summary}</p>
@@ -714,10 +720,28 @@ function BillingTab() {
 }
 
 function NotesTab() {
-  const { agentId, read } = useSeat();
+  const { session } = useApp();
+  const { agentId, seat, read } = useSeat();
   const { data, error, reload } = useSeatData((r) => r.seat.notes.list(agentId), [agentId]);
   const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const [problem, setProblem] = useState<unknown>(null);
+  const remove = async (name: string) => {
+    if (!session) return;
+    setRemoving(name);
+    setProblem(null);
+    setDone(null);
+    try {
+      await session.client.seat.notes.remove(agentId, name);
+      setDone(`The note ${name} is removed. The agent can write it again.`);
+      reload();
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setRemoving(null);
+    }
+  };
   const exportAll = async () => {
     setBusy(true);
     setProblem(null);
@@ -742,15 +766,30 @@ function NotesTab() {
         </Button>
       </div>
       {problem !== null && <ProblemNotice error={problem} />}
+      {done !== null && (
+        <p class="muted" role="status">
+          {done}
+        </p>
+      )}
       {data.notes.length === 0 ? (
         <div class="empty">
           <p>The agent has kept no notes yet. It writes them as it works on your messages.</p>
         </div>
       ) : (
         <div class="stack">
-          {data.notes.map((n) => (
-            <Note key={n.name} name={n.name} size={n.bytes} />
-          ))}
+          {data.notes.map((n) =>
+            n.unreadable || n.bytes === null ? (
+              <div key={n.name} class="row">
+                <span class="path">{n.name}</span>
+                <Button size="sm" busy={removing === n.name} disabled={removing !== null || seat.state === "releasing"} onClick={() => void remove(n.name)}>
+                  Remove it
+                </Button>
+                <span class="meta-line">This note's stored copy can no longer be opened, so it is left out of the export. Remove it; the agent can write it again.</span>
+              </div>
+            ) : (
+              <Note key={n.name} name={n.name} size={n.bytes} />
+            ),
+          )}
         </div>
       )}
     </>

@@ -100,6 +100,8 @@ export interface ToolContext {
   vault?: Pick<Vault, "reveal">;
   /** The desk's card buyer; without it there is no buy_card. */
   cards?: CardDesk;
+  /** Tells the client something about how the task runs, in words the client reads. */
+  notice?: (text: string) => void;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -424,7 +426,11 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           const to = getAddress(input.to);
           const { units: value, cut } = unitsOf(input.amount, rule.decimals);
           if (cut) throw new PolicyError("bad_amount", `${input.asset} has ${rule.decimals} decimals, and ${input.amount} has more. Nothing was paid.`);
-          const entry = authorize({ chainId, to, asset: rule.asset, value, skill: skillOf(input.skill), purpose: input.purpose, viaOwnHost: false, call: call?.id ?? null })!;
+          const payment = { chainId, to, asset: rule.asset, value, skill: skillOf(input.skill), purpose: input.purpose, viaOwnHost: false, call: call?.id ?? null };
+          authorize(payment, true);
+          const held = rule.asset === NATIVE ? await c.reads.getBalance({ address: self }) : await c.reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] });
+          if (held < value) waitingForFunds(format(value, rule), format(held, rule));
+          const entry = authorize(payment)!;
           const tx = rule.asset === NATIVE ? { to, value } : { to: rule.asset, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, value] }) };
           const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
           try {
@@ -697,6 +703,15 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const reason = shortError(error);
     book.fail(entry.seq, reason);
     throw new ToolError(error instanceof SendError ? `transfer_${error.code}` : "transfer_failed", `The transfer of ${format(BigInt(entry.amount), rule)} did not go through: ${reason}. Nothing moved. Check wallet_status for the balance, then decide whether to try again.`);
+  }
+
+  /**
+   * A payment the wallet cannot cover: the float comes from the desk's treasury, so the client is told the seat or agent
+   * waits for funds and was charged nothing, and the model is told to go on without the payment.
+   */
+  function waitingForFunds(amount: string, held: string): never {
+    ctx.notice?.(`The ${ctx.seat ? "seat" : "agent"} is waiting for funds from the desk: a payment of ${amount} could not be made, because its wallet holds ${held}. Nothing was paid, and nothing was charged to you.`);
+    throw new ToolError("waiting_for_funds", `Your wallet holds ${held}, less than this payment of ${amount}. The desk tops it up from its treasury; until then the payment cannot be made. Nothing was paid and nothing was charged. Tell the client under stuck that the payment waited for funds, then go on without it or deliver what you have.`);
   }
 
   return tools;
