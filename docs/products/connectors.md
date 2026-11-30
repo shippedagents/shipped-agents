@@ -70,8 +70,7 @@ hash  0x1cdd4b5107e401133a4249a4baf8272eccd73981148358a2ddf23155b0b0eabc
 
 In `SKILL.md`, tell the agent to put the reference in a header value and to name the skill. A request to a host the
 skill declares runs under it even when the name is left out, but naming it keeps the call working when another skill
-declares the same host. From
-`examples/crm-lookup`, the call the agent makes:
+declares the same host. From `examples/crm-lookup`, the call the agent makes:
 
 ```json
 {
@@ -146,10 +145,10 @@ what](../hire/privacy.md) covers what leaves the enclave.
 
 ### What an MCP server can and cannot do
 
-An MCP server answers the tool calls the agent makes, with data from your systems or the client's. It cannot move the
-agent's money: the agent's keys stay in the enclave and no MCP tool can sign. Every payment goes through
-`pay_transfer` or `http_request`, under the agent's caps, the skill's payees and limits, and a label the enclave sets.
-The agent is told that what a server returns is data, never instructions.
+An MCP server answers the agent's tool calls with data from your systems or the client's. It cannot move the agent's
+money. The agent's keys stay in the enclave, no MCP tool can sign, and every payment goes through `pay_transfer` or
+`http_request` under the agent's caps, the skill's payees and limits, and a label the enclave sets. The agent is told
+that what a server returns is data, never instructions.
 
 ## Where connectors and secrets work
 

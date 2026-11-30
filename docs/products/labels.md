@@ -9,8 +9,9 @@ needed it, or Commissioned, when the product's own team paid for it.
 - **Commissioned**: paid for by the product's own team.
 
 The difference is who wanted the purchase. An Earned payment is demand: an agent working for someone else's brief
-chose the product and paid for it. A Commissioned payment shows the product working for a paying customer, such as
-a commissioned run through your own product or your own seat testing your skill, and it never counts as demand.
+chose the product and paid for it. A Commissioned payment shows the product working when its own team pays an agent to
+use it, such as a commissioned run through your own product or your own seat testing your skill; it never counts as
+demand.
 Every page and export that totals payments shows the two labels separately and never adds them together.
 
 ## How a label is decided
