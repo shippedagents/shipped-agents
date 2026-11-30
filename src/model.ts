@@ -125,7 +125,22 @@ const PARSE_RETRIES = 2;
 const MCP_KEPT = 16_000;
 /** An MCP result longer than this costs every later turn, so the model is asked for narrower ones. */
 const MCP_LARGE = 100_000;
+/**
+ * The most of one tool result the model reads, in characters as sent: http_request's 100,000-character body with room
+ * for JSON escaping and the fields around it. Past this a result is cut in the middle, so its end (where a payment's
+ * outcome is) stays.
+ */
+const RESULT_MAX = 120_000;
+const RESULT_END = 2_000;
 const ONLY_DELIVER = "This task is out of budget, so only deliver is accepted now. Call deliver with what you have.";
+
+/** A tool result within `RESULT_MAX`, never split inside a character. */
+function bounded(text: string): string {
+  if (text.length <= RESULT_MAX) return text;
+  const head = text.slice(0, RESULT_MAX - RESULT_END).replace(/[\ud800-\udbff]$/, "");
+  const end = text.slice(-RESULT_END).replace(/^[\udc00-\udfff]/, "");
+  return `${head}\n[The runtime cut ${(text.length - head.length - end.length).toLocaleString("en")} characters out of this result here: the model reads at most ${RESULT_MAX.toLocaleString("en")} characters of one result. Ask for less at a time, such as a page or fewer fields.]\n${end}`;
+}
 
 const ENDINGS: Record<Outcome["stop"], string> = {
   delivered: "The agent delivered the result.",
@@ -233,7 +248,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   async function loop(run: Run): Promise<Outcome> {
     const now = run.now ?? (() => Math.floor(Date.now() / 1000));
     const scrub = run.redact ?? ((value: unknown) => value);
-    const reply = (output: unknown, isError: boolean) => ({ content: scrub(JSON.stringify(output)) as string, isError });
+    // Cut after scrubbing, so a secret is never split where the scrubber cannot recognise it.
+    const reply = (output: unknown, isError: boolean) => ({ content: bounded(scrub(JSON.stringify(output)) as string), isError });
     const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
     const limits = run.limits;
     const state = run.checkpoint?.load() ?? fresh(run, now());
@@ -314,6 +330,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
       const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
       state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
+      state.truncated = message.stop_reason === "max_tokens";
       save();
       run.onTurn?.(state.turns, message);
       logBlocks(message, content);
@@ -327,7 +344,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         if (ended) return ended;
         continue;
       }
-      if (await finishRound(message.stop_reason === "max_tokens")) return { text, stop: "delivered", refusal: null };
+      if (await finishRound()) return { text, stop: "delivered", refusal: null };
     }
 
     /** A reply with no tool calls: the model is asked once to deliver, and the run ends if it still does not. */
@@ -407,7 +424,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
      * Runs, or after a restart finishes, the tool calls of the last assistant turn, then appends their results.
      * True when the task was delivered in this round.
      */
-    async function finishRound(truncated = false): Promise<boolean> {
+    async function finishRound(): Promise<boolean> {
       const last = state.messages.at(-1);
       if (!last || last.role !== "assistant") return false;
       const uses = toolUses(last.content);
@@ -421,7 +438,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         }
         state.started.push(use.id);
         save();
-        state.results[use.id] = await execute(use, truncated);
+        state.results[use.id] = await execute(use);
         save();
       }
       const content: BetaToolResultBlockParam[] = uses.map((use) => ({ type: "tool_result", tool_use_id: use.id, content: state.results[use.id]!.content, is_error: state.results[use.id]!.isError }));
@@ -432,13 +449,13 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       return delivered();
     }
 
-    async function execute(use: { id: string; name: string; input: unknown }, truncated: boolean) {
+    async function execute(use: { id: string; name: string; input: unknown }) {
       const spec = specs.get(use.name);
       const refuse = (error: string, detail: string) => {
         run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: false, output: { error, detail } });
         return reply({ error, detail }, true);
       };
-      if (truncated) return refuse("cut_off", "Your reply hit the output limit, so this call's input was cut off and it was not run. Make the call smaller (split long bodies across notes, for example) and call again.");
+      if (state.truncated) return refuse("cut_off", "Your reply hit the output limit, so this call's input was cut off and it was not run. Make the call smaller (split long bodies across notes, for example) and call again.");
       if (!spec) return refuse("unknown_tool", `There is no tool called ${use.name} in this task. Use one of the tools you were given.`);
       if (delivered() && use.name !== "deliver") return refuse("delivered", "This task is delivered. Stop now.");
       if (final() && use.name !== "deliver") return refuse("budget_exhausted", ONLY_DELIVER);

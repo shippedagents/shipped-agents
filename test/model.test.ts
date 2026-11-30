@@ -268,6 +268,50 @@ test("tool input cut off at the output limit is not run", async () => {
   assert.match((run.requests[1]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content, /cut_off/);
 });
 
+test("a reply cut off at the output limit stays cut off after a restart: its calls are refused, never run", async () => {
+  const checkpoint = memory();
+  // The process dies once the cut-off reply is saved, before its first call starts.
+  const dying = {
+    ...checkpoint,
+    save: (next: RunState) => {
+      if (next.started.length) throw new Error("killed");
+      return checkpoint.save(next);
+    },
+  };
+  const first = setup([{ content: [use("a", "notes_write", { name: "x" }), use("b", "pay", { amount: "150" })], stop_reason: "max_tokens" }], { checkpoint: dying });
+  await assert.rejects(first.go(), /killed/);
+  assert.deepEqual(first.ran, []);
+
+  const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint });
+  await second.go();
+  assert.deepEqual(second.ran, ["deliver"]);
+  const results = (second.requests[0]!.messages.at(-1) as { content: { tool_use_id: string; content: string }[] }).content;
+  assert.deepEqual(results.map((r) => [r.tool_use_id, /cut_off/.test(r.content)]), [["a", true], ["b", true]]);
+});
+
+test("one tool result reaches the model within 120,000 characters, cut in the middle with a note, its end kept", async () => {
+  // Control characters are escaped six to one, and the cut falls inside the emoji.
+  const result = { status: 200, body: `${"a".repeat(117_977)}\u{1F642}${"\u0001".repeat(100_000)}`, paid: { amount: "0.10", status: "settled" } };
+  const whole = JSON.stringify(result);
+  const t = setup([
+    { content: [use("h", "http_request", { url: "https://api.test/x" })], stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ]);
+  t.specs.find((s) => s.name === "http_request")!.run = async () => result;
+  await t.go();
+  const sent = (t.requests[1]!.messages.at(-1) as { content: { content: string }[] }).content[0]!.content;
+  const note = /\n\[The runtime cut ([\d,]+) characters out of this result here: the model reads at most 120,000 characters of one result\. Ask for less at a time, such as a page or fewer fields\.\]\n/.exec(sent)!;
+  assert.ok(note, "the cut is marked");
+  const [head, end] = sent.split(note[0]) as [string, string];
+  assert.ok(sent.isWellFormed(), "no character is split");
+  assert.equal(head, whole.slice(0, 117_999));
+  assert.equal(end, whole.slice(-2_000));
+  assert.ok(end.endsWith('"paid":{"amount":"0.10","status":"settled"}}'));
+  assert.equal(Number(note[1]!.replace(/,/g, "")), whole.length - head.length - end.length);
+  const logged = t.tx.lines().find((l) => l.type === "tool_result" && l.id === "h") as unknown as { output: { body: string } };
+  assert.equal(logged.output.body, result.body, "the transcript keeps the whole result");
+});
+
 test("a stream whose tool input could not be parsed is re-issued; an API error is not retried by the loop", async () => {
   const run = setup([() => Promise.reject(new SyntaxError("Unexpected end of JSON input")), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
   assert.equal((await run.go()).stop, "delivered");
