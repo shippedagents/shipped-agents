@@ -1,0 +1,62 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildWeb } from "../ops/build-web.ts";
+import { openDesk } from "../src/bin/desk.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { logger } from "../src/log.ts";
+import { world, type World } from "./anvil.ts";
+
+// The local chain is the only one this desk reaches.
+process.env.SA_PAY_CHAINS = "";
+
+let w: World;
+let dir: string;
+let desk: Awaited<ReturnType<typeof openDesk>>;
+let jobs: { stop: () => unknown }[] = [];
+const mine = (blocks: number) => w.reads.request({ method: "anvil_mine", params: [`0x${blocks.toString(16)}`] } as never);
+
+before(async () => {
+  w = await world();
+  await w.attest(await w.addAgent(w.accounts.agent), w.accounts.agent.address, "https://example.test/agents/1/evidence.json");
+  dir = mkdtempSync(join(tmpdir(), "sa-desk-entry-"));
+  const web = await buildWeb({ out: join(dir, "web") });
+  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
+  desk = await openDesk(config, { webDir: web.out, logger: logger({ write: () => {} }) });
+  jobs = desk.start();
+  // The desk indexes 20 blocks behind the head.
+  await mine(20);
+  await desk.index.sync();
+});
+
+after(async () => {
+  for (const job of jobs) await job.stop();
+  desk?.booted.store.close();
+  w?.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("the desk entry point mounts the public record, the numbers, MCP, A2A and the web app", async () => {
+  const { app } = desk.booted;
+  for (const path of ["/agents", "/agents.json", "/agents/1", "/agents/1/data.json", "/numbers", "/numbers.json", "/numbers/hires.json", "/catalog", "/llms.txt", "/skill.md", "/.well-known/agent-card.json", "/openapi.json", "/"]) {
+    const res = await app.request(path);
+    assert.equal(res.status, 200, path);
+  }
+  assert.match(await (await app.request("/agents")).text(), /href="\/agents\/1"/);
+  assert.deepEqual(((await (await app.request("/web/settings.json")).json()) as { rpc: string[] }).rpc, [w.url]);
+  assert.ok(desk.web, "the web build's tree is reported");
+
+  const mcp = await app.request("/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } }) });
+  assert.equal(mcp.status, 200, await mcp.clone().text());
+  const a2a = (await (await app.request("/a2a", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: "nope" } }) })).json()) as { jsonrpc: string; error?: { message: string } };
+  assert.equal(a2a.error?.message, "No task has that id.");
+});
+
+test("/ready reports the indexer's lag against a fresh head", async () => {
+  const indexer = async () => ((await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> }).checks.indexer;
+  assert.deepEqual(await indexer(), { ok: true, detail: "20 blocks behind the head." });
+  await mine(5);
+  assert.deepEqual(await indexer(), { ok: true, detail: "25 blocks behind the head." });
+});

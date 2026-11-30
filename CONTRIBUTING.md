@@ -44,18 +44,23 @@ npm run contracts:test       # forge tests: spec, fuzz, security and invariants
 npm audit --audit-level=moderate
 ```
 
-CI also builds the web app twice and compares the output byte for byte, checks the contract gas snapshot, builds the
-Docker image, and runs CodeQL.
+CI also builds the web app twice and compares the output byte for byte, checks the contract gas snapshot, checks that
+`src/abi` is the contract it tested, builds the Docker image, boots it in development mode, rebuilds it from scratch to
+compare the image digest, and runs CodeQL.
 
-Some tests need things CI does not have, and skip with the reason when they are missing:
+A separate job, Fork rehearsal, runs the smoke desk, the fork rehearsal and the fork tests on an anvil fork of
+Robinhood Chain through its public RPC. It is not a required check, so an outage or a rate limit there does not block
+a merge; read its result before merging a change to the desk, payments, seats or the worker.
+
+Some tests need things that are not always available, and skip with the reason when they are missing:
 
 | Test | Needs |
 | --- | --- |
-| The hire and the wallet rotation on a fork | `SA_FORK_TEST=1` and `FORK_RPC_URL`, a Robinhood Chain mainnet RPC |
+| The hire and the wallet rotation on a fork | `SA_FORK_TEST=1` and `FORK_RPC_URL`, a Robinhood Chain mainnet RPC (the Fork rehearsal job sets both) |
 | The TDX path against dstack's simulator | `DSTACK_SIMULATOR_ENDPOINT`, a dstack 0.6 simulator socket ([docs/enclave.md](docs/enclave.md#the-simulator)) |
 
 Run them when your change touches what they cover. Before a change to the desk, payments, seats or the worker,
-also run the fork rehearsal and the smoke desk:
+also run the fork rehearsal and the smoke desk locally:
 
 ```sh
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
