@@ -37,7 +37,7 @@ Bonds, collected payouts and revenue sent on are in the ledger and never in this
 ### Runtime states
 
 The page runs the offline evidence checks and Intel's check ([Runtime evidence, field by field](evidence.md)) and
-gives the result one state. It runs no pins: the desk passes none.
+gives the result one state.
 
 | `state` | Shown as | When |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ curl -s $DESK/agents/26695/data.json | jq '{runBy, service, runtime: .runtime.st
 | `service` | For an agent this desk runs, `{kind, status}` with `kind` `pool` or `seat`; otherwise `null` |
 | `identity` | `{owner, wallet}` from the Identity Registry |
 | `history` | Transfers and wallet changes, each `{at, event, …, tx}` with `event` `transferred`, `wallet_set` or `wallet_cleared` |
-| `runtime` | `state` (above), `evidenceType`, `measurement`, `evidenceHash`, `setAt`, `evidenceURI`, `ageDays`, `checks`, `notChecked`, `notCovered` (each `{name, ok, detail}`), `quote` (Intel's verdict or `null`), `pins` (a summary of published values, `null` today) |
+| `runtime` | `state` (above), `evidenceType`, `measurement`, `evidenceHash`, `setAt`, `evidenceURI`, `ageDays`, `checks`, `notChecked`, `notCovered` (each `{name, ok, detail}`), `quote` (Intel's verdict or `null`), `pins` (a summary of published values; `null`, since the desk passes none) |
 | `hirers` | Each client with its `engagements`: `id`, `start`, `end`, `endedEarly`, `endedByTransfer`, `active`, `termsURI`, `termsHash`, `openedAt` |
 | `record` | The record on Shipped, or `null` when it could not be loaded |
 | `skills` | `{current, history}` for an agent this desk runs, otherwise `null` |

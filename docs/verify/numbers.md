@@ -85,10 +85,12 @@ A figure the desk publishes that this verifier does not compute is listed as not
 publishes <value>, and this verifier does not compute that figure"), so the run cannot end `VERIFIED`.
 
 `ledgers_unchecked` is listed as not checked when some ledgers passed with items not checked. A job hire with no
-Shipped job named adds a warning, and so does any wallet Shipped runs that the published list leaves out (below). The
-last warning is always printed; [What the numbers cannot show](#what-the-numbers-cannot-show) explains it. Exit codes
-and `--json` work as for every `verify` command ([Verifying](../verify.md#exit-codes)); the JSON lists each figure as
-`{id, title, published, recomputed, display, ok}`.
+Shipped job named adds a warning, and so does any wallet Shipped runs that the published list leaves out (below). A
+final warning, the one in the example above, is always printed;
+[What the numbers cannot show](#what-the-numbers-cannot-show) explains it.
+
+Exit codes and `--json` work as for every `verify` command ([Verifying](../verify.md#exit-codes)); the JSON lists each
+figure as `{id, title, published, recomputed, display, ok}`.
 
 ## The numbers document
 
@@ -193,9 +195,9 @@ A job's outcome comes from its `ruling` on the job registry: 1 or 7 accepted, 2 
 settled job with any other ruling counts as accepted when the agent received a share, and as refunded without a ruling
 when it did not: either its client never funded it or its reviewer stayed silent, and the chain does not say which.
 
-Both sides count settled purchases only. `verify numbers` takes them only from ledgers that passed `verify ledger`,
-so a ledger that fails leaves its payments out of the recomputed totals, and `figure_payments_by_label` then fails
-when that ledger had any.
+The desk and `verify numbers` both count settled purchases only. `verify numbers` takes them only from ledgers that
+passed `verify ledger`, so a ledger that fails leaves its payments out of the recomputed totals, and
+`figure_payments_by_label` then fails when that ledger had any.
 
 ## Wallets left out of every figure
 
@@ -221,6 +223,6 @@ recomputed figures too, so a missing wallet that affects a figure makes that fig
 That a client wallet is not secretly run by Shipped. The chain does not say who controls a wallet, so a wallet Shipped
 runs and does not list would count as an outside hirer; look at where a hirer's money came from to judge it.
 
-Commissioned payments are disclosed and are never counted as demand for the product paid. Neither is a count of agents,
-which the numbers do not show. The steps to recompute the inputs without this code are in
+Commissioned payments are disclosed and are never counted as demand for the product paid. A count of agents is not
+demand either, and the numbers do not show one. The steps to recompute the inputs without this code are in
 [Check it by hand](by-hand.md#the-hires-and-the-till).
