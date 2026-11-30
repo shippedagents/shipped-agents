@@ -47,6 +47,8 @@ test("the desk entry point mounts the public record, the numbers, MCP, A2A and t
     assert.equal(res.status, 200, path);
   }
   assert.match(await (await app.request("/agents")).text(), /href="\/agents\/1"/);
+  assert.equal(((await (await app.request("/v1/config")).json()) as { work: string }).work, "model");
+  assert.doesNotMatch(await (await app.request("/agents")).text(), /Scripted development desk/);
   assert.deepEqual(((await (await app.request("/web/settings.json")).json()) as { rpc: string[] }).rpc, [w.url]);
   assert.ok(desk.web, "the web build's tree is reported");
 
