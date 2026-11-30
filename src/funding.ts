@@ -1,4 +1,4 @@
-import { erc20Abi, formatEther, formatUnits, type Address } from "viem";
+import { erc20Abi, formatUnits, type Address } from "viem";
 import type { AgentPool } from "./agents.ts";
 import { MIN_GAS } from "./agents.ts";
 import { USDG, type Chains } from "./chain.ts";
@@ -29,17 +29,25 @@ export interface Need {
 export async function fundingNeeds({ config, chains, pool, desk, store, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
   const needs: Need[] = [...extra];
   const home = chainName(chains.registry ?? { chains: new Map(), pay: [] }, config.chainId);
-  const homeGas = async (address: Address, floor: bigint, why: string) => {
-    const balance = await chains.reads.getBalance({ address });
-    if (balance < floor) needs.push({ address, amount: formatEther(floor - balance), token: "ETH", chain: home, why });
+  /** The shortfall below `floor`; a balance that cannot be read is listed with no amount, so the other needs still show. */
+  const short = async (read: () => Promise<bigint>, floor: bigint, decimals: number, need: Omit<Need, "amount">) => {
+    let balance: bigint;
+    try {
+      balance = await read();
+    } catch {
+      needs.push({ ...need, amount: null });
+      return;
+    }
+    if (balance < floor) needs.push({ ...need, amount: formatUnits(floor - balance, decimals) });
   };
+  const usdgOf = (address: Address) => () => chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+  const homeGas = (address: Address, floor: bigint, why: string) => short(() => chains.reads.getBalance({ address }), floor, 18, { address, token: "ETH", chain: home, why });
   /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
   const gas = async (address: Address, floor: bigint, why: string) => {
     await homeGas(address, floor, why);
     for (const [id, net] of chains.networks ?? []) {
       if (id === config.chainId || !net.spec?.gas) continue;
-      const balance = await net.reads.getBalance({ address });
-      if (balance < net.spec.minGas) needs.push({ address, amount: formatEther(net.spec.minGas - balance), token: "ETH", chain: net.spec.name, why: `${why} on ${net.spec.name}` });
+      await short(() => net.reads.getBalance({ address }), net.spec.minGas, 18, { address, token: "ETH", chain: net.spec.name, why: `${why} on ${net.spec.name}` });
     }
   };
   await homeGas(desk, DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
@@ -61,14 +69,11 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       const atCost = (left * 10_000n) / BigInt(10_000 + config.seats.markupBps);
       const day = config.caps.find((c) => c.asset === USDG)?.perDay ?? atCost;
       const floor = atCost < day ? atCost : day;
-      const usdg = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-      if (usdg < floor) needs.push({ address: agent.account.address, amount: formatUnits(floor - usdg, 6), token: "USDG", chain: home, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
+      await short(usdgOf(agent.account.address), floor, 6, { address: agent.account.address, token: "USDG", chain: home, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
       continue;
     }
     if (agent.row.kind !== "pool") continue;
-    const usdg = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-    const floor = bond * bonds;
-    if (usdg < floor) needs.push({ address: agent.account.address, amount: formatUnits(floor - usdg, 6), token: "USDG", chain: home, why: `agent ${agent.id}: worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${formatUnits(config.prices.jobMax, 6)} USDG, as many as its daily cap lets it open` });
+    await short(usdgOf(agent.account.address), bond * bonds, 6, { address: agent.account.address, token: "USDG", chain: home, why: `agent ${agent.id}: worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${formatUnits(config.prices.jobMax, 6)} USDG, as many as its daily cap lets it open` });
   }
   return needs;
 }

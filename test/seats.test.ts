@@ -45,6 +45,13 @@ const act = async (account: PrivateKeyAccount, agentId: string, contentHash: str
   const at = now();
   return { at, signature: await account.signMessage({ message: seatMessage(agentId, at, contentHash) }) };
 };
+/** Passes of the seats loop and the till's loop, as the desk runs them, until `check` holds. */
+const settled = (check: () => boolean, what: string) =>
+  until(async () => {
+    await d.holdings.tick();
+    await d.till.push();
+    return check();
+  }, what);
 const read = async (account: PrivateKeyAccount, agentId: string, path: string) => d.request(path, { headers: await signSeatRead(account, agentId) });
 const send = async (account: PrivateKeyAccount, agentId: string, text: string) => d.post(`/v1/seats/${agentId}/messages`, { text, ...(await act(account, agentId, messageHash(text))) });
 const pay = (account: PrivateKeyAccount, path: string, body?: unknown) => d.payer(account)(`http://desk.test${path}`, { method: "POST", headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -99,7 +106,7 @@ test("a seat's month opens a holding, keeps the fee in the till, and moves it to
   await d.holdings.tick();
   const length = BigInt(period.end_at - period.start_at);
   const earned = (SEAT * 7_200n) / length;
-  await until(() => d.till.forTask(taskId)[0]!.released === earned.toString(), "the first part to move");
+  await settled(() => d.till.forTask(taskId)[0]!.released === earned.toString(), "the first part to move");
   assert.equal((await d.balance(d.revenue)) - revenue, earned, "two whole steps of the month, in arrears");
   await d.holdings.tick();
   assert.equal(d.till.moves(d.till.forTask(taskId)[0]!.id).filter((m) => m.state === "done").length, 1, "nothing moves twice for the same step");
@@ -276,7 +283,7 @@ test("a renewal in the last week joins the month at its end, bills the usage ite
   assert.equal(holding().ends_at, end + 30 * DAY);
   assert.equal(holding().billed_through, bill.usage!.to);
   await d.holdings.tick();
-  await until(() => d.till.forTask(next)[0]!.released === "1000000", "the billed usage to move to revenue");
+  await settled(() => d.till.forTask(next)[0]!.released === "1000000", "the billed usage to move to revenue");
 
   const twice = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
   assert.equal(((await twice.json()) as { error: string }).error, "renewal_not_open", "the next renewal opens a week before the new end");
@@ -285,7 +292,7 @@ test("a renewal in the last week joins the month at its end, bills the usage ite
   assert.equal(holding().state, "active", "the renewed month carries on");
   assert.equal(d.store.tasks.get(taskId)!.state, "delivered", "the first month ran out and was delivered");
   assert.equal(d.holdings.current(agentId).period.task_id, next);
-  await until(() => d.till.forTask(taskId)[0]!.state === "released", "the first month's fee to move in full");
+  await settled(() => d.till.forTask(taskId)[0]!.state === "released", "the first month's fee to move in full");
 });
 
 test("the month ends into grace, a late renewal starts when recorded, and the gap stays on the record", async () => {
@@ -466,7 +473,7 @@ test("an operator ends a seat early: the fee for the time used moves to revenue 
   const used = BigInt(cut.ended_at! - period.start_at);
   const length = BigInt(period.end_at - period.start_at);
   const released = (SEAT * used) / length;
-  await until(() => d.till.forTask(taskId)[0]!.state === "split", "the split");
+  await settled(() => d.till.forTask(taskId)[0]!.state === "split", "the split");
   const payment = d.till.forTask(taskId)[0]!;
   assert.equal(payment.released, released.toString());
   assert.equal(payment.refunded, (SEAT - released).toString(), "the payer gets the rest, rounding in its favour");
@@ -507,7 +514,7 @@ test("cancelling renewal refunds a renewal paid for a month that has not started
   assert.deepEqual(body.refunded, [next]);
   assert.equal(body.seat.renews, false);
   assert.equal(body.seat.endsAt, end);
-  await until(() => ["split", "refunded"].includes(d.till.forTask(next)[0]!.state), "the refund");
+  await settled(() => ["split", "refunded"].includes(d.till.forTask(next)[0]!.state), "the refund");
   const payment = d.till.forTask(next)[0]!;
   assert.equal(payment.released, "500000", "the usage it billed stays paid");
   assert.equal(payment.refunded, SEAT.toString(), "the whole fee goes back");

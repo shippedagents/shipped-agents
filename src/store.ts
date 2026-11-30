@@ -57,6 +57,15 @@ export interface AgentRow {
   created_at: number;
 }
 
+export interface PendingRow {
+  key_name: string;
+  wallet: string;
+  kind: AgentKind;
+  created_at: number;
+  /** The block before the wallet's registration was first sent: a registration whose receipt was lost is found from here. */
+  block: number | null;
+}
+
 export interface QuoteRow {
   id: string;
   product: Product;
@@ -214,6 +223,9 @@ create table if not exists seat_notices (holding_id text not null, key text not 
 
 // Columns added after the first schema shipped. A data directory from an older build gains them on open.
 const ADDED: Record<string, Record<string, string>> = {
+  pending: {
+    block: "integer",
+  },
   quotes: {
     caller: "text",
   },
@@ -258,12 +270,15 @@ export function openStore(dataDir: string) {
     depth++;
     try {
       const result = work();
+      db.exec(depth === 1 ? "commit" : `release ${name}`);
       depth--;
-      db.exec(depth === 0 ? "commit" : `release ${name}`);
       return result;
     } catch (error) {
       depth--;
-      db.exec(depth === 0 ? "rollback" : `rollback to ${name}; release ${name}`);
+      // A commit that fails on an I/O error may already have rolled the transaction back; one that fails on a
+      // constraint leaves it open.
+      if (depth > 0) db.exec(`rollback to ${name}; release ${name}`);
+      else if (db.isTransaction) db.exec("rollback");
       throw error;
     }
   }
@@ -307,7 +322,8 @@ export function openStore(dataDir: string) {
     },
     pending: {
       add: (keyName: string, wallet: string, kind: AgentKind) => run("insert into pending (key_name, wallet, kind, created_at) values (?, ?, ?, ?)", keyName, wallet, kind, now()),
-      list: () => all<{ key_name: string; wallet: string; kind: AgentKind; created_at: number }>("select * from pending order by created_at"),
+      list: () => all<PendingRow>("select * from pending order by created_at"),
+      registering: (keyName: string, block: number) => run("update pending set block = ? where key_name = ?", block, keyName),
       remove: (keyName: string) => run("delete from pending where key_name = ?", keyName),
     },
     quotes: {

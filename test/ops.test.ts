@@ -1,7 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import os, { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Hex } from "viem";
@@ -9,7 +10,9 @@ import { CallsError } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
+import { USDG } from "../src/chain.ts";
 import { opsMain } from "../src/operator.ts";
+import { policyOf } from "../src/policy.ts";
 import { restore } from "../src/seal.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
@@ -192,22 +195,72 @@ test("the ops CLI signs its requests from SA_OPERATOR_KEY and never prints the k
   for (const key of [d.operatorKey, stranger]) assert.ok(!all.includes(key.slice(2)), "a key never reaches the output");
 });
 
-test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
+/** Takes a backup through the route, reading the stream as `ops backup` does. */
+const backup = async () => {
   const res = await d.request("/v1/ops/backup", { method: "POST", headers: await d.opsHeaders("POST", "/v1/ops/backup") });
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 200, await res.clone().text());
   assert.equal(res.headers.get("content-type"), "application/octet-stream");
-  const sealed = Buffer.from(await res.arrayBuffer());
+  return Buffer.from(await res.arrayBuffer());
+};
+const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { n: number }).n;
+
+test("a backup is a sealed archive of the data directory with a consistent copy of the store, and it restores", async () => {
+  const sealed = await backup();
   assert.ok(!sealed.includes(Buffer.from("SQLite format 3")), "nothing in it reads outside the enclave");
-  const dir = join(mkdtempSync(join(tmpdir(), "sa-seats-restore-")), "data");
+  assert.deepEqual(readdirSync(d.dataDir).filter((f) => f.startsWith(".backup")), [], "the staging folder is gone");
+  const dir = join(mkdtempSync(join(tmpdir(), "sa-ops-restore-")), "data");
   try {
-    const { files } = await restore(sealed, dir, d.enclave.sealer);
+    const { files } = await restore([sealed], dir, d.enclave.sealer);
     assert.ok(files.includes("desk.sqlite"));
     assert.ok(!files.some((f) => /-wal$|-shm$|\.lock$/.test(f)));
     const copy = new DatabaseSync(join(dir, "desk.sqlite"));
-    assert.equal((copy.prepare("select count(*) as n from tasks").get() as { n: number }).n, (d.store.db.prepare("select count(*) as n from tasks").get() as { n: number }).n);
+    assert.equal(count(copy, "select count(*) as n from tasks"), count(d.store.db, "select count(*) as n from tasks"));
     copy.close();
   } finally {
     rmSync(join(dir, ".."), { recursive: true, force: true });
+  }
+});
+
+test("the desk keeps working while a backup is taken, and the archive holds the store and the ledgers as they were when it started", async () => {
+  // Enough pages that the store is copied in several steps.
+  d.store.db.exec("create table if not exists ballast (pad text)");
+  const pad = d.store.db.prepare("insert into ballast values (?)");
+  for (let i = 0; i < 2_000; i++) pad.run("x".repeat(1_000));
+  const book = d.books(poolId);
+  const entry = (n: number) => ({ kind: "float" as const, agentId: poolId, scope: "treasury", client: null, mark: null, product: null, skill: null, purpose: `float ${n}`, chainId: 31337, asset: USDG, amount: 1n, to: d.w.accounts.agent.address });
+  book.authorize(policyOf([], []), d.w.accounts.agent.address, entry(1));
+  const before = book.entries().length;
+  let finished = false;
+  let during = false;
+  const taking = backup().finally(() => (finished = true));
+  setImmediate(() => {
+    during = !finished;
+    book.authorize(policyOf([], []), d.w.accounts.agent.address, entry(2));
+    d.store.db.prepare("insert into ballast values ('written during the backup')").run();
+  });
+  const sealed = await taking;
+  assert.equal(during, true, "the desk ran other work before the backup finished");
+  const dir = join(mkdtempSync(join(tmpdir(), "sa-ops-restore-")), "data");
+  try {
+    await restore([sealed], dir, d.enclave.sealer);
+    const copy = new DatabaseSync(join(dir, "desk.sqlite"));
+    assert.equal(count(copy, "select count(*) as n from ballast where pad = 'written during the backup'"), 0);
+    copy.close();
+    assert.equal(readFileSync(join(dir, "ledgers", `${poolId}.jsonl`), "utf8").trim().split("\n").length, before, "the ledger stops where the store does");
+  } finally {
+    rmSync(join(dir, ".."), { recursive: true, force: true });
+    d.store.db.exec("drop table ballast");
+  }
+});
+
+test("a backup does not need the temporary directory, which the release keeps small", async (t) => {
+  t.mock.method(os, "tmpdir", () => join(d.dataDir, "no-such-dir"));
+  syncBuiltinESMExports();
+  try {
+    assert.ok((await backup()).length > 0);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
   }
 });
 
@@ -245,7 +298,21 @@ test("the ops CLI ends seats, retries releases and writes a sealed backup to a f
     const file = join(dir, "desk.sealed");
     assert.equal(await opsMain(["backup", "--out", file], { env, fetcher: d.fetcher(), out, err: out }), 0);
     assert.match(printed.at(-1)!, /Wrote a sealed backup of \d+ bytes/);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.equal(await opsMain(["backup"], { env, out, err: out }), 2, "a backup needs --out");
+
+    const cut = join(dir, "cut.sealed");
+    const short: typeof fetch = async (input, init) => {
+      const res = await d.fetcher()(input, init);
+      if (!String(input).endsWith("/v1/ops/backup")) return res;
+      const whole = Buffer.from(await res.arrayBuffer());
+      return new Response(whole.subarray(0, whole.length - 100), { status: 200, headers: res.headers });
+    };
+    assert.equal(await opsMain(["backup", "--out", cut], { env, fetcher: short, out, err: out }), 1);
+    assert.match(printed.at(-1)!, /did not arrive whole, so nothing was kept/);
+    assert.deepEqual(readdirSync(dir), ["desk.sealed"], "a backup cut short leaves no file");
+    assert.equal(await opsMain(["restore", file], { env, fetcher: d.fetcher(), out, err: out }), 1, "a running desk never restores over its own data");
+    assert.match(printed.at(-1)!, /not_empty/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

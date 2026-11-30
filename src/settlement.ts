@@ -287,9 +287,14 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     throw new Error(`The till movement for payment ${move.payment_id} reverted in ${hash}.`);
   }
 
+  /** Payments being pushed now: a payment is queued once however often it is asked for while it waits for the chain. */
+  const pushing = new Map<string, Promise<PaymentRow | null>>();
+
   /** Moves a payment the desk decided on until the chain says it moved. Safe to call any number of times. */
-  const drive = (id: string) =>
-    serial(async () => {
+  const drive = (id: string): Promise<PaymentRow | null> => {
+    const running = pushing.get(id);
+    if (running) return running;
+    const next = serial(async () => {
       for (let round = 0; round < 3; round++) {
         const payment = get(id);
         if (!payment || payment.state !== "held" || !payment.want) return payment ?? null;
@@ -297,7 +302,10 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
         await push(move);
       }
       return get(id) ?? null;
-    });
+    }).finally(() => pushing.delete(id));
+    pushing.set(id, next);
+    return next;
+  };
 
   /**
    * Records what should happen to a task's payment: release to revenue or refund to the payer, all of what is left in
@@ -358,38 +366,36 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     drive,
 
     /**
-     * Moves a task's payment one step toward `release` in all to revenue and, when `final`, the rest back to the payer:
-     * a seat's fee as its month is used, or what is left of it when the month is cut short. A step already under way is
-     * pushed on instead. Safe to call on every pass.
+     * Decides a task's payment's next step toward `release` in all to revenue and, when `final`, the rest back to the
+     * payer: a seat's fee as its month is used, or what is left of it when the month is cut short. `push` moves it;
+     * while a step is under way nothing more is decided, so the release and the refund of the rest go one after the
+     * other over passes. Safe to call on every pass.
      */
-    async toward(taskId: string, release: bigint, final: boolean, reason: string): Promise<PaymentRow | null> {
-      let payment: PaymentRow | null = null;
-      // At most two parts move in one call: the release, then the refund of what is left.
-      for (let step = 0; step < 3; step++) {
-        payment = all<PaymentRow>("select * from till_payments where task_id = ? and state = 'held' order by created_at", taskId).at(-1) ?? null;
-        if (!payment) return null;
-        if (payment.want) {
-          payment = await drive(payment.id);
-          if (payment?.want) return payment;
-          continue;
-        }
-        const left = remaining(payment);
-        const owed = release - BigInt(payment.released);
-        const kind: MoveKind | null = owed > 0n ? "release" : final && left > 0n ? "refund" : null;
-        if (!kind) return payment;
-        const decided = decide(taskId, kind, reason, kind === "release" && owed < left ? owed : left);
-        if (!decided) return payment;
-        payment = await drive(decided.id);
-        if (payment?.want) return payment;
+    toward(taskId: string, release: bigint, final: boolean, reason: string): PaymentRow | null {
+      const payment = all<PaymentRow>("select * from till_payments where task_id = ? and state = 'held' order by created_at", taskId).at(-1);
+      if (!payment || payment.want) return payment ?? null;
+      const left = remaining(payment);
+      const owed = release - BigInt(payment.released);
+      const kind: MoveKind | null = owed > 0n ? "release" : final && left > 0n ? "refund" : null;
+      if (!kind) return payment;
+      return decide(taskId, kind, reason, kind === "release" && owed < left ? owed : left);
+    },
+
+    /**
+     * One pass of the till's own loop: pushes every decided movement in turn, each until the chain shows it moved or it
+     * fails for this pass. A movement can wait minutes for its receipt, so nothing else waits on this.
+     */
+    async push() {
+      for (const payment of all<PaymentRow>("select * from till_payments where state = 'held' and want is not null order by created_at")) {
+        await drive(payment.id).catch((error: Error) => log.warn("till: movement not done yet", { payment: payment.id, error }));
       }
-      return payment;
     },
 
     /**
      * Brings every payment in line with the chain: verified payments whose settlement was lost are found by the transfer
-     * their authorization made, ones that never paid the till are voided, and decided movements are pushed. A payment
-     * the chain cannot be read for stays pending. Callbacks run inside the transaction that changes the payment, so the
-     * task moves with it.
+     * their authorization made, and ones that never paid the till are voided. A payment the chain cannot be read for
+     * stays pending. Callbacks run inside the transaction that changes the payment, so the task moves with it. Decided
+     * movements are left to `push`.
      */
     async reconcile({ onHeld, onVoid }: { onHeld: (p: PaymentRow) => void; onVoid: (p: PaymentRow) => void }) {
       const head = await reads.getBlock({ blockTag: "latest" });
@@ -410,9 +416,6 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
         tx(() => {
           if (setPayment(payment.id, "pending", { state: "void", reason: found.reason })) onVoid(get(payment.id)!);
         });
-      }
-      for (const payment of all<PaymentRow>("select * from till_payments where state = 'held' and want is not null order by created_at")) {
-        await drive(payment.id).catch((error: Error) => log.warn("till: movement not done yet", { payment: payment.id, error }));
       }
     },
   };

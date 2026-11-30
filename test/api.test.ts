@@ -178,6 +178,22 @@ test("stopping the loops waits for the steps in flight, and one failing part doe
   assert.deepEqual(ran, ["worker started", "desk loop failed", "pool", "worker stopping", "worker stopped"]);
 });
 
+test("the till's movements run in a loop of their own, so one waiting for its receipt holds no other loop", async () => {
+  let passes = 0;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => (release = resolve));
+  let pushes = 0;
+  const till = { push: async () => { pushes++; await waiting; } };
+  const running = loops({ desk: { tick: async () => void passes++ }, worker: { start: () => {}, stop: async () => {} }, pool: { keep: async () => {} }, till, log: { error: () => {} } as never, metrics: { count: () => {} } }, { every: 20 });
+  try {
+    await until(() => passes >= 3, "the desk to keep passing while a movement waits");
+    assert.equal(pushes, 1, "a till pass starts only once the one before has finished");
+  } finally {
+    release();
+    await running.stop();
+  }
+});
+
 test("the mail webhook and the unsubscribe links answer through the mail service", async () => {
   const res = await d.request("/v1/inbound/email", { method: "POST", body: "{}" });
   assert.equal(res.status, 404, "no provider is configured here");

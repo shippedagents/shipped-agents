@@ -1,12 +1,13 @@
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream, createWriteStream, renameSync, rmSync } from "node:fs";
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { erc20Abi, formatEther, formatUnits, getAddress, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
-import { signOperator, type OperatorAuth } from "./access.ts";
+import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import type { AgentPool } from "./agents.ts";
 import { USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
@@ -18,7 +19,7 @@ import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
 import type { Logger } from "./log.ts";
 import type { Holdings } from "./lifecycle.ts";
-import { backup, type Sealer } from "./seal.ts";
+import { backupBlobs, isEnd } from "./seal.ts";
 import { paymentView, type Till } from "./settlement.ts";
 import { TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -50,8 +51,8 @@ export interface OpsDeps {
   funding: () => Promise<Need[]>;
   holdings: Holdings;
   usage: SeatUsage;
-  /** A sealed archive of the data directory, as `backup` in src/seal.ts makes it. */
-  backup?: () => Buffer;
+  /** A sealed archive of the data directory, streamed: `archive` in src/backup.ts. */
+  backup?: () => Promise<ReadableStream<Uint8Array>>;
   log: Logger;
 }
 
@@ -70,21 +71,6 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
     }
     await next();
   };
-}
-
-/**
- * A consistent copy of the data directory, sealed: the files as they are and the store through sqlite's VACUUM INTO,
- * so the archive never holds a store caught mid-write. Restore it with `restore` in src/seal.ts.
- */
-export function archive({ dataDir, db, sealer }: { dataDir: string; db: DatabaseSync; sealer: Sealer }): Buffer {
-  const staging = mkdtempSync(join(tmpdir(), "sa-backup-"));
-  try {
-    cpSync(dataDir, staging, { recursive: true, filter: (source) => !/desk\.sqlite(-wal|-shm|-journal)?$|\.lock$|\.tmp$/.test(source) });
-    db.exec(`vacuum into '${join(staging, "desk.sqlite").replaceAll("'", "''")}'`);
-    return backup(staging, sealer);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
@@ -192,11 +178,9 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
     }
   });
 
-  app.post("/backup", (c) => {
+  app.post("/backup", async (c) => {
     if (!snapshot) throw new DeskError(503, "unavailable", "Backups are not available on this desk.");
-    const sealed = snapshot();
-    log.info("ops: backup taken", { bytes: sealed.length });
-    return c.body(new Uint8Array(sealed), 200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="shipped-agents-${Math.floor(Date.now() / 1000)}.sealed"`, "cache-control": "no-store" });
+    return c.body(await snapshot(), 200, { "content-type": "application/octet-stream", "content-disposition": `attachment; filename="shipped-agents-${Math.floor(Date.now() / 1000)}.sealed"`, "cache-control": "no-store" });
   });
 
   app.get("/seats", (c) => {
@@ -312,10 +296,14 @@ Commands:
   release <agentId>
   rotate <agentId> <reason>
   backup --out <file>
+  restore <file>
   catalog
   approve <submissionId>
   reject <submissionId> <reason>
-  metrics`;
+  metrics
+
+backup writes the sealed archive to <file> and keeps it only once it arrived whole. restore sends one to a desk that
+waits for it: a desk started with SA_RESTORE=1 on an empty data directory.`;
 
 /** The `ops` subcommand. Prints the desk's JSON answer; exits 0 on success or help, 1 when the desk refuses, 2 on bad usage. */
 export async function opsMain(argv: string[], { env = process.env, fetcher = fetch, out = console.log, err = console.error }: { env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; out?: (text: string) => void; err?: (text: string) => void } = {}): Promise<number> {
@@ -356,6 +344,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     release: () => (args[0] ? ["POST", `/v1/ops/seats/${args[0]}/release`, {}] : null),
     rotate: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/rotate`, { reason: reason() }] : null),
     backup: () => (flags.has("out") ? ["POST", "/v1/ops/backup", {}] : null),
+    restore: () => (args[0] ? ["POST", "/v1/ops/restore"] : null),
     catalog: () => ["GET", "/v1/ops/catalog/queue"],
     approve: () => (args[0] ? ["POST", `/v1/ops/catalog/submissions/${args[0]}/approve`, {}] : null),
     reject: () => (args[0] && reason() ? ["POST", `/v1/ops/catalog/submissions/${args[0]}/reject`, { reason: reason() }] : null),
@@ -374,17 +363,28 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const account = privateKeyToAccount(key as `0x${string}`);
   const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
   const [method, path, payload] = route;
+  const archive = command === "restore" ? args[0]! : null;
   try {
     const desk = ((await (await fetcher(`${base}/v1/config`)).json()) as { publicUrl?: string }).publicUrl;
     if (!desk) throw new Error("no publicUrl");
     const body = payload === undefined ? "" : JSON.stringify(payload);
-    const headers = await signOperator(account, { desk, method, path, body });
-    const response = await fetcher(`${base}${path}`, { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body || undefined });
-    if (command === "backup" && response.ok) {
-      const bytes = Buffer.from(await response.arrayBuffer());
-      writeFileSync(flags.get("out")!, bytes, { mode: 0o600 });
-      out(`Wrote a sealed backup of ${bytes.length} bytes to ${flags.get("out")}.`);
-      return 0;
+    const digest = archive ? await fileDigest(archive) : bodyDigest(body);
+    const headers = await signOperator(account, { desk, method, path, digest });
+    const response = await fetcher(
+      `${base}${path}`,
+      archive
+        ? ({ method, headers: { ...headers, "content-type": "application/octet-stream", "x-body-sha256": digest }, body: Readable.toWeb(createReadStream(archive)), duplex: "half" } as RequestInit)
+        : { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body || undefined },
+    );
+    if (command === "backup" && response.ok && response.body) {
+      const file = flags.get("out")!;
+      try {
+        out(`Wrote a sealed backup of ${await saveBackup(response.body, file)} bytes to ${file}.`);
+        return 0;
+      } catch (error) {
+        err(`The backup did not arrive whole, so nothing was kept: ${(error as Error).message.slice(0, 200)} Take it again.`);
+        return 1;
+      }
     }
     const text = await response.text();
     if (path === "/metrics" && response.ok) out(text);
@@ -394,4 +394,37 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     err(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
     return 1;
   }
+}
+
+async function fileDigest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/** Writes a backup as it arrives to `file`.part, and names it `file` only once its last frame is the archive's end. */
+async function saveBackup(body: ReadableStream<Uint8Array>, file: string): Promise<number> {
+  const part = `${file}.part`;
+  const sink = createWriteStream(part, { mode: 0o600 });
+  let bytes = 0;
+  let last: Buffer | null = null;
+  async function* written() {
+    for await (const chunk of body) {
+      if (!sink.write(chunk)) await once(sink, "drain");
+      bytes += chunk.length;
+      yield chunk;
+    }
+  }
+  try {
+    for await (const blob of backupBlobs(written())) last = blob;
+    if (!last || !isEnd(last)) throw new Error("The archive is cut short: it has no end.");
+    sink.end();
+    await finished(sink);
+  } catch (error) {
+    sink.destroy();
+    rmSync(part, { force: true });
+    throw error;
+  }
+  renameSync(part, file);
+  return bytes;
 }

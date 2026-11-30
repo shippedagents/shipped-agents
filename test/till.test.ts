@@ -88,7 +88,7 @@ test("a release survives the process dying after the till signed it and before i
   assert.equal(d.till.moves(payment.id)[0]!.state, "signed");
 
   const restarted = d.makeTill();
-  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await restarted.push();
   assert.equal(restarted.get(payment.id)!.state, "released");
   assert.equal((await d.balance(d.revenue)) - revenue, 1_000_000n);
   assert.equal(restarted.moves(payment.id).length, 1, "the same authorization went out; no second one was signed");
@@ -103,10 +103,10 @@ test("a release that went out before the process died is found on chain, and the
   mode = "after";
   await assert.rejects(d.till.drive(payment.id), /after the broadcast/);
   assert.equal(d.till.moves(payment.id)[0]!.tx, null, "the hash was never recorded");
-  // The send may still be pending when the process comes back; reconciling until the chain shows it is what a restart does.
+  // The send may still be pending when the process comes back; pushing until the chain shows it is what a restart does.
   const restarted = d.makeTill();
   for (let i = 0; i < 20 && restarted.get(payment.id)!.state !== "released"; i++) {
-    await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+    await restarted.push();
     await new Promise((r) => setTimeout(r, 50));
   }
   const done = restarted.get(payment.id)!;
@@ -137,10 +137,10 @@ test("a movement whose transaction was lost is booked with it, from logs read in
         : Reflect.get(target, key),
   });
   const restarted = d.makeTill(reads);
-  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await restarted.push();
   assert.equal(restarted.get(payment.id)!.state, "held", "not booked as moved while its transaction cannot be read");
   down = false;
-  await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await restarted.push();
   const done = restarted.get(payment.id)!;
   assert.equal(done.state, "released");
   assert.equal(done.moved_tx, (await usedLogs(from))[0]!.transactionHash);
@@ -157,7 +157,7 @@ test("an authorization that lapsed unused is replaced by a new one, and the mone
   const first = d.till.moves(payment.id)[0]!;
   await d.travel(MOVE_TTL + 5);
   mode = "ok";
-  await d.till.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await d.till.push();
   const moves = d.till.moves(payment.id);
   assert.deepEqual(moves.map((m) => m.state), ["dead", "done"]);
   assert.equal(await d.used(d.tillAddress, first.nonce as Hex), false, "the lapsed authorization never moved anything");
@@ -190,6 +190,29 @@ test("a movement under way is not raced by the opposite decision", async () => {
   assert.equal(d.till.get(payment.id)!.state, "released");
 });
 
+test("checking payments against the chain never waits on a movement, and the till's own pass pushes each movement once", async () => {
+  const payer = await d.client(5_000_000n);
+  const { taskId, payment } = await paid(payer, 200_000n);
+  let open!: () => void;
+  gate = new Promise<void>((resolve) => (open = resolve));
+  try {
+    d.till.decide(taskId, "release", "delivered");
+    const checked = await Promise.race([d.till.reconcile({ onHeld: () => {}, onVoid: () => {} }).then(() => true), new Promise((r) => setTimeout(() => r(false), 2_000))]);
+    assert.equal(checked, true, "the desk's pass does not wait for the movement");
+    const pushing = d.till.push();
+    while (d.till.moves(payment.id).length === 0) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(d.till.drive(payment.id), d.till.drive(payment.id), "a payment being pushed is not queued again");
+    gate = null;
+    open();
+    await pushing;
+  } finally {
+    gate = null;
+    open();
+  }
+  assert.equal(d.till.get(payment.id)!.state, "released");
+  assert.equal(d.till.moves(payment.id).length, 1);
+});
+
 test("a settlement the desk never recorded is found by its authorization, with its payer and transaction", async () => {
   const payer = await d.client(5_000_000n);
   const { payment, hash } = await paid(payer, 250_000n, { record: false });
@@ -220,36 +243,47 @@ test("a payment moves in parts: releases up to a total, then the rest goes back,
   const payer = await d.client(10_000_000n);
   const { taskId, payment } = await paid(payer, 3_000_000n);
   const revenue = await d.balance(d.revenue);
-  await d.till.toward(taskId, 1_000_000n, false, "the month so far");
+  /** A seat pass decides a step and the till's pass moves it. */
+  const pass = async (release: bigint, final: boolean, reason: string) => {
+    d.till.toward(taskId, release, final, reason);
+    await d.till.push();
+  };
+  await pass(1_000_000n, false, "the month so far");
   let row = d.till.get(payment.id)!;
   assert.equal(row.state, "held");
   assert.equal(row.released, "1000000");
-  await d.till.toward(taskId, 1_000_000n, false, "the same step again");
+  await pass(1_000_000n, false, "the same step again");
   assert.equal(d.till.moves(payment.id).filter((m) => m.state === "done").length, 1, "a step already taken is not taken twice");
   assert.throws(() => d.till.decide(taskId, "release", "too much", 2_500_000n), /has 2000000 left in the till/);
-  await d.till.toward(taskId, 1_750_000n, true, "cut short");
+  d.till.toward(taskId, 1_750_000n, true, "cut short");
+  assert.equal(d.till.toward(taskId, 1_750_000n, true, "cut short")!.want_amount, "750000", "nothing more is decided while a step is under way");
+  await d.till.push();
+  assert.equal(d.till.get(payment.id)!.released, "1750000");
+  await pass(1_750_000n, true, "cut short");
   row = d.till.get(payment.id)!;
   assert.equal(row.state, "split");
   assert.equal(row.released, "1750000");
   assert.equal(row.refunded, "1250000");
   assert.equal((await d.balance(d.revenue)) - revenue, 1_750_000n);
   assert.equal(await d.balance(payer.address), 7_000_000n + 1_250_000n);
-  assert.equal(await d.till.toward(taskId, 3_000_000n, true, "again"), null, "a payment that has all moved is left alone");
+  assert.equal(d.till.toward(taskId, 3_000_000n, true, "again"), null, "a payment that has all moved is left alone");
 });
 
 test("a part cut off by a crash after its broadcast is found on chain and counted once", async () => {
   const payer = await d.client(10_000_000n);
   const { taskId, payment } = await paid(payer, 2_000_000n);
   mode = "after";
-  await assert.rejects(d.till.toward(taskId, 500_000n, false, "first part"));
+  d.till.toward(taskId, 500_000n, false, "first part");
+  await assert.rejects(d.till.drive(payment.id), /after the broadcast/);
   assert.equal(d.till.get(payment.id)!.released, "0", "nothing is counted before the chain says so");
   const restarted = d.makeTill();
   for (let i = 0; i < 20 && restarted.get(payment.id)!.released === "0"; i++) {
-    await restarted.reconcile({ onHeld: () => {}, onVoid: () => {} });
+    await restarted.push();
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.equal(restarted.get(payment.id)!.released, "500000");
-  await restarted.toward(taskId, 500_000n, true, "the rest back");
+  restarted.toward(taskId, 500_000n, true, "the rest back");
+  await restarted.push();
   const row = d.till.get(payment.id)!;
   assert.equal(row.state, "split");
   assert.equal(row.refunded, "1500000");
@@ -336,7 +370,7 @@ test("a movement that landed is not signed again when a node behind the chain st
   const behind = d.makeTill(new Proxy(d.w.reads, {
     get: (reads, key) => (key === "readContract" ? (args: Parameters<PublicClient["readContract"]>[0]) => (args.functionName === "authorizationState" && args.blockNumber === undefined ? Promise.resolve(false) : reads.readContract(args)) : Reflect.get(reads, key)),
   }));
-  await behind.reconcile({ onHeld: () => {}, onVoid: () => {} });
+  await behind.push();
   assert.deepEqual(d.till.moves(payment.id).map((m) => m.state), ["done"]);
   assert.equal(d.till.get(payment.id)!.state, "refunded");
   assert.equal((await d.balance(payer.address)) - before, 600_000n, "the refund moved once");

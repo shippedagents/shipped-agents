@@ -1,14 +1,17 @@
-import { zeroAddress, type Address, type Hash, type PrivateKeyAccount, type Transport } from "viem";
+import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type Transport } from "viem";
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
-import { IDENTITY_REGISTRY, USDG } from "./chain.ts";
+import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { evidenceHashOf } from "./evidence.ts";
 import type { Keystore } from "./keystore.ts";
+import { silent, type Logger } from "./log.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
-import { LIVE, type AgentKind, type AgentRow, type Store } from "./store.ts";
+import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type Rotation } from "./wallets.ts";
+
+const REGISTERED = getAbiItem({ abi: identityAbi, name: "Registered" });
 
 export interface Agent {
   id: bigint;
@@ -37,12 +40,14 @@ export const evidenceUri = (config: Config, agentId: bigint | string) => `${conf
  * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
  * signature, and the desk records the runtime evidence bound to the wallet.
  */
-export function agentPool({ config, chains, keys, enclave, store, desk, transport }: { config: Config; chains: Chains; keys: Keystore; enclave: Enclave; store: Store; desk: PrivateKeyAccount; transport?: Transport }) {
+export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent }: { config: Config; chains: Chains; keys: Keystore; enclave: Enclave; store: Store; desk: PrivateKeyAccount; transport?: Transport; log?: Logger }) {
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const registry = config.engagementRegistry;
   const reader = readRegistry(chains.reads, registry);
   const deskWrites = writeRegistry(sender(chains.reads, chains.writer(desk), desk), registry);
   const cache = new Map<string, Agent>();
+  /** The evidence hash the registry is known to hold for each agent, so the chain is read once per document. */
+  const recorded = new Map<string, Hash>();
 
   function load(row: AgentRow): Agent {
     const hit = cache.get(row.agent_id);
@@ -64,7 +69,17 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     store.agents.setEvidence(agentId.toString(), served);
     const hash = evidenceHashOf(served);
     await deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash);
+    recorded.set(agentId.toString(), hash);
     return hash;
+  }
+
+  /** Whether the registry holds the hash of the evidence the desk serves: a failed `setRuntime` leaves it without. */
+  async function onChain(agentId: string, evidence: string) {
+    const hash = evidenceHashOf(evidence);
+    if (recorded.get(agentId) === hash) return true;
+    if ((await reader.runtimeOf(BigInt(agentId)))?.evidenceHash.toLowerCase() !== hash.toLowerCase()) return false;
+    recorded.set(agentId, hash);
+    return true;
   }
 
   /**
@@ -78,34 +93,55 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     return store.pending.list().find((p) => p.key_name === keyName)!;
   }
 
-  async function provision(pending: { key_name: string; kind: AgentKind }): Promise<Agent> {
-    const account = keys.load(pending.key_name);
-    const send = sender(chains.reads, chains.writer(account), account);
-    // The URI names the registration file by id, which only exists after registering; it is set right after.
-    const { agentId } = await registerAgent(send, IDENTITY_REGISTRY, "");
-    store.agents.add({ agent_id: agentId.toString(), wallet: account.address, key_name: pending.key_name, kind: pending.kind, status: "idle" });
-    store.pending.remove(pending.key_name);
-    await send({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "setAgentURI", args: [agentId, registrationUri(config, agentId)] });
-
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 3_600);
-    const nonce = freshNonce();
-    const signature = await desk.signTypedData(providerTypedData(config.chainId, registry, { agentId, provider: desk.address, owner: account.address, nonce, deadline }));
-    await writeRegistry(send, registry).setProvider(agentId, desk.address, nonce, deadline, signature);
-    await attest(agentId, account.address);
-    return load(store.agents.get(agentId.toString())!);
+  /**
+   * The identity a pending wallet already registered, when the receipt was lost or the desk stopped before recording
+   * it. A pending wallet sends nothing but its registration, so a wallet that has sent anything has registered.
+   */
+  async function registeredBy(pending: PendingRow): Promise<bigint | null> {
+    const wallet = pending.wallet as Address;
+    if ((await chains.reads.getTransactionCount({ address: wallet, blockTag: "pending" })) === 0) return null;
+    if (pending.block === null) throw new Error(`Wallet ${wallet} has sent a transaction, and no registration from it was recorded.`);
+    const head = await chains.reads.getBlockNumber();
+    for (let from = BigInt(pending.block); from <= head; from += LOG_SPAN) {
+      const to = from + LOG_SPAN - 1n < head ? from + LOG_SPAN - 1n : head;
+      const [entry] = await chains.reads.getLogs({ address: IDENTITY_REGISTRY, event: REGISTERED, args: { owner: wallet }, fromBlock: from, toBlock: to });
+      if (entry) return entry.args.agentId!;
+    }
+    throw new Error(`Wallet ${wallet} sent its registration, and the identity it registers is not on chain yet.`);
   }
 
-  /** Agents registered but not finished (a crash between steps): name the provider and record evidence if missing. */
+  async function provision(pending: PendingRow): Promise<Agent> {
+    let agentId = await registeredBy(pending);
+    if (agentId === null) {
+      store.pending.registering(pending.key_name, Number(await chains.reads.getBlockNumber()));
+      const account = keys.load(pending.key_name);
+      // The URI names the registration file by id, which only exists after registering; `finish` sets it.
+      ({ agentId } = await registerAgent(sender(chains.reads, chains.writer(account), account), IDENTITY_REGISTRY, ""));
+    }
+    const id = agentId.toString();
+    store.tx(() => {
+      store.agents.add({ agent_id: id, wallet: pending.wallet, key_name: pending.key_name, kind: pending.kind, status: "idle" });
+      store.pending.remove(pending.key_name);
+    });
+    await finish(store.agents.get(id)!);
+    return load(store.agents.get(id)!);
+  }
+
+  /** An agent registered and not finished, new or cut short: its URI, the desk as provider, then its evidence. */
   async function finish(row: AgentRow) {
     const agentId = BigInt(row.agent_id);
+    const account = keys.load(row.key_name);
+    const send = sender(chains.reads, chains.writer(account), account);
+    if (!(await chains.reads.readContract({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "tokenURI", args: [agentId] }))) {
+      await send({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "setAgentURI", args: [agentId, registrationUri(config, agentId)] });
+    }
     if ((await reader.providerOf(agentId)) === zeroAddress) {
-      const account = keys.load(row.key_name);
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 3_600);
       const nonce = freshNonce();
       const signature = await desk.signTypedData(providerTypedData(config.chainId, registry, { agentId, provider: desk.address, owner: account.address, nonce, deadline }));
-      await writeRegistry(sender(chains.reads, chains.writer(account), account), registry).setProvider(agentId, desk.address, nonce, deadline, signature);
+      await writeRegistry(send, registry).setProvider(agentId, desk.address, nonce, deadline, signature);
     }
-    if (!(await reader.runtimeOf(agentId))) await attest(agentId, row.wallet as Address);
+    await attest(agentId, row.wallet as Address);
   }
 
   store.db.exec("create table if not exists wallet_rotations (agent_id text primary key, from_key text not null, successor text not null, started_at integer not null)");
@@ -160,9 +196,14 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     async keep(): Promise<void> {
       for (const row of store.agents.list()) {
         if (row.status === "retired") continue;
-        if (!row.evidence) await finish(row);
-        // Readers reject evidence after 30 days, and evidence that names other code than the CVM runs, so both renew.
-        else if (staleEvidence(row.evidence, enclave.composeHash)) await attest(BigInt(row.agent_id), row.wallet as Address);
+        try {
+          if (!row.evidence) await finish(row);
+          // Readers reject evidence after 30 days, and evidence that names other code than the CVM runs, so both
+          // renew; so does evidence whose hash never reached the registry.
+          else if (staleEvidence(row.evidence, enclave.composeHash) || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address);
+        } catch (error) {
+          log.error("pool: agent not attested", { agent: row.agent_id, error });
+        }
       }
       const wanted: AgentKind[] = [];
       if (!store.agents.list().some((r) => r.kind === "pool" && r.status !== "retired")) wanted.push("pool");
@@ -171,9 +212,12 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
       for (const kind of wanted) {
         const pending = store.pending.list().find((p) => p.kind === kind && !seen.has(p.key_name)) ?? pendingWallet(kind);
         seen.add(pending.key_name);
-        const balance = await chains.reads.getBalance({ address: pending.wallet as Address });
-        if (balance < MIN_GAS) continue;
-        await provision(pending);
+        try {
+          if ((await chains.reads.getBalance({ address: pending.wallet as Address })) < MIN_GAS) continue;
+          await provision(pending);
+        } catch (error) {
+          log.error("pool: agent not provisioned", { wallet: pending.wallet, kind, error });
+        }
       }
     },
   };

@@ -206,6 +206,7 @@ test("a payment whose request ended before settlement frees the seat at once, an
   assert.equal(await d.balance(a.address), 10_000_000n - SEAT);
   d.store.db.prepare("update till_payments set created_at = created_at - 600 where task_id = ?").run(task.id);
   await d.desk.tick();
+  await d.till.push();
   await until(() => d.till.forTask(task.id)[0]!.state === "refunded", "the late payment to go back");
   assert.equal(await d.balance(a.address), 10_000_000n, "the payer has every unit back");
   assert.equal(await d.balance(d.tillAddress), till, "nothing of it stays in the till");

@@ -201,6 +201,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     await next();
   });
 
+  // Answered before any of the upload is read: a running desk never restores over its own data.
+  app.post("/v1/ops/restore", () => {
+    throw new DeskError(409, "not_empty", "This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory.");
+  });
   app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
   app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
 
