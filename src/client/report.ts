@@ -286,7 +286,7 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
     }
   }
 
-  if (!verifyQuote) notChecked.push({ name: "intel", detail: "Intel's collateral was not checked here. Run shipped-agents report from Node, or pass verifyQuote." });
+  if (!verifyQuote) notChecked.push({ name: "intel", detail: "Intel's collateral was not checked here. Run npm run cli -- report in a checkout of the repository, or pass verifyQuote." });
   else {
     try {
       const verdict = await verifyQuote(a.quote);

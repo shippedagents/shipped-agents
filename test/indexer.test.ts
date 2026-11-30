@@ -1,7 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import type { Address, PublicClient } from "viem";
+import { createPublicClient, http, type Address, type PublicClient } from "viem";
+import { chainOf } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { indexer, ranges, shippedRecords } from "../src/indexer.ts";
 import { world, type World } from "./anvil.ts";
@@ -210,6 +211,18 @@ test("lists every agent on the registry, newest activity first, by provider, in 
   assert.deepEqual(index.providers(), [{ provider: w.accounts.clientA.address, agents: 1 }]);
   assert.deepEqual(index.providedBy(w.accounts.desk.address), [agentId.toString()]);
   assert.equal(index.allEngagements(w.accounts.desk.address).length, 3);
+});
+
+test("reads a fresh head, whatever the client has cached", async () => {
+  const reads = createPublicClient({ chain: chainOf(31337, [w.url]), transport: http(w.url), cacheTime: 60_000 }) as PublicClient;
+  const index = indexer({ db: new DatabaseSync(":memory:"), reads, registry: w.registry, confirmations: 0n });
+  await index.sync();
+  await reads.getBlockNumber();
+  const block = await identityEvents(w).walletEvent(agentId, w.accounts.agent.address);
+  assert.equal((await index.probe(0n)()).ok, false, "the probe sees the block mined since");
+  await index.sync();
+  assert.equal(index.events(agentId).at(-1)?.block, Number(block), "the pass reaches the block mined after the cached read");
+  assert.equal(index.lag(), 0n);
 });
 
 test("rewinds past a block the chain no longer has", async () => {

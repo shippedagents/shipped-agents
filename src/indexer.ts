@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { BaseError, getAddress, hexToBytes, parseAbiItem, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, getAddress, hexToBigInt, hexToBytes, parseAbiItem, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 
@@ -279,6 +279,10 @@ export function indexer({
     }
   }
 
+  // viem's getBlockNumber answers from a cache that every user of the client shares, for up to its polling interval
+  // (4 s on the desk's client), or joins a request already in flight: either can predate a block the caller has seen.
+  const head = async () => hexToBigInt(await reads.request({ method: "eth_blockNumber" }));
+
   let identity: Address | null = identityAddress ? getAddress(identityAddress) : null;
   const identityOf = async () =>
     (identity ??= getAddress(await retry("Reading the Identity Registry's address", () => reads.readContract({ address: key, abi: engagementRegistryAbi, functionName: "getIdentityRegistry" }) as Promise<Address>)));
@@ -477,7 +481,7 @@ export function indexer({
 
   async function pass({ onProgress }: { onProgress?: (progress: Progress) => void } = {}) {
     const started = now();
-    const latest = await retry("Reading the head block", () => reads.getBlockNumber());
+    const latest = await retry("Reading the head block", head);
     state.head = latest;
     await checkReorg();
     const target = latest - confirmations;
@@ -578,8 +582,7 @@ export function indexer({
     /** A readiness probe: ready while the cursor trails a fresh head by at most `maxLag` blocks. */
     probe(maxLag: bigint) {
       return async () => {
-        const head = await reads.getBlockNumber();
-        const lag = head - (cursor() - 1n);
+        const lag = (await head()) - (cursor() - 1n);
         const behind = lag < 0n ? 0n : lag;
         const error = state.lastError ? ` Last pass failed: ${state.lastError}` : "";
         return { ok: behind <= maxLag, detail: `${behind} blocks behind the head.${error}` };

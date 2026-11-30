@@ -97,6 +97,9 @@ const STATE_LABELS: Record<RuntimeState, string> = {
   unavailable: "Unavailable",
 };
 
+/** The command line is not on npm, so the pages send readers to a checkout. */
+export const REPOSITORY = '<a href="https://github.com/shippedagents/shipped-agents">the repository</a>';
+
 const UNREADABLE = "Robinhood Chain could not be read just now. Try again in a few minutes.";
 
 const KIND_LABELS: Record<AgentRow["kind"], string> = { pool: "Takes paid jobs and commissioned runs.", seat: "Works a monthly seat for one client at a time." };
@@ -530,7 +533,7 @@ export function pages(options: PagesOptions) {
     const passed = r.checks.filter((c) => c.ok);
     const lists = [
       failed.length ? `<h3>Failed</h3><ul class="checks">${failed.map((c) => item(c, "fail")).join("")}</ul>` : "",
-      r.notChecked.length ? `<h3>Not checked</h3><ul class="checks">${r.notChecked.map((c) => item(c, "open")).join("")}</ul><p class="muted">Run <code>shipped-agents verify agent ${escape(d.agentId)} --pins pins.json</code> with the values published for each release to check these.</p>` : "",
+      r.notChecked.length ? `<h3>Not checked</h3><ul class="checks">${r.notChecked.map((c) => item(c, "open")).join("")}</ul><p class="muted">Run <code>npm run cli -- verify agent ${escape(d.agentId)} --pins pins.json</code> in a checkout of ${REPOSITORY} with the values published for each release to check these.</p>` : "",
       passed.length ? `<h3>Passed</h3><ul class="checks">${passed.map((c) => item(c, "pass")).join("")}</ul>` : "",
       r.notCovered.length ? `<h3>Not covered by the evidence</h3><ul class="checks">${r.notCovered.map((c) => `<li>${escape(CHECK_LABELS[c.name] ?? c.detail)}</li>`).join("")}</ul>` : "",
     ].join("");
@@ -546,7 +549,7 @@ export function pages(options: PagesOptions) {
 </dl>`;
     // What the evidence shows is only said of evidence that passed every check that ran.
     const scope = r.state === "attested" || r.state === "verified" ? proofScope(Boolean(d.service), r.state === "verified", r.notCovered.some((c) => c.name === "envs")) : "";
-    return `${head[r.state]}${lists}${facts}${scope}<p class="muted">Check it from any machine: <code>shipped-agents verify agent ${escape(d.agentId)}</code>.</p>`;
+    return `${head[r.state]}${lists}${facts}${scope}<p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify agent ${escape(d.agentId)}</code>.</p>`;
   }
 
   /** What TDX evidence shows and what it cannot, in the terms of docs/enclave.md. */
@@ -634,7 +637,7 @@ export function pages(options: PagesOptions) {
       : c.type === "dev"
         ? `The latest checkpoint covers ${plural(c.count, "entry", "entries")} and comes from a development runtime, so it is not attested.`
         : `The latest attested checkpoint covers ${plural(c.count, "entry", "entries")} and was made on ${dateOf(c.at)}.`;
-    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Download the ledger</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">Check it from any machine: <code>shipped-agents verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
+    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Download the ledger</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
   }
 
   async function agentPage(agentId: string, query: { page?: number } = {}): Promise<string | null> {

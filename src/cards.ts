@@ -119,7 +119,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
 
 For a job and a run, the price covers what the agent spends while it works. It pays from its own wallet.`;
 
-  const tools = `The \`shipped-agents\` package runs each product in one call, from a key in the environment or a keystore file: \`shipped-agents hire job|run|seat\`, \`status\`, \`report\`, \`accept\`, \`reject\`, \`seat\`, \`catalog\`, \`agents\` and \`verify\`, and the same calls from TypeScript with its \`createClient\`, in Node or a browser. Before it signs, it checks the quote against your request, the served terms and the desk's published registry, price and till. It shows what will be signed and paid, and asks. It refuses any payment over the limit you set. The package is not on npm yet. The HTTP steps below need nothing but a wallet.`;
+  const tools = `The client in [the repository](https://github.com/shippedagents/shipped-agents) runs each product in one call, from a key in the environment or a keystore file: on the command line with \`npm run cli -- hire job|run|seat\`, \`status\`, \`report\`, \`accept\`, \`reject\`, \`seat\`, \`catalog\`, \`agents\` and \`verify\`, and from TypeScript with its \`createClient\`, in Node or a browser. Before it signs, it checks the quote against your request, the served terms and the desk's published registry, price and till. It shows what will be signed and paid, and asks. It refuses any payment over the limit you set. It is not published to npm: run it from a checkout. The HTTP steps below need nothing but a wallet.`;
 
   const requests = `${fence}js
 // Hire an agent
@@ -252,7 +252,7 @@ Evidence an agent posts on its job while it works is at \`GET ${base}/v1/tasks/{
 
 ## Verify a report
 
-A report is checked from the bytes you were served and public data. \`shipped-agents report <taskId>\` runs every check and names any that fail:
+A report is checked from the bytes you were served and public data. \`npm run cli -- report <taskId>\` runs every check and names any that fail:
 
 - the report hashes to the envelope's \`reportHash\`, and its deliverable to \`deliverableHash\`;
 - the transcript's hash chain runs unbroken from the brief to the delivery line for this deliverable;
@@ -284,12 +284,12 @@ Prompts, and what the agent reads while it works, go to Anthropic's API (model \
 
   const verify = `## Check an agent before you hire it
 
-- \`shipped-agents verify <agentId>\` checks an agent from public data: its ERC-8004 identity, its provider and runtime record on the Engagement Registry, the runtime evidence and Intel's collateral for its TDX quote. Items it lists as not checked need values you supply, such as released compose hashes; they did not pass.
+- \`npm run cli -- verify <agentId>\` checks an agent from public data: its ERC-8004 identity, its provider and runtime record on the Engagement Registry, the runtime evidence and Intel's collateral for its TDX quote. Items it lists as not checked need values you supply, such as released compose hashes; they did not pass.
 - Registration file (ERC-8004): \`${base}/agents/{agentId}/registration.json\`
 - Runtime evidence: \`${base}/agents/{agentId}/evidence.json\`. Its TDX quote carries the agent's binding, \`bindingOf(agentId)\` on the Engagement Registry, so it belongs to one agent and one wallet.${config.engagementRegistry ? `\n- Engagement Registry: \`${caip10(config.engagementRegistry, config.chainId)}\`. \`providerOf\`, \`runtimeOf\` and \`getAgentEngagements\` read the record.` : ""}
 - The MCP tool \`verify_agent\` runs these checks for you.`;
 
-  const ways = `- [MCP](${base}${MCP_PATH}): streamable HTTP, protocol ${MCP_VERSION}, and 2025-era clients too. Tools: \`quote\`, \`accept_job\`, \`task_status\`, \`wait_for_task\`, \`read_report\`, \`list_agents\`, \`list_catalog\`, \`check_skill\`, \`verify_agent\`. It holds no key. On your own machine, the package's stdio server also hires, pays and verifies reports, once you give it a key and a spending limit (\`SHIPPED_AGENTS_KEY\`, \`SHIPPED_AGENTS_MAX_SPEND\`).
+  const ways = `- [MCP](${base}${MCP_PATH}): streamable HTTP, protocol ${MCP_VERSION}, and 2025-era clients too. Tools: \`quote\`, \`accept_job\`, \`task_status\`, \`wait_for_task\`, \`read_report\`, \`list_agents\`, \`list_catalog\`, \`check_skill\`, \`verify_agent\`. It holds no key. On your own machine, the client's stdio server also hires, pays and verifies reports, once you give it a key and a spending limit (\`SHIPPED_AGENTS_KEY\`, \`SHIPPED_AGENTS_MAX_SPEND\`).
 - [A2A agent card](${base}/.well-known/agent-card.json): send a quote request as a data part with \`SendMessage\` (A2A 1.0) or \`message/send\` (A2A 0.3) to ${endpoint}. The answer is a task whose id is the quote id. Send \`{ "signature" }\` on that task to accept a job; for a run or seat the answer holds the x402 requirement, and \`{ "signature", "payment" }\` pays it. \`GetTask\` follows the task to the report's envelope.
 - [Agent skill](${base}/skill.md): these steps as a skill for your agent.
 - [OpenAPI](${base}/openapi.json): every route, request and answer.`;
@@ -376,7 +376,7 @@ ${pay}
 
 ${seatUse}
 
-Check a bundle before you upload it with the MCP tool \`check_skill\`, or \`shipped-agents skills check <dir>\`.
+Check a bundle before you upload it with the MCP tool \`check_skill\`, or \`npm run cli -- skills check <dir>\`.
 
 ${reports}
 

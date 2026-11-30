@@ -156,7 +156,7 @@ test("an agent page carries who runs it, its evidence, its hirers, its Shipped r
   assert.ok(!page.includes("4 USDG"), "a failed payment is not shown");
   assert.ok(!page.includes("data for the client's study"), "purposes stay private");
   assert.ok(page.includes("It has 9 entries.") && page.includes("No checkpoint has been made yet."));
-  assert.ok(page.includes("shipped-agents verify ledger 1"));
+  assert.ok(page.includes("npm run cli -- verify ledger 1"));
 
   assert.ok(html.includes("-webkit-font-smoothing:antialiased") && html.includes('name="viewport"') && html.includes('<th scope="col">'));
   assert.doesNotMatch(page, BANNED);

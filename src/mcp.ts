@@ -157,7 +157,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
           }
         : {
             title: "Read a report",
-            description: "Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: personal_sign over the three lines \"Shipped Agents\", \"Read task <taskId>\", \"At <unix seconds>\", passed as wallet, at and signature. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with `shipped-agents report <taskId>`.",
+            description: "Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: personal_sign over the three lines \"Shipped Agents\", \"Read task <taskId>\", \"At <unix seconds>\", passed as wallet, at and signature. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with `npm run cli -- report <taskId>` in a checkout of https://github.com/shippedagents/shipped-agents.",
             inputSchema: z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
             annotations: { readOnlyHint: true, openWorldHint: false },
           },
