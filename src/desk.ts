@@ -675,7 +675,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return store.tasks.get(taskId)!;
   }
 
-  /** Operator: tries a stuck step again now, or sends a failed task back to the step it failed at when nothing moved. */
+  /**
+   * Operator: tries a stuck step again now: a decided payment movement, or the opening step. A failed task stays failed:
+   * its payment is refunded and its engagement ended as it fails, so the client asks for a new quote.
+   */
   async function retry(taskId: string): Promise<{ task: TaskRow; did: string }> {
     const task = store.tasks.get(taskId);
     if (!task) throw new DeskError(404, "not_found", "No task has that id.");
@@ -688,12 +691,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       store.tasks.update(taskId, { attempts: 0, next_at: 0 });
       return { task: await advance(store.tasks.get(taskId)!), did: "ran the opening step" };
     }
-    if (task.state === "failed" && task.failed_from === "opening" && (task.product === "job" || payment?.state === "held")) {
-      if (payment && !till.undecide(payment.id)) throw new DeskError(409, "refund_under_way", "The refund has started, so the task cannot be retried.");
-      store.tasks.move(taskId, "failed", "opening", { error: null });
-      return { task: await advance(store.tasks.get(taskId)!), did: "sent the task back to opening" };
-    }
-    throw new DeskError(409, "nothing_to_retry", `Nothing to retry: the task is ${task.state}${task.failed_from ? ` (failed while ${task.failed_from})` : ""}.`);
+    const final = task.state === "failed" ? " A failed task is final: the client asks for a new quote." : "";
+    throw new DeskError(409, "nothing_to_retry", `Nothing to retry: the task is ${task.state}${task.failed_from ? ` (failed while ${task.failed_from})` : ""}.${final}`);
   }
 
   /** Operator: refunds a task's held payment to its payer. */

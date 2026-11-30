@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Hex } from "viem";
+import { CallsError } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
@@ -100,6 +101,30 @@ test("failing a working run refunds it, and a refunded task is not retried", asy
   await until(() => d.till.forTask(taskId)[0]!.state === "refunded", "the refund");
   assert.equal((await d.balance(buyer.address)) - before, 2_000_000n);
   assert.equal((await post(`/v1/ops/tasks/${taskId}/retry`, {})).status, 409, "a refunded task is not retried");
+});
+
+test("a job that fails while opening stays failed: retry refuses it and opens nothing", async () => {
+  await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 10_000_000n);
+  let opened = 0;
+  d.jobs.set(poolId, {
+    open: async () => {
+      opened++;
+      throw new CallsError("The registry refused the deadline.", "InvalidDeadline");
+    },
+  });
+  const buyer = await d.client(20_000_000n);
+  const reviewer = await d.client();
+  const q = await d.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: reviewer.address });
+  const accepted = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(buyer, q) });
+  assert.equal(((await accepted.json()) as { error: string }).error, "not_opened");
+  const task = d.store.tasks.forQuote(q.quoteId)!;
+  assert.equal(d.store.tasks.get(task.id)!.failed_from, "opening");
+  const retried = await post(`/v1/ops/tasks/${task.id}/retry`, {});
+  assert.equal(retried.status, 409);
+  assert.match(((await retried.json()) as { detail: string }).detail, /failed while opening.*final/);
+  assert.equal(d.store.tasks.get(task.id)!.state, "failed");
+  assert.equal(opened, 1, "nothing is opened again");
+  d.jobs.delete(poolId);
 });
 
 test("retiring an agent ends its seat and its finished engagements, and expires its quotes", async () => {

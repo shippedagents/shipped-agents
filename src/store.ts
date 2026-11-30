@@ -19,7 +19,7 @@ export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfund
  * - delivered: the report is stored. Final for a run and a seat message; a job still waits for its reviewer.
  * - paid, refunded: how a job ended on Shipped.
  * - ended: a seat whose engagement was ended before its month ran out.
- * - failed: stopped early, and `error` says why. Only an operator sends a failed task back to the step it failed at.
+ * - failed: stopped early, and `error` says why. Final: what was paid goes back, and the engagement is ended.
  */
 export const MOVES = {
   paying: ["opening", "failed"],
@@ -30,7 +30,7 @@ export const MOVES = {
   paid: [],
   refunded: [],
   ended: [],
-  failed: ["opening", "working"],
+  failed: [],
 } as const satisfies Record<TaskState, readonly TaskState[]>;
 
 export const LIVE: readonly TaskState[] = ["paying", "opening", "awaiting_funds", "working"];

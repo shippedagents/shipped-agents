@@ -355,14 +355,6 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
 
     decide,
 
-    /** Takes back a decision no movement has acted on yet, so an operator can retry the task instead. */
-    undecide: (id: string) =>
-      tx(() => {
-        const payment = get(id);
-        if (!payment || payment.state !== "held" || live(id) || all<MoveRow>("select * from till_moves where payment_id = ? and state = 'done'", id).length > 0) return false;
-        return setPayment(id, "held", { want: null, want_amount: null, reason: null });
-      }),
-
     drive,
 
     /**
