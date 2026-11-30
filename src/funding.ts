@@ -20,11 +20,11 @@ export interface Need {
 
 /**
  * The least each wallet needs to do its next piece of work: gas for the desk and every agent, and for the pool agent
- * the worker bond on the largest job the desk will quote. Purchases inside a job are paid from what is left; the floor
- * does not pre-fund them. A seat agent that a client holds needs what it may still spend: the month's spending
- * allowance left at cost, and never more than one day of its caps. Agents hold gas only on chains where the registry
- * says they send transactions, at that chain's `minGas`; on Base they buy by signed authorizations and need none.
- * `extra` adds needs other modules know, such as the card wallet's.
+ * the worker bonds on as many of the largest jobs the desk will quote as its daily cap lets it open. Purchases inside
+ * a job are paid from what is left; the floor does not pre-fund them. A seat agent that a client holds needs what it
+ * may still spend: the month's spending allowance left at cost, and never more than one day of its caps. Agents hold
+ * gas only on chains where the registry says they send transactions, at that chain's `minGas`; on Base they buy by
+ * signed authorizations and need none. `extra` adds needs other modules know, such as the card wallet's.
  */
 export async function fundingNeeds({ config, chains, pool, desk, store, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
   const needs: Need[] = [...extra];
@@ -45,6 +45,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   await homeGas(desk, DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
   for (const { wallet, kind } of pool.waiting()) await homeGas(wallet, MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const bond = (config.prices.jobMax * BigInt(config.workerBondBps)) / 10_000n;
+  // A bond counts against the agent's daily USDG cap like any payment, so a day of that cap bounds the jobs it can open
+  // before the next funding: the floor covers that many bonds on the largest job.
+  const perDay = config.caps.find((c) => c.asset === USDG)?.perDay ?? 0n;
+  const bonds = bond > 0n && perDay / bond > 1n ? perDay / bond : 1n;
   for (const agent of pool.all()) {
     if (agent.row.status === "retired") continue;
     await gas(agent.account.address, MIN_GAS, `agent ${agent.id}: gas`);
@@ -63,7 +67,8 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
     }
     if (agent.row.kind !== "pool") continue;
     const usdg = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-    if (usdg < bond) needs.push({ address: agent.account.address, amount: formatUnits(bond - usdg, 6), token: "USDG", chain: home, why: `agent ${agent.id}: worker bond on a ${formatUnits(config.prices.jobMax, 6)} USDG job` });
+    const floor = bond * bonds;
+    if (usdg < floor) needs.push({ address: agent.account.address, amount: formatUnits(floor - usdg, 6), token: "USDG", chain: home, why: `agent ${agent.id}: worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${formatUnits(config.prices.jobMax, 6)} USDG, as many as its daily cap lets it open` });
   }
   return needs;
 }
