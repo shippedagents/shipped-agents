@@ -66,7 +66,7 @@ export interface TopupRow {
 export interface CapState {
   model: { used: bigint; cap: bigint; percent: number };
   spend: { used: bigint; cap: bigint; percent: number };
-  /** Set when a cap is reached: new messages wait for a top-up or the next month. */
+  /** Set when a cap is reached: new messages are refused with `usage_cap` until a top-up or the next month. */
   reached: "model" | "spend" | null;
   warnings: string[];
 }
@@ -159,7 +159,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       const what = kind === "model" ? "model usage" : "spending";
       if (c.used >= c.cap) {
         state.reached ??= kind;
-        const text = `This seat reached its ${what} allowance for the month: ${usdg(c.used)} of ${usdg(c.cap)}. New messages wait until you top up or the next month starts on ${day(period.end_at)}.`;
+        const text = `This seat reached its ${what} allowance for the month: ${usdg(c.used)} of ${usdg(c.cap)}. New messages are refused until you top up or the next month starts on ${day(period.end_at)}.`;
         store.seats.notice(holding.id, `${kind}:100:${period.start_at}:${c.cap}`, text);
         state.warnings.push(text);
       } else if (c.percent >= settings.warnAt) {

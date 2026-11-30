@@ -224,7 +224,7 @@ test("usage warns at 80% of the month's allowance, refuses new messages at the c
   assert.equal(capped.status, 409);
   const refusal = (await capped.json()) as { error: string; detail: string };
   assert.equal(refusal.error, "usage_cap");
-  assert.match(refusal.detail, /Top up with POST/);
+  assert.match(refusal.detail, /New messages are refused until you top up or the next month starts on \d{4}-\d\d-\d\d\. Top up with POST/);
 
   const statement = statementSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/usage`)).json());
   assert.equal(statement.months[0]!.model.charge, "2100000");

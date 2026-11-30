@@ -396,7 +396,7 @@ function MessagesTab() {
         {sendError !== null &&
           (used ? (
             <Notice title="This month's allowance is used" actions={<A href={href.seat(agentId, "billing")} class="btn btn-sm">Top up</A>}>
-              <p>New messages wait until you pay for more use in advance.</p>
+              <p>New messages are refused until you top up or the next month starts.</p>
             </Notice>
           ) : (
             <ProblemNotice error={sendError} />
@@ -583,7 +583,7 @@ function BillingTab() {
         <div class="section-head">
           <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Pay for more use in advance</h3>
         </div>
-        <p class="muted">When the month's model use or spending reaches its cap, new messages wait. A top-up raises the cap for this month and is paid now over x402, with the same checks as a quote. Anything unused counts as credit on your next bill.</p>
+        <p class="muted">When the month's model use or spending reaches its cap, new messages are refused until a top-up or the next month. A top-up raises the cap for this month and is paid now over x402, with the same checks as a quote. Anything unused counts as credit on your next bill.</p>
         <form class="stack" onSubmit={topup}>
           <div class="meters">
             <Field id="top-model" label="Model use" error={valid(model) ? null : "Write an amount such as 20 or 12.5."}>
