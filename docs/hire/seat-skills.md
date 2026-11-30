@@ -196,7 +196,7 @@ one skill under one name, and only a request made under that skill, to that skil
 never sees the value: it writes `{{secret:NAME}}` where the value goes, and the runtime fills it in on the way out
 ([MCP connectors and secrets by reference](../products/connectors.md)).
 
-| Rule | |
+| Rule | What it allows |
 | --- | --- |
 | Name | Capital letters, digits and underscores, starting with a letter, at most 64 characters, as the skill's `shipped.json` lists it under `secrets`. |
 | Skill | A skill name: lowercase letters, digits and single hyphens, at most 64. The skill need not be installed yet, so you can store its keys first. |

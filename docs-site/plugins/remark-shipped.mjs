@@ -1,11 +1,14 @@
 // Turns the repository's GitHub-flavoured Markdown into site pages without changing how it reads on GitHub:
 //
-// - relative links: to a page on the site when the target is one, otherwise to the file on GitHub;
+// - relative links: to a page on the site when the target is one, otherwise to the file on GitHub; a link to a page
+//   under docs/ that the site does not list fails the build;
 // - ```mermaid blocks: the SVG rendered ahead of time by scripts/diagrams.mjs (the build fails if one is missing);
-// - <!-- tabs --> ... <!-- /tabs -->: the #### headings between the markers become tabs;
+// - <!-- tabs --> ... <!-- /tabs -->: the #### headings between the markers become tabs, labelled by their tab rather
+//   than by a heading, so they stay out of the outline, the table of contents and search results;
 // - > [!NOTE] and the other GitHub alerts: asides;
 // - <a id="x"></a> on the line before a heading: the heading's id, for a section that keeps an address its title's slug
 //   would not give it;
+// - a heading that skips a level (#### under ##) is set one level below the heading before it;
 // - the first paragraph: the page's lead, set under the title.
 //
 // rehypeShipped then puts each table in a box that scrolls on its own when the table is wider than the page, and marks
@@ -26,6 +29,7 @@ function resolveLink(url, source) {
   const slug = SLUG_OF.get(target);
   const anchor = hash ? `#${hash}` : "";
   if (slug !== undefined) return `/${slug}${slug ? "/" : ""}${anchor}`;
+  if (target.startsWith("docs/") && target.endsWith(".md")) throw new Error(`${source} links to ${url}, a page the site does not list. Add it to docs-site/pages.mjs.`);
   const file = join(ROOT, target);
   if (!existsSync(file)) throw new Error(`${source} links to ${url}, which is not in the repository.`);
   return `${REPO}/${statSync(file).isDirectory() ? "tree" : "blob"}/main/${target}${anchor}`;
@@ -73,7 +77,7 @@ function tabs(tree) {
       })),
     };
     const sections = panels.map((p, k) => {
-      p.nodes[0].data = { hProperties: { className: ["sa-tabpanel__title"] } };
+      p.nodes[0] = { type: "paragraph", data: { hProperties: { className: ["sa-tabpanel__title"] } }, children: p.nodes[0].children };
       return { type: "tabpanel", data: { hName: "div", hProperties: { className: ["sa-tabpanel"], role: "tabpanel", id: `panel-${group}-${k}`, ariaLabelledby: `tab-${group}-${k}`, dataLabel: p.label, tabIndex: 0 } }, children: p.nodes };
     });
     children.splice(i, end - i + 1, { type: "tabs", data: { hName: "div", hProperties: { className: ["sa-tabs"], dataTabs: "" } }, children: [tablist, ...sections] });
@@ -92,11 +96,23 @@ function anchors(tree) {
   });
 }
 
-/** A diagram wide enough that Mermaid's 14-unit labels show at 12 px or more; a narrower column scrolls it. */
+function levels(tree) {
+  let previous = 1;
+  visit(tree, "heading", (node) => {
+    node.depth = Math.min(node.depth, previous + 1);
+    previous = node.depth;
+  });
+}
+
+/**
+ * A diagram wide enough that Mermaid's 14-unit labels show at 12 px or more; a narrower column scrolls it. The figure
+ * is named by the drawing's title, so it has a name when it scrolls and takes keyboard focus.
+ */
 function figure(svg) {
   const width = Number(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/.exec(svg)?.[1]);
   if (!width) throw new Error("A diagram drawing has no viewBox. Run npm run diagrams in docs-site.");
-  return `<figure class="sa-diagram" style="--sa-diagram-width: ${Math.ceil((width * 12) / 14)}px">${svg}</figure>`;
+  const title = /<title id="([^"]+)"/.exec(svg)?.[1];
+  return `<figure class="sa-diagram"${title ? ` aria-labelledby="${title}"` : ""} style="--sa-diagram-width: ${Math.ceil((width * 12) / 14)}px">${svg}</figure>`;
 }
 
 export default function remarkShipped() {
@@ -116,6 +132,7 @@ export default function remarkShipped() {
     });
     tabs(tree);
     anchors(tree);
+    levels(tree);
     const lead = tree.children[0];
     if (lead?.type === "paragraph") lead.data = { ...lead.data, hProperties: { className: ["sa-lead"] } };
   };
@@ -134,4 +151,3 @@ export function rehypeShipped() {
     });
   };
 }
-

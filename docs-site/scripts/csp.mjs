@@ -71,8 +71,6 @@ for (const page of pages) {
       parent.children = parent.children.filter((c) => c !== node);
       styles++;
     }
-    // Code, tables and diagrams scroll sideways on a narrow screen, so each can take keyboard focus to be scrolled.
-    if (node.tagName === "pre" || node.tagName === "table" || (node.tagName === "figure" && String(p.className ?? "").includes("sa-diagram"))) p.tabIndex = 0;
     if (p.style !== undefined) {
       const name = classFor(String(p.style));
       p.className = [...(p.className ?? []), name];
