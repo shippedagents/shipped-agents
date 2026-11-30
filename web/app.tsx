@@ -11,6 +11,7 @@ import { saved, type Saved } from "./hire.ts";
 import { isAppPath, match, type Route } from "./routes.ts";
 import { Button, Dialog, Lockup, Notice, ProblemNotice } from "./ui.tsx";
 import type { Announced, WalletState, Wallets } from "./wallet.ts";
+import { ConsolePage } from "./pages/console.tsx";
 import { HirePage, StartPage } from "./pages/hire.tsx";
 import { ListPage, SubmissionPage } from "./pages/list.tsx";
 import { QuotePage } from "./pages/quote.tsx";
@@ -68,7 +69,7 @@ export function A({ href, children, ...rest }: { href: string; children: Compone
 }
 
 function activeKey(route: Route) {
-  if (route.page === "start" || (route.page === "hire" && route.product !== "run")) return "hire";
+  if (route.page === "start" || route.page === "console" || (route.page === "hire" && route.product !== "run")) return "hire";
   if (route.page === "hire" && route.product === "run") return "run";
   if (route.page === "list" || route.page === "submission") return "list";
   if (route.page === "work" || route.page === "seats" || route.page === "seat" || route.page === "task" || route.page === "report") return "work";
@@ -256,6 +257,8 @@ function Page({ route }: { route: Route }) {
   switch (route.page) {
     case "start":
       return <StartPage />;
+    case "console":
+      return <ConsolePage renew={route.renew} fragment={route.fragment} />;
     case "hire":
       return <HirePage product={route.product} renew={route.renew} />;
     case "quote":
@@ -280,7 +283,7 @@ function Page({ route }: { route: Route }) {
 }
 
 export function Root({ origin, config, settings, wallets }: { origin: string; config: DeskConfig; settings: Settings; wallets: Wallets }) {
-  const [route, setRoute] = useState<Route>(() => match(location.pathname, location.search));
+  const [route, setRoute] = useState<Route>(() => match(location.pathname, location.search, location.hash));
   const [wallet, setWallet] = useState<WalletState>(wallets.get());
   const [picker, setPicker] = useState(false);
   const waiting = useRef<((account: Address | null) => void) | null>(null);
@@ -299,7 +302,7 @@ export function Root({ origin, config, settings, wallets }: { origin: string; co
   }, [wallets, store]);
 
   useEffect(() => {
-    const onPop = () => setRoute(match(location.pathname, location.search));
+    const onPop = () => setRoute(match(location.pathname, location.search, location.hash));
     addEventListener("popstate", onPop);
     return () => removeEventListener("popstate", onPop);
   }, []);
@@ -308,8 +311,10 @@ export function Root({ origin, config, settings, wallets }: { origin: string; co
     const url = new URL(href, location.origin);
     if (replace) history.replaceState(null, "", url);
     else history.pushState(null, "", url);
-    setRoute(match(url.pathname, url.search));
-    if (!url.hash) scrollTo(0, 0);
+    const next = match(url.pathname, url.search, url.hash);
+    setRoute(next);
+    // A fragment on the console carries the build, not a place on the page.
+    if (!url.hash || next.page === "console") scrollTo(0, 0);
     requestAnimationFrame(() => document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true }));
   }, []);
 

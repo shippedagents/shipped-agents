@@ -314,6 +314,29 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width:
 .check-row input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--ink); flex: none; }
 .form-actions { display: grid; gap: 12px; padding-top: 20px; border-top: 1px solid var(--line-strong); }
 
+/* The hiring console: the build sheet's six steps, one open at a time with each closed one a single line, and the
+   order line held at the foot of the screen. */
+.build-sheet { list-style: none; display: grid; border-top: 1px solid var(--line-strong); }
+.build-step { border-bottom: 1px solid var(--line-strong); }
+.build-step-head { font: inherit; letter-spacing: normal; }
+.build-step-head button { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; width: 100%; min-height: 56px; padding: 14px 0; border: 0; background: none; color: var(--ink); text-align: left; }
+.build-step-head .step-no { grid-row: span 2; font: 500 12px/1 var(--mono); letter-spacing: 0.08em; color: var(--ink-2); }
+.build-step-title { font: 300 24px/1.1 var(--display); letter-spacing: -0.02em; font-variation-settings: "opsz" 72; }
+.build-step-summary { grid-column: 2 / -1; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+.build-step-status { grid-column: 3; grid-row: 1; font: 500 10.5px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); white-space: nowrap; }
+.build-step[data-status="done"] .build-step-status, .build-step[data-status="problem"] .build-step-status { color: var(--ink); }
+.build-step[data-status="problem"] .build-step-status { text-decoration: underline; text-underline-offset: 3px; }
+.build-step[data-open="true"] .build-step-summary { display: none; }
+.build-step-body { padding: 0 0 24px 46px; }
+@media (max-width: 600px) { .build-step-body { padding-left: 0; } }
+.order-line { position: sticky; bottom: 0; z-index: 40; margin-top: 40px; padding-block: 10px 12px; background: var(--paper); border-top: 1px solid var(--line-strong); }
+.order-line-row { display: grid; gap: 6px; }
+.order-line dl { display: grid; gap: 6px 32px; margin: 0; }
+@media (min-width: 720px) { .order-line dl { grid-template-columns: 1fr 1fr; } }
+.order-line dt { font: 500 10px/1.3 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); }
+.order-line dd { margin: 2px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.order-note { font-size: 12.5px; color: var(--ink-2); }
+
 /* Notices. A problem to act on is ruled in ink down its edge, so it reads apart from a plain notice without colour. */
 .notice { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); font-size: 14.5px; }
 .notice > strong { font-weight: 500; font-size: 15px; }

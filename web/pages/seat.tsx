@@ -104,7 +104,7 @@ export function SeatsPage() {
         <div class="empty">
           <p>No seat was taken or opened in this browser yet.</p>
           <div class="btn-row">
-            <A href={href.hire("seat")} class="btn btn-solid">
+            <A href={href.console({ product: "seat" })} class="btn btn-solid">
               Take a seat
             </A>
           </div>
@@ -616,7 +616,7 @@ function BillingTab() {
               {seat.renews ? "A renewal you paid for starts when this month ends. Nothing renews by itself after it." : "Nothing renews by itself. To keep the seat, pay a renewal quote."} Renewal opens {span(config.seats.renewWindow)} before the month ends, and stays open after it ends until the seat's data is wiped. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.
             </p>
             <div class="btn-row">
-              <A href={href.hire("seat", agentId)} class="btn btn-solid">
+              <A href={href.console({ renew: agentId })} class="btn btn-solid">
                 Renew seat {agentId}
               </A>
               {seat.renews && (

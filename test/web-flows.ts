@@ -19,11 +19,19 @@ export async function pickWallet(page: Page) {
   await page.getByRole("button", { name: "Test Wallet" }).click();
 }
 
+/** Opens a step of the console's build sheet, unless it is open already. */
+export async function openStep(page: Page, key: "engagement" | "brief" | "skills" | "terms" | "wallet" | "review") {
+  const head = page.locator(`#step-${key}`);
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+}
+
 export async function fillJob(page: Page, { title = "Market scan of x402 sellers", brief = "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.", amount = "10", reviewer }: { title?: string; brief?: string; amount?: string; reviewer?: Address } = {}) {
-  await page.goto(`${DESK}/hire/job`);
+  await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill(title);
   await page.getByLabel("Brief", { exact: true }).fill(brief);
+  await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill(amount);
   await page.getByRole("button", { name: "In 3 days" }).click();
   if (reviewer) {
@@ -33,34 +41,43 @@ export async function fillJob(page: Page, { title = "Market scan of x402 sellers
 }
 
 export async function fillRun(page: Page, { docs = "https://docs.example.com/quickstart", brief = "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." } = {}) {
-  await page.goto(`${DESK}/hire/run`);
+  await page.goto(`${DESK}/hire#product=run`);
   await heading(page, "Commission a run");
+  await openStep(page, "brief");
   await page.getByLabel("Docs address").fill(docs);
   await page.getByLabel("What a new customer should do").fill(brief);
 }
 
 export async function fillSeat(page: Page, { brief = "Each week, find new x402 sellers on Base and keep notes on what each one charges.", skills = [] as string[] } = {}) {
-  await page.goto(`${DESK}/hire/seat`);
+  await page.goto(`${DESK}/hire#product=seat`);
   await heading(page, "Take a monthly seat");
-  await page.getByLabel("Brief").fill(brief);
+  await openStep(page, "brief");
+  await page.getByLabel("Brief", { exact: true }).fill(brief);
+  if (!skills.length) return;
+  await openStep(page, "skills");
   for (const name of skills) await page.getByRole("checkbox", { name }).check();
 }
 
-/** Asks for the quote from a filled form, connecting the wallet if the page asks for one. Returns the quote id. */
+/** The quote the console keeps for its build, from the draft in this tab. */
+const keptQuote = (page: Page) => page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("sa:draft:console")).map((k) => (JSON.parse(sessionStorage.getItem(k)!) as { quoteId: string | null }).quoteId).find(Boolean) ?? null);
+
+/** Asks for the quote from the console's last step, connecting the wallet if the page asks for one. Returns the quote id. */
 export async function getQuote(page: Page) {
-  const button = page.getByRole("button", { name: /Get a quote|Connect a wallet and get a quote/ });
+  await openStep(page, "review");
+  const button = page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote|Ask for a new quote)$/ });
   const connecting = (await button.textContent())?.includes("Connect");
   await button.click();
   if (connecting) await pickWallet(page);
-  await page.waitForURL(/\/quotes\/[0-9a-f-]{36}$/, { timeout: 20_000 });
-  await heading(page, "Your quote");
-  return page.url().split("/").pop()!;
+  await page.getByRole("button", { name: /^(Review what you sign|Connect wallet|Continue)$/ }).first().waitFor({ timeout: 20_000 });
+  const id = await keptQuote(page);
+  if (!id) throw new Error("the console kept no quote");
+  return id;
 }
 
 /** From the quote, through the review, to the wallet signing. */
 export async function reviewAndSign(page: Page) {
   await page.getByRole("button", { name: "Review what you sign" }).click();
-  await heading(page, "Review what you sign");
+  await page.getByText("The quote checks out").waitFor({ timeout: 20_000 });
   await page.getByRole("button", { name: /^Sign with your wallet$|^Sign and pay/ }).click();
 }
 

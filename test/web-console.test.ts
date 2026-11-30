@@ -1,0 +1,140 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { buildOf, capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
+import { href, match } from "../web/routes.ts";
+
+const client = privateKeyToAccount(generatePrivateKey()).address;
+const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+const NOW = 1_800_000_000;
+const config = {
+  engagementRegistry: "0x0000000000000000000000000000000000000e01",
+  till: "0x0000000000000000000000000000000000000e02",
+  revenueWallet: "0x0000000000000000000000000000000000000e03",
+  prices: { jobMin: "5000000", jobMax: "25000000", run: "2000000", seat: "3000000" },
+  takesWork: true,
+  caps: [
+    { chainId: 8453, asset: "0xusdc", symbol: "USDC", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" },
+    { chainId: 4663, asset: "0xusdg", symbol: "USDG", decimals: 6, perPayment: "4000000", perJob: "15000000", perDay: "40000000" },
+  ],
+  seats: { grace: 604_800, renewWindow: 604_800, markupBps: 1000, modelCap: "50000000", spendCap: "40000000" },
+};
+const ctx = { config, client, now: NOW };
+const brief = "Find the five largest x402 sellers on Base and list each with a source.";
+
+const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "10", deadline: NOW + 86_400, ...patch } });
+
+test("console: an empty build asks for the engagement first, and every step but the readout waits", () => {
+  const b = emptyBuild();
+  const p = problemsOf(b, ctx);
+  assert.deepEqual(p.engagement, { product: "Choose a job, a run or a seat." });
+  assert.equal(readyToQuote(p), false);
+  assert.deepEqual(["engagement", "brief", "skills", "terms", "wallet", "review"].map((k) => statusOf(k as never, b, p)), ["todo", "todo", "todo", "todo", "info", "todo"]);
+  assert.equal(nextStep("engagement", b, p), "brief");
+});
+
+test("console: each check lands on the step that holds its field, and shows only once that step is confirmed", () => {
+  const b = { ...job({ amount: "30", deadline: NOW - 5, reviewer: "wallet", reviewerWallet: client, title: "ab" }), brief: "short" };
+  const p = problemsOf(b, ctx);
+  assert.deepEqual(Object.keys(p.brief).sort(), ["brief", "title"]);
+  assert.deepEqual(Object.keys(p.terms).sort(), ["amount", "deadline", "reviewerWallet"]);
+  assert.match(p.terms.amount!, /between 5 USDG and 25 USDG/);
+  assert.match(p.terms.reviewerWallet!, /wallet that pays/);
+  assert.equal(statusOf("terms", b, p), "todo", "an unconfirmed step never opens on errors");
+  assert.equal(statusOf("terms", { ...b, confirmed: ["terms"] }, p), "problem");
+  assert.equal(stepOf("docsUrl"), "brief");
+  assert.equal(stepOf("payees"), "terms");
+  assert.equal(stepOf("skills"), "skills");
+});
+
+test("console: a ready job becomes the same request the job form sends", () => {
+  const b = job({ reviewer: "wallet", reviewerWallet: reviewer, visibility: "public" });
+  const p = problemsOf(b, ctx);
+  assert.equal(readyToQuote(p), true);
+  assert.deepEqual(requestOf(b, client), { product: "job", client, title: "Market scan", brief, amount: "10", deadline: NOW + 86_400, reviewer, visibility: "public" });
+  assert.equal(statusOf("skills", b, p), "none", "a job takes no skills of the client's choosing");
+  assert.equal(nextStep("brief", b, p), "review");
+});
+
+test("console: choosing another engagement keeps every earlier answer, and choosing back restores them", () => {
+  const seat: Build = { ...job(), skills: ["acme"] };
+  const asRun = { ...seat, product: "run" as const };
+  assert.equal(asRun.job.amount, "10");
+  assert.deepEqual(asRun.skills, ["acme"]);
+  const back = { ...asRun, product: "seat" as const };
+  assert.deepEqual(requestOf(back, client), { product: "seat", client, brief, skills: ["acme"] });
+  assert.equal(requestOf({ ...back, product: "job" }, client).product, "job");
+});
+
+test("console: run payees and seat skills are checked where they are chosen", () => {
+  const run: Build = { ...emptyBuild(), product: "run", brief, run: { docsUrl: "http://docs.example.com", payees: `nope\n${client}`, visibility: "public" } };
+  const p = problemsOf(run, ctx);
+  assert.match(p.brief.docsUrl!, /https/);
+  assert.match(p.terms.payees!, /not a wallet address/);
+  const seat: Build = { ...emptyBuild(), product: "seat", brief, skills: Array.from({ length: 21 }, (_, i) => `s${i}`) };
+  assert.match(problemsOf(seat, ctx).skills.skills!, /at most 20/);
+  assert.equal(statusOf("skills", seat, problemsOf(seat, ctx)), "problem");
+});
+
+test("console: a product the desk does not take is a problem on the engagement step", () => {
+  const closed = { ...config, till: null };
+  const p = problemsOf({ ...emptyBuild(), product: "seat", brief }, { ...ctx, config: closed });
+  assert.match(p.engagement.product!, /not taking payments for runs and seats/);
+  assert.equal(readyToQuote(p), false);
+});
+
+test("console: a saved quote matches the build only while the build is unchanged", () => {
+  const b = job({ reviewer: "council" });
+  const asked = requestOf(b, client);
+  assert.equal(sameRequest(asked, requestOf(b, client)), true);
+  assert.equal(sameRequest(asked, requestOf(job({ reviewer: "council", amount: "11" }), client)), false);
+  assert.equal(sameRequest(asked, requestOf(b, reviewer)), false, "a quote for another wallet is not this build's");
+});
+
+test("console: a request reopens as the build it came from", () => {
+  const b = job({ reviewer: "wallet", reviewerWallet: reviewer, visibility: "parties" });
+  const back = buildOf(requestOf(b, client));
+  assert.deepEqual(requestOf(back, client), requestOf(b, client));
+  const run: Build = { ...emptyBuild(), product: "run", brief, run: { docsUrl: "https://docs.example.com", payees: reviewer, visibility: "parties" } };
+  assert.deepEqual(requestOf(buildOf(requestOf(run, client)), client), requestOf(run, client));
+  const renewal = buildOf({ product: "seat", client, brief, skills: ["acme"], agentId: "12" });
+  assert.deepEqual([renewal.product, renewal.renew, renewal.skills], ["seat", "12", ["acme"]]);
+});
+
+test("console: a saved build from an older draft or a stranger is filled out to the current shape", () => {
+  assert.deepEqual(restoreBuild(null), emptyBuild());
+  const r = restoreBuild({ product: "plane", brief: 3, job: { title: "Kept" }, skills: ["a", 2], renew: "x", confirmed: ["brief", "nope"] });
+  assert.equal(r.product, null);
+  assert.equal(r.brief, "");
+  assert.equal(r.job.title, "Kept");
+  assert.equal(r.job.reviewer, "council");
+  assert.deepEqual(r.skills, ["a"]);
+  assert.equal(r.renew, null);
+  assert.deepEqual(r.confirmed, ["brief"]);
+});
+
+test("console: due now and what the agent may spend later are two figures from the desk and the quote, never one", () => {
+  assert.deepEqual(dueNow(emptyBuild(), config, null), { units: null, from: "none" });
+  assert.deepEqual(dueNow(job({ amount: "12.5" }), config, null), { units: 12_500_000n, from: "build" });
+  assert.deepEqual(dueNow(job({ amount: "x" }), config, null), { units: null, from: "none" });
+  assert.deepEqual(dueNow({ ...emptyBuild(), product: "run" }, config, null), { units: BigInt(config.prices.run), from: "desk" });
+  assert.deepEqual(dueNow({ ...emptyBuild(), product: "seat" }, config, null), { units: BigInt(config.prices.seat), from: "desk" });
+  assert.deepEqual(dueNow({ ...emptyBuild(), product: "seat" }, config, 7_000_000n), { units: 7_000_000n, from: "quote" }, "the quote wins once there is one");
+  const later = spendLater(job(), config);
+  assert.equal(later.month, null);
+  assert.deepEqual(later.caps.map((c) => [c.chainId, c.perPayment, c.perTask, c.perDay]), [[4663, 4_000_000n, 15_000_000n, 40_000_000n], [8453, 5_000_000n, 20_000_000n, 50_000_000n]]);
+  assert.deepEqual(spendLater({ ...emptyBuild(), product: "seat" }, config).month, { model: 50_000_000n, spend: 40_000_000n, markupBps: 1000 });
+  assert.deepEqual(capsOf({ caps: [] }), []);
+  assert.equal(unitsOf("1.0000001"), null);
+  assert.equal(unitsOf(" 3 "), 3_000_000n);
+});
+
+test("console: one route for the console, a product or a renewal in its address, and the old forms still matched", () => {
+  assert.deepEqual(match("/hire"), { page: "console", renew: null, fragment: "" });
+  assert.deepEqual(match("/hire", "?renew=12", "#product=seat"), { page: "console", renew: "12", fragment: "product=seat" });
+  assert.deepEqual(match("/hire", "?renew=abc"), { page: "console", renew: null, fragment: "" });
+  assert.equal(href.console({ product: "run" }), "/hire#product=run");
+  assert.equal(href.console({ renew: "12" }), "/hire?renew=12");
+  assert.equal(match("/hire/job").page, "hire");
+  assert.deepEqual(match("/"), { page: "start" });
+});

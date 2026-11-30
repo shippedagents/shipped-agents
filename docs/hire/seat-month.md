@@ -183,9 +183,10 @@ A seat an operator ended early cannot be renewed (409 `seat_closed`), and a wall
 
 #### Web app
 
-On **Usage and billing**, under **Renewal**, choose **Renew seat 26705**, or open `/hire/seat?renew=26705`. The button
-shows while the seat is active or in grace, unless it was ended early. The quote's **Bill** gives the fee and the
-usage after top-up credit; your usage statement itemises the usage.
+On **Usage and billing**, under **Renewal**, choose **Renew seat 26705**, or open `/hire?renew=26705`. The button
+shows while the seat is active or in grace, unless it was ended early. The build sheet opens on the renewal; write the
+**Brief** and choose **Get a quote** under **Review and sign**. The quote's **Bill** gives the fee and the usage after
+top-up credit; your usage statement itemises the usage.
 
 #### CLI
 

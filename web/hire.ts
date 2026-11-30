@@ -125,6 +125,14 @@ export function checkSeat(form: SeatForm): Errors {
 
 export const hasErrors = (errors: Errors) => Object.values(errors).some(Boolean);
 
+/** Whether the desk can take this product at all, from what it publishes. Busy agents only show at quote time. */
+export function openFor(config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices">, product: Product): string | null {
+  if (!config.engagementRegistry) return "This desk is not taking work right now.";
+  if (product !== "job" && (!config.till || !config.revenueWallet)) return "This desk is not taking payments for runs and seats right now.";
+  if (!config.prices[product === "job" ? "jobMax" : product]) return "This desk publishes no price for this, so it cannot be quoted.";
+  return null;
+}
+
 export function jobRequest(form: JobForm, client: Address): Extract<QuoteInput, { product: "job" }> {
   const council = form.reviewer === "council";
   return {

@@ -6,7 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, pickWallet, reaches, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, openStep, pickWallet, reaches, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -50,7 +50,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}'s record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
 
   await page.getByRole("button", { name: "Review what you sign" }).click();
-  await heading(page, "Review what you sign");
+  await page.getByText("The quote checks out").waitFor({ timeout: 20_000 });
   await page.getByText("The engagement your wallet signs, as typed data").click();
   assert.match(await page.locator("pre.raw").first().textContent() ?? "", /"primaryType": "Engagement"/);
   await page.getByRole("button", { name: "Sign with your wallet" }).click();
@@ -504,7 +504,8 @@ it("seat usage and billing: the statement from the first bill on and a paid top-
   const quotes = world.store.quotes.openFor(seatId).length;
   await page.getByRole("link", { name: `Renew seat ${seatId}` }).click();
   await heading(page, `Renew seat ${seatId}`);
-  await page.getByLabel("Brief").fill("Keep the weekly notes on new x402 sellers on Base going for another month.");
+  await page.getByLabel("Brief", { exact: true }).fill("Keep the weekly notes on new x402 sellers on Base going for another month.");
+  await openStep(page, "review");
   await page.getByRole("button", { name: "Get a quote" }).click();
   await page.getByText(`This seat runs until ${new Date(holding.ends_at * 1000).toISOString().slice(0, 10)}. Renewal opens 7 days before that.`).waitFor({ timeout: 20_000 });
   assert.equal(world.store.quotes.openFor(seatId).length, quotes);
@@ -631,7 +632,8 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await fillJob(page, { reviewer, title: "Reload check" });
   const quoteId = await getQuote(page);
   await page.reload();
-  await heading(page, "Your quote");
+  await heading(page, "Hire an agent for a job");
+  await page.getByRole("button", { name: "Review what you sign" }).waitFor();
   world.failJobs.add("check");
   await reviewAndSign(page);
   await page.getByRole("alert").filter({ hasText: /stopped|went wrong|check/i }).first().waitFor({ timeout: 20_000 });

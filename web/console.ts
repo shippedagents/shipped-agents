@@ -1,0 +1,217 @@
+// The hiring console's build sheet as a plain value: the six steps, what each one holds, what stops it, its one-line
+// summary, the quote request the whole build becomes, and the two figures of the order line. Pure, so the page, the
+// tests and the figure all read the same state.
+
+import type { Address } from "viem";
+import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
+import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
+import type { Product } from "./routes.ts";
+
+export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
+
+export const STEPS: readonly { key: StepKey; no: string; title: string }[] = [
+  { key: "engagement", no: "01", title: "Engagement" },
+  { key: "brief", no: "02", title: "Brief" },
+  { key: "skills", no: "03", title: "Skills" },
+  { key: "terms", no: "04", title: "Terms" },
+  { key: "wallet", no: "05", title: "Wallet" },
+  { key: "review", no: "06", title: "Review and sign" },
+];
+
+export interface Build {
+  product: Product | null;
+  /** One brief for every product, so choosing another engagement keeps what was written. */
+  brief: string;
+  job: Omit<JobForm, "brief">;
+  run: Omit<RunForm, "brief">;
+  /** Catalog product ids, for a seat. Kept when another engagement is chosen, and used again if the seat comes back. */
+  skills: string[];
+  /** The seat a renewal is for. */
+  renew: string | null;
+  /** The quote asked for this build, kept in the browser as every hire is. */
+  quoteId: string | null;
+  /** Steps the client has confirmed or tried to leave: their problems show from then on. */
+  confirmed: StepKey[];
+}
+
+export const emptyBuild = (): Build => {
+  const { brief: _job, ...job } = emptyJob();
+  const { brief: _run, ...run } = emptyRun();
+  return { product: null, brief: "", job, run, skills: [], renew: null, quoteId: null, confirmed: [] };
+};
+
+/** A saved build from an older draft or another tab, filled out to the current shape. */
+export function restoreBuild(raw: unknown): Build {
+  const empty = emptyBuild();
+  if (!raw || typeof raw !== "object") return empty;
+  const r = raw as Partial<Build>;
+  const product = r.product === "job" || r.product === "run" || r.product === "seat" ? r.product : null;
+  return {
+    product,
+    brief: typeof r.brief === "string" ? r.brief : "",
+    job: { ...empty.job, ...(r.job ?? {}) },
+    run: { ...empty.run, ...(r.run ?? {}) },
+    skills: Array.isArray(r.skills) ? r.skills.filter((s): s is string => typeof s === "string") : [],
+    renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
+    quoteId: typeof r.quoteId === "string" ? r.quoteId : null,
+    confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
+  };
+}
+
+export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
+export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
+
+export interface Context {
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork">;
+  client: Address | null;
+  now: number;
+}
+
+/** Which fields belong to which step, so a check's error lands where the client can fix it. */
+const FIELDS: Record<StepKey, string[]> = {
+  engagement: ["product"],
+  brief: ["title", "brief", "docsUrl"],
+  skills: ["skills"],
+  terms: ["amount", "deadline", "reviewerWallet", "payees"],
+  wallet: [],
+  review: [],
+};
+
+const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
+
+/** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
+export function problemsOf(build: Build, { config, client, now }: Context): Record<StepKey, Errors> {
+  const all: Errors =
+    build.product === "job"
+      ? checkJob(jobForm(build), { config, client, now })
+      : build.product === "run"
+        ? checkRun(runForm(build), { client })
+        : checkSeat({ brief: build.brief, skills: build.skills });
+  const engagement: Errors = build.product === null ? { product: "Choose a job, a run or a seat." } : openFor(config, build.product) ? { product: openFor(config, build.product)! } : {};
+  return {
+    engagement,
+    brief: pick(all, FIELDS.brief),
+    skills: build.product === "seat" ? pick(all, FIELDS.skills) : {},
+    terms: pick(all, FIELDS.terms),
+    wallet: {},
+    review: {},
+  };
+}
+
+export const stepOf = (field: string): StepKey => (Object.entries(FIELDS).find(([, keys]) => keys.includes(field))?.[0] as StepKey | undefined) ?? "review";
+
+export type Status = "todo" | "done" | "problem" | "info" | "none";
+
+/**
+ * A step's state as its closed line shows it. A step counts as done once it holds what the quote needs; it shows its
+ * problems only after the client confirmed it, so an untouched step never opens on a list of errors.
+ */
+export function statusOf(key: StepKey, build: Build, problems: Record<StepKey, Errors>, signed = false): Status {
+  const bad = Object.keys(problems[key]).length > 0;
+  const shown = build.confirmed.includes(key);
+  if (build.product === null && (key === "skills" || key === "terms")) return "todo";
+  switch (key) {
+    case "engagement":
+      return build.product === null ? "todo" : bad ? "problem" : "done";
+    case "skills":
+      return build.product !== "seat" ? "none" : bad ? "problem" : shown ? "done" : "todo";
+    case "wallet":
+      return "info";
+    case "review":
+      return signed ? "done" : "todo";
+    default:
+      return bad ? (shown ? "problem" : "todo") : "done";
+  }
+}
+
+/** True when every step but the last is ready for a quote. */
+export const readyToQuote = (problems: Record<StepKey, Errors>) => STEPS.every((s) => Object.keys(problems[s.key]).length === 0);
+
+/** The step the client most likely wants after `from`: the first later one that is not done yet, else Review. */
+export function nextStep(from: StepKey, build: Build, problems: Record<StepKey, Errors>): StepKey {
+  const at = STEPS.findIndex((s) => s.key === from);
+  const later = STEPS.slice(at + 1).find((s) => s.key !== "review" && statusOf(s.key, build, problems) !== "done" && statusOf(s.key, build, problems) !== "none" && statusOf(s.key, build, problems) !== "info");
+  return later?.key ?? "review";
+}
+
+/** The request the build becomes for `client`. Only called once every step is ready. */
+export function requestOf(build: Build, client: Address): QuoteInput {
+  if (build.product === "job") return jobRequest(jobForm(build), client);
+  if (build.product === "run") return runRequest(runForm(build), client);
+  return seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew);
+}
+
+/** True when a saved quote was asked for exactly this build, by this wallet. */
+export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The build a request came from, so "Ask again" and "Change the details" reopen the console filled in. */
+export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build {
+  const r = request as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  if (request.product === "job") {
+    const council = r.reviewer === "council";
+    return { ...base, product: "job", brief: text(r.brief), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" && !council ? "public" : "parties" }, quoteId: null };
+  }
+  if (request.product === "run") {
+    return { ...base, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "parties" ? "parties" : "public", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
+  }
+  return { ...base, product: "seat", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), renew: typeof r.agentId === "string" ? r.agentId : null, quoteId: null };
+}
+
+const AMOUNT = /^\d+(\.\d{1,6})?$/;
+/** A typed USDG amount in base units, or null when it is not one. */
+export function unitsOf(value: string): bigint | null {
+  const v = value.trim();
+  if (!AMOUNT.test(v)) return null;
+  const [whole, fraction = ""] = v.split(".");
+  return BigInt(whole!) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+}
+
+export interface Due {
+  /** USDG base units, or null while the build does not say yet. */
+  units: bigint | null;
+  /** Where the figure comes from: the quote once there is one, the desk's published price, or the price typed. */
+  from: "quote" | "desk" | "build" | "none";
+}
+
+/** What is due now: what the client pays or funds on signing. Never includes what the agent may spend later. */
+export function dueNow(build: Build, config: Pick<DeskConfig, "prices">, quoted: bigint | null): Due {
+  if (quoted !== null) return { units: quoted, from: "quote" };
+  if (build.product === "job") {
+    const typed = unitsOf(build.job.amount);
+    return typed === null ? { units: null, from: "none" } : { units: typed, from: "build" };
+  }
+  if (build.product === "run") return config.prices.run ? { units: BigInt(config.prices.run), from: "desk" } : { units: null, from: "none" };
+  if (build.product === "seat") return config.prices.seat ? { units: BigInt(config.prices.seat), from: "desk" } : { units: null, from: "none" };
+  return { units: null, from: "none" };
+}
+
+export interface Cap {
+  chainId: number;
+  symbol: string;
+  decimals: number;
+  perPayment: bigint;
+  perTask: bigint;
+  perDay: bigint;
+}
+
+/** The agent's spending caps per asset and chain, as the desk publishes them, smallest chain id first. */
+export function capsOf(config: Pick<DeskConfig, "caps">): Cap[] {
+  return config.caps
+    .map((c) => ({ chainId: c.chainId, symbol: c.symbol, decimals: c.decimals, perPayment: BigInt(c.perPayment), perTask: BigInt(c.perJob), perDay: BigInt(c.perDay) }))
+    .sort((a, b) => a.chainId - b.chainId || (a.symbol < b.symbol ? -1 : 1));
+}
+
+export interface Later {
+  /** The most one payment and one task may spend, per asset and chain. */
+  caps: Cap[];
+  /** A seat's month: the two allowances and the handling fee on usage, billed with a renewal. Null for one-off work. */
+  month: { model: bigint; spend: bigint; markupBps: number } | null;
+}
+
+/** What the agent may spend later, kept apart from what is due now and never added to it. */
+export function spendLater(build: Build, config: Pick<DeskConfig, "caps" | "seats">): Later {
+  return { caps: capsOf(config), month: build.product === "seat" ? { model: BigInt(config.seats.modelCap), spend: BigInt(config.seats.spendCap), markupBps: config.seats.markupBps } : null };
+}
+
+export const SKILL_LIMIT = LIMITS.skills;
