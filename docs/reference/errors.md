@@ -148,7 +148,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 8 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `operator_signature_required` | Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `replayed` | That signature was already used. | Signed requests: private reports, seat reads, `/v1/ops` |
-| `signature_required` | Only the client and the reviewer can read this report. … (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops` |
+| `signature_required` | Only … can read this report. … (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `stale` | The signed time is more than five minutes off. … (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/inbound/email`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `unsigned` | The webhook is not signed. | `POST /v1/inbound/email` |
 
@@ -156,7 +156,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `not_a_party` | Only the client and the reviewer can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
+| `not_a_party` | Only … can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
 | `not_taking_work` | … jobs for this wallet were left unfunded, or left unreviewed after delivery, so the desk takes no new work from it. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -284,7 +284,7 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 | Code | Example detail |
 | --- | --- |
 | `no_registry` | No Engagement Registry address: set SHIPPED_AGENTS_REGISTRY. (and 1 more) |
-| `signature_required` | Only the client and the reviewer can read this report, so it was not fetched and none of its checks ran. Pass their read signature: …. |
+| `signature_required` | Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: …. |
 | `unknown_hire` | This session started no hire with quote …. Start a new one. |
 | `verify_failed` | Verification could not run: … |
 

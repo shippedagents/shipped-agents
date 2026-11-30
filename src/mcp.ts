@@ -191,7 +191,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
           const result = await client.report(taskId, { allowUnattested: allowUnattested ?? false, headers: proof });
           return { verdict: result.verdict, report: result.report, envelope: result.envelope };
         } catch (error) {
-          if (error instanceof ShippedError && error.code === "no_wallet") throw new DeskError(401, "signature_required", `Only the client and the reviewer can read this report, so it was not fetched and none of its checks ran. Pass their read signature: ${READ_PROOF}.`);
+          if (error instanceof ShippedError && error.code === "no_wallet") throw new DeskError(401, "signature_required", `Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: ${READ_PROOF}.`);
           throw error;
         }
       },

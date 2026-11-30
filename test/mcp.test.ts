@@ -258,7 +258,7 @@ test("your own server verifies a report on this machine without a key, and needs
   visibility = "parties";
   const unsigned = await call(mcp, "read_report", { taskId: id });
   assert.equal(unsigned.isError, true);
-  assert.match(text(unsigned), /^signature_required: Only the client and the reviewer can read this report, so it was not fetched and none of its checks ran\. Pass their read signature: personal_sign over/);
+  assert.match(text(unsigned), /^signature_required: Only the task's parties \(the client, and a job's reviewer wallet\) can read this report, so it was not fetched and none of its checks ran\. Pass a party's read signature: personal_sign over/);
   const reader = privateKeyToAccount(generatePrivateKey());
   assert.equal(body(await call(mcp, "read_report", { taskId: id, wallet: reader.address, at: 1, signature: `0x${"12".repeat(65)}` })).verdict.ok, false);
   assert.equal(signedBy.at(-1), reader.address, "the read signature given is passed on");

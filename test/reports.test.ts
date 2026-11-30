@@ -78,8 +78,11 @@ test("a parties report is served to the client and the reviewer only, on a fresh
 
   const unsigned = await read(task.id);
   assert.equal(unsigned.status, 401);
-  assert.equal(((await unsigned.json()) as { error: string }).error, "signature_required");
-  assert.equal((await read(task.id, stranger)).status, 403);
+  const asked = (await unsigned.json()) as { error: string; detail: string };
+  assert.equal(asked.error, "signature_required");
+  assert.match(asked.detail, /^Only the client and the reviewer can read this report\. Sign .* with the client or reviewer wallet \(personal_sign\)/);
+  const refused = await read(task.id, stranger);
+  assert.deepEqual([refused.status, await refused.json()], [403, { error: "not_a_party", detail: "Only the client and the reviewer can read this report." }]);
   for (const party of [client, reviewer]) {
     const res = await read(task.id, party);
     assert.equal(res.status, 200);
@@ -94,6 +97,17 @@ test("a parties report is served to the client and the reviewer only, on a fresh
   assert.equal(status.visibility, "parties");
   assert.equal(status.report, `http://desk.test/v1/tasks/${task.id}/report`);
   assert.equal(status.envelope, `http://desk.test/v1/tasks/${task.id}/envelope`);
+});
+
+test("a parties run's report is the client's alone, and its refusals name no reviewer", async () => {
+  const client = await d.client();
+  const stranger = await d.client();
+  const { task, report } = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call.", visibility: "parties" });
+  const unsigned = (await (await read(task.id)).json()) as { detail: string };
+  assert.match(unsigned.detail, /^Only the client can read this report\. Sign .* with the client wallet \(personal_sign\)/);
+  const refused = await read(task.id, stranger);
+  assert.deepEqual([refused.status, await refused.json()], [403, { error: "not_a_party", detail: "Only the client can read this report." }]);
+  assert.equal(await (await read(task.id, client)).text(), report);
 });
 
 test("a run is public by default and a council job is public always", async () => {
