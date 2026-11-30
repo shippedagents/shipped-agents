@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseAbi, parseEther, parseUnits, type Address, type Hash, type PrivateKeyAccount } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseAbi, parseEther, parseUnits, type Address, type Hash, type PrivateKeyAccount, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createClient as createShipped, DEEDS } from "@shippedcalls/sdk";
 import type { Views } from "../src/api.ts";
@@ -12,13 +12,15 @@ import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytec
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
+import { silenceSplit, withBondAfterFunding } from "../src/jobs.ts";
 import { scriptedDriver } from "../src/model.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { boot } from "../src/server.ts";
 
 /**
- * A job its client never funds, on an anvil fork of Robinhood Chain with Shipped's live job registry and USDG: what the
- * registry does with the agent's bond, and what the desk does about it. Off unless SA_FORK_TEST=1, which also needs
+ * A job opens with nothing locked and the agent posts its bond once the client has funded, on an anvil fork of Robinhood
+ * Chain with Shipped's live job registry and USDG: what the registry does with a job nobody funds and with one its
+ * reviewer leaves silent, and what the desk does about a job nobody funds. Off unless SA_FORK_TEST=1, which also needs
  * FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed). Every key is fresh.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
@@ -111,49 +113,56 @@ after(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-test("Shipped's registry credits the bond of an unfunded job to the client, and the worker has no way to take it back", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
+test("a job nobody funds holds nothing and ends moving nothing, and a silent reviewer returns the price to the client and the bond to the agent", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
   const snapshot = await anvilTest.snapshot();
   try {
     const [worker, client, reviewer] = [fresh(), fresh(), fresh()];
     await fund(worker.address, "1", "5");
     await fund(client.address, "1", "20");
     await fund(reviewer.address, "1", "0");
-    const shipped = (account: PrivateKeyAccount) => createShipped({ account, chainId: 4663, rpc: [LOCAL] });
-    const open = async () => (await shipped(worker).jobs.open({ title: "Unfunded job", brief: "A job opened to read what the registry does with its bond.", client: client.address, amount: 10_000_000n, deadline: Number(await chainNow()) + 3_600, reviewer: reviewer.address, reviewWindow: 3_600, workerBond: 1_000_000n })).id;
+    const shipped = (account: PrivateKeyAccount) => {
+      const sdk = createShipped({ account, chainId: 4663, rpc: [LOCAL] });
+      return withBondAfterFunding(sdk.jobs, { reads: pub as PublicClient, writes: createWalletClient({ account, chain, transport: http(LOCAL) }), chainId: 4663, maxFund: 25_000_000n });
+    };
+    const open = async () => (await shipped(worker).open({ title: "Bond after funding", brief: "A job opened to read what the registry does before and after the client funds it.", client: client.address, amount: 10_000_000n, deadline: Number(await chainNow()) + 3_600, reviewer: reviewer.address, reviewWindow: 3_600, workerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true })).id;
+    const agreement = { amount: 10_000_000n, reviewers: [reviewer.address], worker: worker.address, client: client.address, maxReviewerFee: 0n, minWorkerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true };
+    const money = async () => ({ worker: (await owed(worker.address)) + (await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [worker.address] })), client: (await owed(client.address)) + (await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [client.address] })) });
 
-    const conceded = await open();
-    assert.equal((await deed(conceded)).balance, 1_000_000n, "the bond is in the job");
-    assert.equal(await revertOf(worker, "withdraw", [USDG]), "NothingOwed", "the worker cannot take it back");
-    assert.equal(await revertOf(worker, "rule", [BigInt(conceded), 10_000, "accepted"]), "NotVerifier", "nor accept its own job");
-    assert.equal(await revertOf(client, "settleDefault", [BigInt(conceded)]), "TooEarly");
-    const before = { client: await owed(client.address), worker: await owed(worker.address) };
-    await shipped(worker).jobs.concede(conceded, "Not funded in time for the work.");
-    assert.deepEqual([(await deed(conceded)).status, (await deed(conceded)).ruling], [SETTLED, CONCEDED]);
-    assert.equal((await owed(client.address)) - before.client, 1_000_000n, "a concession credits the bond to the client");
-    assert.equal((await owed(worker.address)) - before.worker, 0n);
+    const closed = await open();
+    const empty = await open();
+    const funded = await open();
+    assert.deepEqual([(await deed(closed)).balance, (await deed(closed)).terms.defaultRemainderBps], [0n, silenceSplit(10_000_000n, 1_000_000n)], "nothing is locked, and silence returns the bond");
+    assert.equal((await shipped(worker).postBond(closed).catch((e: { code: string }) => e.code)), "not_funded", "the bond waits for the client's price");
+    await shipped(client).fund(funded, agreement);
+    assert.equal((await shipped(worker).get(funded)).state, "awaiting_bond");
+    await shipped(worker).postBond(funded);
+    assert.deepEqual([(await deed(funded)).balance, (await shipped(worker).get(funded)).state], [11_000_000n, "in_progress"]);
 
-    const lapsed = await open();
-    const [deadline, , , defaultAt] = await pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "timeline", args: [BigInt(lapsed)] });
-    await anvilTest.setNextBlockTimestamp({ timestamp: deadline + 60n });
-    await anvilTest.mine({ blocks: 1 });
-    await createWalletClient({ account: client, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "approve", args: [DEEDS, 10_000_000n] });
-    assert.equal(await revertOf(client, "fund", [BigInt(lapsed), 10_000_000n]), null, "the registry still takes funding after the deadline");
-    await anvilTest.setNextBlockTimestamp({ timestamp: defaultAt });
-    await anvilTest.mine({ blocks: 1 });
-    assert.equal(await revertOf(client, "settleDefault", [BigInt(lapsed)]), "TooEarly", "not at the end of the review window itself");
+    const before = await money();
+    await createShipped({ account: worker, chainId: 4663, rpc: [LOCAL] }).jobs.concede(closed, "Not funded in time for the work.");
+    assert.deepEqual([(await deed(closed)).status, (await deed(closed)).ruling], [SETTLED, CONCEDED]);
+    assert.deepEqual(await money(), before, "closing a job nobody funded moves nothing");
+
+    const [, , , defaultAt] = await pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "timeline", args: [BigInt(funded)] });
+    assert.equal(await revertOf(client, "settleDefault", [BigInt(funded)]), "TooEarly");
     await anvilTest.setNextBlockTimestamp({ timestamp: defaultAt + 1n });
     await anvilTest.mine({ blocks: 1 });
-    const settledBefore = { client: await owed(client.address), worker: await owed(worker.address) };
-    await shipped(client).jobs.refund(lapsed);
-    assert.deepEqual([(await deed(lapsed)).status, (await deed(lapsed)).ruling], [SETTLED, DEFAULT]);
-    assert.equal((await owed(client.address)) - settledBefore.client, 1_000_000n, "settling after the window credits the bond to the client too");
-    assert.equal((await owed(worker.address)) - settledBefore.worker, 0n);
+    const lapsed = await money();
+    await createShipped({ account: client, chainId: 4663, rpc: [LOCAL] }).jobs.refund(empty);
+    assert.deepEqual([(await deed(empty)).status, (await deed(empty)).ruling], [SETTLED, DEFAULT]);
+    assert.deepEqual(await money(), lapsed, "settling a job nobody funded after its window moves nothing either");
+    await createShipped({ account: client, chainId: 4663, rpc: [LOCAL] }).jobs.refund(funded);
+    const settled = await deed(funded);
+    assert.deepEqual([settled.status, settled.ruling, settled.remainderBps], [SETTLED, DEFAULT, 909]);
+    const after = await money();
+    assert.equal(after.client - lapsed.client, 10_000_100n, "the client gets its whole price back, and the split's 0.0001 USDG of rounding");
+    assert.equal(after.worker - lapsed.worker, 989_901n, "the agent gets its bond back less Shipped's 1% fee on it and the rounding");
   } finally {
     await anvilTest.revert({ id: snapshot });
   }
 });
 
-test("the desk takes a job only from a wallet that can fund it, gives up an unfunded one at the run's cutoff, and stops taking work from the wallet", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
+test("the desk takes a job only from a wallet that can fund it, closes an unfunded one at the run's cutoff with nothing locked, and stops taking work from the wallet", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
   const [client, reviewer] = [fresh(), fresh()];
   await fund(client.address, "1", "0");
   const request = { product: "job", client: client.address, title: "Fork job", brief: "Collect the dataset and summarize it in one page.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 3_700, reviewer: reviewer.address };
@@ -173,7 +182,7 @@ test("the desk takes a job only from a wallet that can fund it, gives up an unfu
   assert.equal(app.store.tasks.get(task.id)!.state, "awaiting_funds");
   const jobId = app.store.tasks.get(task.id)!.job_id!;
   const agent = app.pool.get(task.agent_id)!.account.address;
-  assert.equal((await deed(jobId)).balance, 1_000_000n, "the agent's bond is locked in the job");
+  assert.equal((await deed(jobId)).balance, 0n, "nothing is locked until the client funds");
   const before = { client: await owed(client.address), agent: await owed(agent) };
 
   await app.worker.tick();
@@ -190,7 +199,7 @@ test("the desk takes a job only from a wallet that can fund it, gives up an unfu
     const given = app.store.tasks.get(task.id)!;
     assert.deepEqual([given.state, given.outcome], ["refunded", "unfunded"]);
     assert.deepEqual([(await deed(jobId)).status, (await deed(jobId)).ruling], [SETTLED, CONCEDED], "conceded on Shipped's registry");
-    assert.equal((await owed(client.address)) - before.client, 1_000_000n, "the bond is credited to the client, as the registry rules");
+    assert.equal((await owed(client.address)) - before.client, 0n, "nothing was locked, so nothing is credited");
     assert.equal((await owed(agent)) - before.agent, 0n);
 
     const again = await post("/v1/quotes", { ...request, deadline: Math.floor(Date.now() / 1000) + 3_700 });
