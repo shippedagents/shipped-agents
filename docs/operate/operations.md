@@ -1,18 +1,17 @@
 # Operate a desk
 
-The operator keeps a desk funded, watches its health, reviews catalog listings and steps in when a task, a seat or an
+Keep a desk and its agents funded, watch its health, review catalog listings, and step in when a task, a seat or an
 agent needs a person. Every operator action is a request signed by an operator wallet.
 
-This page covers each of those jobs with the operator command that does it. The output below comes from a development
-desk on a fork, so its figures are test values; [Run a desk with your own settings](development-desk.md) sets one up
-with an operator wallet you hold. Releasing new code, rotating key epochs and the measured settings are in
-[Releasing the enclave](../release.md).
+The output on this page comes from a development desk on a fork, so its figures are test values.
+[Run a desk with your own settings](development-desk.md) sets one up with an operator wallet you hold. Releasing new
+code, rotating key epochs and the measured settings are in [Releasing the enclave](../release.md).
 
 ## Operator wallets and signatures
 
 A desk has no operator accounts or passwords. It lists the wallets that may operate it in `SA_OPERATORS`, and every
-request to `/v1/ops/*` carries a signature from one of them over the request itself (`/metrics` also takes a scraper's
-token, [below](#health-readiness-and-metrics)):
+request to `/v1/ops/*` carries a signature from one of them over the request itself (`/metrics` also takes
+[a scraper's token](#health-readiness-and-metrics)):
 
 ```text
 Shipped Agents operator
@@ -36,9 +35,10 @@ export SHIPPED_AGENTS_URL=http://127.0.0.1:8642
 npm run cli -- ops agents
 ```
 
-The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output). The CLI reads
-the desk's `publicUrl` from `/v1/config` and signs for that address. It prints the desk's JSON answer and exits 0 when
-the desk accepts, 1 when it refuses or cannot be reached, and 2 when the command or the key is wrong. With no key set:
+The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's
+own lines out of the output). The CLI reads the desk's `publicUrl` from `/v1/config` and signs for that address. It
+prints the desk's JSON answer and exits 0 when the desk accepts, 1 when it refuses or cannot be reached, and 2 when the
+command or the key is wrong. With no key set:
 
 ```text
 SA_OPERATOR_KEY must hold the operator wallet's private key: 0x and 64 hex characters.
@@ -79,7 +79,7 @@ Where a command takes a reason, it is 3 to 300 characters: the rest of the comma
 | `GET /metrics` | an operator, or a scraper with the metrics token | Prometheus text |
 
 `/ready` checks the blocked-payee setting, the operator wallets and the trusted proxies first (it never names who is
-blocked), then the RPC, the Engagement Registry's code, a job agent with recorded evidence, the model key, x402 and
+blocked), then the RPC, the Engagement Registry's code, a pool agent with recorded evidence, the model key, x402 and
 the indexer's lag. Its last check, `attention`, fails while anything needs a person, and names only the kinds:
 "Needs a person: funding." ([Alerts](#alerts) has the details). While the desk shuts down it answers 503 with a single
 failing `shutdown` check. [The readiness checks](development-desk.md#health-and-readiness) lists each one. The release
@@ -95,14 +95,16 @@ compose's container health check calls `/health`.
   ```
 
 - **A bearer token**, for a scraper that cannot sign. Make a random token, keep it with the scraper, and put its
-  sha256 in the release file as `SA_METRICS_TOKEN_SHA256`:
+  sha256 in the release file (the image digest and every setting that is not secret, for one release) as
+  `SA_METRICS_TOKEN_SHA256`:
 
   ```sh
   TOKEN=$(openssl rand -hex 32)
   printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1     # the value of SA_METRICS_TOKEN_SHA256
   ```
 
-  The compose holds the hash and never the token, and the setting is measured, so changing the token is a release.
+  The compose holds the hash and never the token. The setting is measured (written into the compose file, which dstack
+  measures), so changing the token is a release.
   The token opens `/metrics` and nothing else. A request with a wrong or missing token falls back to the operator
   signature, and without one is refused with 401 `operator_signature_required`. In Prometheus:
 
@@ -158,8 +160,8 @@ shipped_agents_seat_releases_stuck 0
 
 ## Alerts
 
-The desk decides in one place what needs a person. Its alerts loop runs every 15 seconds and compares what holds now
-with what held on the pass before:
+The desk's alerts loop decides what needs a person; `/ready`, `ops alerts`, the log and, if you set one, the alert
+webhook report what it finds. It runs every 15 seconds and compares what holds now with what held on the pass before:
 
 | Kind | Raised when | Key |
 | --- | --- | --- |
@@ -171,8 +173,8 @@ with what held on the pass before:
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
 
-Funding needs read every wallet's balance, so while none is open the desk reads them every 10 minutes; while one is
-open it reads them on every pass, and a met need clears within about 15 seconds.
+Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
+While one is open it checks on every pass, and a met need clears within about 15 seconds.
 
 Each condition is raised once and cleared once. The desk logs `alert: <kind>` at warn when it starts, with `key`,
 `detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open.
@@ -203,7 +205,7 @@ npm run cli -- ops alerts
 ### The alert webhook
 
 The desk can also send each raised and cleared alert to a receiver of yours. Set the URL in the release file and the
-secret as an encrypted variable:
+secret as an encrypted variable (passed to the desk outside the measured compose):
 
 | Setting | What it is |
 | --- | --- |
@@ -276,7 +278,7 @@ What each wallet needs:
 | The desk | Gas, to open engagements, record evidence and submit the till's payments |
 | A new agent's wallet | Gas, before it can register itself; until then it waits under `waiting` in `ops agents` |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions |
-| The job agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
+| The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 
 An empty list, `{"needs": []}`, means every wallet holds enough. The till needs nothing: the desk submits its payments
@@ -320,7 +322,7 @@ npm run cli -- ops agents
 ```
 
 `kind` is `pool` for the agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
-lists new wallets that have no gas yet. The desk keeps one job agent and `SA_IDLE_SEATS` free seat agents (one by
+lists new wallets that have no gas yet. The desk keeps one pool agent and `SA_IDLE_SEATS` free seat agents (one by
 default), and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass; when a
 step of that fails, the desk logs `pool: agent not provisioned` and carries on from there on the pass after.
 
@@ -374,7 +376,7 @@ npm run cli -- ops rotate 26695 Rehearsing a wallet rotation on the development 
 The new key is created inside the desk. The agent's identity, its USDG and its gas on Robinhood Chain move to it, the
 new key becomes the agent's wallet, the desk is named its provider again, and fresh evidence is recorded. Balances on
 any other chain, such as USDC on Base, stay at the old address. The old key stays sealed under `keys/retired/`, and no
-operator command spends from it. That is up to five transactions from the agents' wallets and one from the desk.
+operator command spends from it. That is up to five transactions from the agent's wallets and one from the desk.
 
 The desk refuses a rotation while the agent has work in flight or a delivered job waiting for its reviewer (409
 `busy`), and for a retired agent (409 `retired`). If a rotation stops partway it answers 502 `rotation_incomplete`;
@@ -903,9 +905,11 @@ frame is the end frame. A stream cut short exits 1 with "The backup did not arri
 When the archive was not sent whole, because a read failed or the download stopped, it logs `ops: backup failed` at
 error with the bytes sent so far and the reason. Run `ops backup` again.
 
-The archive opens only inside a CVM of the same app whose compose hash the key service allows at the archive's key
-epochs, so it can be kept anywhere. [Backup and restore](../release.md#backup-and-restore) covers when to take one,
-where to keep it and how to restore onto a replacement CVM.
+The archive opens only inside a CVM (the confidential VM the desk runs in) of the same app, and only while dstack's key
+service allows that CVM's compose hash (the hash of the compose file it boots) at the archive's key epochs (the root
+and app epochs its sealing key was derived from). So it can be kept anywhere.
+[Backup and restore](../release.md#backup-and-restore) covers when to take one, where to keep it and how to restore
+onto a replacement CVM.
 
 ### Restore a backup
 
@@ -943,10 +947,12 @@ upload against it. Exit 0 means restored, 1 refused or unreachable, 2 a usage er
 The desk opens every frame and writes every file under `.restore` in the data directory first, so a wrong, tampered or
 partial archive is refused and leaves the data directory as it was. An archive sealed under older key epochs opens
 with those epochs' key, which the key service gives while the compose hash is allowed at them, and is re-sealed under
-the current epochs. The desk then writes a mark that the restore is whole and moves the files into place. A restart
-during the move finishes it at the next start (`restore: finished moving the restored backup into place`), and a
-restore cut off before the mark is dropped. Once the files are in place the desk logs `restore: backup restored` with
-the operator, `at` and `files`, and starts from the restored data with the same wallets and agents.
+the current epochs.
+
+Then the desk writes a mark that the restore is whole, and moves the files into place. A restart during the move
+finishes it at the next start (`restore: finished moving the restored backup into place`). A restore cut off before
+the mark is dropped. Once the files are in place, the desk logs `restore: backup restored` with the operator, `at` and
+`files`, and starts from the restored data with the same wallets and agents.
 
 | Status | `error` | When |
 | --- | --- | --- |
@@ -1023,8 +1029,8 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `mail: sending paused for seat <id> because <reason>` | warn | Three hard bounces in a week, or a spam complaint, paused the seat's outgoing mail; raises `mail_paused`. | Review it, then `ops resume-mail <agentId> <reason>` ([Seat mail](#seat-mail)). |
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
-| `desk: agent cannot take a job` | warn | The job agent lacks the gas or the bond to open a job; clients are told to ask again in a few minutes (503 `agent_unavailable`). | `ops funding`, and send what it lists. |
-| `desk: the bond is refused by the agent's policy` | error | The job agent's caps do not allow the bond a job needs. | Check `SA_CAPS`. |
+| `desk: agent cannot take a job` | warn | The pool agent lacks the gas or the bond to open a job; clients are told to ask again in a few minutes (503 `agent_unavailable`). | `ops funding`, and send what it lists. |
+| `desk: the bond is refused by the agent's policy` | error | The pool agent's caps do not allow the bond a job needs. | Check `SA_CAPS`. |
 | `desk: advance failed` | error | An opening step stopped outside its own retries; the desk loop runs it again. | If it repeats, `ops task`. |
 | `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. | `ops task`. A failed task is final; whatever its client paid goes back. |
 | `desk: engagement not ended yet`, `desk: job outcome not read` | warn | A chain write or read for a finished task did not happen this pass; the next pass tries again. | The RPC, or the desk's gas. |
@@ -1033,7 +1039,7 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `task <id>: <error>`, `task <id>: failed: <why>`, `task <id>: could not resolve payment …`, `task <id>: transcript: …`, `task <id>: memory: …`, `reconcile <scope>: …` | warn | A worker step failed and is retried, or a task failed and was refunded. | If one task keeps showing up, `ops task`. |
 | `task <id>: dropped a torn final line of <n> bytes from <path>` | warn | A stop cut a transcript's last line short; the line was removed and the run resumes. | None unless it repeats. |
 | `worker: …`, `reconcile: …` | error | A worker pass failed. | Read the message; the RPC or the disk is the usual cause. |
-| `record: checkpoint failed`, `record: first checkpoint failed`, `record: checkpoint after a delivery failed` | error | An agent's public record could not be checkpointed; the desk tries again within the hour. | Read `error`. A ledger that no longer opens needs an engineer. |
+| `record: checkpoint failed`, `record: first checkpoint failed`, `record: checkpoint after a delivery failed` | error | An agent's public record could not be checkpointed; the desk tries again within the hour. | Read `error`. A ledger that does not open needs an engineer. |
 | `indexer sync failed` | warn | The indexer could not read the registry's events; falling 600 blocks behind fails `/ready` and raises `indexer_lag`. | Check the RPC. |
 | `ops: backup failed` | error | A backup was not sent whole; the CLI kept nothing. | Run `ops backup` again. |
 | `restore: waiting for a backup` | warn | A desk with `SA_RESTORE=1` on an empty data directory waits for a backup. | `ops restore <file>` ([Restore a backup](#restore-a-backup)). |
