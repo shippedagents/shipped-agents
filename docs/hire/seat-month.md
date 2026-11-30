@@ -287,7 +287,7 @@ runs a seat through grace and release, and checks that nothing of its client's i
 
 ```text
 …
-PASS seat-lapsed (2 s): seat 26705 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 steps
+PASS seat-lapsed (1 s): seat 26705 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 steps
 …
 ```
 

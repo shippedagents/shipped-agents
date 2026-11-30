@@ -446,7 +446,7 @@ messages and schedules work as usual.
 
 On the **Mail contacts** tab, enter addresses in **Allow addresses**, at most 50 at a time, and choose **Sign and
 allow**. A sender who wrote first shows **Allow**, which makes it a contact that can wake the seat. On a desk without
-mail the tab opens on **This desk has no mail yet**, "Seat inboxes are not switched on here, so contacts cannot be
+mail the tab opens on **This desk has no mail**, "Seat inboxes are not switched on here, so contacts cannot be
 added. Messages and schedules work as usual.", with no form and nothing to sign.
 
 #### CLI

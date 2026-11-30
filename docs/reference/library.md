@@ -305,9 +305,10 @@ gives the exact messages and hashes.
 | `seat.results(agentId, { before?, limit? })` | `GET /v1/seats/{id}/messages` | `{ messages, next }`, newest first; `limit` 1 to 100, 20 by default; pass `next` as `before`. |
 | `seat.result(agentId, taskId)` | `GET /v1/seats/{id}/messages/{taskId}` | One message and what came of it. |
 | `seat.usage(agentId)` | `GET /v1/seats/{id}/usage` | Usage by month, bills and caps. Each paid bill's `usage` itemises what the renewal billed; the renewal's terms carry only the usage due. |
-| `seat.notes.list(agentId)` | `GET /v1/seats/{id}/notes` | `{ notes: [{ name, bytes, url }], notebook }`. `url` is each note's download address. |
-| `seat.notes.read(agentId, name)` | `GET /v1/seats/{id}/notes/{name}` | One note, as Markdown text. |
-| `seat.notes.export(agentId)` | `GET /v1/seats/{id}/notebook` | Every note in one Markdown file. |
+| `seat.notes.list(agentId)` | `GET /v1/seats/{id}/notes` | `{ notes: [{ name, bytes, url }], notebook }`. `url` is each note's download address. A note whose stored copy cannot be opened is listed with `bytes: null` and `unreadable: true`. |
+| `seat.notes.read(agentId, name)` | `GET /v1/seats/{id}/notes/{name}` | One note, as Markdown text. An unreadable note answers `409 note_unreadable`. |
+| `seat.notes.export(agentId)` | `GET /v1/seats/{id}/notebook` | Every readable note in one Markdown file, which names any it left out. |
+| `seat.notes.remove(agentId, name)` | `POST /v1/seats/{id}/notes/{name}/delete` | Signs a seat action and removes the note, `{ deleted }`. The agent can write it again. |
 | `seat.contacts.list(agentId)` | `GET /v1/seats/{id}/contacts` | `{ contacts }`. |
 | `seat.contacts.allow(agentId, addresses)` | `POST /v1/seats/{id}/contacts` | `{ added, contacts }`: the addresses the seat may write to and be woken by. |
 | `seat.schedules.list(agentId)` | `GET /v1/seats/{id}/schedules` | `{ schedules }`. |
