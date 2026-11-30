@@ -258,12 +258,15 @@ export function openStore(dataDir: string) {
     depth++;
     try {
       const result = work();
+      db.exec(depth === 1 ? "commit" : `release ${name}`);
       depth--;
-      db.exec(depth === 0 ? "commit" : `release ${name}`);
       return result;
     } catch (error) {
       depth--;
-      db.exec(depth === 0 ? "rollback" : `rollback to ${name}; release ${name}`);
+      // A commit that fails on an I/O error may already have rolled the transaction back; one that fails on a
+      // constraint leaves it open.
+      if (depth > 0) db.exec(`rollback to ${name}; release ${name}`);
+      else if (db.isTransaction) db.exec("rollback");
       throw error;
     }
   }
