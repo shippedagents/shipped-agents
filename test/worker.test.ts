@@ -22,8 +22,7 @@ import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
 import { vault as openVault } from "../src/secrets.ts";
 import type { Library } from "../src/skills/load.ts";
 import { z } from "zod";
-import { transcript } from "../src/transcript.ts";
-import { createWorker, requestsMade, workerSettings, type SkillSource } from "../src/worker.ts";
+import { createWorker, workerSettings, type SkillSource } from "../src/worker.ts";
 import { shownOn } from "./tool-world.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -560,19 +559,23 @@ test("a failed seat message is remembered as not delivered, and mail wakes are t
   assert.equal(prompt.includes("Message from the client:"), false);
 });
 
-test("requests made under each skill are counted from the transcript, so a restart does not reset a skill's limit", async () => {
+test("a skill's request limit holds across a restart, whether or not the requests named the skill", async () => {
   const w = await world();
-  const tx = transcript(join(w.dir, "t.jsonl"));
-  const call = (id: string, skill: string | undefined, error?: string) => {
-    tx.add({ type: "tool_call", id, name: "http_request", input: { url: "https://api.shop.test/x", ...(skill ? { skill } : {}) } });
-    tx.add({ type: "tool_result", id, name: "http_request", ok: !error, output: error ? { error, detail: "refused" } : { status: 200 } });
-  };
-  call("a", "shop");
-  call("b", "shop", "payment_failed");
-  call("c", "shop", "host_not_declared");
-  call("d", "shop", "secret_wrong_host");
-  call("e", "maps");
-  call("f", undefined);
-  tx.add({ type: "tool_call", id: "g", name: "notes_write", input: { skill: "shop" } });
-  assert.deepEqual([...requestsMade(tx.lines())], [["shop", 2], ["maps", 1]]);
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  let hits = 0;
+  const net = () => guard({ resolve: async () => [{ address: "93.184.216.34", family: 4 }], transport: async () => (hits++, new Response("{}", { headers: { "content-type": "application/json" } })) });
+  const skills: SkillSource = () => ({ prompt: "", active: [{ ...shopSkill, limits: { requests: 2 } }] });
+  const request = (toolId: string, skill?: string) => ({ type: "tool_use", id: toolId, name: "http_request", input: { url: "https://api.shop.test/data", purpose: "The data the brief needs", ...(skill ? { skill } : {}) } });
+  const first = stub([{ content: [request("toolu_a", "shop"), request("toolu_b")] }, () => { throw new Anthropic.InternalServerError(500, undefined, "down", new Headers()); }]);
+  await workerIn(w, first.driver, { skills, net }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "working");
+
+  const second = stub([{ content: [request("toolu_c")] }, deliverReply]);
+  await workerIn(w, second.driver, { skills, net }).worker.tick();
+  const told = (second.requests[1]!.messages.at(-1) as { content: { tool_use_id: string; content: string }[] }).content[0]!;
+  assert.equal(told.tool_use_id, "toolu_c");
+  assert.match(told.content, /over_skill_requests/);
+  assert.equal(hits, 2);
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
 });

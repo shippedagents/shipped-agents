@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { getAddress, recoverTypedDataAddress, type Address, type Hash } from "viem";
+import { getAddress, maxUint256, recoverTypedDataAddress, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { USDG } from "../src/chain.ts";
@@ -10,11 +10,14 @@ import { ledger, LedgerError } from "../src/ledger.ts";
 import { resolve, strictSigner } from "../src/payments.ts";
 import { policyOf, type AssetRule } from "../src/policy.ts";
 import type { ActiveSkill } from "../src/tools.ts";
-import { baseOffer, cleanup, context, mockSeller, offer, output, seller, settleOnChain, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
+import { baseOffer, cleanup, context, dataSkill, mockSeller, offer, output, seller, settleOnChain, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
 
 after(cleanup);
 
 const both = { rules: [USDG_RULE, USDC_RULE], chains: [{ id: BASE }] };
+/** The seller's skill, paying in these assets with no limit of its own, so the agent's caps are what these tests meet. */
+const spending = (...rules: AssetRule[]) => ({ skills: [{ ...dataSkill, spend: rules.map((r) => ({ chainId: r.chainId, asset: r.asset, perCall: maxUint256, perJob: maxUint256 })) }] });
+const paysBoth = spending(USDG_RULE, USDC_RULE);
 const ask = { url: "https://api.acme.test/rows", purpose: "Rows the brief needs" };
 const paidOf = (result: { output: unknown }) => output(result).paid as { amount: string; chain: string; status: string; to: string } | null;
 const authorizationTypes = { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] } as const;
@@ -22,7 +25,7 @@ const authorizationTypes = { TransferWithAuthorization: [{ name: "from", type: "
 test("a seller offering one payment on two chains is paid once, on the chain the float is on", async () => {
   const funded = new Map([[USDG.toLowerCase(), 10_000_000n]]);
   const shop = mockSeller([baseOffer({ amount: "1000000" }), offer({ amount: "1000000" })]);
-  const { call, book, ctx } = context({}, { ...both, seller: shop, chains: [{ id: BASE, balance: 0n }], homeBalances: funded, homeBalance: 0n });
+  const { call, book, ctx } = context(paysBoth, { ...both, seller: shop, chains: [{ id: BASE, balance: 0n }], homeBalances: funded, homeBalance: 0n });
   const result = await call("http_request", ask);
   assert.equal(paidOf(result)?.chain, "Robinhood Chain", JSON.stringify(result.output));
   assert.equal(shop.seen.length, 1, "one signature, for one offer");
@@ -34,13 +37,13 @@ test("a seller offering one payment on two chains is paid once, on the chain the
   assert.notEqual(await under(BASE, USDC_BASE, "USD Coin", "2"), ctx.account.address, "the signature is worth nothing on the other chain");
 
   const onBase = mockSeller([offer({ amount: "1000000" }), baseOffer({ amount: "1000000" })]);
-  const flipped = context({}, { ...both, seller: onBase, chains: [{ id: BASE, balance: 10_000_000n }], homeBalance: 0n });
+  const flipped = context(paysBoth, { ...both, seller: onBase, chains: [{ id: BASE, balance: 10_000_000n }], homeBalance: 0n });
   assert.equal(paidOf(await flipped.call("http_request", ask))?.chain, "Base");
 
   const tie = mockSeller([baseOffer({ amount: "1000000" }), offer({ amount: "1000000" })]);
-  assert.equal(paidOf(await context({}, { ...both, seller: tie }).call("http_request", ask))?.chain, "Robinhood Chain", "a tie goes to the home chain");
+  assert.equal(paidOf(await context(paysBoth, { ...both, seller: tie }).call("http_request", ask))?.chain, "Robinhood Chain", "a tie goes to the home chain");
   const cheaper = mockSeller([offer({ amount: "1000000" }), baseOffer({ amount: "900000" })]);
-  assert.equal(paidOf(await context({}, { ...both, seller: cheaper }).call("http_request", ask))?.amount, "0.9 USDC");
+  assert.equal(paidOf(await context(paysBoth, { ...both, seller: cheaper }).call("http_request", ask))?.amount, "0.9 USDC");
 });
 
 test("an offer in a lookalike token is refused, whatever it calls itself", async () => {
@@ -66,7 +69,7 @@ test("amounts are read in each token's own decimals, across chains and in the do
   const env = { SA_CHAINS: JSON.stringify([{ id: 1001, name: "Test Chain", slug: "test", gas: false, assets: [{ symbol: "USDS", address: dollar18, decimals: 18, domain: { name: "Sky Dollar", version: "1" }, dollar: true }] }]) };
   const usds: AssetRule = { chainId: 1001, asset: dollar18, symbol: "USDS", decimals: 18, perPayment: 5n * 10n ** 18n, perJob: 20n * 10n ** 18n, perDay: 50n * 10n ** 18n };
   const shop = mockSeller([baseOffer({ amount: "900000" }), offer({ network: "eip155:1001", asset: dollar18, amount: (5n * 10n ** 17n).toString(), extra: { name: "Sky Dollar", version: "1" } })]);
-  const { call, book } = context({}, { env, rules: [USDG_RULE, USDC_RULE, usds], chains: [{ id: BASE }, { id: 1001 }], seller: shop });
+  const { call, book } = context(spending(USDG_RULE, USDC_RULE, usds), { env, rules: [USDG_RULE, USDC_RULE, usds], chains: [{ id: BASE }, { id: 1001 }], seller: shop });
   const paid = paidOf(await call("http_request", ask))!;
   assert.deepEqual([paid.amount, paid.chain], ["0.5 USDS", "Test Chain"], "half a dollar in an 18-decimal token is cheaper than 90 cents in a 6-decimal one");
   assert.equal(book.payments()[0]!.amount, "500000000000000000");
@@ -74,7 +77,7 @@ test("amounts are read in each token's own decimals, across chains and in the do
   assert.equal(status.stablecoins.leftThisTask, "$19.50");
 
   const inflated = mockSeller([baseOffer({ amount: (10n ** 18n).toString(), extra: { name: "USD Coin", version: "2", decimals: 18 } })]);
-  const refused = String(output(await context({}, { ...both, seller: inflated }).call("http_request", ask)).refused);
+  const refused = String(output(await context(paysBoth, { ...both, seller: inflated }).call("http_request", ask)).refused);
   assert.match(refused, /1000000000000 USDC is over the 5 USDC cap for one payment/);
   assert.equal(inflated.seen.length, 0);
 });
@@ -173,7 +176,7 @@ test("the dollar total spans every stablecoin and chain, and two payments cannot
     const usdgShop = mockSeller([offer({ amount: "4000000" })]);
     const usdcShop = mockSeller([baseOffer({ amount: "4000000" })]);
     const handler = (request: Request) => (new URL(request.url).pathname === "/usdg" ? usdgShop.handler(request) : usdcShop.handler(request));
-    const { call, book } = context({}, { ...both, transport: handler });
+    const { call, book } = context(paysBoth, { ...both, transport: handler });
     const [a, b] = await Promise.all([call("http_request", { ...ask, url: "https://api.acme.test/usdg" }), call("http_request", { ...ask, url: "https://api.acme.test/usdc" })]);
     const outcomes = [a, b].map((r) => (paidOf(r) ? "paid" : String(output(r).refused)));
     assert.equal(outcomes.filter((o) => o === "paid").length, 1, JSON.stringify(outcomes));

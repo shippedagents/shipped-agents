@@ -1,7 +1,7 @@
 import { BaseError, createPublicClient, createWalletClient, defineChain, domainSeparator, fallback, http, keccak256, parseAbi, parseTransaction, RpcRequestError, TransactionNotFoundError, TransactionReceiptNotFoundError, type Account, type Address, type Chain, type Client, type Hash, type Hex, type LocalAccount, type NonceManager, type PublicClient, type TransactionReceipt, type TransactionSerializable, type Transport, type WalletClient } from "viem";
 import { getTransaction, getTransactionCount, getTransactionReceipt, sendRawTransaction } from "viem/actions";
 import { DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
-import { chainRegistry, domainOf, ROBINHOOD, specOf, type ChainSpec, type Domain, type Registry } from "./chains.ts";
+import { chainRegistry, domainOf, ROBINHOOD, specOf, type ChainSpec, type Registry } from "./chains.ts";
 
 export const CHAIN_ID = ROBINHOOD;
 export const IDENTITY_REGISTRY: Address = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
@@ -9,18 +9,8 @@ export { DEEDS, USDG };
 
 /** USDG is a diamond, so `eip712Domain()` reverts; these values were matched against its `DOMAIN_SEPARATOR()`. */
 export const USDG_DOMAIN = { name: "Global Dollar", version: "1" } as const;
-export const USDG_DECIMALS = 6;
 /** Blocks per log query: RPC providers cap the range of one eth_getLogs. */
 export const LOG_SPAN = 9_000n;
-
-/**
- * The EIP-712 domains of tokens an agent may sign EIP-3009 authorizations for, keyed by `chainId:address`, as the
- * default chain registry pins them. An x402 offer naming any other domain for the token is refused: the domain is the
- * seller's to state, and ours to check.
- */
-export const TOKEN_DOMAINS: Readonly<Record<string, Domain>> = Object.freeze(
-  Object.fromEntries([...chainRegistry({}).chains.values()].flatMap((spec) => spec.assets.filter((a) => a.domain).map((a) => [`${spec.id}:${a.address}`, a.domain!]))),
-);
 
 export const caip10 = (address: Address, chainId = CHAIN_ID) => `eip155:${chainId}:${address}`;
 

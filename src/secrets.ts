@@ -309,14 +309,6 @@ export function redactor(secrets: Iterable<{ name: string; value: string }>): (v
   return walk;
 }
 
-/** A redactor over every secret a seat holds, for transcripts and logs that may hold any of them. */
-export function seatRedactor(store: Vault, agentId: string): (value: unknown) => unknown {
-  return redactor(store.list(agentId).flatMap(({ skill, name }) => {
-    const value = store.reveal(agentId, skill, name);
-    return value === null ? [] : [{ name, value }];
-  }));
-}
-
 export interface SecretsRoutes {
   vault: Vault;
   db: DatabaseSync;

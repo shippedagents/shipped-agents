@@ -213,9 +213,18 @@ function links(markdown: string): string[] {
   for (const match of markdown.matchAll(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
     const target = match[1]!;
     if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("/")) continue;
-    out.push(decodeURI(target.replace(/[#?].*$/, "")));
+    out.push(target.replace(/[#?].*$/, ""));
   }
   return out;
+}
+
+/** A link's path as written with its percent-escapes decoded, or null when they do not decode. */
+function decoded(target: string): string | null {
+  try {
+    return decodeURI(target);
+  } catch {
+    return null;
+  }
 }
 
 const tokens = (body: string) => Math.ceil(body.length / 4);
@@ -357,7 +366,12 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
   const paths = new Set(files.map((f) => f.path));
   for (const [path, markdown] of texts) {
     if (!path.endsWith(".md")) continue;
-    for (const target of links(markdown)) {
+    for (const link of links(markdown)) {
+      const target = decoded(link);
+      if (target === null) {
+        problems.push({ path, message: `Links to ${link}, whose percent-escapes do not decode. Write the path as it is, or escape it correctly.` });
+        continue;
+      }
       const resolved = posix.normalize(posix.join(posix.dirname(path), target));
       if (resolved.startsWith("../") || resolved === "..") warnings.push({ path, message: `Links to ${target}, which is outside the skill. The agent cannot read it.` });
       else if (!paths.has(resolved) && !files.some((f) => f.path.startsWith(`${resolved}/`))) warnings.push({ path, message: `Links to ${target}, which is not in the skill.` });
