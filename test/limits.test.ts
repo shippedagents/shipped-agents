@@ -229,6 +229,26 @@ test("a wallet's own limit counts the quotes it takes up, and accepts at once ca
   assert.equal(d.store.quotes.get(fifth.quoteId)!.status, "open", "the quote is left as it was");
 });
 
+test("a job whose agent stays short of what opening it takes fails saying so, not blaming the chain", async () => {
+  const client = await d.client();
+  const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.80");
+  const id = crypto.randomUUID();
+  d.store.quotes.accept(q.quoteId);
+  d.store.tasks.add({ id, product: "job", quote_id: q.quoteId, engagement_id: "999", agent_id: poolId, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "opening" });
+  d.store.tasks.update(id, { attempts: 7 });
+  const agent = d.store.agents.get(poolId)!.wallet;
+  const setBalance = (wei: bigint) => fetch(d.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "anvil_setBalance", params: [agent, `0x${wei.toString(16)}`] }) });
+  await setBalance(0n);
+  try {
+    await d.desk.advance(d.store.tasks.get(id)!);
+  } finally {
+    await setBalance(10n ** 18n);
+  }
+  const task = d.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.equal(task.error, "The agent did not hold enough to open the job in time. Ask for a new quote.");
+});
+
 test("an address over its limit is answered in the protocol it speaks, and its operator still gets in", async () => {
   const ip = "198.51.100.200";
   let refused: Response | undefined;
