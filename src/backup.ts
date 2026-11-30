@@ -175,7 +175,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
   // A backup can take a while to upload; Node's five-minute default would cut it off.
   server.requestTimeout = 3_600_000;
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
-  await new Promise<void>((resolve) => server.listen(config.port, resolve));
+  await new Promise<void>((resolve) => server.listen(config.port, config.host, resolve));
   log.warn("restore: waiting for a backup", { port: config.port });
   await restored;
   await new Promise<void>((resolve) => {

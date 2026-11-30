@@ -16,6 +16,24 @@ import { mountWebapp, webTree } from "../webapp.ts";
 /** The indexer may trail the head by this many blocks before /ready says so. */
 const MAX_INDEXER_LAG = 600n;
 
+const loopback = (url: string) => {
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The RPC endpoints the web app reads the chain through. A development desk on a local chain or a fork hands out its
+ * own node, so the page reads the chain the desk works on. Otherwise only public endpoints: SA_RPC_URL can carry a key.
+ */
+export function webRpc(config: Pick<Config, "dev" | "rpc" | "chainId">): string[] {
+  const local = config.dev ? (config.rpc ?? "").split(",").map((url) => url.trim()).filter(loopback) : [];
+  if (local.length) return local;
+  return config.chainId === 4663 ? [...RPC_URLS] : [];
+}
+
 /**
  * The desk as it is deployed: `boot` plus the public record, the numbers, MCP, A2A and the web app, all mounted.
  * Nothing runs in the background until `start`, whose jobs `run` stops on shutdown.
@@ -45,10 +63,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger }: 
   const hiring = deskHiring({ config, store, desk: booted.desk, payments: till.forTask });
   mountMcp(app, { hiring, verify: deskVerifier(config), publicUrl: config.publicUrl });
   mountA2a(app, { hiring, publicUrl: config.publicUrl });
-  // The page reads the chain through public endpoints only, never through SA_RPC_URL, which can carry a key. In
-  // development the local node stands in for them.
-  const webRpc = config.chainId === 4663 ? [...RPC_URLS] : config.dev && config.rpc ? config.rpc.split(",").map((url) => url.trim()).filter(Boolean) : [];
-  const web = mountWebapp(app, { dir: webDir, rpc: webRpc, publicUrl: config.publicUrl });
+  const web = mountWebapp(app, { dir: webDir, rpc: webRpc(config), publicUrl: config.publicUrl });
 
   const registry = index!;
   const publicRecord = record!;

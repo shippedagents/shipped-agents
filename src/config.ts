@@ -8,6 +8,8 @@ import type { AssetRule } from "./policy.ts";
 export interface Config {
   dataDir: string;
   dev: boolean;
+  /** The address the desk listens on: loopback in development, every interface otherwise. */
+  host: string | undefined;
   port: number;
   publicUrl: string;
   chainId: number;
@@ -160,7 +162,8 @@ const list = (value: string | undefined): Address[] =>
 /**
  * Every setting is an environment variable. Read here:
  *
- * - Runtime: SA_DATA_DIR (./data), SA_DEV (1 outside a TEE), SA_PORT (8080), SA_PUBLIC_URL, SA_CHAIN_ID (4663),
+ * - Runtime: SA_DATA_DIR (./data), SA_DEV (1 outside a TEE), SA_HOST (127.0.0.1 in development, every interface
+ *   otherwise), SA_PORT (8080), SA_PUBLIC_URL, SA_CHAIN_ID (4663),
  *   SA_RPC_URL (comma-separated; never printed), SA_PCCS_URL.
  * - Record and money: SA_ENGAGEMENT_REGISTRY, SA_REGISTRY_FROM_BLOCK, SA_REVENUE_WALLET (x402 is off without it),
  *   SA_TREASURY; SA_PRICE_JOB_MIN, SA_PRICE_JOB_MAX, SA_PRICE_RUN and SA_PRICE_SEAT in USDG, required outside development
@@ -224,11 +227,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
   if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
   if (proxyProtocol === "1" && !trustedProxies.length) throw new Error("SA_PROXY_PROTOCOL needs SA_TRUSTED_PROXIES: the proxies whose PROXY protocol header names the client.");
+  const host = env.SA_HOST || (dev ? "127.0.0.1" : undefined);
+  if (host !== undefined && isIP(host) === 0) throw new Error("SA_HOST is an IP address to listen on, such as 127.0.0.1 or 0.0.0.0.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   return {
     dataDir: env.SA_DATA_DIR ?? "./data",
     dev,
+    host,
     port: int(env, "SA_PORT", 8080, 1),
     publicUrl: (env.SA_PUBLIC_URL ?? "http://localhost:8080").replace(/\/$/, ""),
     chainId: int(env, "SA_CHAIN_ID", CHAIN_ID, 1),

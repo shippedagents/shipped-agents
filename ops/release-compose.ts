@@ -25,7 +25,7 @@ const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
 
 /** Every setting the desk reads that a release may write: all but SA_DEV and the secrets. The tests keep it in step with src/. */
 export const SETTINGS: ReadonlySet<string> = new Set(
-  `SA_DATA_DIR SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
+  `SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
    SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
    SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_REVIEW_WINDOW SA_IDLE_SEATS
    SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
@@ -79,6 +79,7 @@ export function renderCompose(template: string, release: Release): string {
   const dataDir = posix.normalize(values.SA_DATA_DIR!);
   if (dataDir !== "/data" && !dataDir.startsWith("/data/")) throw new Error(`SA_DATA_DIR must be on the volume mounted at /data, not ${values.SA_DATA_DIR}: anywhere else the sealed keys and the store are gone after a restart.`);
   if (config.port !== 8080) throw new Error("SA_PORT must be 8080, the port the template routes to and health-checks.");
+  if (values.SA_HOST) throw new Error("SA_HOST is left out of a release: the desk listens on every interface, so the ingress reaches it.");
   const chains = chainRegistry(values);
   policyOf(config.caps, [], { ...capSettings(values), registry: chains });
 

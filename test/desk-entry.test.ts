@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RPC_URLS } from "@shippedcalls/sdk";
 import { buildWeb } from "../ops/build-web.ts";
-import { openDesk } from "../src/bin/desk.ts";
+import { openDesk, webRpc } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { world, type World } from "./anvil.ts";
@@ -71,4 +72,16 @@ test("a checkpoint that fails is logged as an error on the desk's own log", asyn
   assert.equal(failed?.level, "error");
   assert.equal(failed?.agentId, "77");
   assert.match(failed!.error!.message, /unreadable entry/);
+});
+
+test("a development desk hands the web app its own local node, also on a fork of Robinhood Chain, and listens on loopback", () => {
+  const dev = (env: Record<string, string>) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", ...env });
+  assert.deepEqual(webRpc(dev({ SA_CHAIN_ID: "4663", SA_RPC_URL: "http://127.0.0.1:8611" })), ["http://127.0.0.1:8611"], "a fork desk's page reads the fork");
+  assert.deepEqual(webRpc(dev({ SA_CHAIN_ID: "31337", SA_RPC_URL: "http://localhost:8545, http://127.0.0.1:8546" })), ["http://localhost:8545", "http://127.0.0.1:8546"]);
+  assert.deepEqual(webRpc(dev({ SA_CHAIN_ID: "4663", SA_RPC_URL: "https://rpc.example/key-abc" })), [...RPC_URLS], "a remote endpoint, which can carry a key, is never handed out");
+  assert.deepEqual(webRpc(loadConfig({ ...DEV_PRICES, SA_CHAIN_ID: "4663", SA_RPC_URL: "http://127.0.0.1:8611" })), [...RPC_URLS], "outside development only public endpoints");
+  assert.equal(dev({}).host, "127.0.0.1");
+  assert.equal(loadConfig({ ...DEV_PRICES }).host, undefined, "a release listens on every interface");
+  assert.equal(dev({ SA_HOST: "0.0.0.0" }).host, "0.0.0.0");
+  assert.throws(() => dev({ SA_HOST: "everywhere" }), /SA_HOST is an IP address/);
 });

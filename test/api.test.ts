@@ -255,7 +255,7 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   });
   let closed = false;
   const booted = {
-    config: { port, shutdownGrace: 5 },
+    config: { port, host: "127.0.0.1", shutdownGrace: 5 },
     log: { info: () => {}, error: () => {} },
     lifecycle,
     app,
@@ -267,6 +267,7 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   };
   const served = run(booted as never);
   await new Promise((r) => setTimeout(r, 50));
+  assert.equal((served.server.address() as { address: string }).address, "127.0.0.1", "the desk listens where SA_HOST says");
   const slow = fetch(`http://127.0.0.1:${port}/slow`).then((r) => r.text());
   await until(() => lifecycle.inflight === 1, "the request to arrive");
   const stopping = served.shutdown("test");

@@ -79,6 +79,7 @@ test("a release refuses names the desk does not read, a data directory off the v
   assert.doesNotThrow(with_({ SA_DATA_DIR: "/data/desk" }));
   assert.throws(with_({ SA_PORT: "9090" }), /SA_PORT must be 8080/);
   assert.doesNotThrow(with_({ SA_PORT: "" }), "an empty setting is left out and the desk listens on 8080");
+  assert.throws(with_({ SA_HOST: "127.0.0.1" }), /SA_HOST is left out of a release/);
   assert.match(template, /^ {6}- shipped-agents-data:\/data$/m, "the volume the data directory has to be on");
   assert.match(template, /TARGET_ENDPOINT: "shipped-agents:8080"/);
   assert.match(template, /http:\/\/127\.0\.0\.1:8080\/health/);

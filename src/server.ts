@@ -341,7 +341,7 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
   const { config, log, lifecycle } = booted;
   const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
-  server.listen(config.port);
+  server.listen(config.port, config.host);
   const running = loops(booted);
   let closing: Promise<void> | null = null;
 
