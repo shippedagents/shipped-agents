@@ -7,7 +7,7 @@ import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { Envelope } from "./envelope.ts";
 import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
-import type { Bill } from "./shapes.ts";
+import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
@@ -252,9 +252,9 @@ export function createClient(options: ClientOptions = {}) {
     } else if (t.product === "run") {
       lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
     } else {
-      const usage = (t as { bill?: Bill | null }).bill?.usage;
+      const usage = (t as { bill?: TermsBill | null }).bill?.usage;
       lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
-      if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill: ${formatUsdg(BigInt(usage.charge))} USDG charged, less ${formatUsdg(BigInt(usage.credit))} USDG of top-up credit.`);
+      if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
     }
     const readers = t.product === "job" ? "you and your reviewer" : "you";
     lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`);

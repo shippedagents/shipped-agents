@@ -255,7 +255,7 @@ test("a seat's spending allowance is what can still be paid before the charge fo
   assert.ok(marked.charge(left) <= 2_000_000n && marked.charge(left + 1n) > 2_000_000n, String(left));
 });
 
-test("a renewal in the last week joins the month at its end, bills the usage itemised in its terms, and uses the credit", async () => {
+test("a renewal in the last week joins the month at its end, bills the usage in its terms and itemises it for the holder only", async () => {
   const { client, agentId, taskId, holding } = await buy();
   const early = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
   assert.equal(early.status, 409);
@@ -271,19 +271,21 @@ test("a renewal in the last week joins the month at its end, bills the usage ite
   await d.travel(end - now() - 6 * DAY);
   const { q, taskId: next } = await renew(client, agentId);
   const terms = termsSchema.parse(q.terms);
-  const bill = terms.bill!;
-  assert.equal(bill.fee, SEAT.toString());
-  assert.equal(bill.usage!.model.cost, "750000");
-  assert.deepEqual(bill.usage!.spend.map((s) => [s.label, s.amount]), [["earned", "250000"]]);
-  assert.equal(bill.usage!.due, "1000000");
-  assert.equal(bill.total, (SEAT + 1_000_000n).toString());
-  assert.equal(terms.price.amount, bill.total);
+  assert.deepEqual(terms.bill, { fee: SEAT.toString(), usage: { due: "1000000" }, total: (SEAT + 1_000_000n).toString() }, "the public terms carry the totals only");
+  assert.equal(terms.price.amount, terms.bill!.total);
   assert.equal(terms.renews, d.store.tasks.get(taskId)!.engagement_id);
+  const published = await (await d.request(`/v1/terms/${q.termsHash}`)).text();
+  assert.doesNotMatch(published, /"model"|"spend"|"credit"|"charge"/, "nothing of the usage itself is published");
+  const statement = statementSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/usage`)).json());
+  const bill = statement.bills.find((b) => b.taskId === next)!.usage!;
+  assert.equal(bill.model.cost, "750000");
+  assert.deepEqual(bill.spend.map((s) => [s.label, s.amount]), [["earned", "250000"]]);
+  assert.equal(bill.due, "1000000");
 
   const engagement = await d.w.reader.engagement(BigInt(d.store.tasks.get(next)!.engagement_id!));
   assert.equal(Number(engagement.start), end, "the new month starts where the old one ends: no gap, no overlap");
   assert.equal(holding().ends_at, end + 30 * DAY);
-  assert.equal(holding().billed_through, bill.usage!.to);
+  assert.equal(holding().billed_through, bill.to);
   await d.holdings.tick();
   await settled(() => d.till.forTask(next)[0]!.released === "1000000", "the billed usage to move to revenue");
 

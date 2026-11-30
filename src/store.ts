@@ -77,6 +77,8 @@ export interface QuoteRow {
   terms_hash: string;
   message: string;
   price: string;
+  /** A seat's bill, itemised, as JSON: read by its holder only, while the terms are public. */
+  bill: string | null;
   expires_at: number;
   status: "open" | "accepted" | "expired";
   created_at: number;
@@ -226,6 +228,7 @@ const ADDED: Record<string, Record<string, string>> = {
   },
   quotes: {
     caller: "text",
+    bill: "text",
   },
   tasks: {
     envelope: "text",
@@ -325,8 +328,8 @@ export function openStore(dataDir: string) {
       remove: (keyName: string) => run("delete from pending where key_name = ?", keyName),
     },
     quotes: {
-      add: (row: Omit<QuoteRow, "created_at" | "status">) =>
-        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.expires_at, now()),
+      add: (row: Omit<QuoteRow, "created_at" | "status" | "bill"> & { bill?: string | null }) =>
+        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, bill, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.bill ?? null, row.expires_at, now()),
       get: (id: string) => one<QuoteRow>("select * from quotes where id = ?", id),
       byTermsHash: (hash: string) => one<QuoteRow>("select * from quotes where terms_hash = ?", hash.toLowerCase()),
       /** Marks the quote accepted once; a second caller gets false. A quote is used once, whatever happens next. */

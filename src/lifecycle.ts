@@ -5,7 +5,7 @@ import { BaseError, ContractFunctionRevertedError, getAddress, type Address, typ
 import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import { silent, type Logger } from "./log.ts";
-import type { Terms } from "./quote.ts";
+import { seatBill, type Terms } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
 import type { Till } from "./settlement.ts";
 import { notebookRoot, type Notebook } from "./notes.ts";
@@ -14,7 +14,6 @@ import { filesUnder, shred } from "./seal.ts";
 import type { SeatSkills } from "./skills/seat.ts";
 import { seatFolder, uploads } from "./skills/load.ts";
 import type { HoldingRow, HoldingState, PeriodRow, Store, TaskRow } from "./store.ts";
-import type { Bill } from "./shapes.ts";
 import type { SeatUsage } from "./usage.ts";
 import type { Mail } from "./email.ts";
 import type { Vault } from "./secrets.ts";
@@ -194,7 +193,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     const terms = termsOf(task);
     const start = Number(engagement.start);
     const end = Number(engagement.end);
-    const bill: Bill = terms.bill ?? { fee: terms.price.amount, usage: null, total: terms.price.amount };
+    const bill = seatBill(store.quotes.get(task.quote_id)!);
     const at = now();
     const existing = store.seats.live(task.agent_id);
     if (existing && existing.client !== task.client.toLowerCase()) return "Another client holds this seat.";

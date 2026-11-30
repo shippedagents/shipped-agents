@@ -2,7 +2,7 @@ import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Has
 import type { z } from "zod";
 import { canonical, COUNCIL_MIN_FEE, usdgToUnits } from "@shippedcalls/sdk";
 import type { quoteRequest } from "../quote.ts";
-import type { Bill, configSchema, QuoteView } from "../shapes.ts";
+import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
 
@@ -93,7 +93,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     } else {
       if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
       if (request.agentId !== undefined && terms.agentId !== request.agentId) fail("request", `You asked to renew seat ${request.agentId} and the quote is for seat ${terms.agentId}. Nothing was signed.`);
-      const bill = (terms as { bill?: Bill | null }).bill ?? { fee: terms.price.amount, usage: null, total: terms.price.amount };
+      const bill = (terms as { bill?: TermsBill | null }).bill ?? { fee: terms.price.amount, usage: null, total: terms.price.amount };
       if (units(bill.fee, "price", "The seat's fee") !== BigInt(published!)) fail("price", `The seat's monthly fee in the quote (${usdg(BigInt(bill.fee))} USDG) is not the desk's published price. Nothing was signed.`);
       if (bill.usage && request.agentId === undefined) fail("price", "A new seat's quote bills usage, which only a renewal carries. Nothing was signed.");
       const due = bill.usage ? units(bill.usage.due, "price", "The usage due") : 0n;
