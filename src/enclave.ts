@@ -27,6 +27,8 @@ export interface Enclave {
   evidence: (subject: Subject) => Promise<string>;
   /** A quote over any 32 bytes, used to attest a deliverable with its transcript. */
   attest: (data: Hash) => Promise<{ type: "tdx" | "dev"; quote: Hex | null; attestation: Hex | null }>;
+  /** A sealer at older key epochs, which the KMS gives while this compose hash is allowed at them. Only in a CVM. */
+  sealerAt?: (epochs: Epochs) => Promise<Sealer>;
 }
 
 /**
@@ -104,6 +106,7 @@ export async function openEnclave({ dataDir, dev, endpoint, env = process.env, t
   return {
     mode: "tdx",
     sealer: current,
+    sealerAt: derive,
     composeHash,
     identity: { appId: hex(info.app_id), instanceId: hex(info.instance_id), osImageHash: hex(info.os_image_hash), agent: version.version, epochs: current.epochs },
     async evidence(subject) {

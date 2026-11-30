@@ -40,6 +40,8 @@ export interface Config {
   limits: Limits;
   /** Seconds a shutdown waits for in-flight requests and steps before it closes anyway. */
   shutdownGrace: number;
+  /** With an empty data directory, wait for an operator to send a backup before making any key. */
+  restore: boolean;
   seats: SeatSettings;
 }
 
@@ -175,7 +177,8 @@ const list = (value: string | undefined): Address[] =>
  * - The API: SA_OPERATORS (wallets whose signatures open /v1/ops and /metrics), SA_TRUSTED_PROXIES (addresses or CIDR
  *   ranges trusted to name the client; empty means the socket address is the client), SA_CLIENT_IP_HEADER
  *   (x-forwarded-for), SA_PROXY_PROTOCOL (0; 1 when the trusted proxies send a PROXY protocol v2 header instead),
- *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds).
+ *   SA_CORS_ORIGINS (*), SA_LIMITS (JSON over DEFAULT_LIMITS), SA_SHUTDOWN_GRACE (30 seconds), SA_RESTORE (0; 1 waits for
+ *   a backup before the first start on an empty data directory).
  *
  * Read by the modules that use them: SA_CHAINS, SA_PAY_CHAINS and SA_RPC_URL_<id> (never printed) in chains.ts;
  * SA_CAPS_TOTAL and SA_DOLLAR_ASSETS in policy.ts; SA_CARD_SELLER, SA_CARD_LASO_URL, SA_CARD_LASO_PAY_TO, SA_CARD_MAX,
@@ -221,6 +224,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
   if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
   if (proxyProtocol === "1" && !trustedProxies.length) throw new Error("SA_PROXY_PROTOCOL needs SA_TRUSTED_PROXIES: the proxies whose PROXY protocol header names the client.");
+  const restore = env.SA_RESTORE ?? "0";
+  if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   return {
     dataDir: env.SA_DATA_DIR ?? "./data",
     dev,
@@ -249,6 +254,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     corsOrigins: (env.SA_CORS_ORIGINS ?? "*").split(",").map((v) => v.trim()).filter(Boolean),
     limits: limits(env.SA_LIMITS),
     shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),
+    restore: restore === "1",
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600),
       renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600),

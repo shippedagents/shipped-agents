@@ -1,6 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 
 const VERSION = 2;
 const IV = 12;
@@ -211,53 +212,214 @@ export async function reseal(dir: string, current: Sealer, keyFor: (epochs: Epoc
   return moved;
 }
 
-const BACKUP = "shipped-agents/backup/v1";
-// Files a running desk rewrites or that a restore must not bring back: write-ahead logs, half-written temporaries.
-const TRANSIENT = /(\.tmp|-wal|-shm|-journal)$/;
+const BACKUP = "shipped-agents/backup/v2";
+const CHUNK = 1 << 20;
+const MAX_NAME = 1_024;
+/** The largest frame a backup holds: a chunk, its file's name, the label and the seal around them. */
+const MAX_FRAME = CHUNK + MAX_NAME + 2_048;
+/** Where a restore unpacks before it moves anything into the data directory, and the mark that it unpacked whole. */
+export const RESTORING = ".restore";
+const COMPLETE = ".complete";
 
-/**
- * Every file under `dir` in one blob sealed under the app's key: sealed files as they are, everything else (the sqlite
- * store) encrypted by the archive itself. It opens in any CVM of the same app whose compose hash the KMS allows at
- * these epochs, so it can be kept anywhere. Take it from a consistent copy of the store (sqlite `VACUUM INTO`).
- */
-export function backup(dir: string, sealer: Sealer, at = Math.floor(Date.now() / 1000)): Buffer {
-  const files: Record<string, string> = {};
-  const walk = (path: string) => {
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
-      const full = join(path, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && !TRANSIENT.test(entry.name)) files[relative(dir, full).split(sep).join("/")] = readFileSync(full).toString("base64");
-    }
-  };
-  walk(dir);
-  const plain = Buffer.from(JSON.stringify({ format: BACKUP, at, files }));
-  try {
-    return sealer.seal(plain, BACKUP);
-  } finally {
-    plain.fill(0);
-  }
+/** An archive that is not a whole backup this desk can open: refused before anything is written. */
+export class BackupError extends Error {}
+
+/** A file as a backup takes it: its name in the archive, where to read it, and how many of its bytes. */
+export interface BackupFile {
+  name: string;
+  path: string;
+  size: number;
 }
 
-/** Writes a backup into an empty `dir`. An archive from older key epochs opens with `keyFor`, as in `reseal`. */
-export async function restore(archive: Uint8Array, dir: string, current: Sealer, keyFor?: (epochs: Epochs) => Promise<Sealer>): Promise<{ at: number; files: string[] }> {
-  if (existsSync(dir) && readdirSync(dir).length) throw new Error(`${dir} is not empty; restore into an empty data directory.`);
-  const { epochs } = header(archive);
-  const same = epochs.root === current.epochs.root && epochs.app === current.epochs.app;
-  if (!same && !keyFor) throw new EpochMismatch(epochs, current.epochs);
-  const opener = same ? current : await keyFor!(epochs);
-  const plain = opener.open(archive, BACKUP);
-  if (opener !== current) opener.close();
-  const { format, at, files } = JSON.parse(plain.toString("utf8")) as { format: string; at: number; files: Record<string, string> };
-  plain.fill(0);
-  if (format !== BACKUP) throw new Error(`The archive is ${format}, not a ${BACKUP}.`);
-  const written: string[] = [];
-  for (const [name, content] of Object.entries(files)) {
-    if (name.split("/").some((part) => part === ".." || part === "") || name.startsWith("/")) throw new Error(`The archive names a path outside the data directory: ${name}.`);
-    const path = join(dir, ...name.split("/"));
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeAtomic(path, Buffer.from(content, "base64"));
-    written.push(name);
+const frameOf = (sealed: Buffer) => {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(sealed.length);
+  return Buffer.concat([length, sealed]);
+};
+
+/**
+ * A backup as a stream of frames, each a 4-byte length and a blob sealed under the app's key: a start, the files in
+ * chunks of at most 1 MiB, and an end. Every frame's label names the archive and the frame's place in it, so a frame
+ * dropped, repeated, moved or taken from another archive does not open, and an archive without its end is incomplete.
+ * The labels are readable without the key; the contents are not. A file is read up to `size` bytes, as it was when the
+ * list was made. The archive opens in any CVM of the same app whose compose hash the KMS allows at these epochs.
+ */
+export async function* backupFrames(files: readonly BackupFile[], sealer: Sealer, at = Math.floor(Date.now() / 1000)): AsyncGenerator<Buffer> {
+  const id = randomBytes(16).toString("hex");
+  let n = 0;
+  const seal = (kind: "start" | "file" | "end", plain: Buffer) => {
+    try {
+      return frameOf(sealer.seal(plain, `${BACKUP} ${id} ${n++} ${kind}`));
+    } finally {
+      plain.fill(0);
+    }
+  };
+  yield seal("start", Buffer.from(JSON.stringify({ at })));
+  for (const file of files) {
+    const name = Buffer.from(file.name, "utf8");
+    if (name.length > MAX_NAME) throw new Error(`The file name ${file.name.slice(0, 80)}… is too long to back up.`);
+    const prefix = Buffer.alloc(2);
+    prefix.writeUInt16BE(name.length);
+    const handle = await open(file.path, "r");
+    try {
+      let done = 0;
+      do {
+        const chunk = Buffer.alloc(Math.min(CHUNK, file.size - done));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, done);
+        if (bytesRead !== chunk.length) throw new Error(`${file.name} shrank while it was being backed up.`);
+        done += bytesRead;
+        yield seal("file", Buffer.concat([prefix, name, chunk]));
+        chunk.fill(0);
+      } while (done < file.size);
+    } finally {
+      await handle.close();
+    }
   }
-  if (!same && keyFor) await reseal(dir, current, keyFor);
-  return { at, files: written.sort() };
+  yield seal("end", Buffer.from(JSON.stringify({ files: files.length })));
+}
+
+/** The sealed blobs of a backup stream, one per frame. Throws when the stream ends part way through a frame. */
+export async function* backupBlobs(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): AsyncGenerator<Buffer> {
+  let pending = Buffer.alloc(0);
+  for await (const chunk of source) {
+    pending = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
+    while (pending.length >= 4) {
+      const length = pending.readUInt32BE(0);
+      if (length > MAX_FRAME) throw new BackupError("This is not a backup of a Shipped Agents desk.");
+      if (pending.length < 4 + length) break;
+      yield pending.subarray(4, 4 + length);
+      pending = pending.subarray(4 + length);
+    }
+  }
+  if (pending.length) throw new BackupError("The archive is cut short.");
+}
+
+/** Whether a stream of blobs ended with a backup's end frame: true for a whole archive. Needs no key. */
+export const isEnd = (blob: Uint8Array) => / end$/.test(header(blob).label);
+
+/** What `dir` holds besides a restore under way and the development seal key: a restore never writes over it. */
+export function occupied(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => name !== RESTORING && name !== "dev-seal.key").sort();
+}
+
+/**
+ * Moves a restore that unpacked whole into the data directory, also when a restart cut the move short; a restore that
+ * did not unpack whole is dropped. Runs before anything else opens the data directory.
+ */
+export function settleRestore(dir: string): boolean {
+  const staging = join(dir, RESTORING);
+  if (!existsSync(staging)) return false;
+  if (!existsSync(join(staging, COMPLETE))) {
+    rmSync(staging, { recursive: true, force: true });
+    return false;
+  }
+  for (const name of readdirSync(staging)) if (name !== COMPLETE) renameSync(join(staging, name), join(dir, name));
+  syncDir(dir);
+  rmSync(staging, { recursive: true, force: true });
+  return true;
+}
+
+/**
+ * Restores a backup into `dir`, which may hold nothing but the development seal key. Every frame is opened and every
+ * file written under `dir/.restore` first, so a wrong, tampered or partial archive leaves `dir` as it was; only a whole
+ * archive is moved into place. An archive from older key epochs opens with `keyFor`, as in `reseal`, and is re-sealed
+ * under the current ones before it is moved.
+ */
+export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dir: string, current: Sealer, keyFor?: (epochs: Epochs) => Promise<Sealer>): Promise<{ at: number; files: string[] }> {
+  const holding = occupied(dir);
+  if (holding.length) throw new Error(`${dir} already holds ${holding.slice(0, 5).join(", ")}; restore into an empty data directory.`);
+  const staging = join(dir, RESTORING);
+  rmSync(staging, { recursive: true, force: true });
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  let opener: Sealer | null = null;
+  let fd: number | null = null;
+  const closeFile = () => {
+    if (fd === null) return;
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+  };
+  let at = 0;
+  const files = new Set<string>();
+  try {
+    let id = "";
+    let n = 0;
+    let ended = false;
+    let writing: string | null = null;
+    for await (const blob of backupBlobs(source)) {
+      if (ended) throw new BackupError("The archive goes on after its end.");
+      let parsed: ReturnType<typeof header>;
+      try {
+        parsed = header(blob);
+      } catch (error) {
+        throw new BackupError((error as Error).message);
+      }
+      const { epochs, label } = parsed;
+      if (n === 0) {
+        const start = new RegExp(`^${BACKUP} ([0-9a-f]{32}) 0 start$`).exec(label);
+        if (!start) throw new BackupError("This is not a backup of a Shipped Agents desk.");
+        id = start[1]!;
+        const same = epochs.root === current.epochs.root && epochs.app === current.epochs.app;
+        if (!same && !keyFor) throw new EpochMismatch(epochs, current.epochs);
+        opener = same ? current : await keyFor!(epochs);
+      }
+      const kind = n === 0 ? "start" : label === `${BACKUP} ${id} ${n} end` ? "end" : "file";
+      if (label !== `${BACKUP} ${id} ${n} ${kind}`) throw new BackupError(`Frame ${n} of the archive is missing or out of place.`);
+      let plain: Buffer;
+      try {
+        plain = opener!.open(blob, label);
+      } catch (error) {
+        throw error instanceof EpochMismatch ? error : new BackupError((error as Error).message);
+      }
+      n++;
+      if (kind === "start") {
+        at = (JSON.parse(plain.toString("utf8")) as { at: number }).at;
+        continue;
+      }
+      if (kind === "end") {
+        closeFile();
+        if ((JSON.parse(plain.toString("utf8")) as { files: number }).files !== files.size) throw new BackupError("The archive's end does not match its files.");
+        ended = true;
+        continue;
+      }
+      const length = plain.readUInt16BE(0);
+      const name = plain.subarray(2, 2 + length).toString("utf8");
+      if (name !== writing) {
+        closeFile();
+        const parts = name.split("/");
+        if (name.startsWith("/") || parts.some((part) => part === "" || part === "." || part === "..") || parts[0] === RESTORING || name === "dev-seal.key" || files.has(name)) {
+          throw new BackupError(`The archive names a file it may not restore: ${name.slice(0, 200)}.`);
+        }
+        const path = join(staging, ...parts);
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+        writing = name;
+        files.add(name);
+      }
+      const body = plain.subarray(2 + length);
+      for (let done = 0; done < body.length; ) done += writeSync(fd!, body, done);
+      plain.fill(0);
+    }
+    if (!ended) throw new BackupError("The archive is cut short: it has no end.");
+    if (opener !== current) await reseal(staging, current, keyFor!);
+    writeAtomic(join(staging, COMPLETE), Buffer.alloc(0));
+  } catch (error) {
+    if (fd !== null) closeSync(fd);
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
+  } finally {
+    if (opener && opener !== current) opener.close();
+  }
+  settleRestore(dir);
+  return { at, files: [...files].sort() };
+}
+
+function syncDir(dir: string) {
+  const fd = openSync(dir, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }

@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, type StatSyncOptions } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, type StatSyncOptions } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keystore } from "../src/keystore.ts";
-import { backup, EpochMismatch, header, reseal, restore, sealedFiles, sealer, shred, writeAtomic, type Epochs } from "../src/seal.ts";
+import { backupBlobs, backupFrames, BackupError, EpochMismatch, header, isEnd, RESTORING, reseal, restore, sealedFiles, sealer, settleRestore, shred, writeAtomic, type BackupFile, type Epochs, type Sealer } from "../src/seal.ts";
 
 const root = (byte: number) => new Uint8Array(32).fill(byte);
 const temp = () => mkdtempSync(join(tmpdir(), "sa-seal-"));
@@ -113,26 +113,95 @@ test("sealed keys open only under their own name and key, and retired keys stay 
   assert.deepEqual([keys.list(), keys.retired()], [["agent-3"], ["agent-1"]]);
 });
 
+/** Every file under `dir`, as the desk's backup lists them. */
+const filesOf = (dir: string): BackupFile[] =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => {
+      const path = join(e.parentPath, e.name);
+      return { name: path.slice(dir.length + 1), path, size: statSync(path).size };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+const collect = async <T>(source: AsyncIterable<T>) => {
+  const out: T[] = [];
+  for await (const item of source) out.push(item);
+  return out;
+};
+const archiveOf = (files: BackupFile[], key: Sealer, at?: number) => collect(backupFrames(files, key, at));
+
 test("a backup restores into another data directory of the same app, also after a key rotation", async () => {
   const dir = temp();
   const old = sealer(root(1));
   const keys = keystore(dir, old);
   const address = keys.create("agent-b").address;
   writeFileSync(join(dir, "store.sqlite"), "rows");
-  writeFileSync(join(dir, "store.sqlite-wal"), "in flight");
-  const archive = backup(dir, old, 1_700_000_000);
-  assert.ok(!archive.toString("latin1").includes("rows"), "the store is encrypted in the archive");
+  writeFileSync(join(dir, "big.bin"), Buffer.alloc(3 * (1 << 20) + 5, 7));
+  const frames = await archiveOf(filesOf(dir), old, 1_700_000_000);
+  const archive = Buffer.concat(frames);
+  assert.ok(!archive.includes(Buffer.from("rows")), "the store is encrypted in the archive");
+  assert.ok(frames.every((f) => f.length <= (1 << 20) + 4_096), "no frame holds more than a chunk");
+  assert.ok(isEnd((await collect(backupBlobs([archive]))).at(-1)!), "the last frame is the end, readable without the key");
 
   const same = join(temp(), "data");
-  assert.deepEqual(await restore(archive, same, old), { at: 1_700_000_000, files: ["keys/agent-b.sealed", "store.sqlite"] });
+  assert.deepEqual(await restore([archive], same, old), { at: 1_700_000_000, files: ["big.bin", "keys/agent-b.sealed", "store.sqlite"] });
   assert.equal(keystore(same, old).load("agent-b").address, address);
   assert.equal(readFileSync(join(same, "store.sqlite"), "utf8"), "rows");
+  assert.ok(readFileSync(join(same, "big.bin")).equals(Buffer.alloc(3 * (1 << 20) + 5, 7)));
+  assert.equal(existsSync(join(same, RESTORING)), false);
 
   const rotated = sealer(root(2), { root: 1, app: 0 });
-  await assert.rejects(restore(archive, join(temp(), "data"), rotated), EpochMismatch);
+  await assert.rejects(restore([archive], join(temp(), "data"), rotated), EpochMismatch);
   const later = join(temp(), "data");
-  await restore(archive, later, rotated, async (epochs) => sealer(root(1), epochs));
+  await restore(frames, later, rotated, async (epochs) => sealer(root(1), epochs));
   assert.equal(keystore(later, rotated).load("agent-b").address, address);
-  await assert.rejects(restore(archive, later, old), /not empty/);
-  await assert.rejects(restore(archive, join(temp(), "data"), sealer(root(3))), /does not open/);
+  assert.equal(header(readFileSync(join(later, "keys", "agent-b.sealed"))).epochs.root, 1, "re-sealed under the current epochs");
+});
+
+test("a wrong, partial or tampered archive is refused before anything is written, and so is a data directory in use", async () => {
+  const dir = temp();
+  const key = sealer(root(1));
+  keystore(dir, key).create("agent-c");
+  writeFileSync(join(dir, "desk.sqlite"), "rows");
+  const frames = await archiveOf(filesOf(dir), key);
+  const other = await archiveOf(filesOf(dir), key);
+  const empty = () => join(temp(), "data");
+  const refused = async (source: Buffer[], why: RegExp, into = empty(), opener = key) => {
+    await assert.rejects(restore(source, into, opener), (error: Error) => error instanceof BackupError && why.test(error.message));
+    assert.deepEqual(existsSync(into) ? readdirSync(into) : [], [], "nothing is left in the data directory");
+  };
+
+  await refused(frames.slice(0, -1), /cut short: it has no end/);
+  await refused([Buffer.concat(frames).subarray(0, -10)], /cut short/);
+  await refused([frames[0]!, frames[2]!, frames[1]!, ...frames.slice(3)], /missing or out of place/);
+  await refused([frames[0]!, other[1]!, ...frames.slice(2)], /missing or out of place/);
+  await refused([...frames, frames.at(-1)!], /goes on after its end/);
+  await refused([Buffer.from("PK\u0003\u0004 not a backup at all")], /not a backup|cut short/);
+  await refused(frames, /does not open with this key/, empty(), sealer(root(9)));
+  const flipped = Buffer.from(frames[1]!);
+  flipped[flipped.length - 20]! ^= 1;
+  await refused([frames[0]!, flipped, ...frames.slice(2)], /does not open/);
+
+  const used = temp();
+  writeFileSync(join(used, "desk.sqlite"), "another desk");
+  await assert.rejects(restore(frames, used, key), /already holds desk\.sqlite; restore into an empty data directory/);
+  assert.equal(readFileSync(join(used, "desk.sqlite"), "utf8"), "another desk");
+});
+
+test("a restore cut off while moving into place finishes at the next start; one cut off while unpacking is dropped", () => {
+  const dir = temp();
+  mkdirSync(join(dir, RESTORING, "keys"), { recursive: true });
+  writeFileSync(join(dir, RESTORING, "keys", "a.sealed"), "a");
+  writeFileSync(join(dir, RESTORING, "desk.sqlite"), "rows");
+  assert.equal(settleRestore(dir), false, "no mark: the unpack never finished");
+  assert.deepEqual(readdirSync(dir), []);
+
+  mkdirSync(join(dir, RESTORING, "keys"), { recursive: true });
+  writeFileSync(join(dir, RESTORING, "keys", "a.sealed"), "a");
+  writeFileSync(join(dir, RESTORING, ".complete"), "");
+  // The store was moved into place before the stop; the keys were not.
+  writeFileSync(join(dir, "desk.sqlite"), "rows");
+  assert.equal(settleRestore(dir), true);
+  assert.deepEqual(readdirSync(dir).sort(), ["desk.sqlite", "keys"]);
+  assert.equal(readFileSync(join(dir, "keys", "a.sealed"), "utf8"), "a");
 });

@@ -19,8 +19,11 @@ export const OPERATOR_WINDOW = 60;
 
 export { readMessage, seatReadMessage };
 
-export const operatorMessage = ({ desk, method, path, at, nonce, body }: { desk: string; method: string; path: string; at: number; nonce: string; body: string }) =>
-  `Shipped Agents operator\nDesk ${desk}\n${method.toUpperCase()} ${path}\nAt ${at}\nNonce ${nonce}\nBody ${createHash("sha256").update(body).digest("hex")}`;
+/** The sha256 of a request body, in hex, as an operator signs it. A body too large to hold, a backup, is hashed as it streams. */
+export const bodyDigest = (body: string | Uint8Array) => createHash("sha256").update(body).digest("hex");
+
+export const operatorMessage = ({ desk, method, path, at, nonce, digest }: { desk: string; method: string; path: string; at: number; nonce: string; digest: string }) =>
+  `Shipped Agents operator\nDesk ${desk}\n${method.toUpperCase()} ${path}\nAt ${at}\nNonce ${nonce}\nBody ${digest}`;
 
 const NONCE = /^[A-Za-z0-9_-]{16,64}$/;
 
@@ -126,14 +129,15 @@ export function operatorAuth({ db, reads, operators, desk, now = () => Math.floo
 
   return {
     enabled: operators.length > 0,
-    async check({ method, path, body, headers }: { method: string; path: string; body: string; headers: Headers }): Promise<Address> {
+    /** `digest` stands in for `body` when the body streams in after the check: the caller then holds it to the digest. */
+    async check({ method, path, body = "", digest = bodyDigest(body), headers }: { method: string; path: string; body?: string; digest?: string; headers: Headers }): Promise<Address> {
       if (operators.length === 0) throw new DeskError(404, "not_found", "Not found.");
       const proof = proofOf(headers);
       if (!proof?.nonce) throw new DeskError(401, "operator_signature_required", "Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature.");
       if (!operators.includes(proof.address)) throw new DeskError(403, "not_an_operator", "That wallet is not an operator of this desk.");
       const t = now();
       if (Math.abs(t - proof.at) > OPERATOR_WINDOW) throw new DeskError(401, "stale", "The signed time is more than a minute off.");
-      const message = operatorMessage({ desk, method, path, at: proof.at, nonce: proof.nonce, body });
+      const message = operatorMessage({ desk, method, path, at: proof.at, nonce: proof.nonce, digest });
       if (!(await signedBy(reads, proof.address, message, proof.signature))) throw new DeskError(401, "bad_signature", "The signature does not match the request.");
       prune.run(t - 2 * OPERATOR_WINDOW);
       if (Number(use.run(proof.address, proof.nonce, proof.at).changes) !== 1) throw new DeskError(401, "replayed", "That signature was already used.");
@@ -145,9 +149,9 @@ export function operatorAuth({ db, reads, operators, desk, now = () => Math.floo
 export type OperatorAuth = ReturnType<typeof operatorAuth>;
 
 /** The headers for one operator request, as the CLI and tests send them. */
-export async function signOperator(account: LocalAccount, { desk, method, path, body = "", now = Math.floor(Date.now() / 1000) }: { desk: string; method: string; path: string; body?: string; now?: number }) {
+export async function signOperator(account: LocalAccount, { desk, method, path, body = "", digest = bodyDigest(body), now = Math.floor(Date.now() / 1000) }: { desk: string; method: string; path: string; body?: string; digest?: string; now?: number }) {
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString("base64url");
-  const signature = await account.signMessage({ message: operatorMessage({ desk, method, path, at: now, nonce, body }) });
+  const signature = await account.signMessage({ message: operatorMessage({ desk, method, path, at: now, nonce, digest }) });
   return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-nonce": nonce, "x-wallet-signature": signature };
 }
 

@@ -418,10 +418,14 @@ Commands:
   release <agentId>
   rotate <agentId> <reason>
   backup --out <file>
+  restore <file>
   catalog
   approve <submissionId>
   reject <submissionId> <reason>
   metrics
+
+backup writes the sealed archive to <file> and keeps it only once it arrived whole. restore sends one to a desk that
+waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
 ```
 
 <!-- /generated:cli -->

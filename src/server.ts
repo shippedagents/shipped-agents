@@ -4,6 +4,7 @@ import { getAddress, type Address, type LocalAccount, type Transport } from "vie
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
 import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
+import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
@@ -23,7 +24,6 @@ import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
 import { claudeDriver, type Driver } from "./model.ts";
 import type { Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { archive } from "./operator.ts";
 import { DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
 import { openMemory, openRuns, openUsage } from "./runs.ts";
 import { createSeats, type Seats } from "./seats.ts";
@@ -113,11 +113,14 @@ export async function boot(config: Config, options: BootOptions) {
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.dev && !config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
   if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
+  tidy(config.dataDir, log);
   const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev });
+  const chains = connect({ chainId: config.chainId, rpc: config.rpc });
+  // A restore has to land before the keystore makes keys of its own.
+  if (config.restore) await awaitRestore({ config, enclave, reads: chains.reads, log });
   const keys = keystore(config.dataDir, enclave.sealer);
   const deskAccount = keys.loadOrCreate("desk");
   const tillAccount = keys.loadOrCreate("till");
-  const chains = connect({ chainId: config.chainId, rpc: config.rpc });
   const mismatched = await verifyDomains(chains);
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
@@ -260,7 +263,7 @@ export async function boot(config: Config, options: BootOptions) {
     facilitator,
     limits,
     auth,
-    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, db: store.db, sealer: enclave.sealer }) },
+    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }) },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
