@@ -7,7 +7,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseEther, parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -15,11 +15,12 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
+import { anvilBin } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
 const LOCAL = `http://127.0.0.1:${PORT}`;
-const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil");
+const ANVIL = anvilBin();
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const KEEP = process.argv.includes("--keep");
 const OUT = join(import.meta.dirname, "out");
@@ -32,7 +33,8 @@ const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { t
 const step = (message: string) => console.log(`- ${message}`);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const anvil = spawn(ANVIL, ["--fork-url", upstream, "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+step(ANVIL.line);
+const anvil = spawn(ANVIL.path, ["--fork-url", upstream, "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
 const children = [anvil];
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
 process.on("exit", () => {

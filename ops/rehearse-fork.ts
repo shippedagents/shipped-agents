@@ -15,7 +15,7 @@
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, keccak256, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hex, type PrivateKeyAccount } from "viem";
@@ -43,6 +43,7 @@ import { scriptedDriver } from "../src/model.ts";
 import { engagementTypedData, readRegistry } from "../src/registry.ts";
 import { tokenAbi } from "../src/settlement.ts";
 import { boot } from "../src/server.ts";
+import { anvilBin } from "./anvil.ts";
 
 // Agents pay on the home chain only here: nothing in the rehearsal reads or writes Base.
 process.env.SA_PAY_CHAINS = "";
@@ -50,7 +51,7 @@ const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const API = `http://127.0.0.1:${API_PORT}`;
-const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil");
+const ANVIL = anvilBin();
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const OUT = join(import.meta.dirname, "out");
 const FAIL = "Stop before delivering: this run is rehearsed as a failure.";
@@ -73,7 +74,8 @@ const until = async (check: () => boolean | Promise<boolean>, what: string, ms =
   }
 };
 
-const anvil = spawn(ANVIL, ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+step(ANVIL.line);
+const anvil = spawn(ANVIL.path, ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-fork-"));
 process.on("exit", () => {
   anvil.kill("SIGTERM");
