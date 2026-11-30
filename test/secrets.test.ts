@@ -12,6 +12,7 @@ import { sealer } from "../src/seal.ts";
 import { injectSecrets, mountSecrets, redactor, seatRedactor, SecretError, vault, type SecretScope } from "../src/secrets.ts";
 import { seatMessage as seatsMessage } from "../src/seats.ts";
 import { seatMessage } from "../src/skills/signed.ts";
+import { spellings } from "./spellings.ts";
 
 const made: string[] = [];
 const dir = () => {
@@ -211,6 +212,10 @@ test("the client's secret routes need the seat client's fresh signature, once, a
   res = await call("PUT", "/v1/seats/7/secrets/acme/ACME_KEY", signed);
   assert.equal(res.status, 409);
   assert.equal(((await res.json()) as { error: string }).error, "replayed");
+  for (const signature of spellings(signed.signature)) {
+    res = await call("PUT", "/v1/seats/7/secrets/acme/ACME_KEY", { ...signed, signature });
+    assert.ok(["replayed", "bad_signature"].includes(((await res.json()) as { error: string }).error), `stored again with the signature spelled ${signature}`);
+  }
 
   res = await call("PUT", "/v1/seats/7/secrets/acme/ACME_KEY", { value: "other-value-123", ...(await sign(client, put)) });
   assert.equal(res.status, 401);

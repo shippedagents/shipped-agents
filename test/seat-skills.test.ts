@@ -16,6 +16,7 @@ import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
 import { skillRead } from "../src/skills/read.ts";
 import { mountSeatSkills, SeatSkillError, seatSkills, skillRecord } from "../src/skills/seat.ts";
 import { catalogMessage, seatMessage } from "../src/skills/signed.ts";
+import { spellings } from "./spellings.ts";
 
 const P2 = getAddress("0x2222222222222222222222222222222222222222");
 const SEALER = sealer(randomBytes(32));
@@ -195,10 +196,15 @@ test("the seat's skill routes take the seat client's signature and serve the pub
   const post = (path: string, payload: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
 
   const bundle = toBundle(entries("mine"));
-  let res = await post("/v1/seats/7/skills", { bundle, ...(await sign(hashJson(bundle))) });
+  const upload = { bundle, ...(await sign(hashJson(bundle))) };
+  let res = await post("/v1/seats/7/skills", upload);
   assert.equal(res.status, 201);
   const installed = (await res.json()) as { name: string; hash: string };
   assert.deepEqual([installed.name, installed.hash], ["mine", checkSkill(entries("mine")).hash]);
+  for (const signature of spellings(upload.signature)) {
+    res = await post("/v1/seats/7/skills", { ...upload, signature });
+    assert.ok(["replayed", "bad_signature"].includes(((await res.json()) as { error: string }).error), `installed again with the signature spelled ${signature}`);
+  }
 
   res = await post("/v1/seats/7/skills", { bundle, ...(await sign(hashJson(bundle), privateKeyToAccount(generatePrivateKey()))) });
   assert.equal(res.status, 401);

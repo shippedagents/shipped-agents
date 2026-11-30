@@ -45,13 +45,26 @@ export function proofOf(headers: Headers): Proof | null {
   return { address: getAddress(address), at: Number(at), signature, nonce };
 }
 
+const HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+
+/**
+ * A plain wallet's signature also verifies with v as 0 or 1, as its high-s twin, and with its last hex digit dropped.
+ * Only the form wallets produce is taken, the one the Engagement Registry accepts: 65 bytes, s in the lower half of the
+ * curve order, v 27 or 28. A smart account's signature is the account's to judge.
+ */
+function canonical(signature: Hex): true {
+  const v = signature.slice(130).toLowerCase();
+  if (signature.length === 132 && (v === "1b" || v === "1c") && BigInt(`0x${signature.slice(66, 130)}`) <= HALF_ORDER) return true;
+  throw new DeskError(401, "bad_signature", "Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28.");
+}
+
 /**
  * True when `address` signed `message`. A plain wallet's signature is checked here without a network call; a smart
  * account's (ERC-1271, or ERC-6492 before it is deployed) through the chain. A chain that cannot be read is an error,
  * never a refusal, so an outage does not read as a bad signature.
  */
 export async function signedBy(reads: Pick<PublicClient, "verifyMessage">, address: Address, message: string, signature: Hex): Promise<boolean> {
-  if (signature.length === 132 && (await verifyMessage({ address, message, signature }).catch(() => false))) return true;
+  if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyMessage({ address, message, signature }).catch(() => false)))) return canonical(signature);
   try {
     return await reads.verifyMessage({ address, message, signature });
   } catch (error) {
@@ -63,7 +76,7 @@ export async function signedBy(reads: Pick<PublicClient, "verifyMessage">, addre
 /** `signedBy` for EIP-712 typed data, such as a quote's Engagement. */
 export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData">, address: Address, typed: object, signature: Hex): Promise<boolean> {
   const args = { address, ...typed, signature } as never;
-  if (signature.length === 132 && (await verifyTypedData(args).catch(() => false))) return true;
+  if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyTypedData(args).catch(() => false)))) return canonical(signature);
   try {
     return await reads.verifyTypedData(args);
   } catch (error) {
