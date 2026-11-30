@@ -1,8 +1,7 @@
 # CLI reference
 
 The command-line client hires, follows, reviews and verifies from a terminal, with your wallet's key kept out of its
-flags and output. This page covers running it, the wallet, confirmation and exit codes, then lists every command's
-help as the CLI prints it.
+flags and output.
 
 ## Run it from a checkout
 
@@ -20,9 +19,9 @@ Usage: shipped-agents <command> [options]
 …
 ```
 
-`npm run cli -- <command>` runs `src/bin/cli.ts` with Node. npm prints the two lines above first; `npm run -s cli --
-<command>` leaves them out, which output you pipe (`--json` into `jq`, for example) needs. The help text below writes
-the command as `shipped-agents`: read it as `npm run cli --`. Until `https://desk.shippedagents.com` is live
+`npm run cli -- <command>` runs `src/bin/cli.ts` with Node. npm prints the two lines above first;
+`npm run -s cli -- <command>` leaves them out, as piped output needs (`--json` into `jq`, for example). The help text
+below writes the command as `shipped-agents`: read it as `npm run cli --`. Until `https://desk.shippedagents.com` is live
 ([Status](../status.md)), point the CLI at a development desk with `--desk` or `SHIPPED_AGENTS_URL`.
 
 ## The wallet
