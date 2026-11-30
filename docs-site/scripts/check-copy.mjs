@@ -28,7 +28,7 @@ const WARNINGS = [["claim to read in context", /\b(secure|securely|guaranteed?|v
 function prose(markdown) {
   return markdown
     .replace(/^(```|~~~)[\s\S]*?^\1/gm, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--[\s\S]*?(-->|$)/g, "")
     .replace(/`[^`\n]*`/g, "")
     .replace(/\]\([^)]*\)/g, "]")
     .replace(/https?:\/\/\S+/g, "");

@@ -14,6 +14,13 @@ import { fromHtml } from "hast-util-from-html";
 
 const DIST = join(import.meta.dirname, "..", "dist");
 const SITE = "https://docs.shippedagents.com";
+const own = (url) => {
+  try {
+    return new URL(url, SITE).origin === SITE;
+  } catch {
+    return false;
+  }
+};
 const problems = [];
 const say = (file, message) => problems.push(`${relative(DIST, file)}: ${message}`);
 
@@ -70,11 +77,11 @@ for (const [file, { refs }] of pages) {
   for (const { url, loads } of refs) {
     if (/^(mailto|tel):/.test(url)) continue;
     const absolute = /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("//");
-    if (absolute && !url.startsWith(SITE)) {
+    if (absolute && !own(url)) {
       if (loads) say(file, `loads ${url} from another origin`);
       continue;
     }
-    const path = url.startsWith(SITE) ? url.slice(SITE.length) || "/" : url.startsWith("#") ? `/${relative(DIST, file).replace(/index\.html$/, "")}${url}` : url.startsWith("/") ? url : `/${join(relative(DIST, file), "..", url)}`;
+    const path = absolute ? (({ pathname, hash }) => pathname + hash)(new URL(url, SITE)) : url.startsWith("#") ? `/${relative(DIST, file).replace(/index\.html$/, "")}${url}` : url.startsWith("/") ? url : `/${join(relative(DIST, file), "..", url)}`;
     const found = target(path);
     if (!found) {
       say(file, `links to ${url}, which the build does not have`);
@@ -87,7 +94,7 @@ for (const [file, { refs }] of pages) {
 
 for (const file of files.filter((f) => f.endsWith(".css"))) {
   for (const m of readFileSync(file, "utf8").matchAll(/url\(\s*["']?([^"')]+)/g)) {
-    if (/^(https?:)?\/\//.test(m[1]) && !m[1].startsWith(SITE)) say(file, `loads ${m[1]} from another origin`);
+    if (/^(https?:)?\/\//.test(m[1]) && !own(m[1])) say(file, `loads ${m[1]} from another origin`);
   }
 }
 

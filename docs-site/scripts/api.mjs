@@ -14,9 +14,12 @@ export const TAGS = [
 ];
 
 const ADDRESS = "^0x[0-9a-fA-F]{40}$";
-const esc = (text) => String(text).replace(/\|/g, "\\|").replace(/</g, "&lt;").replace(/\s*\n\s*/g, " ").trim();
+// Table cells hold character references and <code> rather than backticks, so a pipe, backslash, bracket or asterisk
+// in a pattern or description shows as itself: GFM cannot show a backslash before a pipe inside a code span.
+const html = (text) => String(text).replace(/[&<>|\\`*_[\]]/g, (c) => `&#${c.charCodeAt(0)};`);
+const cell = (text) => html(text).replace(/\s*\n\s*/g, " ").trim();
+const code = (text) => `<code>${html(text)}</code>`;
 const n = (value) => Number(value).toLocaleString("en-US");
-const code = (text) => `\`${String(text).replace(/\|/g, "\\|")}\``;
 
 function typeOf(s) {
   if (!s || Object.keys(s).length === 0) return "any";
@@ -39,13 +42,13 @@ function typeOf(s) {
 
 function notes(s) {
   const out = [];
-  if (s.description) out.push(s.description);
+  if (s.description) out.push(cell(s.description));
   if (typeof s.minLength === "number" && typeof s.maxLength === "number") out.push(`${n(s.minLength)} to ${n(s.maxLength)} characters.`);
   else if (typeof s.maxLength === "number") out.push(`At most ${n(s.maxLength)} characters.`);
   if (typeof s.minimum === "number" && typeof s.maximum === "number" && Math.abs(s.maximum) < Number.MAX_SAFE_INTEGER) out.push(`${n(s.minimum)} to ${n(s.maximum)}.`);
   if (typeof s.maxItems === "number") out.push(`At most ${n(s.maxItems)} items.`);
-  if (s.default !== undefined) out.push(`Default ${JSON.stringify(s.default)}.`);
-  if (typeof s.pattern === "string" && s.pattern !== ADDRESS && s.format !== "uuid" && !s.description) out.push(`Matches \`${s.pattern}\`.`);
+  if (s.default !== undefined) out.push(`Default ${code(JSON.stringify(s.default))}.`);
+  if (typeof s.pattern === "string" && s.pattern !== ADDRESS && s.format !== "uuid" && !s.description) out.push(`Matches ${code(s.pattern)}.`);
   return out.join(" ");
 }
 
@@ -54,7 +57,7 @@ function rows(s, required = new Set(s?.required ?? []), prefix = "", depth = 0) 
   const props = s?.properties ?? {};
   return Object.entries(props).flatMap(([name, p]) => {
     const path = `${prefix}${name}`;
-    const row = `| \`${path}\` | ${code(typeOf(p))} | ${prefix ? "" : required.has(name) ? "yes" : "no"} | ${esc(notes(p))} |`;
+    const row = `| \`${path}\` | ${code(typeOf(p))} | ${prefix ? "" : required.has(name) ? "yes" : "no"} | ${notes(p)} |`;
     const inner = p.type === "object" ? p : p.type === "array" && p.items?.type === "object" ? p.items : null;
     if (!inner || depth >= 1) return [row];
     return [row, ...rows(inner, new Set(inner.required ?? []), `${path}${p.type === "array" ? "[]" : ""}.`, depth + 1)];
@@ -96,7 +99,7 @@ function operation(path, method, op) {
   for (const [status, r] of Object.entries(op.responses)) {
     const [media, content] = Object.entries(r.content ?? {})[0] ?? [];
     const kind = media && media !== "application/json" ? ` (\`${media}\`)` : "";
-    out.push(`| \`${status}\` | ${esc(r.description)}${kind} |`);
+    out.push(`| \`${status}\` | ${cell(r.description)}${kind} |`);
     const schema = content?.schema;
     if (Number(status) < 300 && schema?.properties && Object.keys(schema.properties).join() !== "error,detail") shapes.push([status, schema]);
   }
@@ -117,7 +120,7 @@ export function apiPages(file) {
   const schemes = doc.components.securitySchemes;
   const index = TAGS.map(([tag, title]) => {
     const here = ops.filter((o) => o.op.tags[0] === tag);
-    return [`### ${title}`, "", "| Route | What it does |", "| --- | --- |", ...here.map((o) => `| [\`${o.method.toUpperCase()} ${o.path}\`](/reference/api/${tag}/#${anchor(o)}) | ${esc(o.op.summary)} |`)].join("\n");
+    return [`### ${title}`, "", "| Route | What it does |", "| --- | --- |", ...here.map((o) => `| [\`${o.method.toUpperCase()} ${o.path}\`](/reference/api/${tag}/#${anchor(o)}) | ${cell(o.op.summary)} |`)].join("\n");
   });
   const unknown = ops.filter((o) => !TAGS.some(([t]) => t === o.op.tags[0]));
   if (unknown.length) throw new Error(`Routes with a tag the reference does not know: ${unknown.map((o) => o.path).join(", ")}.`);
@@ -149,7 +152,7 @@ export function apiPages(file) {
       "",
       "| Scheme | Header | What it is |",
       "| --- | --- | --- |",
-      ...Object.entries(schemes).map(([name, s]) => `| [${name}](${SCHEME_LINK[name] ?? "/reference/authentication/"}) | \`${s.name}\` | ${esc(s.description)} |`),
+      ...Object.entries(schemes).map(([name, s]) => `| [${name}](${SCHEME_LINK[name] ?? "/reference/authentication/"}) | \`${s.name}\` | ${cell(s.description)} |`),
       "",
       "## Routes",
       "",
