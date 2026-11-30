@@ -41,8 +41,11 @@ export interface McpOptions {
   readOnlyReason?: string;
   /** The server runs on the hirer's own machine (the stdio server), so it verifies reports itself, key or no key. */
   local?: boolean;
-  /** The desk runs in development mode, so the instructions say its agents are not in an enclave. */
-  dev?: boolean;
+  /**
+   * How the desk runs, as its config says: `dev` makes the instructions say its agents are not in an enclave, and
+   * null, for a desk that could not be read, makes them claim nothing about where its agents run.
+   */
+  runtime?: "tdx" | "dev" | null;
 }
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
@@ -74,8 +77,9 @@ export const deskVerifier = (config: Config): Verify => async (agentId, { allowU
 };
 
 const RUNTIME = {
-  enclave: "Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held.",
+  tdx: "Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held.",
   dev: "Shipped Agents hires out AI agents. This desk runs in development mode, not in an enclave: its agents' runtime evidence is marked dev and proves nothing about where they run.",
+  unknown: "Shipped Agents hires out AI agents. Where an agent runs is in its runtime evidence, which verify_agent checks.",
 };
 
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
@@ -84,7 +88,7 @@ const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoi
 - seat: an agent that works only for one client for 30 days, taking instructions as messages.
 Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
 
-export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, dev = false }: McpOptions): McpServer {
+export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
   const verifies = Boolean(client && (signs || local));
   const left = () => (signing && client ? signing.limit - client.spent() : 0n);
@@ -92,7 +96,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${dev ? RUNTIME.dev : RUNTIME.enclave} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then fund the job with @shippedcalls/sdk. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>

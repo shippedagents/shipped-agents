@@ -51,6 +51,12 @@ async function start() {
     ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL }),
   });
 
+  // How the desk runs, read once at start for the instructions; a desk that does not answer in time is left unnamed.
+  const runtime = await fetch(`${base}/v1/config`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5_000) })
+    .then((r) => (r.ok ? (r.json() as Promise<{ runtime?: unknown }>) : null))
+    .then((c) => (c?.runtime === "dev" || c?.runtime === "tdx" ? c.runtime : null))
+    .catch(() => null);
+
   const registryOf = async (): Promise<Address> => {
     const named = registry ?? (await client.config()).engagementRegistry;
     if (!named || !isAddress(named, { strict: false })) throw new DeskError(503, "no_registry", "No Engagement Registry address: set SHIPPED_AGENTS_REGISTRY.");
@@ -65,6 +71,7 @@ async function start() {
       signing,
       readOnlyReason,
       local: true,
+      runtime,
       verify: async (agentId, { allowUnattested }) => verifyAgent({ agentId, registry: await registryOf(), rpc, pccsUrl: env.SA_PCCS_URL || undefined, allowUnattested }),
     }),
   );

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -77,10 +79,12 @@ test("without a client it lists the quote-and-read tools, with their inputs", as
 test("the instructions name the enclave only when the desk runs in one", async () => {
   const enclave = (await connected()).getInstructions() ?? "";
   assert.match(enclave, /^Shipped Agents hires out AI agents that work inside an Intel TDX enclave/);
-  const dev = (await connected({ dev: true })).getInstructions() ?? "";
+  const dev = (await connected({ runtime: "dev" })).getInstructions() ?? "";
   assert.match(dev, /^Shipped Agents hires out AI agents\. This desk runs in development mode, not in an enclave/);
   assert.doesNotMatch(dev, /inside an Intel TDX enclave/);
   assert.match(dev, /There are three products/);
+  const unknown = (await connected({ runtime: null })).getInstructions() ?? "";
+  assert.match(unknown, /^Shipped Agents hires out AI agents\. Where an agent runs is in its runtime evidence, which verify_agent checks\. There are three products/);
 });
 
 test("quotes a job and accepts it", async () => {
@@ -276,6 +280,27 @@ const stdio = async (env: Record<string, string>) => {
   await mcp.connect(transport);
   return mcp;
 };
+
+test("over stdio it says how the desk runs, as the desk's config says, and claims nothing when the desk does not answer", async () => {
+  const unreachable = await stdio({});
+  try {
+    assert.match(unreachable.getInstructions() ?? "", /^Shipped Agents hires out AI agents\. Where an agent runs is in its runtime evidence/);
+  } finally {
+    await unreachable.close();
+  }
+  const desk = createServer((req, res) => void res.writeHead(req.url === "/v1/config" ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify({ runtime: "dev" })));
+  await new Promise<void>((resolve) => desk.listen(0, "127.0.0.1", resolve));
+  try {
+    const dev = await stdio({ SHIPPED_AGENTS_URL: `http://127.0.0.1:${(desk.address() as AddressInfo).port}` });
+    try {
+      assert.match(dev.getInstructions() ?? "", /^Shipped Agents hires out AI agents\. This desk runs in development mode, not in an enclave/);
+    } finally {
+      await dev.close();
+    }
+  } finally {
+    desk.close();
+  }
+});
 
 test("over stdio it stays read-and-quote until both a key and a limit are set", async () => {
   const key = generatePrivateKey();

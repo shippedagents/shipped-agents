@@ -69,7 +69,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
 
   const { app, store, deskAccount, till, keys, chains } = booted;
   const hiring = deskHiring({ config, store, desk: booted.desk, payments: till.forTask });
-  mountMcp(app, { hiring, verify: deskVerifier(config), publicUrl: config.publicUrl, dev: config.dev });
+  mountMcp(app, { hiring, verify: deskVerifier(config), publicUrl: config.publicUrl, runtime: config.dev ? "dev" : "tdx" });
   mountA2a(app, { hiring, publicUrl: config.publicUrl });
   const web = mountWebapp(app, { dir: webDir, rpc: webRpc(config), publicUrl: config.publicUrl });
 
