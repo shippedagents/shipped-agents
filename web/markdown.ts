@@ -1,8 +1,7 @@
-/**
- * A small Markdown reader for deliverables and notes. It returns a tree that the page renders as elements, never as
- * HTML, so markup in a report shows as text. Links keep only web and mail addresses and same-site paths; images
- * are kept as references the reader opens on purpose.
- */
+// A small Markdown reader for deliverables and notes. It returns a tree that the page renders as elements, never as
+// HTML, so markup in a report shows as text. Links keep only web and mail addresses and same-site paths; images are
+// kept as references the reader opens on purpose.
+
 export type Inline =
   | { type: "text"; text: string }
   | { type: "strong" | "em" | "del"; children: Inline[] }

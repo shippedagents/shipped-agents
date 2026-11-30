@@ -1,11 +1,10 @@
+// What a task page says: one state line, what happens next and who acts, and the tracking strip. Built from the task as
+// the desk serves it, the terms when known, and who is looking.
+
 import type { TaskView } from "../src/client.ts";
 import type { Terms } from "./types.ts";
 import { dateTime, relative, span, usdg } from "./format.ts";
 
-/**
- * What a task page says: one state line, what happens next and who acts, and the tracking strip. Built from the
- * task as the desk serves it, the terms when known, and who is looking.
- */
 export type Viewer = "client" | "reviewer" | "other";
 export type Actor = "you" | "reviewer" | "agent" | "desk" | "council" | null;
 export type Tone = "shipped" | "live" | "stopped" | "plain";

@@ -1,13 +1,12 @@
+// Browser wallets: discovered with EIP-6963, with `window.ethereum` as the fallback for wallets that do not announce
+// themselves. Another connector (WalletConnect needs a project allow-list Shipped controls) plugs in by adding an entry
+// with its own EIP-1193 provider to `providers`; nothing else here changes.
+
 import { getAddress, isAddress, type Address } from "viem";
 import { EXPLORER } from "@shippedcalls/sdk";
 import type { Eip1193 } from "../src/client.ts";
 import { chainName } from "./format.ts";
 
-/**
- * Browser wallets: discovered with EIP-6963, with `window.ethereum` as the fallback for wallets that do not announce
- * themselves. Another connector (WalletConnect needs a project allow-list Shipped controls) plugs in by adding an
- * entry with its own EIP-1193 provider to `providers`; nothing else here changes.
- */
 export interface Provider extends Eip1193 {
   on?(event: string, listener: (...args: never[]) => void): void;
   removeListener?(event: string, listener: (...args: never[]) => void): void;
