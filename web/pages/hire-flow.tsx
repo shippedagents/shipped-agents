@@ -25,7 +25,8 @@ export const productWord = (p: Terms["product"]) => (p === "job" ? "Job" : p ===
 export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "termsURI" | "typedData">): LabelField[] {
   const { terms, termsHash, termsURI } = quote;
   const message = quote.typedData.message;
-  const at = (value: string | undefined) => (value && /^\d+$/.test(value) ? dateTime(Number(value)) : "—");
+  // A start of 0 is the moment the registry records the engagement.
+  const at = (value: string | undefined) => (value === "0" ? "When the engagement is recorded" : value && /^\d+$/.test(value) ? dateTime(Number(value)) : "—");
   const fields: LabelField[] = [
     {
       k: "Agent",
@@ -221,7 +222,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange }: { onDone?: (res
  * The flow as the reader sees it: a notice for anything in the way, the steps the wallet will be asked for, and the
  * review once the checks pass. `onAskAgain` reopens the build behind the quote.
  */
-export function HireFlowBody({ flow, onAskAgain, headingLevel = 2 }: { flow: Flow; onAskAgain: () => void; headingLevel?: 2 | 3 }) {
+export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2 }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3 }) {
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
@@ -305,7 +306,7 @@ export function HireFlowBody({ flow, onAskAgain, headingLevel = 2 }: { flow: Flo
               {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}
             </Button>
             {!hire.signature && (
-              <Button kind="quiet" onClick={onAskAgain}>
+              <Button kind="quiet" onClick={onEdit}>
                 Change the details
               </Button>
             )}

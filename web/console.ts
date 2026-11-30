@@ -100,7 +100,7 @@ export function problemsOf(build: Build, { config, client, now }: Context): Reco
 
 export const stepOf = (field: string): StepKey => (Object.entries(FIELDS).find(([, keys]) => keys.includes(field))?.[0] as StepKey | undefined) ?? "review";
 
-export type Status = "todo" | "done" | "problem" | "info" | "none";
+export type Status = "todo" | "done" | "problem" | "info" | "none" | "pending";
 
 /**
  * A step's state as its closed line shows it. A step counts as done once it holds what the quote needs; it shows its
@@ -118,7 +118,7 @@ export function statusOf(key: StepKey, build: Build, problems: Record<StepKey, E
     case "wallet":
       return "info";
     case "review":
-      return signed ? "done" : "todo";
+      return signed ? "pending" : "todo";
     default:
       return bad ? (shown ? "problem" : "todo") : "done";
   }

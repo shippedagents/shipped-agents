@@ -7,6 +7,7 @@ import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, openStep, pickWallet, reaches, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { until } from "./desk-world.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -521,6 +522,76 @@ it("seat usage and billing: the statement from the first bill on and a paid top-
   await context.close();
 });
 
+it("the build sheet: steps in any order, answers kept across engagements, problems where they are caused, and a quote that no longer matches the build asks for a new one", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/hire`);
+  await heading(page, "Hire an agent");
+  assert.equal(await page.locator("#step-engagement").getAttribute("aria-expanded"), "true");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("Choose a job, a run or a seat.").waitFor();
+  await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-product", "focus on the first engagement");
+
+  await page.getByRole("radio", { name: /^A job / }).check();
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("10");
+  await page.getByRole("button", { name: "In 3 days" }).click();
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Market scan of x402 sellers");
+  await page.getByLabel("Brief", { exact: true }).fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
+  const order = page.getByRole("region", { name: "Order" });
+  assert.match((await order.textContent()) ?? "", /Due now10 USDG/);
+  assert.match((await order.textContent()) ?? "", /The agent may spend laterUp to .* a task/);
+  assert.match((await order.textContent()) ?? "", /Nothing is charged until you sign in your wallet\./);
+
+  await openStep(page, "engagement");
+  await page.getByRole("radio", { name: /^A monthly seat / }).check();
+  await heading(page, "Take a monthly seat");
+  await openStep(page, "skills");
+  await page.getByText("of 20 chosen").waitFor();
+  await openStep(page, "engagement");
+  await page.getByRole("radio", { name: /^A job / }).check();
+  await openStep(page, "terms");
+  assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "10", "another engagement resets nothing");
+  await openStep(page, "skills");
+  await page.getByText("takes no skills of your choosing").waitFor();
+
+  const first = await getQuote(page);
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("90");
+  await openStep(page, "review");
+  await page.getByText("The build changed after this quote").waitFor();
+  assert.match((await order.textContent()) ?? "", /Due now90 USDG/, "the order line follows the build, not the old quote");
+  await page.getByRole("button", { name: "Ask for a new quote" }).click();
+  await page.getByText(/^04 Terms: A job pays between/).waitFor();
+  await page.getByRole("button", { name: "04 Terms", exact: true }).click();
+  await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-amount", "focus on the price");
+  await page.getByLabel("Price", { exact: true }).fill("9");
+  const second = await getQuote(page);
+  assert.notEqual(second, first);
+  assert.equal(world.store.quotes.get(second)!.price, "9000000");
+  assert.equal(await page.evaluate(`localStorage.getItem("sa:hire:${first}")`), null, "the unsigned quote it replaced is forgotten");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {
+  const { page, problems, context } = await world.open();
+  await page.route(`${DESK}/v1/config`, async (route) => {
+    const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...config, takesWork: false } });
+  });
+  await page.goto(`${DESK}/hire#product=run`);
+  await heading(page, "Commission a run");
+  await page.getByText("Hiring opens when the first agents go live").waitFor();
+  await page.getByLabel("Docs address").fill("https://docs.example.com/quickstart");
+  await openStep(page, "review");
+  assert.equal(await page.getByRole("button", { name: "Connect a wallet and get a quote" }).isDisabled(), true);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("the top strip says a development desk's reports are not attested, and a scripted desk's work is canned", async () => {
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/`);
@@ -719,7 +790,7 @@ it("a seat note that no longer opens is listed as unreadable and left out of the
   assert.equal(client.calls.filter((c) => c === "personal_sign").length, signed + 1);
   assert.deepEqual(world.notes(seatId).list(), ["weekly-sellers"]);
   await page.getByText(/^weekly-sellers · /).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Remove it" }).count(), 0);
+  await page.getByRole("button", { name: "Remove it" }).waitFor({ state: "detached", timeout: 20_000 });
   assert.deepEqual(problems, []);
   await context.close();
 });

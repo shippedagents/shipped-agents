@@ -64,14 +64,17 @@ const keptQuote = (page: Page) => page.evaluate(() => Object.keys(sessionStorage
 /** Asks for the quote from the console's last step, connecting the wallet if the page asks for one. Returns the quote id. */
 export async function getQuote(page: Page) {
   await openStep(page, "review");
+  const before = await keptQuote(page);
   const button = page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote|Ask for a new quote)$/ });
   const connecting = (await button.textContent())?.includes("Connect");
   await button.click();
   if (connecting) await pickWallet(page);
-  await page.getByRole("button", { name: /^(Review what you sign|Connect wallet|Continue)$/ }).first().waitFor({ timeout: 20_000 });
-  const id = await keptQuote(page);
-  if (!id) throw new Error("the console kept no quote");
-  return id;
+  await until(async () => {
+    const now = await keptQuote(page);
+    return Boolean(now && now !== before);
+  }, "the console to keep a new quote", 20_000);
+  await page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
+  return (await keptQuote(page))!;
 }
 
 /** From the quote, through the review, to the wallet signing. */

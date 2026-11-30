@@ -4,7 +4,7 @@ import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
-import { A, useApp, usePage } from "../app.tsx";
+import { useApp, usePage } from "../app.tsx";
 import { capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
 import { chainName, dateTime, plural, relative, usdg } from "../format.ts";
 import { fromLocalInput, LIMITS, openFor, presetDeadline, toLocalInput, type Errors } from "../hire.ts";
@@ -54,7 +54,7 @@ function startBuild(renew: string | null, fragment: string): Build {
   return product && !build.quoteId ? { ...build, product } : build;
 }
 
-const STATUS_WORD: Record<Status, string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used" };
+const STATUS_WORD: Record<Status, string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending" };
 const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
 
 const excerpt = (text: string, n = 64) => {
@@ -73,8 +73,8 @@ const hostOf = (url: string) => {
 /** A cap in its own asset: "12.5 USDC". */
 const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} ${c.symbol}`;
 
-/** One figure per asset and chain: "20 USDG on Robinhood Chain; 20 USDC on Base". */
-const perChain = (caps: Cap[], pick: (c: Cap) => bigint) => caps.map((c) => `${capAmount(c, pick(c))} on ${chainName(c.chainId)}`).join("; ");
+/** One figure per asset and chain: "20 USDG a task on Robinhood Chain; 20 USDC a task on Base". */
+const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
 
 export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
   const { config, session, saved, navigate } = useApp();
@@ -106,7 +106,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   }, [hire?.taskId, phase]);
 
   const locked = Boolean(hire?.signature);
-  const stale = Boolean(hire && !hire.signature && readyToQuote(problems) && !sameRequest(hire.request, requestOf(build, hire.request.client as Address)));
+  // A quote stands for the build it was asked for: any change since, valid or not, makes it out of date.
+  const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address))));
   const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
   usePage(title);
 
@@ -173,7 +174,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     skills: skillsSummary(build),
     terms: termsSummary(build, now),
     wallet: walletSummary(capsOf(config)),
-    review: !hire ? "Not quoted yet" : hire.signature ? "Signed, not finished" : stale ? "The build changed after this quote" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
+    review: !hire ? "Not quoted yet" : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
   };
 
   const step = (key: StepKey, body: ComponentChildren) => {
@@ -271,7 +272,7 @@ function termsSummary(b: Build, now: number) {
 
 function walletSummary(caps: Cap[]) {
   if (!caps.length) return "The desk publishes no spending caps";
-  return `Up to ${perChain(caps, (c) => c.perPayment)} a payment`;
+  return `Up to ${perChain(caps, (c) => c.perPayment, "a payment")}`;
 }
 
 type StepProps = { build: Build; update: (patch: Partial<Build>) => void; locked: boolean; err: (field: string) => string | null | undefined };
@@ -575,14 +576,8 @@ function ReviewStep({
   const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
   const closed = !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
 
-  if (hire?.taskId) {
-    return (
-      <Notice title="This build is hired" actions={<A href={href.task(hire.taskId)} class="btn btn-solid">Follow the task</A>}>
-        <p>Its hire went through from the quote page. The task page follows it from here.</p>
-      </Notice>
-    );
-  }
-  if (hire && !stale) return <QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onChange={onChange} onDone={onDone} />;
+  // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
+  if (hire && !stale) return <QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} />;
 
   return (
     <div class="stack">
@@ -615,7 +610,7 @@ function ReviewStep({
   );
 }
 
-function QuoteInline({ hire: initial, onAskAgain, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onChange: (hire: Hire, phase: Phase) => void; onDone: () => void }) {
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase) => void; onDone: () => void }) {
   const { navigate } = useApp();
   const flow = useHireFlow(initial, {
     onChange,
@@ -645,7 +640,7 @@ function QuoteInline({ hire: initial, onAskAgain, onChange, onDone }: { hire: Hi
           </Fragment>
         ))}
       </dl>
-      <HireFlowBody flow={flow} onAskAgain={onAskAgain} headingLevel={3} />
+      <HireFlowBody flow={flow} onAskAgain={onAskAgain} onEdit={onEdit} headingLevel={3} />
     </div>
   );
 }
@@ -751,7 +746,7 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
       : later.month
         ? { amount: `Model use up to ${usdg(later.month.model)}, spending up to ${usdg(later.month.spend)}`, note: "This month, billed with a renewal quote" }
         : later.caps.length
-          ? { amount: `Up to ${perChain(later.caps, (c) => c.perTask)} a task`, note: "From the agent's own wallet, which the desk funds. Not billed to you" }
+          ? { amount: `Up to ${perChain(later.caps, (c) => c.perTask, "a task")}`, note: "From the agent's own wallet, which the desk funds. Not billed to you" }
           : { amount: "Nothing", note: "This desk's agents make no payments" };
   return (
     <section class="order-line" aria-labelledby="order-title">
