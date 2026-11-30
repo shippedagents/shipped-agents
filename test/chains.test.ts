@@ -235,8 +235,8 @@ test("a card paid on Base by the card wallet is resolved with the card wallet as
   const signer = strictSigner(wallet, book, () => entry, (chainId, asset) => domainOf(chains.registry!, chainId, asset));
   const signature = (await signer.signTypedData({ domain: { name: "USD Coin", version: "2", chainId: BASE, verifyingContract: USDC_BASE }, types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] }, primaryType: "TransferWithAuthorization", message } as never)) as Hex;
   book.sent(entry.seq, { authorization: { nonce, validBefore: now + 300 } });
-  await submitAuthorization(BASE, USDC_BASE, { signature, authorization: { from: wallet.address, to: getAddress(seller), value: "10000000", validAfter: "0", validBefore: String(now + 300), nonce } });
+  const tx = await submitAuthorization(BASE, USDC_BASE, { signature, authorization: { from: wallet.address, to: getAddress(seller), value: "10000000", validAfter: "0", validBefore: String(now + 300), nonce } });
   const settled = await resolve(chains.reads as PublicClient, book, entry, agent.address);
-  assert.equal(settled.status, "settled", settled.detail);
+  assert.deepEqual([settled.status, settled.tx, book.status(entry.seq).tx], ["settled", tx, tx], settled.detail);
   book.close();
 });

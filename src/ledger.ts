@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAddress, zeroHash, type Address, type Hash } from "viem";
 import { canonical, hashJson } from "@shippedcalls/sdk";
@@ -179,8 +179,16 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     const last = entries.at(-1);
     const draft = { ...body, seq: entries.length, at: now(), prev: last?.hash ?? zeroHash };
     const entry = { ...draft, hash: hashJson(draft) } as Entry;
-    writeSync(fd, `${canonical(entry)}\n`);
-    fsyncSync(fd);
+    const line = Buffer.from(`${canonical(entry)}\n`);
+    const size = fstatSync(fd).size;
+    try {
+      // A write can be short (a full disk); a partial line followed by a later full one would never open again.
+      for (let done = 0; done < line.length; ) done += writeSync(fd, line, done);
+      fsyncSync(fd);
+    } catch (error) {
+      ftruncateSync(fd, size);
+      throw error;
+    }
     entries.push(entry);
     index(entry);
     return entry;
@@ -340,6 +348,8 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     settle: (ref: number, tx: Hash) => (open(ref), append({ type: "settled", ref, tx })),
     fail: (ref: number, reason: string) => (open(ref), append({ type: "failed", ref, reason: reason.slice(0, 300) })),
     status: statusOf,
+    /** Every transaction recorded for a payment, oldest first: the one sent and each replacement of it. */
+    transactions: (ref: number): Hash[] => [...new Set(entries.flatMap((e) => (e.type === "sent" && e.ref === ref && e.tx ? [e.tx] : [])))],
     /** Whether any payment in this ledger was signed with this EIP-3009 nonce. */
     nonceUsed: (nonce: Hash) => [...sends.values()].some((e) => "authorization" in e && (e.authorization as { nonce: string }).nonce.toLowerCase() === nonce.toLowerCase()),
     /** The payment a tool call made in one scope, if it got as far as the ledger. */

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, http, parseAbi, zeroAddress, type Address, type Hash } from "viem";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, http, parseAbi, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import type { Agent } from "../src/agents.ts";
@@ -24,6 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { z } from "zod";
 import { transcript } from "../src/transcript.ts";
 import { createWorker, requestsMade, workerSettings, type SkillSource } from "../src/worker.ts";
+import { shownOn } from "./tool-world.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -39,12 +40,14 @@ const authAbi = parseAbi(["function authorizationState(address authorizer, bytes
 /** A chain that knows EIP-3009 authorizations in `used` and answers `getDeed` as paid; nothing else is mined. */
 function fakeChain(used: Set<string>): Chains {
   const chain = chainOf(4663, ["http://127.0.0.1:1"]);
+  const shown = shownOn(4663, used);
   const transport = custom({
     async request({ method, params }: { method: string; params?: unknown }) {
       if (method === "eth_chainId") return "0x1237";
       if (method === "eth_blockNumber") return "0x10";
-      if (method === "eth_getLogs") return [];
-      if (method === "eth_getTransactionReceipt") return null;
+      if (method === "eth_getBlockByNumber") return shown.block((params as [Hex])[0]);
+      if (method === "eth_getLogs") return shown.logs((params as [{ address: Address; topics?: (Hex | null)[] }])[0]);
+      if (method === "eth_getTransactionReceipt") return shown.receipt((params as [Hash])[0]);
       if (method === "eth_getTransactionCount") return "0x0";
       if (method === "eth_call") {
         const [{ to, data }] = params as [{ to: Address; data: `0x${string}` }];
@@ -53,7 +56,7 @@ function fakeChain(used: Set<string>): Chains {
           return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: zeroAddress, status: 2, ruling: 1, remainderBps: 10_000, feeBps: 100, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: client, appellant: zeroAddress, balance: 0n, terms } });
         }
         const { args } = decodeFunctionData({ abi: authAbi, data });
-        return encodeAbiParameters([{ type: "bool" }], [used.has((args[1] as string).toLowerCase())]);
+        return encodeAbiParameters([{ type: "bool" }], [shown.used(args[0], args[1])]);
       }
       throw new Error(`fake chain: ${method}`);
     },

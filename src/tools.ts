@@ -129,6 +129,12 @@ const tool = <S extends z.ZodObject>(spec: { name: string; description: string; 
 const amount = z.string().regex(/^\d+(\.\d+)?$/, "a decimal amount such as 1.50");
 const iso = (unix: number) => new Date(unix * 1000).toISOString();
 
+/** A decimal amount in whole units of an asset with `decimals`, and whether nonzero digits past those were cut off. */
+function unitsOf(amount: string, decimals: number): { units: bigint; cut: boolean } {
+  const [whole, fraction = ""] = amount.split(".");
+  return { units: parseUnits(`${whole}.${fraction.slice(0, decimals) || "0"}`, decimals), cut: /[1-9]/.test(fraction.slice(decimals)) };
+}
+
 const sameSite = (host: string, own: string) => {
   const base = own.split(".").slice(-2).join(".");
   return host === own || host === base || host.endsWith(`.${base}`);
@@ -240,7 +246,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!readsFor(p.chainId)) return `the runtime has no connection to ${nameOf(p.chainId)}`;
     const rule = ruleFor(policy, p.chainId, p.asset)!;
     if (opts.maxPay !== null) {
-      const cap = parseUnits(opts.maxPay, rule.decimals);
+      // Offers are in whole units, so one is within the cap exactly when it is within the cap cut to whole units.
+      const cap = unitsOf(opts.maxPay, rule.decimals).units;
       if (p.value > cap) return `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set`;
     }
     try {
@@ -376,12 +383,14 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           if (!rule) throw new PolicyError("asset_not_allowed", `${input.asset} is not sent on ${nameOf(chainId)}. There you can send ${symbolsOn(chainId).join(" or ")}.`);
           const c = clients(chainId)!;
           const to = getAddress(input.to);
-          const value = parseUnits(input.amount, rule.decimals);
+          const { units: value, cut } = unitsOf(input.amount, rule.decimals);
+          if (cut) throw new PolicyError("bad_amount", `${input.asset} has ${rule.decimals} decimals, and ${input.amount} has more. Nothing was paid.`);
           const entry = authorize({ chainId, to, asset: rule.asset, value, skill: skillOf(input.skill), purpose: input.purpose, viaOwnHost: false, call: call?.id ?? null })!;
           const tx = rule.asset === NATIVE ? { to, value } : { to: rule.asset, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, value] }) };
+          const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
           try {
-            const hash = await submit(c.writes!, account, tx, (signed, nonce) => book.sent(entry.seq, { tx: signed, nonce }));
-            const receipt = await confirm(c.reads, hash);
+            const hash = await submit(c.writes!, account, tx, onSigned);
+            const receipt = await confirm(c.reads, hash, { onSigned });
             book.settle(entry.seq, receipt.transactionHash);
             return { paid: format(value, rule), chain: nameOf(chainId), to, tx: receipt.transactionHash, mark: entry.mark };
           } catch (error) {

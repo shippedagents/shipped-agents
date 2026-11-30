@@ -13,7 +13,7 @@ import { policyOf, type Policy } from "../src/policy.ts";
 import { chainRegistry } from "../src/chains.ts";
 import { sealer } from "../src/seal.ts";
 import type { ActiveSkill } from "../src/tools.ts";
-import { baseOffer, cleanup, context, dataSkill, fakeChains, hirer, offer, onDisk, output, tempDir, USDC_RULE, type Accept, type Seen } from "./tool-world.ts";
+import { baseOffer, cleanup, context, dataSkill, fakeChains, hirer, offer, onDisk, output, settleOnChain, tempDir, USDC_RULE, type Accept, type Seen } from "./tool-world.ts";
 
 after(cleanup);
 
@@ -69,6 +69,7 @@ function mockLaso(o: LasoOptions = {}) {
       const { decodePaymentSignatureHeader } = await import("@x402/core/http");
       const payment = decodePaymentSignatureHeader(header) as unknown as { accepted: Accept; payload: { authorization: Seen["authorization"]; signature: `0x${string}` } };
       seen.push({ requirement: payment.accepted, authorization: payment.payload.authorization, signature: payment.payload.signature });
+      settleOnChain(BASE, `0x${"5a".repeat(32)}`, seen.at(-1)!);
       const settled = { "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: `0x${"5a".repeat(32)}`, network: "eip155:8453", payer: payment.payload.authorization.from } as never) };
       const auth = { id_token: "id-token-1", refresh_token: "refresh-1", expires_in: "3600" };
       if (o.noCard) return json({ auth, user_id: "u_1", card: null }, 200, settled);
