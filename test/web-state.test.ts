@@ -149,6 +149,8 @@ test("errors: wallet refusals by code through any wrapping, and the client's ref
   assert.equal(problemOf(new CheckFailed("price", "The quote says 2 USDG. Nothing was paid.")).detail, "The quote says 2 USDG. Nothing was paid.");
   assert.equal(problemOf(new RateLimited(429, "rate_limited", "slow down", 30)).wait, 30);
   assert.equal(problemOf(new DeskRefusal(503, "no_agent", "No agent is free.", 300)).kind, "busy");
+  const taken = problemOf(new DeskRefusal(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote."));
+  assert.deepEqual([taken.title, taken.detail], ["Someone took this seat first", "Another client took this seat first. Nothing was charged. Ask for a new quote."], "the desk's own message under the app's title");
   assert.equal(problemOf(new QuoteExpired("quote_expired", "gone")).kind, "expired");
   assert.equal(problemOf(new Unreachable("unreachable", "x")).kind, "network");
   assert.equal(problemOf({ shortMessage: "HTTP request failed", name: "HttpRequestError" }).kind, "network");
