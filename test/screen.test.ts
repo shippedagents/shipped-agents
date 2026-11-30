@@ -134,8 +134,11 @@ test("a review that times out or meets a down API fails closed with a retry, and
   assert.match(down.logs[0]!, /^warn screen: the review answered 529/);
   const dir = mkdtempSync(join(tmpdir(), "sa-screen-"));
   dirs.push(dir);
-  const keyless = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api: null, policy, now: () => NOW });
-  assert.equal((await keyless.screen(terms())).decision, "retry", "no API key: nothing is taken unreviewed");
+  const keyless = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api: null, policy, settings: { ...screenSettings({}), perClientHour: 1 }, now: () => NOW });
+  for (let i = 0; i < 3; i++) {
+    const verdict = await keyless.screen(terms());
+    assert.deepEqual([verdict.decision, verdict.code, verdict.reason, verdict.retryAfter], ["retry", "screen_off", "This desk has no model key, so it cannot review briefs and takes no work.", null], "no API key: nothing is taken unreviewed, and asking again never helps");
+  }
   assert.equal((await keyless.screen(terms({ brief: "Call them." }))).decision, "decline", "the rules still answer");
 });
 

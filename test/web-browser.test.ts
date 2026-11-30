@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { canonical } from "@shippedcalls/sdk";
+import { canonical, hashJson } from "@shippedcalls/sdk";
+import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
@@ -171,6 +172,69 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await page.reload();
   await page.getByRole("button", { name: "Sign and open the console" }).click();
   await page.getByText("The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else.").waitFor({ timeout: 20_000 });
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("seat console states: renew while the seat can continue, take back only a paid renewal, never renew a seat ended early, delete a schedule in grace", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  const seatId = world.store.tasks.get(id)!.agent_id;
+  const plan = { text: "Every Monday morning, summarise new partner mail.", days: ["mon"], times: ["08:30"], timeZone: "UTC" };
+  const at = Math.floor(Date.now() / 1000);
+  const signature = await client.account.signMessage({ message: seatMessage(seatId, at, hashJson({ action: "schedule.add", ...plan })) });
+  const added = await world.fetcher()(new Request(`${DESK}/v1/seats/${seatId}/schedules`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...plan, at, signature }) }));
+  assert.equal(added.status, 201, await added.clone().text());
+
+  const lede = page.locator(".seat-head .lede");
+  const renew = page.getByRole("link", { name: `Renew seat ${seatId}` });
+  const cancel = page.getByRole("button", { name: "Cancel renewal" });
+  // The desk serves the seat as it is; each other state is the same seat with its fields changed.
+  let patch: Record<string, unknown> = {};
+  await page.route(`${DESK}/v1/seats/${seatId}`, async (route) => {
+    const request = route.request();
+    const seat = (await (await world.fetcher()(new Request(request.url(), { headers: request.headers() }))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...seat, ...patch } });
+  });
+  const show = async (next: Record<string, unknown>) => {
+    patch = next;
+    await page.goto(`${DESK}/seats/${seatId}/billing`);
+    await page.getByRole("button", { name: "Sign and open the console" }).click();
+    await page.getByRole("heading", { name: "Renewal" }).waitFor({ timeout: 20_000 });
+  };
+
+  await show({});
+  assert.match((await lede.textContent()) ?? "", /^This month ends .*\. Nothing renews by itself: the seat continues only if you pay a renewal quote\.$/);
+  await renew.waitFor();
+  assert.equal(await cancel.count(), 0, "nothing paid, nothing to take back");
+  await page.getByText("Nothing renews by itself. To keep the seat, pay a renewal quote. Renewal opens 7 days before the month ends, and stays open while the seat is in grace. The quote bills next month's fee and the usage since your last bill, which the statement below itemises.").waitFor();
+
+  await show({ renews: true });
+  assert.match((await lede.textContent()) ?? "", /, including the renewal you paid for\. Nothing renews by itself after that\.$/);
+  await renew.waitFor();
+  await cancel.waitFor();
+  await page.getByText("Cancelling takes back the renewal you paid for. Its month has not started, so its fee comes back in full and the seat ends with this month.").waitFor();
+
+  await show({ state: "grace", endedBy: "expiry", graceUntil: Math.floor(Date.now() / 1000) + 86_400 });
+  assert.match((await lede.textContent()) ?? "", /^The month ended\. The seat takes no new messages, and your data is kept until .*\. Renew before then to continue\.$/);
+  await renew.waitFor();
+  assert.equal(await cancel.count(), 0);
+  await page.getByRole("link", { name: "Schedules" }).click();
+  assert.equal(await page.getByRole("button", { name: "Sign and delete" }).isEnabled(), true, "the desk deletes a schedule in grace");
+
+  await show({ state: "grace", endedBy: "operator", graceUntil: Math.floor(Date.now() / 1000) + 86_400 });
+  assert.match((await lede.textContent()) ?? "", /^This seat was ended early and cannot be renewed\. It takes no new messages, and your data is kept until .*, then wiped\. To continue, take a new seat\.$/);
+  await page.getByText("This seat was ended early and cannot be renewed. Its data is wiped when the grace period ends. To continue, take a new seat.").waitFor();
+  assert.equal(await renew.count(), 0, "a seat ended early takes no renewal");
+  assert.equal(await cancel.count(), 0);
+  await page.getByRole("link", { name: "Messages" }).click();
+  await page.getByText("This seat was ended early, so it takes no messages.").waitFor();
   assert.deepEqual(problems, []);
   await context.close();
 });

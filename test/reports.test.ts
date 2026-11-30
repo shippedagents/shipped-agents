@@ -4,9 +4,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keccak256, stringToBytes, zeroHash, type Address, type PrivateKeyAccount } from "viem";
+import { decodeFunctionData, hashTypedData, keccak256, parseAbi, stringToBytes, zeroHash, type Address, type Hex, type PrivateKeyAccount } from "viem";
 import { canonical } from "@shippedcalls/sdk";
-import { readMessage, signRead, signedBy } from "../src/access.ts";
+import { readMessage, signRead, signedBy, signedEngagement } from "../src/access.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { checkReport } from "../src/envelope.ts";
 import type { Terms } from "../src/quote.ts";
@@ -119,6 +119,32 @@ test("a smart account's signature is checked through the chain, and an unreachab
   assert.equal(await signedBy({ ...account, verifyMessage: async () => true } as never, wallet, message, signature), true);
   assert.equal(await signedBy({ ...account, verifyMessage: async () => false } as never, wallet, message, signature), false);
   await assert.rejects(signedBy({ ...account, verifyMessage: async () => Promise.reject(new Error("fetch failed")) } as never, wallet, message, signature), { code: "chain_unavailable", status: 503 });
+});
+
+test("an Engagement signature is taken exactly as the Engagement Registry takes it", async () => {
+  const typed = { domain: { name: "EngagementRegistry", version: "1", chainId: 31337, verifyingContract: "0x00000000000000000000000000000000000000e1" }, types: { Note: [{ name: "text", type: "string" }] }, primaryType: "Note", message: { text: "hire" } } as const;
+  const undeployed = "0x00000000000000000000000000000000000000b1";
+  const wrapped = `0x${"00".repeat(96)}${"12".repeat(65)}${"6492".repeat(16)}` as Hex;
+  const nothing = { getCode: async () => undefined, call: async () => assert.fail("an account with no code is never asked") };
+  assert.equal(await signedEngagement(nothing as never, undeployed, typed, wrapped), false, "an ERC-6492 signature of an account not deployed yet");
+
+  const deployed = "0x00000000000000000000000000000000000000b2";
+  const signature = `0x${"34".repeat(80)}` as Hex;
+  const asked: { hash: Hex; signature: Hex }[] = [];
+  const account = (answer: () => Promise<{ data?: Hex }>) => ({
+    getCode: async () => "0x6080" as const,
+    call: async ({ data }: { data: Hex }) => {
+      const { args } = decodeFunctionData({ abi: parseAbi(["function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)"]), data });
+      asked.push({ hash: args[0], signature: args[1] });
+      return answer();
+    },
+  });
+  assert.equal(await signedEngagement(account(async () => ({ data: `0x1626ba7e${"0".repeat(56)}` })) as never, deployed, typed, signature), true);
+  assert.deepEqual(asked[0], { hash: hashTypedData(typed), signature }, "ERC-1271 with the digest and the signature as sent");
+  assert.equal(await signedEngagement(account(async () => ({ data: "0x1626ba7e" })) as never, deployed, typed, signature), false, "an answer shorter than a word");
+  assert.equal(await signedEngagement(account(async () => ({ data: `0xffffffff${"0".repeat(56)}` })) as never, deployed, typed, signature), false);
+  assert.equal(await signedEngagement(account(async () => Promise.reject(new Error("Execution reverted for an unknown reason."))) as never, deployed, typed, signature), false);
+  await assert.rejects(signedEngagement(account(async () => Promise.reject(new Error("fetch failed"))) as never, deployed, typed, signature), { code: "chain_unavailable", status: 503 });
 });
 
 test("a plain wallet's wrong signature is refused without asking the chain to check it, also while the chain is down", async () => {

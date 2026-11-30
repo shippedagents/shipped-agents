@@ -1,5 +1,5 @@
 import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
-import { createClient as createShipped, hashJson, RPC_URLS, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
+import { CallsError, createClient as createShipped, hashJson, RPC_URLS, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
@@ -153,13 +153,22 @@ const agent = (value: string) => {
   if (!/^\d{1,20}$/.test(value)) throw new ShippedError("bad_id", `${value} is not an agent id: those are whole numbers, such as 12.`);
   return value;
 };
+/** USDG in base units. A malformed amount is a `ShippedError`, as every error this client throws is. */
+const units = (value: string, name: string) => {
+  try {
+    return usdgToUnits(value, name);
+  } catch (error) {
+    if (error instanceof CallsError) throw new ShippedError(error.code, error.message);
+    throw error;
+  }
+};
 
 export function createClient(options: ClientOptions = {}) {
   const desk = (options.desk ?? DEFAULT_DESK).replace(/\/+$/, "");
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
   const chainId = options.chainId ?? HOME_CHAIN;
   const api: Http = http({ base: desk, fetch: options.fetch ?? globalThis.fetch.bind(globalThis), attempts: options.attempts ?? 4, maxWait: options.maxWait ?? 30, timeout: options.timeout ?? 30_000, onRetry: options.onRetry });
-  const limit = options.limit === undefined ? null : usdgToUnits(options.limit, "limit");
+  const limit = options.limit === undefined ? null : units(options.limit, "limit");
   let spent = 0n;
   let signer: Promise<Signer> | null = null;
   let config: Promise<DeskConfig> | null = null;
@@ -410,7 +419,7 @@ export function createClient(options: ClientOptions = {}) {
     const { f, typedData } = await checked(request, view, s);
     const till = tillOf(f);
     const price = priceOf(view);
-    const ceiling = maxPrice === undefined ? null : usdgToUnits(maxPrice, "maxPrice");
+    const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
     onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
     const what = request.product === "run" ? "This run" : "This seat";
     if (!hire.signature) {
@@ -562,8 +571,8 @@ export function createClient(options: ClientOptions = {}) {
     return { task, raw, envelopeRaw, report: parse(raw), envelope: parse(envelopeRaw) };
   }
 
-  async function report(taskId: string, { allowUnattested = false, termsHash }: { allowUnattested?: boolean; termsHash?: string } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw } = await readRaw(taskId);
+  async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
+    const { task, raw, envelopeRaw } = await readRaw(taskId, headers);
     const f = await facts();
     const offline = offlineChecks(raw, envelopeRaw, { task, termsHash });
     if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, task };
@@ -739,10 +748,10 @@ export function createClient(options: ClientOptions = {}) {
      */
     async topup(agentId: string, amounts: { model?: string; spend?: string }, { maxPrice }: { maxPrice?: string } = {}) {
       const s = await wallet();
-      const model = usdgToUnits(amounts.model ?? "0", "model").toString();
-      const spend = usdgToUnits(amounts.spend ?? "0", "spend").toString();
+      const model = units(amounts.model ?? "0", "model").toString();
+      const spend = units(amounts.spend ?? "0", "spend").toString();
       const total = BigInt(model) + BigInt(spend);
-      const ceiling = maxPrice === undefined ? null : usdgToUnits(maxPrice, "maxPrice");
+      const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
       const f = await facts();
       const till = tillOf(f);
       fits(total, ceiling, `This top-up`);

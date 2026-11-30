@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { getAddress, isAddress, isHex, verifyMessage, verifyTypedData, type Address, type Hex, type LocalAccount, type PublicClient } from "viem";
+import { encodeFunctionData, getAddress, hashTypedData, isAddress, isHex, parseAbi, verifyMessage, verifyTypedData, type Address, type Hex, type LocalAccount, type PublicClient } from "viem";
 import { DeskError } from "./errors.ts";
 import { readMessage, seatReadMessage } from "./signing.ts";
 
@@ -102,7 +102,7 @@ export async function signedBy(reads: Pick<PublicClient, "verifyMessage" | "getC
   }
 }
 
-/** `signedBy` for EIP-712 typed data, such as a quote's Engagement. */
+/** `signedBy` for EIP-712 typed data, such as a catalog payee's statement. An Engagement goes by `signedEngagement`. */
 export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData" | "getCode">, address: Address, typed: object, signature: Hex): Promise<boolean> {
   const args = { address, ...typed, signature } as never;
   if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyTypedData(args).catch(() => false)))) return canonical(signature);
@@ -111,6 +111,27 @@ export async function signedTyped(reads: Pick<PublicClient, "verifyTypedData" | 
     return await reads.verifyTypedData(args);
   } catch (error) {
     if (/revert|execution reverted|invalid signature/i.test((error as Error).message)) return false;
+    throw unavailable();
+  }
+}
+
+const erc1271 = parseAbi(["function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)"]);
+const MAGIC = `0x1626ba7e${"0".repeat(56)}`;
+
+/**
+ * The Engagement Registry's own rule for a client's signature over an Engagement, so the desk takes exactly what the
+ * chain will take when it opens the engagement: 65 bytes that recover to the client, with s in the lower half and v 27
+ * or 28, or `isValidSignature` answering its selector from code already at the client's address, given the signature
+ * as sent. An account that is not deployed yet signs nothing the registry accepts, ERC-6492 or otherwise.
+ */
+export async function signedEngagement(reads: Pick<PublicClient, "getCode" | "call">, address: Address, typed: object, signature: Hex): Promise<boolean> {
+  if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyTypedData({ address, ...typed, signature } as never).catch(() => false)))) return canonical(signature);
+  if (!(await contractAt(reads, address))) return false;
+  try {
+    const { data } = await reads.call({ to: address, data: encodeFunctionData({ abi: erc1271, functionName: "isValidSignature", args: [hashTypedData(typed as never), signature] }) });
+    return data !== undefined && data.slice(0, 66).toLowerCase() === MAGIC;
+  } catch (error) {
+    if (/revert/i.test((error as Error).message)) return false;
     throw unavailable();
   }
 }

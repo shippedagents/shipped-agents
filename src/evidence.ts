@@ -555,8 +555,8 @@ export function checkEvidence(served: string, expected: Expected): EvidenceResul
   try {
     if (!doc.attestation) throw new Error("The document has no dstack attestation.");
     attested = decodeAttestation(fromHex(doc.attestation));
-    const consistent = same(attested.quote, fromHex(doc.quote)) && canonical(attested.eventLog) === canonical(doc.eventLog) && same(attested.reportData, reportDataOf(expected.binding));
-    add("attestation", consistent, consistent ? "The quote, event log and report data are the ones in dstack's attestation." : "The quote, event log or report data differ from dstack's attestation.");
+    const consistent = same(attested.quote, fromHex(doc.quote)) && canonical(attested.eventLog) === canonical(doc.eventLog) && same(attested.reportData, reportDataOf(expected.binding)) && (doc.vmConfig == null || doc.vmConfig === attested.config);
+    add("attestation", consistent, consistent ? "The quote, event log, report data and VM configuration are the ones in dstack's attestation." : "The quote, event log, report data or VM configuration differ from dstack's attestation.");
   } catch (error) {
     add("attestation", false, (error as Error).message);
   }

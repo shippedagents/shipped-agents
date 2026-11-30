@@ -1,6 +1,7 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { getAddress, isAddress, type Address } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
+import { CLI } from "../cli-name.ts";
 import { createClient, DEFAULT_DESK, ShippedError } from "../client.ts";
 import { KEY_ENV, KEYSTORE_ENV, loadAccount, nodeChecks, PASSPHRASE_ENV } from "../client/node.ts";
 import { DeskError } from "../desk.ts";
@@ -10,8 +11,8 @@ import { verifyAgent } from "../verify.ts";
 
 /**
  * A hirer's own MCP server over stdio. Quotes and tasks go to the desk over HTTP; reports, skill checks and agent
- * verification are checked here, against the chain, so none of them rests on the desk's word. It signs and pays only
- * with a key and a spending limit from its environment:
+ * verification are checked here, against the chain, so none of them rests on the desk's word, with or without a key.
+ * It signs and pays only with a key and a spending limit from its environment:
  *
  *   SHIPPED_AGENTS_KEY or SHIPPED_AGENTS_KEYSTORE with SHIPPED_AGENTS_PASSPHRASE   the wallet
  *   SHIPPED_AGENTS_MAX_SPEND                                                       the most it pays this session, USDG
@@ -63,12 +64,13 @@ async function start() {
       client,
       signing,
       readOnlyReason,
-      verify: async (agentId, { allowUnattested }) => verifyAgent({ agentId, registry: await registryOf(), rpc, allowUnattested }),
+      local: true,
+      verify: async (agentId, { allowUnattested }) => verifyAgent({ agentId, registry: await registryOf(), rpc, pccsUrl: env.SA_PCCS_URL || undefined, allowUnattested }),
     }),
   );
 }
 
 start().catch((error: unknown) => {
-  process.stderr.write(`shipped-agents mcp could not start: ${error instanceof ShippedError ? error.message : (error as Error).message}\n`);
+  process.stderr.write(`${CLI} mcp could not start: ${error instanceof ShippedError ? error.message : (error as Error).message}\n`);
   process.exit(1);
 });

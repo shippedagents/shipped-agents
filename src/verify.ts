@@ -56,6 +56,8 @@ export interface Verification {
 }
 
 type Fetch = typeof globalThis.fetch;
+/** The desk the reader named could not be reached: the check could not run, and the message names the address. */
+class Unreached extends Error {}
 /** Reads a document at a URL a provider wrote on chain. The default is `fetchDocument`, through the network guard. */
 type FetchEvidence = (url: string) => Promise<string>;
 type VerifyQuote = (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
@@ -142,10 +144,14 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
 
   const ownerWallet = wallet && wallet !== zeroAddress ? getAddress(wallet) : null;
   if (ownerWallet && getAddress(owner) !== ownerWallet) warnings.push(`The ERC-8004 owner ${getAddress(owner)} is not the agent wallet ${ownerWallet}. A Shipped Agents agent's enclave key is both.`);
-  add("provider", provider !== null, provider ? `The registry names ${provider} as the provider.` : "The registry names no provider for this agent.");
+  if (!provider) {
+    add("provider", false, `Agent ${id} is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against.`);
+    return result({ engagements });
+  }
+  add("provider", true, `The registry names ${provider} as the provider.`);
   add("wallet", ownerWallet !== null, ownerWallet ? `The agent wallet is ${ownerWallet}.` : "The agent has no wallet on the Identity Registry.");
   add("runtime", runtime !== null, runtime ? "The registry holds a current runtime record." : "The registry holds no current runtime record: none was set, or the provider or wallet changed since.");
-  if (!runtime || !provider || !ownerWallet) return result({ provider, engagements });
+  if (!runtime || !ownerWallet) return result({ provider, engagements });
 
   const age = now - Number(runtime.setAt);
   add("age", age <= maxAgeDays * DAY, `The evidence was recorded ${Math.floor(age / DAY)} days ago; the limit is ${maxAgeDays}.`);
@@ -292,9 +298,14 @@ class UsageError extends Error {}
 const transferEvent = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
+/** A desk export that answered with an error status. */
+class Answered extends Error {
+  status = 0;
+}
+
 async function fetchText(get: Fetch, url: string, what: string): Promise<string> {
   const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw new Error(`${what} at ${url} answered ${response.status}.`);
+  if (!response.ok) throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status });
   return response.text();
 }
 
@@ -410,7 +421,9 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   try {
     [text, list] = await Promise.all([fetchText(get, `${base}/agents/${agentId}/ledger.jsonl`, "The ledger export"), fetchText(get, `${base}/agents/${agentId}/checkpoints.json`, "The checkpoint list").then((t) => checkpointsSchema.parse(JSON.parse(t)))]);
   } catch (error) {
-    add("export", false, `The ledger or its checkpoints could not be downloaded: ${reasonOf(error)}`);
+    if (error instanceof Unreached) throw error;
+    if (error instanceof Answered && error.status === 404) add("export", false, `The desk at ${base} does not run agent ${agentId}, so it publishes no ledger for it.`);
+    else add("export", false, `The ledger or its checkpoints could not be downloaded: ${reasonOf(error)}`);
     return finish();
   }
   try {
@@ -432,7 +445,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     add("checkpoint", false, "No checkpoint has been published for this ledger.");
   } else {
     const raw = canonical(list.latest);
-    const result = checkCheckpoint(raw, { chainId: agent.chainId, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null });
+    const result = checkCheckpoint(raw, { chainId: agent.chainId, identityRegistry: agent.identity, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null });
     const doc = result.checkpoint;
     for (const c of result.checks) {
       if (c.name === "checkpoint_attested" && !c.ok && allowUnattested) unchecked.push({ ...c, detail: `${c.detail} Accepted because --allow-unattested was given.` });
@@ -691,6 +704,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
     doc = JSON.parse(await fetchText(get, `${base}/numbers.json`, "The numbers")) as NumbersDocument;
     hires = z.object({ hires: z.array(hireSchema) }).parse(JSON.parse(await fetchText(get, `${base}${doc.hires}`, "The hires export"))).hires as Hire[];
   } catch (error) {
+    if (error instanceof Unreached) throw error;
     add("exports", false, `The numbers or the hires export could not be downloaded: ${reasonOf(error)}`);
     return finish();
   }
@@ -771,6 +785,13 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const readJob = jobOf ?? deedJobs(reads);
   const jobs = new Map<string, JobFacts | null>();
   const jobProblems: string[] = [];
+  // A job's creator is the wallet the agent had when it opened the job, which a rotation may since have replaced.
+  const identity = hires.some((h) => h.job) ? getAddress(await readRegistry(reads, registry).identity()) : null;
+  const walletsOf = new Map<string, Promise<Set<string>>>();
+  const wallets = (hire: Hire) => {
+    if (!walletsOf.has(hire.agentId)) walletsOf.set(hire.agentId, walletHistory(reads, identity!, BigInt(hire.agentId), fromBlock).then((all) => new Set([...all, hire.agentWallet].map((w) => w.toLowerCase()))));
+    return walletsOf.get(hire.agentId)!;
+  };
   for (const hire of hires) {
     if (!hire.job) {
       if (hire.product === "job") warnings.push(`Hire ${hire.engagementId} is a job with no Shipped job named, so it counts toward no figure.`);
@@ -780,13 +801,14 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       const facts = await readJob(hire.job.id);
       if (!facts) throw new Error("no such job on Shipped");
       if (facts.client !== getAddress(hire.client)) throw new Error(`its client is ${facts.client}`);
+      if (!(await wallets(hire)).has(facts.worker.toLowerCase())) throw new Error(`its creator is ${facts.worker}, which was never agent ${hire.agentId}'s wallet`);
       jobs.set(hire.job.id, facts);
     } catch (error) {
       jobProblems.push(`job ${hire.job.id} of hire ${hire.engagementId}: ${reasonOf(error)}`);
       jobs.set(hire.job.id, null);
     }
   }
-  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's deeds registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's deeds registry with the hire's client.");
+  if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${jobProblems.length} jobs do not match Shipped's deeds registry; the first: ${jobProblems[0]}.` : "Every job is on Shipped's deeds registry with the hire's agent as its creator and the hire's client as the one refunded.");
 
   // Purchases are made on hires, so every hired agent's ledger has to be there.
   const agents = new Set(opened.map((e) => e.agentId));
@@ -885,9 +907,28 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   // The command line's own names come first. The desk's names for the registry and the RPC were documented for verify,
   // so they still work.
   const named = env.SHIPPED_AGENTS_REGISTRY || env.SA_ENGAGEMENT_REGISTRY;
+  if (!values.registry && named && !isAddress(named, { strict: false })) {
+    console.error(`${env.SHIPPED_AGENTS_REGISTRY ? "SHIPPED_AGENTS_REGISTRY" : "SA_ENGAGEMENT_REGISTRY"} is not an address. Set it to the Engagement Registry's address, or unset it to read the registry from the desk.`);
+    return EXIT.usage;
+  }
   const envRegistry = named && isAddress(named, { strict: false }) ? getAddress(named) : undefined;
   const pccsUrl = env.SA_PCCS_URL || undefined;
   const desk = (values.desk ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK).replace(/\/$/, "");
+  if (!URL.canParse(desk)) {
+    console.error(`${values.desk ? "--desk" : "SHIPPED_AGENTS_URL"} is the desk's address, such as ${DEFAULT_DESK}.`);
+    return EXIT.usage;
+  }
+  const deskFrom = values.desk ? "from --desk" : env.SHIPPED_AGENTS_URL ? "from SHIPPED_AGENTS_URL" : "the default";
+  const reach: Fetch = async (url, init) => {
+    try {
+      return await get(url, init);
+    } catch (error) {
+      const href = url instanceof Request ? url.url : String(url);
+      if (!URL.canParse(href) || new URL(href).origin !== new URL(desk).origin) throw error;
+      const how = (error as Error).name === "TimeoutError" ? "did not answer in time" : "could not be reached";
+      throw new Unreached(`The desk at ${desk} (${deskFrom}) ${how}. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.`);
+    }
+  };
   const rpc = values.rpc ?? (env.SHIPPED_AGENTS_RPC || env.SA_RPC_URL || undefined);
   const maxAgeDays = values["max-age"] === undefined ? undefined : Number(values["max-age"]);
   if (maxAgeDays !== undefined && !(maxAgeDays > 0)) {
@@ -918,17 +959,17 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   };
 
   try {
-    const registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(get, desk));
+    const registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(reach, desk));
     if (registry !== undefined && !isAddress(registry, { strict: false })) {
       console.error("Pass --registry with the Engagement Registry's address.");
       return EXIT.usage;
     }
-    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, maxAgeDays, fetchEvidence: fetchEvidence ?? evidenceFrom(desk, get), verifyQuote };
+    const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, maxAgeDays, fetchEvidence: fetchEvidence ?? evidenceFrom(desk, reach), verifyQuote };
     if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!) }));
-    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: get }));
-    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: get }));
+    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: reach }));
+    return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: reach }));
   } catch (error) {
-    console.error(`Verification could not run: ${reasonOf(error)}`);
+    console.error(`Verification could not run: ${error instanceof Unreached ? error.message : reasonOf(error)}`);
     return EXIT.unavailable;
   }
 }

@@ -22,7 +22,7 @@ export interface Verdict {
   /** Whether the agent's caps cover the spend the brief needs. */
   caps: "cover" | "tight" | "short" | null;
   by: "rules" | "model" | "cache" | "runtime";
-  /** For `retry`: seconds before asking again is worth it. */
+  /** For `retry`: seconds before asking again is worth it, or null when asking again does not help. */
   retryAfter: number | null;
 }
 
@@ -285,6 +285,8 @@ create index if not exists screen_calls_at on screen_calls(at);
 `;
 
 const UNAVAILABLE = "The desk could not review this brief just now. Try again in a minute.";
+/** A desk with no model key reviews nothing, so asking again never helps: no Retry-After. */
+const NO_KEY: Verdict = { decision: "retry", code: "screen_off", reason: "This desk has no model key, so it cannot review briefs and takes no work.", deliverable: null, caps: null, by: "runtime", retryAfter: null };
 
 const retry = (code: string, reason: string, after: number): Verdict => ({ decision: "retry", code, reason, deliverable: null, caps: null, by: "runtime", retryAfter: after });
 
@@ -345,7 +347,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
   }
 
   async function review(terms: Terms, ctx: ScreenContext): Promise<Verdict> {
-    if (!api) return retry("screen_unavailable", UNAVAILABLE, 60);
+    if (!api) return NO_KEY;
     const params: MessageCreateParamsNonStreaming = {
       model: settings.model,
       max_tokens: 4_096,
@@ -397,6 +399,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
       const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
       const tight = check(terms, ctx);
       if (typeof tight !== "boolean") return tight;
+      if (!api) return NO_KEY;
       const key = keyOf(terms);
       const hit = cached(key);
       if (hit) return hit;

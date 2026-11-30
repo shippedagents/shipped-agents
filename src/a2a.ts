@@ -107,7 +107,7 @@ function stateOf(t: TaskView): { state: State; say: string } {
  * the desk's routes in process, as the request that asked, so the desk's limits count that caller.
  */
 export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring, "quote">; publicUrl: string }) {
-  const howTo = `To get a quote, send a data part with a quote request. Hire an agent: {"product":"job","client":"0x…","title":"…","brief":"…","amount":"10","deadline":<unix seconds>,"reviewer":"council"}. Commission a run: {"product":"run","client":"0x…","docsUrl":"https://…","brief":"…"}. Take a monthly seat: {"product":"seat","client":"0x…","brief":"…"}. The answer is a task holding the terms and the EIP-712 typed data your client wallet signs. Every step: ${publicUrl}/llms.txt`;
+  const howTo = `To get a quote, send a data part with a quote request. Hire an agent: {"product":"job","client":"0x…","title":"…","brief":"…","amount":"<USDG>","deadline":<unix seconds>,"reviewer":"council"}, with the amount as a decimal string within the job range at ${publicUrl}/v1/config. Commission a run: {"product":"run","client":"0x…","docsUrl":"https://…","brief":"…"}. Take a monthly seat: {"product":"seat","client":"0x…","brief":"…"}. The answer is a task holding the terms and the EIP-712 typed data your client wallet signs. Every step: ${publicUrl}/llms.txt`;
   // Quotes this process issued, and the desk task each became, by quote id: enough to answer GetTask by quote id.
   // After a restart a task is still read by its desk task id, which every answer carries as metadata.shippedTaskId.
   const quotes = new Map<string, { quote: QuoteView; contextId: string }>();
@@ -166,7 +166,8 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
       if (response.status === 402) {
         const header = response.headers.get("payment-required");
         const required = header ? decodePaymentRequiredHeader(header) : null;
-        const reason = required?.error ? `The payment was not taken: ${required.error}. ` : "";
+        // The x402 middleware names an error on every 402, including the first, when nothing was sent yet.
+        const reason = isObject(data.payment) && required?.error ? `The payment was not taken: ${required.error}. ` : "";
         return { ...still(`${reason}Pay over x402: sign the requirement in the payment artifact with the client wallet, then send { "signature", "payment": <x402 PaymentPayload> } on this task.`), artifacts: [...(known ? [quoteArtifact(known.quote)] : []), { artifactId: "payment", name: "Payment required", description: "The x402 payment requirement: an exact USDG authorization to the desk's till.", parts: [{ data: required }] }] };
       }
       const answer = (await response.json()) as { task?: TaskView; error?: string; detail?: string };

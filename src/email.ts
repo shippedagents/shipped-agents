@@ -67,7 +67,7 @@ const IN_THREAD = 8_000;
 const ATTACHMENT_MAX = 256 * 1024;
 const ATTACHMENTS = 20;
 /** A webhook body past this is refused before it is parsed. */
-const WEBHOOK_MAX = 40 * 1024 * 1024;
+export const WEBHOOK_MAX = 40 * 1024 * 1024;
 /** A provider's API answer past this is cut off. */
 const RESPONSE_MAX = 8 * 1024 * 1024;
 const FETCH_MS = 20_000;

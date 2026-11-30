@@ -593,7 +593,7 @@ export function SchedulesTab() {
                     </ul>
                   )}
                   <div>
-                    <Button size="sm" busy={busy === s.id} disabled={busy !== null || !active} onClick={() => remove(s.id)}>
+                    <Button size="sm" busy={busy === s.id} disabled={busy !== null || (!active && seat.state !== "grace")} onClick={() => remove(s.id)}>
                       Sign and delete
                     </Button>
                   </div>

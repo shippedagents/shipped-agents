@@ -154,7 +154,7 @@ test("a development checkpoint says it is not attested", async () => {
   const row = await r.checkpoint("1", "schedule");
   assert.equal(row.type, "dev");
   assert.equal(row.count, ledgers("1").entries().length);
-  const { checkpoint, checks } = checkCheckpoint(r.checkpointDoc("1")!, { chainId: 4663, agentId: "1" });
+  const { checkpoint, checks } = checkCheckpoint(r.checkpointDoc("1")!, { chainId: 4663, identityRegistry: identity, agentId: "1" });
   assert.equal(checkpoint?.head, r.head("1").head);
   assert.equal(checkpoint?.ledgerHead, ledgers("1").head());
   assert.deepEqual(checks.filter((c) => !c.ok).map((c) => c.name), ["checkpoint_attested"]);
@@ -165,7 +165,7 @@ test("a TDX checkpoint binds agent, count and heads into the quote, and the quot
   const r = record(async (data) => (seen.push(data), tdxAttest(data)));
   await r.checkpoint("1", "delivery");
   const raw = r.checkpointDoc("1")!;
-  const expected = { chainId: 4663, agentId: "1", measurement: tdxRuntime.composeHash, appId: tdxRuntime.appId };
+  const expected = { chainId: 4663, identityRegistry: identity, agentId: "1", measurement: tdxRuntime.composeHash, appId: tdxRuntime.appId };
   const ok = checkCheckpoint(raw, expected);
   assert.deepEqual(ok.checks.filter((c) => !c.ok), []);
   assert.deepEqual(ok.open, []);
@@ -178,7 +178,8 @@ test("a TDX checkpoint binds agent, count and heads into the quote, and the quot
   assert.ok(checkCheckpoint(JSON.stringify(forged), expected).checks.some((c) => c.name === "checkpoint_report_data" && !c.ok), "a quote over other bytes does not cover a rewritten count");
   assert.ok(checkCheckpoint(raw, { ...expected, measurement: zeroHash }).checks.some((c) => c.name === "checkpoint_compose" && !c.ok));
   assert.ok(checkCheckpoint(raw, { ...expected, agentId: "2" }).checks.some((c) => c.name === "checkpoint_subject" && !c.ok));
-  const loose = checkCheckpoint(raw, { chainId: 4663, agentId: "1" });
+  assert.ok(checkCheckpoint(raw, { ...expected, identityRegistry: "0x0000000000000000000000000000000000008004" }).checks.some((c) => c.name === "checkpoint_subject" && !c.ok), "another Identity Registry's agent with the same number");
+  const loose = checkCheckpoint(raw, { chainId: 4663, identityRegistry: identity, agentId: "1" });
   assert.deepEqual(loose.open.map((c) => c.name), ["checkpoint_compose", "checkpoint_app"]);
 });
 

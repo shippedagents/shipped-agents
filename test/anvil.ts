@@ -82,9 +82,14 @@ export async function world() {
   const identityCall = (functionName: string, args: unknown[]) => send(desk)({ address: identity, abi: mock.abi, functionName, args });
 
   /** Registers an agent owned by `by`, and names the desk as its provider with the desk's signature. */
-  async function addAgent(by: PrivateKeyAccount): Promise<bigint> {
+  /** An agent on the Identity Registry that no provider has put on the Engagement Registry. */
+  async function mint(by: PrivateKeyAccount): Promise<bigint> {
     await identityCall("register", [by.address]);
-    const agentId = (await reads.readContract({ address: identity, abi: mock.abi, functionName: "count" })) as bigint;
+    return (await reads.readContract({ address: identity, abi: mock.abi, functionName: "count" })) as bigint;
+  }
+
+  async function addAgent(by: PrivateKeyAccount): Promise<bigint> {
+    const agentId = await mint(by);
     const nonce = freshNonce();
     const deadline = (await clock()) + 3_600n;
     const signature = await desk.signTypedData(providerTypedData(31337, registry, { agentId, provider: desk.address, owner: by.address, nonce, deadline }));
@@ -119,6 +124,7 @@ export async function world() {
     deskWrites,
     accounts,
     addAgent,
+    mint,
     attest,
     hire,
     end: (id: bigint) => deskWrites.endEngagement(id),

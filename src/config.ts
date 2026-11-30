@@ -316,7 +316,9 @@ export function publicView(config: Config) {
     reviewWindow: config.reviewWindow,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
-    email: config.email.provider !== null,
+    takesWork: config.model.apiKey !== null,
+    // As src/email.ts's providerFrom: mail runs only with all four.
+    email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),
     buy: config.buy.sellerUrl !== null,
     seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString() },
   };

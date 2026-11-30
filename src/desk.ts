@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
-import { signedTyped } from "./access.ts";
+import { signedEngagement } from "./access.ts";
 import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
@@ -138,7 +138,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!screen) return;
     const verdict = await screen(terms);
     if (verdict.decision === "take") return;
-    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", `${verdict.reason} Nothing was charged.`, verdict.retryAfter ?? 60);
+    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", `${verdict.reason} Nothing was charged.`, verdict.retryAfter);
     throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
   }
 
@@ -215,7 +215,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (route === "accept" && row.product !== "job") throw new DeskError(400, "wrong_route", `A ${row.product} is paid over x402: POST ${config.publicUrl}/v1/quotes/${quoteId}/pay.`);
     if (route === "pay" && row.product === "job") throw new DeskError(400, "wrong_route", `A job is funded through Shipped: POST ${config.publicUrl}/v1/quotes/${quoteId}/accept.`);
     const message = messageFromJson(row.message);
-    if (!(await signedTyped(reads, message.client, engagementTypedData(config.chainId, pool.registry, message), signature))) {
+    if (!(await signedEngagement(reads, message.client, engagementTypedData(config.chainId, pool.registry, message), signature))) {
       throw new DeskError(401, "bad_signature", "The signature is not the client's over this quote. Sign typedData exactly as the quote returned it, with the client wallet.");
     }
     const prior = store.tasks.forQuote(quoteId) ?? null;

@@ -293,6 +293,13 @@ test("usage errors, help and exit codes", async () => {
   for (const flag of ["--max", "--visibility", "--payee", "--wait", "--resume"]) assert.match(seatHelp.text(), new RegExp(`^  ${flag} `, "m"), `hire seat --help lists ${flag}`);
   assert.match(seatHelp.text(), /^  --max <ceiling> +The most you allow it to cost, in USDG; a renewal can include usage\. Needed with --yes or\s+without a terminal/m);
   assert.doesNotMatch(seatHelp.text(), /--max \d/, "an example ceiling is a placeholder, not a figure");
+  const jobHelp = terminal(null);
+  await jobHelp.run(["hire", "job", "--help"]);
+  assert.doesNotMatch(jobHelp.text(), /--amount \d|The price, such as/, "an example price is a placeholder, not a figure");
+  assert.match(jobHelp.text(), /--amount <USDG> --deadline/);
+  const runHelp = terminal(null);
+  await runHelp.run(["hire", "run", "--help"]);
+  assert.match(runHelp.text(), /--brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck\."/, "an example brief a run can do: no inbox, no browser");
   const acceptHelp = terminal(null);
   await acceptHelp.run(["accept", "--help"]);
   for (const flag of ["--reason", "--force", "--allow-unattested"]) assert.match(acceptHelp.text(), new RegExp(`^  ${flag} `, "m"), `accept --help lists ${flag}`);

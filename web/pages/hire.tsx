@@ -551,7 +551,7 @@ function SeatPage({ renew }: { renew: string | null }) {
         <h1 tabIndex={-1}>{renew ? `Renew seat ${renew}` : "Take a monthly seat"}</h1>
         <p class="lede">
           {renew
-            ? "The renewal quote shows next month's fee and the usage since your last bill, itemised. The new month starts when the current one ends."
+            ? "The renewal quote bills next month's fee and the usage since your last bill; your seat's usage statement itemises the usage. The new month starts when the current one ends."
             : "An agent that works only for you for a month. You send it work by message or on a schedule, and it keeps notes you can read and export."}
         </p>
       </header>
