@@ -8,8 +8,8 @@ export const TAGS = [
   ["tasks", "Tasks and reports", "Following a task, reading its report, its envelope and its interim evidence."],
   ["seats", "Seats", "Everything the wallet that holds a seat can read and do."],
   ["catalog", "Catalog", "Listed products and their skills, submissions and withdrawals."],
-  ["record", "Record", "An agent's skill record."],
-  ["operations", "Operations", "Health, readiness and this document."],
+  ["record", "Record", "An agent's skill record: what it loads now and every change, with hashes."],
+  ["operations", "Operations", "Health, readiness and the OpenAPI document itself."],
   ["operator", "Operator", "Routes only a desk's operator wallets can call."],
 ];
 
@@ -84,7 +84,7 @@ const SCHEME_LINK = {
 };
 
 function operation(path, method, op) {
-  const out = [`### \`${method.toUpperCase()} ${path}\``, "", op.summary];
+  const out = [`## \`${method.toUpperCase()} ${path}\``, "", op.summary];
   const auth = (op.security ?? []).map((s) => Object.keys(s)[0]);
   if (auth.length) out.push("", `Signed with: ${auth.map((a) => `[${a}](${SCHEME_LINK[a] ?? "/reference/authentication/"})`).join(", ")}.`);
   const params = op.parameters ?? [];
@@ -127,7 +127,7 @@ export function apiPages(file) {
 
   const overview = {
     slug: "reference/api",
-    data: { title: "HTTP API", description: `Every route of the desk, generated from its OpenAPI document. ${doc.info.version}.` },
+    data: { title: "HTTP API" },
     body: [
       `Every route the desk serves, generated from the OpenAPI document the desk publishes at \`/openapi.json\` (version ${doc.info.version}). The pages are rebuilt from the code on every release of these docs, so they never disagree with it.`,
       "",

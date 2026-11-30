@@ -12,11 +12,11 @@ the reader's own wallet.
 | `/` (also `/hire`) | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The forms, each with a label that fills in as you write |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
-| `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired |
+| `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
-| `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets`, `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes`, `settings` (delete data) |
-| `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review |
+| `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
+| `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
 | `/work` | The hires, seats and listings this browser started or opened |
 
 `web/routes.ts` is the one table of these paths. The router uses it, and the build writes its Hono patterns into
@@ -115,6 +115,8 @@ background refreshes never open the wallet and wait for the reader instead.
 ## Run it against a development desk
 
 The quickest full setup is the test world: anvil, the desk with the till and x402, a wallet injected into the page.
+The flows drive Playwright's Chromium, so install it once with `npx playwright-core install chromium` (add
+`--with-deps` on Linux). Without it every flow is skipped and the command still passes.
 
 ```sh
 node ops/build-web.ts
@@ -151,5 +153,5 @@ of the build it serves.
   and pins its files, the policy forbids inline script, eval and foreign origins, the mount serves the right paths
   with the right headers and leaves the desk's own alone.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
-- `test/web-browser.test.ts`: seven flows in Chromium against the desk on anvil. Skipped when Playwright's Chromium
+- `test/web-browser.test.ts`: eight flows in Chromium against the desk on anvil. Skipped when Playwright's Chromium
   is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

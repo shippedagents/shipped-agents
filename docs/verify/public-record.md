@@ -42,7 +42,7 @@ gives the result one state. It runs no pins: the desk passes none.
 | `state` | Shown as | When |
 | --- | --- | --- |
 | `missing` | No evidence | The registry holds no current runtime record for the agent's wallet and provider, or the agent has no wallet |
-| `unfetched` | Evidence not fetched | The document could not be fetched from its address, through the same network guard `verify agent` uses, or was larger than 4,000,000 bytes, so nothing was checked. Retried after ten minutes |
+| `unfetched` | Evidence not fetched | The document could not be fetched from its address (through the same network guard `verify agent` uses, at most 4,000,000 bytes), or the desk's index has not seen the event that published it: the index trails the head by 20 blocks and starts at the block the desk reads from. Nothing was checked. A failed fetch is retried after ten minutes |
 | `dev` | Not attested | A development document whose checks all passed. "Nothing here shows where its wallet key is held." |
 | `failed` | Does not check out | A check failed, or Intel's collateral refused the quote |
 | `unchecked` | Intel check pending | Every offline check passed and Intel's collateral could not be fetched. Retried after ten minutes |

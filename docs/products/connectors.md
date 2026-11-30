@@ -1,7 +1,7 @@
 # MCP connectors and secrets by reference
 
 A skill can call your API with a key the client stores, or connect your MCP server with a token, and the agent never
-sees either: it names the secret, and the runtime fills the value in on the way out. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+sees either: it names the secret, and the runtime fills the value in on the way out.
 
 ## What each one does
 
@@ -19,8 +19,8 @@ and secrets on a seat](../hire/seat-skills.md) shows the client's side.
 
 ## Declare the secrets
 
-List each secret the skill uses under `secrets` in `shipped.json`, and every host it reaches under `hosts`. The
-example [examples/crm-lookup](../../examples/crm-lookup) reads a client's CRM both ways:
+List each secret the skill uses under `secrets` in `shipped.json`, and every host it reaches under `hosts`. [The
+crm-lookup example](../../examples/crm-lookup) reads a client's CRM both ways:
 
 ```jsonc
 {
@@ -49,7 +49,7 @@ most 64 characters. A skill that names secrets has to declare at least one host,
 skill's own hosts. A secret belongs to one skill: a stored `CRM_API_KEY` for `crm-lookup` is invisible to any other
 skill that lists the same name.
 
-Check the skill before anything else. The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output):
+Check the skill before anything else, from a checkout of the repository:
 
 ```sh
 npm run cli -- skills check examples/crm-lookup
@@ -188,7 +188,7 @@ Store CRM_API_KEY for crm-lookup on seat 26697
 Stored CRM_API_KEY for crm-lookup on seat 26697. The value is not shown again.
 ```
 
-26697 is the seat's agent id on the development desk these commands ran on; use your seat's. The full rehearsal of a
+This ran on a development desk, where 26697 is the seat's agent id; use your seat's. The full rehearsal of a
 seat month ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)) runs a skill whose key is filled in by reference
 against a mock host, and checks that the key reached only that host's header and was scrubbed from the echo and the
 transcript.

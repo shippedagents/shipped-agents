@@ -57,7 +57,9 @@ certificate inside the CVM with a DNS-01 challenge, so the private key never lea
 
 - The agents' wallet keys and the desk's key. They are generated inside the CVM, sealed under a key only this app's
   CVMs can obtain from the KMS, and never leave the CVM in the clear. Nobody with access to the host, the disk or the
-  network can read them.
+  network can read them. Which code counts as this app's is decided by the key service: with Phala Cloud's KMS, Phala,
+  and whoever controls the Phala Cloud workspace (the operator), could start code that reads the sealed wallet keys
+  ([Who can run other code against the keys](#who-can-run-other-code-against-the-keys)).
 - Sealed notes and anything else the agents seal.
 - The binding between an agent's wallet and the code it runs: the quote's report data names the agent and its wallet,
   and the measurements name the code.
@@ -71,37 +73,40 @@ certificate inside the CVM with a DNS-01 challenge, so the private key never lea
   [TCB status](verify/evidence.md#tcb-status).
 - **Availability.** The host can stop or delete the CVM. Keys survive only as sealed copies (see backups in
   release.md).
-- **Unmeasured inputs.** The encrypted secrets (`SA_ANTHROPIC_API_KEY`, `SA_RPC_URL` and `SA_RPC_URL_<id>`,
-  `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES`, `CLOUDFLARE_API_TOKEN`) are not in the compose
-  hash. Whoever deploys can replace them. A different RPC can lie about chain state, though it cannot sign or spend; a
-  different model key changes who is billed; a different payee list changes which payments are refused.
+- **Unmeasured inputs.** The encrypted secrets are not in the compose hash: `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`,
+  `SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` and `SA_BLOCKED_PAYEES` (or its older name
+  `BLOCKED_PAYEES`) for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`. Whoever deploys
+  can replace them. A different RPC can report false chain state to the desk, which acts on what it reports; it cannot
+  sign for the desk. A different model key changes who is billed; a different payee list changes which payments are
+  refused; a different mail key or webhook secret changes which mail account an agent's mail goes through and who can
+  deliver mail to it; a different Cloudflare token changes who can edit the desk's DNS records.
   Each secret reaches only the setting of its own name: the measured compose may admit only these secrets as encrypted
-  variables, and only on the line `NAME: ${NAME}` of the service that takes them. Every other setting is written into
+  variables, and only on a line `NAME: ${NAME}` or `NAME: ${NAME?message}` of the service that takes them. Every other setting is written into
   the measured compose, and the desk refuses to boot, and `verify` fails `settings_measured`, when a compose admits
   another variable, takes settings or code from outside itself, or is not plain YAML.
-- **Code in the TLS ingress container.** `dstack-ingress` needs dstack's socket to obtain the desk's certificate, and
-  the socket derives keys and makes quotes for whatever container holds it, with no limit per container. Code running
-  in that container could therefore derive the sealing key and make quotes for a wallet it holds. Its image is pinned
-  by digest in the measured compose, like the desk's.
+- **Code in the TLS ingress container.** `dstack-ingress` holds dstack's socket to obtain the desk's certificate, so
+  its code is trusted as the desk's is: it could derive the sealing key and make quotes. Its image is pinned by digest
+  in the measured compose, like the desk's.
 
 Nothing here is unbreakable. Intel's hardware, dstack's code and the KMS are each part of what is trusted.
 
 ### Who can run other code against the keys
 
-This decides whether "the operator is kept out" is true.
+This decides whether "the operator is kept out" is true. dstack offers two key services. No deployment exists yet, so
+neither is in use.
 
-**With Phala Cloud's KMS (the default, and the mode this code has been tested in).** Phala's backend decides which
-compose hashes receive the app's keys, and the workspace that deploys the CVM can push a new compose. So Phala, and
-whoever controls the Phala Cloud workspace (the operator), could start code that reads the sealed wallet keys. In this
-mode the evidence still shows exactly which code produced it, but it does not keep the operator out.
+**With Phala Cloud's KMS (Phala Cloud's default).** Phala's backend decides which compose hashes receive the app's
+keys, and the workspace that deploys the CVM can push a new compose. So Phala, and whoever controls the Phala Cloud
+workspace (the operator), could start code that reads the sealed wallet keys. In this mode the evidence still shows
+exactly which code produced it, but it does not keep the operator out.
 
-**After moving to the on-chain KMS on Base.** Keys go only to compose hashes the app's `DstackApp` contract allows,
-and only its owner can add one. With the owner a Safe on Base, every code change is a public Safe transaction calling
+**With the on-chain KMS on Base.** Keys go only to compose hashes the app's `DstackApp` contract allows, and only its
+owner can add one. With the owner a Safe on Base, every code change is a public Safe transaction calling
 `addComposeHash` before the new code can get keys, and anyone can read the allow-list. What stays trusted: the Safe's
 signers, who can approve new code (so the operator is constrained only as far as every approval is public and
 visible before it takes effect); Phala's 2-of-3 Safe that owns the shared KMS contract and its list of allowed OS
-images; and the KMS itself, which runs in its own TEE. Until a deployment has made that move, nothing about it keeps
-the operator out. The setup is in release.md.
+images; and the KMS itself, which runs in its own TEE. [release.md](release.md#one-time-setup) gives the steps for this
+mode.
 
 ## Keys and sealing
 
@@ -131,9 +136,9 @@ directories. Decrypted key buffers and the derived AES key are overwritten after
 strings, which cannot be wiped, so a key loaded for signing stays in the process's memory until it is collected; that
 memory is inside the TD.
 
-The data volume also holds the sqlite store (agents, tasks, quotes, ledgers) in the clear. dstack encrypts the whole
-data disk with a key bound to the app id and instance, so it is unreadable outside this CVM. Backups seal it (see
-release.md).
+The data volume also holds, unsealed, the sqlite store (agents, tasks, quotes), each agent's private ledger, each
+task's transcript and the catalog's skill files. dstack encrypts the whole data disk with a key bound to the app id and
+instance, so they are unreadable outside this CVM. Backups seal them (see release.md).
 
 ## Runtime evidence
 
@@ -169,7 +174,7 @@ git clone --depth 1 --branch v0.6.6 https://github.com/Dstack-TEE/dstack.git && 
 # macOS only: gate sev-snp-attest's Firmware and ioctl code behind #[cfg(target_os = "linux")] with stubs that bail.
 cargo build --release --manifest-path dstack/Cargo.toml -p dstack-guest-agent-simulator -p mock-attestation
 cd sdk/simulator && ../../dstack/target/release/dstack-simulator -c dstack.toml &
-DSTACK_SIMULATOR_ENDPOINT=$PWD/dstack.sock npm test     # runs test/enclave.test.ts's simulator test
+DSTACK_SIMULATOR_ENDPOINT=$PWD/dstack.sock node --disable-warning=ExperimentalWarning --test test/enclave.test.ts
 ```
 
 The stock fixture measures a compose other than the `app-compose.json` the simulator serves, so `openEnclave` correctly

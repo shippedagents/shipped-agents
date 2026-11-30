@@ -5,8 +5,9 @@ import Default from "@astrojs/starlight/components/MarkdownContent.astro";
 <Default><slot /></Default>
 
 <script>
-  // Tabs from <!-- tabs --> blocks. Without this script every panel shows, each under its own heading. A choice is
-  // kept for the whole site, so picking "CLI" once shows the CLI everywhere it is offered.
+  // Tabs from <!-- tabs --> blocks. Without this script every panel shows, each under its own label. A choice is kept
+  // for the whole site, so picking "CLI" once shows the CLI everywhere it is offered. A link to something inside a
+  // closed tab opens that tab, for its group only.
   const KEY = "sa:tab";
   const groups = [...document.querySelectorAll<HTMLElement>("[data-tabs]")];
 
@@ -23,6 +24,16 @@ import Default from "@astrojs/starlight/components/MarkdownContent.astro";
     }
     if (focus) tab.focus();
     return true;
+  }
+
+  function reveal() {
+    const id = decodeURIComponent(location.hash.slice(1));
+    const target = id ? document.getElementById(id) : null;
+    const panel = target?.closest<HTMLElement>('[role="tabpanel"]');
+    if (!target || !panel?.hidden) return;
+    const group = panel.closest<HTMLElement>("[data-tabs]")!;
+    select(group, panel.dataset.label!);
+    (target === panel ? group : target).scrollIntoView();
   }
 
   const saved = localStorage.getItem(KEY);
@@ -51,4 +62,36 @@ import Default from "@astrojs/starlight/components/MarkdownContent.astro";
       select(group, tabs[(to + tabs.length) % tabs.length]!.dataset.label!, true);
     });
   }
+  reveal();
+  window.addEventListener("hashchange", reveal);
+
+  // A table, diagram or code block wider than the column scrolls sideways, and only then is it a keyboard stop, named
+  // for screen readers. Expressive Code does this for code blocks; this does it for tables and diagrams.
+  const headings = [...document.querySelectorAll<HTMLElement>(".sl-markdown-content :is(h2, h3, h4)")];
+  const nameOf = (box: HTMLElement) =>
+    box.closest("details")?.querySelector("summary")?.textContent?.trim() ||
+    headings.findLast((h) => h.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING)?.textContent?.trim() ||
+    document.title;
+
+  // A table scrolls inside its .sa-table box; the table itself takes focus, so the arrow keys scroll that box.
+  function fit(box: HTMLElement) {
+    const target = box.classList.contains("sa-table") ? box.querySelector<HTMLElement>("table") : box;
+    if (!target) return;
+    const scrolls = box.scrollWidth > box.clientWidth + 1;
+    if (scrolls === target.hasAttribute("tabindex")) return;
+    const table = target.tagName === "TABLE";
+    if (scrolls) {
+      target.tabIndex = 0;
+      if (table) target.setAttribute("aria-label", nameOf(target));
+    } else {
+      target.removeAttribute("tabindex");
+      if (table) target.removeAttribute("aria-label");
+    }
+  }
+  const all = [...document.querySelectorAll<HTMLElement>(".sl-markdown-content .sa-table, .sa-diagram")];
+  const boxes = new ResizeObserver((entries) => entries.forEach((e) => fit(e.target as HTMLElement)));
+  for (const box of all) boxes.observe(box);
+  // A web font that arrives after layout widens a table's content without resizing its box.
+  document.fonts.ready.then(() => all.forEach(fit));
+  window.addEventListener("load", () => all.forEach(fit));
 </script>

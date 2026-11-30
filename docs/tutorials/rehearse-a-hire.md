@@ -10,7 +10,7 @@ release runs, in development mode inside one script. It forks Robinhood Chain ma
 ERC-8004 Identity Registry, Shipped's live job registry and live USDG. Every sender is a fresh key or an account the
 fork impersonates, so nothing reaches the real network.
 
-Four things differ from a deployed desk:
+These things differ from a deployed desk:
 
 - **The model is scripted.** Each agent's turns are fixed in advance: write a note, pay for a dataset, try a payment
   over the cap, deliver. Every one of those tool calls still runs through the agent's real tools, the spend policy and
@@ -21,6 +21,12 @@ Four things differ from a deployed desk:
   request.
 - **Time is moved.** The desk's clock and the chain's move forward together, so a seat's month, its renewal and its
   grace period pass in seconds.
+- **Every outbound request goes to the mock.** The agents' network guard is replaced by one that sends any host to the
+  mock, so the guard's address checks are not part of the rehearsal; they have their own tests.
+- **The settings are small and fast.** The desk uses test prices and a small seat spending allowance, releases a
+  seat's fee daily, and its agents pay on Robinhood Chain only.
+- **No public pages.** The script starts the desk's core without the record pages, the numbers, MCP, A2A or the web
+  app; [Run a development desk](development-desk.md) serves them.
 
 Amounts in the output that would read as the desk's prices or fees are cut (`…`).
 
@@ -74,7 +80,7 @@ It finishes in under a minute:
   [desk] seats: released and wiped; the agent is offered again
 - grace ended: notes, memory, uploaded and picked skills, the secret and message contents wiped and checked on disk and in sqlite; both months' fees reached revenue
 - seat 26697 is offered to the next client with nothing of the last one's
-- ledger: bond:1000000, payment:1000000, float:10890000, sweep:9900000
+- ledger: bond:…, payment:1000000, float:…, sweep:…
 PASS
 ```
 
@@ -107,7 +113,8 @@ its runtime evidence, marked `dev`. One agent takes jobs and runs; the other is 
    on the job is the report's public envelope (its hashes, summary and attestation, without the body), and the
    reviewer reads the full report by signing a read request.
 5. The reviewer accepts on Shipped's job registry. The agent collects what the job pays it and sends the price, less
-   the registry's fee, to the revenue wallet. Its bond comes back to it as float for the next job.
+   the registry's fee, to the revenue wallet. What stays with it, its bond less the registry's fee on it, is float
+   for the next job.
 
 [Review and accept the work](../hire/review.md) and [How a job settles](../concepts/bond-registry.md) cover the
 outcomes.

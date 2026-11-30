@@ -36,7 +36,7 @@ cbbe994ea98b06b61133da70b21c9c755c2a71b8bcc229e4161cba585d52223f
 shipped-agents/binding
 ```
 
-The first line equals the document's `binding`, and [Check it by hand](by-hand.md#the-agents-evidence) shows how to
+The first line equals the document's `binding`, and [Check it by hand](by-hand.md#the-quote) shows how to
 read both from the quote.
 
 ## The evidence document
@@ -61,7 +61,7 @@ reformat it before hashing.
 | `instanceId` | hex or null | The CVM instance id, as dstack reports it | `null` |
 | `osImageHash` | hex or null | The dstack OS image hash, as dstack reports it | `null` |
 | `appCompose` | string | dstack's app compose, verbatim: the docker compose file with the image digest and every setting, and the CVM's flags | `{"runner":"dev","note":"not a trusted execution environment"}` |
-| `vmConfig` | string or null | The VM configuration dstack booted with (CPU count, memory, OS image), needed to recompute RTMR0 | `null` |
+| `vmConfig` | string or null | The VM configuration dstack booted with (CPU count, memory, OS image), needed to recompute RTMR0. Not compared with the attestation; to compute RTMR0, read `config` from the attestation itself | `null` |
 | `quote` | hex or null | The raw TDX quote | `null` |
 | `eventLog` | array | The full event log: boot events for RTMR0 to RTMR2 and dstack's runtime events for RTMR3 | `[]` |
 | `attestation` | hex or null | dstack's v1 attestation (MessagePack) that `quote`, `eventLog` and `vmConfig` were taken from | `null` |
@@ -153,11 +153,12 @@ supply is listed separately as not checked, never as passed.
 | `app_id`, `instance_id`, `os_image` | The document's identifiers are the measured ones | The `app-id`, `instance-id` and `os-image-hash` payloads equal `appId`, `instanceId` and `osImageHash` |
 | `key_provider` | Keys come from a key management service | The `key-provider` payload is `{"name":"kms","id":<hex>}`, and the compose sets `kms_enabled` |
 | `images_pinned` | The containers cannot change without changing the measurement | Every `image:` in the compose file is pinned as `name@sha256:<64 hex>` |
-| `settings_measured` | The desk's settings are fixed by the measurement | The `shipped-agents` service has an `environment:` block with every `SA_` setting other than a secret written literally, and `SA_DEV` absent or `0`. Each encrypted variable reaches only the setting of its own name: `allowed_envs` names only secrets a service takes, each appears only on its own `NAME: ${NAME}` line, the compose uses no `env_file`, `extends`, `include` or `build`, and every line is plain YAML. A failure reads "Not fixed by the measurement: …" |
+| `settings_measured` | The desk's settings are fixed by the measurement | The `shipped-agents` service has an `environment:` block, `SA_DEV` is absent or `0`, and nothing but a secret is taken from outside the file: `allowed_envs` names only secrets a service takes; a secret appears only as `NAME: ${NAME}` or `NAME: ${NAME?message}` in the `environment:` of the service that takes it; no other line holds `$` or a name `allowed_envs` lists; no `env_file`, `extends`, `include` or `build`; every line is plain YAML (no escapes, anchors, tags or block scalars). A failure reads "Not fixed by the measurement: …" |
 | `intel` | The hardware is genuine and up to date | The quote's signature chain reaches Intel's root, the QE identity holds, and the TCB status is accepted (below) |
 
 The secrets that may come from encrypted variables instead of the compose are `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`,
-`SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` and `BLOCKED_PAYEES`
+`SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` and `SA_BLOCKED_PAYEES` (or its older name
+`BLOCKED_PAYEES`) for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`
 ([The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not) says what each could change).
 
 Two items are listed as not covered by the evidence, whatever you pin, and only when they apply:

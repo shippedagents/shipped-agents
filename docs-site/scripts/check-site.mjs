@@ -7,15 +7,24 @@
 // - no inline script, <style> element, style attribute or event handler is left, so the content security policy can
 //   forbid them all;
 // - every section id a page lists in pages.mjs as `anchors` is on the built page, since links to the app's former
-//   docs pages are redirected there with those fragments.
+//   docs pages are redirected there with those fragments;
+// - the build has exactly the pages pages.mjs and the API reference make, so a failed build's leftovers or an empty
+//   dist/ cannot pass.
+//
+// The build runs it last, so a site it rejects is never published. It needs only the production dependencies.
 //
 //   node scripts/check-site.mjs        exit 1 on any problem
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fromHtml } from "hast-util-from-html";
 import { PAGES } from "../pages.mjs";
+import { TAGS } from "./api.mjs";
 
 const DIST = join(import.meta.dirname, "..", "dist");
+if (!existsSync(DIST)) {
+  console.log("check-site: there is no dist/; build the site first (npm run build).");
+  process.exit(1);
+}
 const SITE = "https://docs.shippedagents.com";
 const own = (url) => {
   try {
@@ -107,6 +116,8 @@ for (const page of PAGES.filter((p) => p.anchors)) {
   if (!ids) problems.push(`${page.slug}/: the page is missing.`);
   else for (const id of page.anchors) if (!ids.has(id)) problems.push(`${page.slug}/index.html: no #${id}, which links to the app's former docs arrive with.`);
 }
+const expected = PAGES.filter((p) => p.source).length + 1 + TAGS.length + 2;
+if (pages.size !== expected) problems.push(`dist/ has ${pages.size} pages and the site has ${expected} (pages.mjs, the API reference, the home page and the 404). Build again.`);
 
 const expires = /^Expires: (.+)$/m.exec(readFileSync(join(DIST, ".well-known", "security.txt"), "utf8"))?.[1];
 if (!expires || Date.parse(expires) - Date.now() < 30 * 86_400_000) problems.push(".well-known/security.txt: Expires is missing or less than 30 days away; move it a year ahead.");

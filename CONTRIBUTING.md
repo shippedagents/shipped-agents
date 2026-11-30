@@ -70,7 +70,10 @@ npm run smoke:desk
 ```
 
 When a route or its schema changes, regenerate the API reference with `npm run api-docs` (a test fails while
-`docs/api.md` is stale). When the contract changes, regenerate the ABI and bytecode with `npm run abi`.
+`docs/api.md` is stale). When a setting, a command's help, an error code or an MCP tool changes, regenerate the
+references taken from the code with `node --disable-warning=ExperimentalWarning ops/docs-reference.ts`: it reads
+`.env.example` and scans `src/`, `ops/` and `test/`, stops when the code reads a setting `.env.example` does not list or
+the other way round, and CI runs it with `--check`. When the contract changes, regenerate the ABI and bytecode with `npm run abi`.
 
 ## Sensitive areas
 

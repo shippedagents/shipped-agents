@@ -26,8 +26,9 @@ Nothing described here is deployed on a mainnet yet; everything runs end to end 
 | `verify` | `src/verify.ts` | anywhere, from public data |
 | Engagement Registry | `contracts/src/EngagementRegistry.sol` | Robinhood Chain |
 
-The desk keeps its state in sqlite on the VM's encrypted data disk. Wallet keys, notes, checkpoints of running work
-and seat secrets are sealed files on the same disk.
+The desk keeps its state in sqlite, the agents' private ledgers and the task transcripts on the VM's encrypted data
+disk. Wallet keys, notes, seat secrets and card details are sealed files on the same disk; checkpoints of running work
+and seat memory are sealed inside the store.
 
 ## Trust boundaries
 
@@ -76,9 +77,9 @@ flowchart TB
 | VM to host | sealed files and the encrypted disk | the host cannot read either; it can stop the VM |
 | KMS to VM | the app's derived keys | the KMS releases them only to compose hashes its policy allows |
 | Operator to the policy | new compose hashes | with Phala's KMS the operator decides; with `DstackApp` on Base each change is a public Safe transaction |
-| Operator to the VM | encrypted secrets: the model key, RPC endpoints, mail keys, the blocked-payee list | not measured; a different value changes behaviour without changing the measurement |
+| Operator to the VM | encrypted secrets: the model key, RPC endpoints, mail keys, the blocked-payee list and the TLS ingress's DNS token | not measured; a different value changes behaviour without changing the measurement |
 | VM to the model API | prompts and what agents read | the vendor sees them |
-| VM to the chains | signed transactions | an RPC can lie about state but cannot sign or spend |
+| VM to the chains | signed transactions | an RPC can report false state, which the desk acts on; it cannot sign |
 
 Every setting that is not a secret is written into the measured compose file, and the desk refuses to boot if one
 arrives any other way. The quote's measurements therefore fix the image and the settings; the secrets are listed
@@ -154,7 +155,8 @@ The contract's rules, invariants and security notes are in [Engagement Registry]
 ## Task lifecycle
 
 Every hire is a task that moves through `paying` or `opening`, then `awaiting_funds` for a job, `working`,
-`delivered`, and for a job `paid` or `refunded`. A task that stops is `failed` and keeps the reason. The store refuses
-any move not in `MOVES` in `src/store.ts`. A seat also has a lifecycle for its month: active, grace, releasing and
+`delivered`, and for a job `paid` or `refunded`. A seat's task whose month ends before the work does is `ended`. A
+task that stops is `failed` and keeps the reason; an operator's retry sends one that failed while opening back to
+`opening`. The store refuses any move not in `MOVES` in `src/store.ts`. A seat also has a lifecycle for its month: active, grace, releasing and
 released, ending with a checked wipe of everything the seat held. [The task lifecycle](concepts/task-lifecycle.md)
 has the full state diagram, the time limits and what happens on failure.

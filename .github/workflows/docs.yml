@@ -2,7 +2,8 @@ name: Docs
 
 # Builds docs.shippedagents.com from docs/ and checks it: the generated references match the code, every diagram is
 # drawn, the copy has none of the banned constructions and no unknown word, the built site has no broken link or
-# anchor, no inline code and no request to another origin, and axe finds no accessibility violation.
+# anchor, no inline code and no request to another origin (the build itself checks this, as it does on the host), and
+# in Chromium, under the site's real headers, axe finds no accessibility violation and nothing breaks the policy.
 on:
   push:
     branches: [main]
@@ -75,17 +76,15 @@ jobs:
       - name: Copy
         working-directory: docs-site
         run: node scripts/check-copy.mjs
-      - name: Spelling, against the project's word list
-        working-directory: docs-site
-        run: npm run spell
-      - name: Build
+      - name: Build, then links, anchors, origins and inline code in the built site
         working-directory: docs-site
         run: npm run build
-      - name: Links, anchors, origins and inline code in the built site
+      - name: Spelling, against the project's word list (after the build, which writes the API reference)
         working-directory: docs-site
-        run: node scripts/check-site.mjs
+        run: npm run spell
       - name: Install the Chromium that playwright-core expects
+        working-directory: docs-site
         run: npx playwright-core install --with-deps chromium
-      - name: Accessibility (axe, WCAG 2.2 AA) at desktop and phone widths
+      - name: Accessibility (axe, WCAG 2.2 AA) and the policy, at desktop and phone widths, under headers.json
         working-directory: docs-site
         run: node scripts/check-a11y.mjs

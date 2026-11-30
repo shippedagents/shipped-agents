@@ -1,11 +1,11 @@
 # When something fails
 
-What each refusal from the desk, the CLI and the client library means, and what to do next. Most refusals come
+What the refusals a client meets from the desk, the CLI and the client library mean, and what to do next. Most come
 before anything is signed or paid.
 
-Every message says what happened and what to do, and the codes below are stable to branch on. The
-commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)); [Errors and rate limits](../reference/errors.md)
-lists every code the desk can send.
+Every message says what happened and what to do, and the codes below are stable to branch on.
+[Errors and rate limits](../reference/errors.md) lists every code the desk can send. Commands run from a checkout of
+the repository ([Before you hire](../hiring.md)).
 
 ## How a refusal reads
 
@@ -58,7 +58,7 @@ Other codes on a plain `ShippedError`:
 
 | `code` | What happened | What to do |
 | --- | --- | --- |
-| `limit_required` | A payment with no ceiling. | Set `limit` on the client or `maxPrice` on the call; in the CLI, `--max`. |
+| `limit_required` | A payment with no ceiling. | Set `limit` on the client or `maxPrice` on the call. In the CLI, pass `--max` with `--yes` or when there is no terminal; in a terminal you confirm the quoted price instead. |
 | `no_wallet`, `bad_wallet`, `wallet_refused` | No wallet, one that cannot sign, or one that shared no account. | Pass a viem account or an EIP-1193 wallet, open it and allow the site. |
 | `no_rpc`, `no_registry` | No RPC for the chain, or a desk that publishes no Engagement Registry. | Pass `rpc`; use a desk that publishes `engagementRegistry`. |
 | `bad_id` | A task id that is not a UUID, or an agent id that is not a whole number. | Copy the id from the hire's output. |
@@ -113,7 +113,8 @@ SDK's own code and message.
 | `unknown_quote` | 404 | No quote has that id. | Ask for a quote first. |
 | `agent_unavailable` | 503 | The agent was retired, or cannot open the job right now (short of gas or of its bond). | Ask again in a few minutes for a new quote. |
 | `not_opened` | 503 | The job could not be opened; the detail says why, such as the agent's bond refused by its own spending caps. | Ask for a new quote; a lower price may be needed. Nothing was funded. |
-| `declined`, `screening_unavailable` | 422, 503 | The desk does not take this brief, or could not screen it now. Nothing was charged. | Rewrite the brief, or try again after `Retry-After`. |
+| `declined` | 422 | The desk's review of the brief refused it; the detail gives the reason ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). Nothing was recorded or charged. | Rewrite the brief so the agent can do it as written, or take a seat for standing work and email. |
+| `screening_unavailable` | 503 | The review could not run now, or this wallet has had 10 briefs reviewed in the last hour or 40 in the last day. Nothing was charged. | Try again after `Retry-After`: up to an hour for the hourly limit, a day for the daily one. |
 | `chain_unavailable` | 503 | The desk could not read the chain to check a smart account's signature. | Try again in a minute. |
 | `bad_payment` | 400 | The x402 payment is not an exact EIP-3009 USDG authorization, or it stays valid for more than five minutes. Nothing was charged. | Let the client build it, or follow [x402 payments](payments.md#x402-payments). |
 | `already_paying` | 409 | This quote's payment is already being recorded. Nothing more was charged. | Follow the task the detail names; the client does so by itself. |
@@ -129,11 +130,15 @@ hire with nothing funded:
 
 | What the CLI prints | Cause | What to do |
 | --- | --- | --- |
-| `Something went wrong: This wallet holds … USDG, and this needs … USDG.` | Too little USDG for the price. | Add USDG, then `hire job --resume <quoteId>`. |
-| A message that the wallet has too little ETH for gas | Funding sends transactions. | Add a little ETH, then resume. |
+| `<wallet> holds … USDG, and funding job <id> needs … USDG. Nothing was funded. Add USDG to it and run the hire again.` (`no_usdg`) | Too little USDG for the price. | Add USDG, then `npm run cli -- hire job --resume <quoteId>`. |
+| `<wallet> has too little ETH for gas on Robinhood Chain. Nothing was funded. Add a little ETH to it and run this again.` (`no_gas`) | Funding sends transactions. | Add a little ETH, then resume. |
 | `The desk asks you to fund a job whose … differ from the terms you signed. Nothing was funded.` (`CheckFailed`, check `agreement`) | The desk's funding agreement disagrees with your terms. | Do not fund it by hand. Report the task. |
 | `Job <id> on chain does not match the terms you signed: … Nothing was funded.` (check `job`) | The job on the registry differs from your terms, or its deadline is under ten minutes away. | Do not fund it. If only the deadline is close, the job can no longer be done in time. |
-| `Robinhood Chain did not answer on any RPC endpoint.` | No RPC answered. | Pass a working `--rpc` (or `rpc` in the library) and resume. |
+| `Robinhood Chain did not answer on any RPC endpoint. Nothing was funded. Try again in a minute, or through another RPC endpoint.` (`chain_unavailable`) | No RPC answered. | Pass a working `--rpc` (or `rpc` in the library) and resume. |
+| `You declined in your wallet. Nothing was funded.` (exit 4) | The wallet declined the transaction. | Run the hire again with `--resume` when you are ready. |
+
+The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", come back from `accept`, `reject` and
+`withdraw`.
 
 ### Following, reading and ruling
 
@@ -144,45 +149,81 @@ hire with nothing funded:
 | `signature_required`, `bad_signature` (401) | A private report or a seat read without a valid read proof. | Sign the three lines the detail gives with the client's or reviewer's wallet. |
 | `stale` (401) | The signed time is more than five minutes from the desk's clock (ten for a seat action). | Check your clock and sign again. |
 | `not_a_party` (403) | The wallet is neither the client nor the job's reviewer. | Read with the client or reviewer wallet. |
-| `Before the deadline a reviewer can only accept.` | A rejection before the deadline. | Wait for the deadline, or accept. |
-| `The reviewer's window has closed. Anyone can now refund the client.` | A ruling after the review window. | Nothing to rule on: the job settles as if nobody ruled. |
-| `The report failed verification (…)` (exit 3) | `accept` on a report that fails a check. | Read it with `report` first ([Read and verify a report](reports.md)); `--force` accepts it anyway. |
+| `Before the deadline the reviewer can only accept. No ruling was sent. Reject job <id> after <time>.` (`too_early`) | A rejection before the deadline. | Wait for the deadline, or accept. |
+| `The review window of job <id> has closed, so it can no longer be ruled on. No ruling was sent. Anyone can now refund the client.` (`window_closed`) | A ruling after the review window. | Nothing to rule on: the job settles as if nobody ruled. |
+| `Shipped's registry owes <wallet> no USDG. Nothing was withdrawn.` | `withdraw` with nothing held. | Nothing to do: a refund shows once its job settles. |
+| `The report failed verification (…). Nothing was sent.` (exit 3) | `accept` on a report that fails a check. | Read it with `npm run cli -- report <taskId>` first ([Read and verify a report](reports.md)); `accept --force` accepts it anyway. |
 
 ### Seats
 
-A seat answers `409 usage_cap` when a monthly allowance is used up (a top-up raises it), `410 seat_ended` or
-`410 seat_released` once its month is over, `409 not_started` between months, `409 renewal_not_open` when the month has
-more than the renewal window left (`Retry-After` is the wait), `409 renewal_closing` in the last minutes of a month (ask
-again once it ends: the seat waits in grace), `409 seat_closed` for a seat an operator ended, and `503 mail_off` on a
-desk without mail. [Usage, top-ups, renewal and ending a seat](seat-month.md) and
-[Take a seat and send it work](seat.md) cover each one.
+| Code | Status | What happened | What to do |
+| --- | --- | --- | --- |
+| `seat_taken` | 409 | Another client took this seat first. Nothing was charged. | Ask for a new quote. |
+| `no_seat` | 404 | No seat has that id, or this wallet does not hold it. | Check the agent id and the wallet. |
+| `not_the_holder` | 403 | A read proof from a wallet other than the seat's holder. | Sign with the wallet that holds the seat. |
+| `replayed` | 409 | This signed action or message was already used. For a message, the detail names the task it became. | Follow that task, or sign the action again with the current time. |
+| `usage_cap` | 409 | A monthly allowance is used up. | Top up ([Top up](seat-month.md#top-up)). |
+| `seat_ended` | 410 | The month is over and the seat waits in grace. | Renew to continue ([Renew](seat-month.md#renew)). |
+| `seat_released` | 410 | The seat has ended and is being released. | Ask for a new seat. |
+| `not_started` | 409 | Between months: the next paid month has not begun. | Wait for the date in the detail. |
+| `busy` | 409 | Messages are still running, or a wipe is already under way, when you delete the seat's data. | Try again after `Retry-After`. |
+| `too_many_schedules` | 409 | The seat already keeps the most schedules it may. | Delete one first. |
+| `too_often` | 400, 409 | Times in a schedule less than an hour apart, or more scheduled instructions in one day than a seat may run. | Space the times out, or drop some. |
+| `bad_schedule`, `bad_time_zone` | 400 | A time listed twice, or a time zone that is not an IANA name. | Fix the schedule ([Take a seat and send it work](seat.md)). |
+| `bad_topup` | 400 | A top-up under the desk's least or over its most. | Ask within the range in `/v1/config`; pay a larger one in parts. |
+| `too_many_topups` | 429 | Three top-ups are already waiting for payment. | Pay one, or ask again once one expires. |
+| `unknown_topup`, `topup_expired`, `topup_used` | 404, 410, 409 | No such top-up, one past its hour, or one already paid. Nothing more was charged. | Ask for a new top-up. |
+| `renewal_not_open` | 409 | The month has more than the renewal window left. | Ask again after `Retry-After`. |
+| `renewal_closing` | 409 | The month ends in a few minutes. | Ask again once it ends: the seat waits in grace. |
+| `renewal_stale` | 409 | The seat was renewed or ended after this renewal quote was made. Nothing was charged. | Ask for a new renewal quote. |
+| `seat_closed` | 409 | An operator ended the seat, so it cannot be renewed. | Ask for a new seat. |
+| `name_taken` | 409 | A skill with that name is already on the seat as an upload, a catalog pick or a built-in. | Remove the other one first, or rename yours. |
+| `skill_refused` | 422 | The skill did not pass the desk's checks; the detail lists each problem. | Fix them, then upload again ([Skills and secrets on a seat](seat-skills.md)). |
+| `not_listed` | 404 | Nothing is listed in the catalog under that name. | Check the product id in the catalog. |
+| `bad_bundle` | 400 | The upload is not a skill bundle. | Upload what `skills pack` writes. |
+| `bad_name`, `bad_value` | 400 | A secret's name or value breaks the rules for secrets. | Follow [Store a secret](seat-skills.md#store-a-secret)'s rules. |
+| `too_many` | 409 | The seat already keeps the most secrets it may. | Delete one first. |
+| `mail_off`, `no_inbox` | 503, 404 | The desk has no mail set up. | Work through messages and schedules instead. |
+| `bad_cursor` | 400 | A page cursor this desk did not give out. | Start from the first page. |
+
+### Listing a product
+
+| Code | Status | What happened | What to do |
+| --- | --- | --- | --- |
+| `refused` | 422 | The submission breaks a product rule; the detail names each problem. Nothing was queued. | Fix them and submit again ([The product rules](../products/list.md#the-product-rules)). |
+| `not_owner` | 403 | Another wallet lists a product under that id. | Submit from the owner wallet, or choose another id. |
+| `not_pending` | 409 | The submission was already approved, refused or withdrawn. | Read its state with `npm run cli -- catalog submission <id>`. |
+| `payee_taken` | 409 | The payee already counts toward another product. | Sign its release from that product first ([Have each payee sign](../products/list.md#have-each-payee-sign-for-the-product)). |
+| `bad_deadline` | 400 | A signed statement's deadline is in the past or too far ahead. | Sign it again. |
+| `bad_signature` | 401 | The signature is not the named wallet's over this statement. | Sign with that wallet, for this product and this desk. |
+| `replayed` | 409 | This signed statement was already used. | Sign a new one. |
 
 ## Rate limits
 
 | Limit | Applies to | Allows |
 | --- | --- | --- |
 | Per network address | Every request from one IPv4 address or IPv6 /64 | A burst of 120, then 120 a minute |
-| Quotes per network address | `POST /v1/quotes`, and every `POST /mcp` and `POST /a2a` | A burst of 20, then one every two minutes |
-| Quotes per wallet | Quote requests naming one client wallet, from anywhere | A burst of 10, then one every two minutes |
-| Open quotes per wallet | Quotes one wallet holds unaccepted | 5 |
+| Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
+| Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
+| Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
 | Silences per wallet | Delivered jobs refunded without a ruling | 2, then `not_taking_work` |
+| Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
 
-Every quote request the desk can read spends one of the wallet's, even one it then refuses. A desk may set other
-limits; these are the defaults. On a development desk, a sixth quote for a wallet holding five answered 429 with
-`Retry-After: 600` and this body:
+A desk may set other limits; these are the defaults. A sixth quote from one address for a wallet it already holds
+five open quotes for answers 429 with `Retry-After: 600` and this body:
 
 ```text
-{"error":"too_many_open_quotes","detail":"This wallet holds 5 open quotes. Accept one, or ask again once one expires: each lasts an hour."}
+{"error":"too_many_open_quotes","detail":"You hold 5 open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour."}
 ```
 
-A wallet that had spent its quote requests:
+A wallet that has taken up its quotes for now, at its next accept or payment:
 
 ```text
 HTTP/1.1 429 Too Many Requests
 …
 retry-after: 49
 …
-{"error":"too_many_quotes","detail":"This wallet asked for too many quotes. Try again in 49 seconds."}
+{"error":"too_many_quotes","detail":"This wallet took up too many quotes in a short time. Nothing was charged. Try again in 49 seconds."}
 ```
 
 The library waits out a `Retry-After` of up to 30 seconds by itself and hands a longer one back as `RateLimited`.
@@ -205,7 +246,8 @@ curl -s "$DESK/v1/quotes/cf800473-0b20-4aa2-a619-35eec65a360f" | python3 -c "imp
 accepted paid
 ```
 
-A task there means your signature, or your payment, went through: follow that task. The client re-checks an old quote
+A task there means your signature, or your payment, went through: follow that task. A quote that expired unused over
+a day ago answers `404 unknown_quote`: the desk never took it. The client re-checks an old quote
 before it resumes a hire it has no task for, so once the quote is about to close it stops with `quote_expired`; read
 the quote as above before acting on that message.
 

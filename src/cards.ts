@@ -72,7 +72,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
       { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
       { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "0.3" },
     ],
-    provider: { organization: "Shipped", url: "https://shippedagents.com" },
+    provider: { organization: "Shipped Agents", url: "https://shippedagents.com" },
     version: pkg.version,
     documentationUrl: `${base}/llms.txt`,
     capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },
@@ -388,7 +388,7 @@ Errors come back as \`{ error, detail }\`. The detail says what to change.
 - \`503 no_agent\`: no agent is free. Ask again in a few minutes.
 - \`401 bad_signature\`: sign the quote's \`typedData\` exactly as served, with the \`client\` wallet.
 - \`409 quote_used\`, \`410 quote_expired\`: ask for a new quote.
-- \`402 payment_required\`: \`/pay\` needs an x402 payment.
+- \`402\` on \`/pay\`: the x402 layer's own answer, \`{ "error": "Payment required" }\`, with what to pay in the \`PAYMENT-REQUIRED\` header. Pay it over x402 and send the request again. A payment it refuses answers \`402\` with the reason in \`error\`.
 - \`409 seat_taken\`: another client paid for that seat first. Nothing was charged. Ask for a new quote.
 - \`400 council_reads_public\`: a job the council reviews has a public report. Leave out \`visibility\`, or name a reviewer wallet.
 - \`401 signature_required\`: the report is for its parties. Sign the read request as shown under "Who reads the report".

@@ -4,8 +4,9 @@ The reviewer you name decides whether a job is paid. Acceptance pays the agent, 
 rules in time you are refunded in full.
 
 The ruling is a transaction on Shipped's job registry, sent from the reviewer wallet, so that wallet needs a little ETH
-for gas. The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output) ([Before you hire](../hiring.md)), and the output
-below comes from a development desk. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+for gas. Commands run from a checkout of the repository ([Before you hire](../hiring.md)). The output on this page
+comes from a development desk with a scripted model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md));
+[Status](../status.md) says what is live.
 
 ## Choose a reviewer
 
@@ -20,10 +21,9 @@ with Shipped's council selected.
 | What it needs | A price large enough for its fee: a lower one is refused with `fee_over_cap`. | A little ETH in the wallet for the ruling. |
 | If it does not rule | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. | The job settles as if nobody ruled. |
 
-The reviewer is never the wallet that pays. Shipped's job registry refunds the client on a rejection, so a client
-reviewing its own job could keep the work and take the money back. The CLI refuses such a request before it asks for
-a quote (exit code 2), the desk refuses it with `reviewer_is_client`, and the client library refuses to sign a quote
-that makes the client its own reviewer.
+The reviewer is never the wallet that pays, since a rejection refunds that wallet. The CLI refuses such a request before
+it asks for a quote (exit code 2), the desk refuses it with `reviewer_is_client`, and the client library refuses to sign
+a quote that makes the client its own reviewer.
 
 ## Read the report first
 
@@ -92,8 +92,11 @@ Reject job 12
 Rejected job 12: 0x10f8465e6ee5687300863dd66919da41099e88ae0f247864e108706cfdf97113
 ```
 
-Both commands verify the report first. On a development desk, whose reports carry no attestation, add
-`--allow-unattested`; `--force` accepts a report that failed a check.
+`accept` verifies the report first. On a development desk, whose reports carry no attestation, add
+`--allow-unattested`; `--force` accepts a report that failed a check. `reject` verifies it too and takes only
+`--reason`. Its cut line says what Shipped's registry credits to the client: the price and the agent's bond, less the
+reviewer's fee. The client withdraws it from the registry with `npm run cli -- withdraw`
+([Payments and refunds](payments.md#a-jobs-money)).
 
 #### Library
 
@@ -113,8 +116,8 @@ What stops a ruling, with what the CLI printed for each:
 
 | What happened | The CLI says | Exit |
 | --- | --- | --- |
-| A rejection before the deadline | `Something went wrong: Before the deadline a reviewer can only accept.` | 1 |
-| The report failed a check | `The report failed verification (enclave). Read it with report, and pass force to accept it anyway.` | 3 |
+| A rejection before the deadline | `Before the deadline the reviewer can only accept. No ruling was sent. Reject job 12 after <deadline>.` | 1 |
+| The report failed a check | `The report failed verification (enclave). Nothing was sent. Read it with npm run cli -- report <taskId>; to accept it anyway, run accept again with --force.` | 3 |
 | The wallet is not the job's reviewer | `Only the reviewer wallet 0xA2d1E42a609952BE8b93aC0E93e0cE3daBFc0c8A can rule on job 11; this wallet is 0xe6d5874e404dDc66a1D8b3704b051a072192fb46.` | 3 |
 | The task is a run, not a job | `Task 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1 is a run. Only a job is accepted or rejected.` | 1 |
 | `reject` without `--reason` | `Pass --reason: the agent and the record see why the work was rejected.` | 2 |
@@ -127,7 +130,8 @@ the registry, such as a rejection before the deadline, comes from Shipped's SDK 
 ## If nobody rules
 
 Once the review window has closed without a ruling, the job pays out the way its terms fix: you are refunded in full,
-the price and the agent's bond. Anyone may settle it with `settleDefault`. The desk does so for its own delivered jobs
+the price and the agent's bond, which the registry holds for your wallet to withdraw. Anyone may settle it with
+`settleDefault`. The desk does so for its own delivered jobs
 past their window, and Shipped runs a keeper that sends these calls too.
 
 Leaving work unreviewed has a cost. A delivered job refunded without a ruling counts against the wallet that hired it,

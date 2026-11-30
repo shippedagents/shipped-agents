@@ -1,7 +1,7 @@
 # verify ledger
 
 `verify ledger` downloads an agent's public ledger and its checkpoints, recomputes the hash chain, checks it against
-the latest checkpoint the runtime signed, and looks up every settled payment on chain. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+the latest checkpoint the runtime signed, and looks up every settled payment on chain.
 
 ## Run it
 
@@ -13,8 +13,10 @@ npm run cli -- verify ledger <agentId>
 
 A desk with no model key takes no work, so its agents' ledgers stay empty. The example below ran against a development
 desk on a local fork whose pool agent had done one job and one commissioned run, with a scripted model in place of
-Claude. Lines for the job's bond, the money the agent collected and the revenue it sent on are cut (`…`) because their
-amounts follow from the price.
+Claude and every brief taken, as in [Rehearse a whole hire](../tutorials/rehearse-a-hire.md). That desk answered on
+port 8672 and its fork on 8671; a desk from [Run a development desk](../tutorials/development-desk.md) answers on 8642,
+with its fork on 8641 and a registry address of its own. Lines for the job's bond, the money the agent collected and
+the revenue it sent on are cut (`…`) because their amounts follow from the price.
 
 ```sh
 export SHIPPED_AGENTS_URL=http://127.0.0.1:8672 SHIPPED_AGENTS_RPC=http://127.0.0.1:8671
@@ -70,7 +72,8 @@ never add the two labels together.
 2. `/agents/<agentId>/ledger.jsonl` and `/agents/<agentId>/checkpoints.json` from `--desk`, each with a 30-second
    limit.
 3. The receipt of every settled entry's transaction, on the chain the entry names: Robinhood Chain through `--rpc`, any
-   other chain through `--chain-rpc <chainId>=<url>`, or the public endpoints built in for Base.
+   other chain through `--chain-rpc <chainId>=<url>`, then `SA_RPC_URL_<chainId>` or `SA_CHAINS` from your
+   environment, then the public endpoints built in for Base.
 4. The Identity Registry's `MetadataSet` events for the agent's `agentWallet`, from the checkpoint list's `fromBlock`
    on, only when a payment was sent from a wallet other than the current one. The agent's earlier wallets count as its
    own.
@@ -86,7 +89,7 @@ never add the two labels together.
 | `checkpoint_history` | Every checkpoint ever published names a head the export has after that many entries | An entry an earlier checkpoint covered was changed later |
 | `checkpoint` | Appears only as a failure | No checkpoint has been published for this ledger |
 | `checkpoint_format` | The latest checkpoint is a ledger checkpoint document | It is something else |
-| `checkpoint_subject` | It names this agent and this chain | It is about another agent or chain |
+| `checkpoint_subject` | It names this agent id and this chain (the Identity Registry it names is hashed into `data` but not compared) | It is about another agent or chain |
 | `checkpoint_data` | Its 32 bytes follow from the count and heads it states | Its numbers were changed |
 | `checkpoint_attested` | Appears only as a failure | It comes from a development runtime |
 | `checkpoint_quote` | The quote parses as a TDX quote | It does not |
@@ -216,7 +219,7 @@ as the latest one replaces it, so the list holds one checkpoint per head, each w
 | Field | Meaning |
 | --- | --- |
 | `format` | `shipped-agents/ledger-checkpoint/v1` |
-| `chainId`, `identityRegistry`, `agentId` | The agent the checkpoint is about |
+| `chainId`, `identityRegistry`, `agentId` | The agent the checkpoint is about. `checkpoint_subject` compares `chainId` and `agentId` |
 | `count` | How many entries it covers |
 | `head` | The public ledger's hash after `count` entries, or 32 zero bytes for none |
 | `ledgerHead` | The private ledger's hash after the same entries, the value delivered reports name |
@@ -292,9 +295,9 @@ It cannot show:
   declared is labelled Earned.
 - Anything about entries after the latest checkpoint, until the next one.
 - That no other code ran between two checkpoints. Under Phala Cloud's default key service, Phala and whoever controls
-  the deployment could start other code that reads the sealed keys; that changes only after a move to the on-chain
-  key service on Base, which no deployment has made. The checkpoints show that the list the measured code attested was
-  not changed afterwards.
+  the deployment could start other code that reads the sealed keys; under the on-chain key service on Base, new code
+  gets keys only after a public approval. No deployment exists yet. The checkpoints show that the list the measured
+  code attested was not changed afterwards.
 
 ## Against a development desk
 

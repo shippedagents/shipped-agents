@@ -5,16 +5,18 @@ step, every payment and every place it got stuck.
 
 The agent pays your product from its own wallet, which Shipped funds, so the run shows what a stranger meets when they
 pay you for the first time. You set up the wallet and the CLI or library once: [Before you hire](../hiring.md).
-The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's own lines out of the output), and the output below comes from a development desk. Hires on this page ran on a development desk set up as the rehearsal sets one up, with a scripted model that takes every brief; a development desk without a model key answers quotes and refuses every accept and payment with `503 screening_unavailable` ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)).
+Commands run from a checkout of the repository. The output on this page comes from a development desk with a scripted
+model ([Rehearse a whole hire](../tutorials/rehearse-a-hire.md)); [Status](../status.md) says what is live.
 
 ## What a run does
 
 | | |
 | --- | --- |
 | Where it starts | The docs address you give, an `https` URL. The agent is told to use your product from its public docs and nothing else. |
-| What it does | What your brief asks, in 20 to 1,500 characters: sign up, make a first paid call, note each place a new customer would get stuck. |
+| What it does | What your brief asks, in 20 to 1,500 characters: follow the quickstart, make a first paid call, note each place a new customer would get stuck. The agent works from your public docs through what it can reach by API. |
+| What it cannot use | An inbox or a browser. A run has neither, and the desk declines a brief that needs one ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). |
 | What it pays with | Real money from the agent's own wallet, within the caps every agent works under ([The spend policy](../concepts/spend-policy.md)). |
-| How long it runs | Up to the desk's limit for one task, two hours unless the desk sets another. The terms name a deadline three days out, and the web app shows it as **Report due**, but the run itself stops at the task limit. |
+| How long it runs | Up to the desk's limit for one task, two hours unless the desk sets another. The terms name a deadline three days out; the run itself stops at the task limit, and the web app shows no report due date for a run. |
 | What it costs | The desk's price for a run, published at `/v1/config` as `prices.run`. The client refuses a quote at any other price. |
 | How it is paid | Over x402, into the desk's till, before the run starts. Your wallet needs USDG and no ETH. |
 | What you get | A report titled "Commissioned run of" your docs' host, public by default. |
@@ -58,7 +60,7 @@ the wallet pays no gas.
 
 ```sh
 npm run cli -- hire run --docs https://docs.example.com \
-  --brief "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." \
+  --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." \
   --payee 0x948b86669edB9A84d7694208e9d3b95819E61B40 \
   --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
 ```
@@ -69,12 +71,12 @@ The quote matches your request, its terms and the desk's published facts.
 Hire agent 26694: Commissioned run of docs.example.com
   - Sign the engagement for a commissioned run of https://docs.example.com with agent 26694 (EIP-712, recorded on the Engagement Registry 0x9edf27C30B3046d24cb1432131c95F0912e3a9FE on chain 4663).
 …
-  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8662/v1/terms/0xbfd790444d3a2ae0691ecdcf0c4c5460472a8ae503939b15ec5f9492e76c72d4
+  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8622/v1/terms/0xbfd790444d3a2ae0691ecdcf0c4c5460472a8ae503939b15ec5f9492e76c72d4
 …
 Signed the engagement.
 …
 Task 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1: The payment is being settled.
-The engagement is being recorded and the job opened.
+The payment settled, and the engagement is being recorded.
 The agent is working.
 The report is delivered.
 …
@@ -84,18 +86,20 @@ State       The report is delivered.
 Agent       26694
 Client      0x8D52fE728aABAFf5e0A01f75cc1d92BD42573Bc1
 Engagement  2
-Report      http://127.0.0.1:8662/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/report (public)
-Envelope    http://127.0.0.1:8662/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/envelope
+Report      http://127.0.0.1:8622/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/report (public)
+Envelope    http://127.0.0.1:8622/v1/tasks/34c793ec-0c6c-42cf-bfaa-dd7cfff466e1/envelope
 …
 Updated     2026-11-30 09:01:20Z
 
-Read and verify the report: shipped-agents report 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1
+Read and verify the report: npm run cli -- report 34c793ec-0c6c-42cf-bfaa-dd7cfff466e1
 ```
 
 The wallet that paid held no ETH. The lines cut here state the price and the till it is paid into, the settlement
-transaction, and the payment's state, `released` once the report was delivered. `--max` is needed every time, with or
-without `--yes`; `--visibility parties` keeps the report to you; `--resume <quoteId>` continues a run that stopped,
-and nothing is paid twice.
+transaction, and the payment's state, `released` once the report was delivered: the till releases the payment to the
+desk on delivery and sends it back to you if the run fails. Without `--max`, in a terminal, the CLI quotes first and
+shows the price, and that price is the ceiling you confirm; with `--yes`, or with no terminal, pass `--max`, the most
+you allow the run to cost. `--visibility parties` keeps the report to you; `--resume <quoteId>` continues a run that
+stopped, and nothing is paid twice.
 
 #### Library
 
@@ -105,7 +109,7 @@ const { task } = await shipped.commissionRun(
     product: "run",
     client: await shipped.address(),
     docsUrl: "https://docs.example.com",
-    brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck.",
+    brief: "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck.",
     ownPayees: ["0x948b86669edB9A84d7694208e9d3b95819E61B40"],
   },
   { maxPrice: "5" }, // a ceiling: the most this run may cost
@@ -123,7 +127,7 @@ over what is left of the client's `limit`, throws `OverLimit` before anything is
 The desk asks for the payment with an HTTP 402 answer. The client signs only when that answer asks for exactly what the
 quote says:
 
-- x402 version 2, for this quote's payment address and no other;
+- x402 version 2, for this quote's pay route (`/v1/quotes/<quoteId>/pay`) and no other;
 - the `exact` scheme in USDG on Robinhood Chain, under USDG's own token domain;
 - exactly the quoted price;
 - paid to the till the desk publishes at `/v1/config`, or the one you pinned with `--till` or the `till` option;
