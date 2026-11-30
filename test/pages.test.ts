@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -265,6 +266,7 @@ test("a product page shows earned first, commissioned apart, and the listing", (
   assert.ok(unlisted.includes("Earned: None yet") && unlisted.includes("1 payment still pending is listed and not counted"));
   assert.ok(unlisted.includes(LEGEND.commissioned) && unlisted.includes("This product is not listed in the catalog."));
   assert.equal(views.productPage("nope"), null);
+  assert.equal(views.productData("tools")!.payments.commissioned.pages, 1, "a label with no payments still has one page");
 
   const data = views.productData("shop")!;
   assert.deepEqual(data.totals.earned.totals.map((t) => t.amount), ["2000000"]);
@@ -362,4 +364,50 @@ test("a transfer is shown as one: hires end at it, the provider lapses and the e
   assert.ok(page.includes("No provider is named for this agent right now."));
   assert.ok(page.includes("No current evidence."));
   assert.ok(page.includes(`transferred from ${w.accounts.agent.address.slice(0, 6)}`) && page.includes("agent wallet cleared"));
+});
+
+/** An agent another provider (client A) runs, with whatever evidence and terms URIs it chooses to write. */
+async function providedBy(evidenceURI: string, terms: string[]) {
+  const { clientA, wallet } = w.accounts;
+  const agentId = await addAgentWith(w, wallet, clientA);
+  const { writeRegistry, sender } = await import("../src/registry.ts");
+  const { createWalletClient, http, keccak256, stringToBytes } = await import("viem");
+  const { chainOf } = await import("../src/chain.ts");
+  const writes = writeRegistry(sender(w.reads, createWalletClient({ account: clientA, chain: chainOf(31337, [w.url]), transport: http(w.url) }), clientA), w.registry);
+  await writes.setRuntime(agentId, "dev", `0x${"11".repeat(32)}`, evidenceURI, `0x${"22".repeat(32)}`);
+  const at = (await w.reads.getBlock()).timestamp;
+  for (const [i, termsURI] of terms.entries()) await writes.openEngagement({ agentId, client: clientA.address, provider: clientA.address, start: 0n, end: 0n, termsHash: keccak256(stringToBytes(termsURI)), nonce: BigInt(i + 1) * 1_000n + agentId, deadline: at + 3_600n }, termsURI, "0x");
+  await index.sync();
+  return agentId;
+}
+
+test("an evidence URI that is not a URL does not take its agent's page down", async () => {
+  const broken = await providedBy("not a url", []);
+  const app = new Hono();
+  mountRecord(app, { site: build(), record });
+  const response = await app.request(`/agents/${broken}`);
+  assert.equal(response.status, 200);
+  const page = text(await response.text());
+  assert.ok(page.includes("The runtime record points to an address that is not a web address") && page.includes("Document At an address that is not a web address"));
+});
+
+test("a provider's terms URIs are links only when they are web addresses, and every record page carries a policy that runs no script", async () => {
+  const hostile = await providedBy("https://hostile.example/evidence.json", ["javascript:alert(document.domain)", "data:text/html,<script>alert(1)</script>", "https://terms.example/hostile"]);
+  const app = new Hono();
+  mountRecord(app, { site: build(), record });
+  const html = await (await app.request(`/agents/${hostile}`)).text();
+  assert.doesNotMatch(html, /javascript:|data:text/);
+  assert.ok(html.includes('href="https://terms.example/hostile"') && html.includes('href="https://hostile.example/evidence.json"'));
+  assert.equal(text(html).match(/Terms at an address that is not a web address/g)?.length, 2);
+
+  const style = html.match(/<style>([\s\S]*?)<\/style>/)![1]!;
+  const hash = `'sha256-${createHash("sha256").update(style).digest("base64")}'`;
+  for (const path of [`/agents/${hostile}`, "/agents", "/agents/1", "/products/shop", "/agents/99"]) {
+    const r = await app.request(path);
+    const policy = r.headers.get("content-security-policy") ?? "";
+    assert.deepEqual(policy.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "form-action 'none'", "frame-ancestors 'none'", `style-src ${hash}`], path);
+    assert.equal(r.headers.get("x-frame-options"), "DENY", path);
+    assert.equal(r.headers.get("referrer-policy"), "no-referrer", path);
+    assert.ok((await r.text()).includes(style), `${path} styles itself with the stylesheet the policy names`);
+  }
 });

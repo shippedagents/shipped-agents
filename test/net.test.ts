@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { guard, NetError, refusal, type GuardOptions } from "../src/net.ts";
+import { fetchDocument, guard, NetError, refusal, type GuardOptions } from "../src/net.ts";
 
 let server: Server;
 let port: number;
@@ -172,4 +172,30 @@ test("a task's requests are counted and stop at its budget", async () => {
   await net.fetch(url("/hello"));
   await assert.rejects(net.fetch(url("/hello")), code("budget"));
   assert.equal(net.used(), 2);
+});
+
+test("a document someone else chose is fetched only from public https hosts", async () => {
+  const lookups: string[] = [];
+  const resolve = async (host: string) => (lookups.push(host), [{ address: host === "inside.example.com" ? "10.1.2.3" : "93.184.216.34", family: 4 }]);
+  for (const url of ["https://127.0.0.1/evidence.json", "https://[::1]/evidence.json", "https://169.254.169.254/latest/meta-data/", "https://[fe80::1]/evidence.json", "https://10.0.0.8/evidence.json", "https://172.16.4.4/evidence.json", "https://192.168.1.1/evidence.json", "https://100.64.0.1/evidence.json", "https://inside.example.com/evidence.json"]) {
+    await assert.rejects(fetchDocument(url, { resolve }), code("blocked_address"), url);
+  }
+  await assert.rejects(fetchDocument("http://evidence.example.com/e.json", { resolve }), code("bad_url"));
+  await assert.rejects(fetchDocument("https://localhost/e.json", { resolve }), code("blocked_host"));
+  await assert.rejects(fetchDocument("javascript:alert(1)", { resolve }), code("bad_url"));
+  assert.deepEqual(lookups, ["inside.example.com"]);
+});
+
+test("a document over the size limit is refused and its connection closed, not read to the end", async () => {
+  const { url } = loopback();
+  const options = { resolve: async () => [{ address: "127.0.0.1", family: 4 }], allow: (a: string) => a === "127.0.0.1", ca: cert };
+  written = 0;
+  closedAt = 0;
+  await assert.rejects(fetchDocument(url("/endless"), { ...options, limits: { maxBytes: 256 * 1024 } }), (error: unknown) => error instanceof NetError && /larger than 262,144 bytes/.test(error.message));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(closedAt > 0, "the server saw the connection close");
+  assert.ok(written < 8 * 1024 * 1024, `only a little more than the limit was sent (${written} bytes)`);
+  await assert.rejects(fetchDocument(url("/bomb"), options), (error: unknown) => error instanceof NetError && /larger than 4,000,000 bytes/.test(error.message), "the default limit holds after decoding");
+  await assert.rejects(fetchDocument(url("/redirect"), options), (error: unknown) => error instanceof NetError && /answered 302/.test(error.message));
+  assert.equal(await fetchDocument(url("/hello"), options), "hello");
 });
