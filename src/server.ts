@@ -123,7 +123,7 @@ export async function boot(config: Config, options: BootOptions) {
   const store = openStore(config.dataDir);
   const policy = policyOf(config.caps, config.blocked ?? []);
   const books = openBooks(join(config.dataDir, "ledgers"));
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport });
+  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log });
   const limits = limiter(store.db);
   const metrics = openMetrics();
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
