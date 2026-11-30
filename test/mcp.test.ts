@@ -74,6 +74,15 @@ test("without a client it lists the quote-and-read tools, with their inputs", as
   for (const t of tools) assert.doesNotMatch(t.description ?? "", /—/, `${t.name}: no em dashes in a description`);
 });
 
+test("the instructions name the enclave only when the desk runs in one", async () => {
+  const enclave = (await connected()).getInstructions() ?? "";
+  assert.match(enclave, /^Shipped Agents hires out AI agents that work inside an Intel TDX enclave/);
+  const dev = (await connected({ dev: true })).getInstructions() ?? "";
+  assert.match(dev, /^Shipped Agents hires out AI agents\. This desk runs in development mode, not in an enclave/);
+  assert.doesNotMatch(dev, /inside an Intel TDX enclave/);
+  assert.match(dev, /There are three products/);
+});
+
 test("quotes a job and accepts it", async () => {
   const mcp = await connected();
   const quote = body(await call(mcp, "quote", job));
