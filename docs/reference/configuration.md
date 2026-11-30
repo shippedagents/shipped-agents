@@ -195,6 +195,7 @@ dollars.
 | `SA_CORS_ORIGINS` | Desk, measured | `*` | Origins allowed to call the public API from a browser, comma-separated; * allows any. | `src/config.ts` |
 | `SA_LIMITS` | Desk, measured | none | Rate limits as JSON over DEFAULT_LIMITS in src/config.ts. | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
+| `SA_RESTORE` | Desk, measured | `0` | 1: on an empty data directory, wait for an operator to send a backup (ops restore) before making any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
 
 ### Client, CLI and local MCP server
 

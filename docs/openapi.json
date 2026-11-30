@@ -13464,7 +13464,7 @@
     },
     "/v1/ops/backup": {
       "post": {
-        "summary": "A sealed archive of the data directory, with a consistent copy of the store. It opens only in a CVM of the same app.",
+        "summary": "A sealed archive of the data directory, streamed: the store and every file as they were at one moment. It opens only in a CVM of the same app.",
         "tags": [
           "operator"
         ],
@@ -13501,7 +13501,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The archive.",
+            "description": "The archive. A stream that stops before its end frame is not a backup.",
             "content": {
               "application/octet-stream": {}
             }
@@ -13528,6 +13528,163 @@
           },
           "404": {
             "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/restore": {
+      "post": {
+        "summary": "Restore a backup. Only a desk started with SA_RESTORE=1 on an empty data directory takes one, before it makes any key; the body is the archive, and X-Body-Sha256 its sha256, which the operator signs in place of the body.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restored; the desk starts from it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "restored": {
+                      "type": "object",
+                      "properties": {
+                        "at": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "files": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "files"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "restored"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a whole backup this desk can open; nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This desk runs from its own data.",
             "content": {
               "application/json": {
                 "schema": {

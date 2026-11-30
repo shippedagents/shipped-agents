@@ -4,6 +4,7 @@ import { getAddress, type Address, type LocalAccount, type Transport } from "vie
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
 import { createApi, type Lifecycle, type Readiness, type Views } from "./api.ts";
+import { archive, awaitRestore, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
@@ -23,7 +24,6 @@ import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
 import { claudeDriver, type Driver } from "./model.ts";
 import type { Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { archive } from "./operator.ts";
 import { DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
 import { openMemory, openRuns, openUsage } from "./runs.ts";
 import { createSeats, type Seats } from "./seats.ts";
@@ -113,17 +113,20 @@ export async function boot(config: Config, options: BootOptions) {
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.dev && !config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
   if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
+  tidy(config.dataDir, log);
   const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev });
+  const chains = connect({ chainId: config.chainId, rpc: config.rpc });
+  // A restore has to land before the keystore makes keys of its own.
+  if (config.restore) await awaitRestore({ config, enclave, reads: chains.reads, log });
   const keys = keystore(config.dataDir, enclave.sealer);
   const deskAccount = keys.loadOrCreate("desk");
   const tillAccount = keys.loadOrCreate("till");
-  const chains = connect({ chainId: config.chainId, rpc: config.rpc });
   const mismatched = await verifyDomains(chains);
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
   const policy = policyOf(config.caps, config.blocked ?? []);
   const books = openBooks(join(config.dataDir, "ledgers"));
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport });
+  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log });
   const limits = limiter(store.db);
   const metrics = openMetrics();
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
@@ -260,7 +263,7 @@ export async function boot(config: Config, options: BootOptions) {
     facilitator,
     limits,
     auth,
-    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, db: store.db, sealer: enclave.sealer }) },
+    ops: { pool, books, funding: async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] }), backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }) },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -275,39 +278,48 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
 
 /**
  * The background loops: the desk reconciles with the chain and opens paid engagements, the pool keeps agents ready,
- * and the worker runs tasks on its own scheduler. The first desk pass runs at once, so a restart reconciles before it
- * waits; one part failing does not stop the others. `stop` resolves once the desk pass in flight and every worker step
- * in flight have finished.
+ * the till moves money it was told to move, and the worker runs tasks on its own scheduler. A till movement can wait
+ * minutes for its receipt, so the till has a loop of its own and the others never wait on it. The first passes run at
+ * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
+ * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
-  let current: Promise<void> | null = null;
-  const parts: [string, () => Promise<unknown>][] = [
-    ["desk", () => booted.desk.tick()],
-    ["seats", async () => {
-      booted.seats?.fire();
-      await booted.holdings?.tick();
-    }],
-    ["pool", () => booted.pool.keep()],
-  ];
-  const tick = (): Promise<void> => {
-    if (current) return current;
-    if (stopped) return Promise.resolve();
-    current = (async () => {
-      for (const [name, step] of parts) {
-        if (stopped) return;
-        try {
-          await step();
-        } catch (error) {
-          booted.log.error(`${name} loop failed`, { error });
-          booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+  const { till } = booted;
+  /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
+  const loop = (parts: [string, () => Promise<unknown>][]) => {
+    let current: Promise<void> | null = null;
+    return (): Promise<void> => {
+      if (current) return current;
+      if (stopped) return Promise.resolve();
+      current = (async () => {
+        for (const [name, step] of parts) {
+          if (stopped) return;
+          try {
+            await step();
+          } catch (error) {
+            booted.log.error(`${name} loop failed`, { error });
+            booted.metrics.count("loop_errors_total", "Background loop passes that failed.", { loop: name });
+          }
         }
-      }
-    })().finally(() => {
-      current = null;
-    });
-    return current;
+      })().finally(() => {
+        current = null;
+      });
+      return current;
+    };
   };
+  const passes = [
+    loop([
+      ["desk", () => booted.desk.tick()],
+      ["seats", async () => {
+        booted.seats?.fire();
+        await booted.holdings?.tick();
+      }],
+      ["pool", () => booted.pool.keep()],
+    ]),
+    ...(till ? [loop([["till", () => till.push()]])] : []),
+  ];
+  const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});
   const timer = setInterval(() => void tick(), every);
   void tick();
   booted.worker.start();
@@ -316,7 +328,7 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await Promise.all([current, booted.worker.stop()]);
+      await Promise.all([tick(), booted.worker.stop()]);
     },
   };
 }

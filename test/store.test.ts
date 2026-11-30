@@ -48,6 +48,18 @@ test("a transaction rolls back every write when one fails, nested ones included"
   assert.equal(store.tasks.get(a.id), undefined);
 });
 
+test("a commit that fails throws its own error, and the next transactions still work", () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
+  store.db.exec("pragma foreign_keys = on; create table parents (id text primary key); create table children (parent text references parents(id) deferrable initially deferred)");
+  assert.throws(() => store.tx(() => store.db.exec("insert into children values ('missing')")), /FOREIGN KEY constraint failed/);
+  assert.equal(store.db.isTransaction, false);
+  assert.equal(store.tx(() => 1), 1);
+  const t = task();
+  store.tasks.add(t);
+  assert.equal(store.tasks.get(t.id)!.state, "paying");
+  assert.equal(store.tx(() => store.tx(() => 2)), 2, "savepoints are named from zero again");
+});
+
 test("a data directory from an older build gains the new columns when it opens", () => {
   const dir = mkdtempSync(join(tmpdir(), "sa-store-"));
   const old = new DatabaseSync(join(dir, "desk.sqlite"));

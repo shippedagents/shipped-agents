@@ -699,8 +699,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!task) throw new DeskError(404, "not_found", "No task has that id.");
     const payment = till.forTask(taskId).at(-1) ?? null;
     if (payment?.state === "held" && payment.want) {
-      await till.drive(payment.id);
-      return { task: store.tasks.get(taskId)!, did: `pushed the ${payment.want}` };
+      drive(payment.id);
+      return { task: store.tasks.get(taskId)!, did: `pushing the ${payment.want}` };
     }
     if (task.state === "opening") {
       store.tasks.update(taskId, { attempts: 0, next_at: 0 });

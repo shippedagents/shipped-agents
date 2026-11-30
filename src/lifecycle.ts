@@ -305,7 +305,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
   }
 
   /** What each month's payment should have moved by now, and one step toward it. */
-  async function settle(at: number) {
+  function settle(at: number) {
     for (const period of store.seats.unsettled()) {
       const payment = till.forTask(period.task_id).at(-1);
       if (!payment || payment.state === "pending") continue;
@@ -314,7 +314,11 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         continue;
       }
       const { release, final } = plan(period, at);
-      await till.toward(period.task_id, release, final, final ? "The seat month is over." : "The seat month so far.").catch((error: Error) => log.warn("seats: till movement will be retried", { task: period.task_id, error }));
+      try {
+        till.toward(period.task_id, release, final, final ? "The seat month is over." : "The seat month so far.");
+      } catch (error) {
+        log.warn("seats: till movement will be retried", { task: period.task_id, error });
+      }
     }
   }
 
@@ -400,8 +404,8 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
           busy.delete(h.id);
         }
       }
-      await settle(at);
-      await usage.settle();
+      settle(at);
+      usage.settle();
     },
 
     /**
@@ -424,7 +428,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         return tasks;
       });
       await endAll(cutTasks);
-      await settle(at);
+      settle(at);
       log.info("seats: ended early by an operator", { agent: agentId, reason, grace });
       return store.seats.get(h.id)!;
     },
@@ -444,7 +448,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         return tasks;
       });
       await endAll(cutTasks);
-      await settle(at);
+      settle(at);
       return { holding: store.seats.get(h.id)!, refunded: cutTasks.map((t) => t.id) };
     },
 

@@ -209,6 +209,7 @@ const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized"
 /** The routes each file's refusals come from. A file that throws and is not listed stops the generator. */
 const ROUTES: Record<string, string> = {
   "src/access.ts": "Signed requests: private reports, seat reads, `/v1/ops`",
+  "src/backup.ts": "`POST /v1/ops/restore` on a desk waiting for a backup",
   "src/catalog.ts": "`/v1/catalog`",
   "src/desk.ts": "`/v1/quotes` (quote, accept, pay), `/v1/ops`",
   "src/email.ts": "`POST /v1/inbound/email`",
@@ -235,6 +236,7 @@ const API_ROUTES: Record<string, string | null> = {
   conflict: "Any route",
   internal: "Any route",
   not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`",
+  not_empty: "`POST /v1/ops/restore` on a running desk",
   not_found: "Any route",
   no_inbox: "`POST /v1/inbound/email`",
   not_opened: "`POST /v1/quotes/{quoteId}/pay`",

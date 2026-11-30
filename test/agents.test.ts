@@ -1,0 +1,114 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTestClient, createWalletClient, http, type Abi, type Address } from "viem";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
+import { agentPool, registrationUri, type AgentPool } from "../src/agents.ts";
+import { chainOf, IDENTITY_REGISTRY, type Chains } from "../src/chain.ts";
+import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
+import { openEnclave } from "../src/enclave.ts";
+import { evidenceHashOf, serialize, type EvidenceDocument } from "../src/evidence.ts";
+import { keystore } from "../src/keystore.ts";
+import { logger } from "../src/log.ts";
+import { readRegistry } from "../src/registry.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { world, type World } from "./anvil.ts";
+import { identity8004Abi, identity8004Runtime } from "./fixtures/identity8004.ts";
+
+let w: World;
+let dir: string;
+let store: Store;
+let pool: AgentPool;
+let config: Config;
+let registry: Address;
+const lines: { level: string; msg: string; agent?: string }[] = [];
+const test8004 = () => createTestClient({ mode: "anvil", chain: chainOf(31337, [w.url]), transport: http(w.url) });
+const identities = () => w.reads.readContract({ address: IDENTITY_REGISTRY, abi: identity8004Abi, functionName: "count" });
+
+before(async () => {
+  w = await world();
+  const node = test8004();
+  await node.setCode({ address: IDENTITY_REGISTRY, bytecode: identity8004Runtime });
+  const chain = chainOf(31337, [w.url]);
+  const writer = (account: Parameters<Chains["writer"]>[0]) => createWalletClient({ account, chain, transport: http(w.url), pollingInterval: 20 });
+  const hash = await writer(w.accounts.desk).deployContract({ abi: engagementRegistryAbi as Abi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] } as never);
+  registry = (await w.reads.waitForTransactionReceipt({ hash })).contractAddress!;
+  dir = mkdtempSync(join(tmpdir(), "sa-agents-"));
+  config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: registry, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "1" });
+  const enclave = await openEnclave({ dataDir: dir, dev: true });
+  store = openStore(dir);
+  const chains: Chains = { chain, urls: [w.url], reads: w.reads, writer };
+  pool = agentPool({ config, chains, keys: keystore(dir, enclave.sealer), enclave, store, desk: w.accounts.desk, log: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
+});
+
+after(() => {
+  store?.close();
+  w?.stop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("evidence stored without its hash on chain is recorded again, and one agent that fails does not stop the rest", async () => {
+  const node = test8004();
+  await pool.keep();
+  const waiting = store.pending.list();
+  assert.deepEqual(waiting.map((p) => p.kind), ["pool", "seat"], "both wallets wait for gas");
+  for (const p of waiting) await node.setBalance({ address: p.wallet as Address, value: 10n ** 18n });
+  await pool.keep();
+  const [first, second] = store.agents.list();
+  const reader = readRegistry(w.reads, registry);
+  for (const row of [first!, second!]) {
+    const agentId = BigInt(row.agent_id);
+    assert.equal(await w.reads.readContract({ address: IDENTITY_REGISTRY, abi: identity8004Abi, functionName: "tokenURI", args: [agentId] }), registrationUri(config, agentId));
+    assert.equal(await reader.providerOf(agentId), w.accounts.desk.address);
+    assert.equal((await reader.runtimeOf(agentId))?.evidenceHash, evidenceHashOf(row.evidence!));
+  }
+
+  // What a failed setRuntime leaves: a new document served, the old hash on chain.
+  const doc = JSON.parse(second!.evidence!) as EvidenceDocument;
+  const unrecorded = serialize({ ...doc, createdAt: doc.createdAt - 60 });
+  store.agents.setEvidence(second!.agent_id, unrecorded);
+  // The first agent's renewal fails every pass: the wallet on record is not the one the registry binds.
+  store.agents.setEvidence(first!.agent_id, JSON.stringify({ ...JSON.parse(first!.evidence!), createdAt: 1 }));
+  store.db.prepare("update agents set wallet = ? where agent_id = ?").run("0x000000000000000000000000000000000000dEaD", first!.agent_id);
+
+  lines.length = 0;
+  await pool.keep();
+  assert.deepEqual(lines.filter((l) => l.level === "error").map((l) => [l.msg, l.agent]), [["pool: agent not attested", first!.agent_id]]);
+  const renewed = store.agents.get(second!.agent_id)!.evidence!;
+  assert.notEqual(renewed, unrecorded, "the agent was attested again");
+  assert.equal((await reader.runtimeOf(BigInt(second!.agent_id)))?.evidenceHash, evidenceHashOf(renewed), "the registry holds the hash of what is served");
+});
+
+test("a registration whose receipt was not seen is found on the next pass, never registered twice", async () => {
+  const node = test8004();
+  const owner = await w.reads.readContract({ address: IDENTITY_REGISTRY, abi: identity8004Abi, functionName: "ownerOf", args: [1n] });
+  store.db.prepare("update agents set wallet = ? where agent_id = '1'").run(owner);
+  const seat = store.agents.list().find((r) => r.kind === "seat")!;
+  store.agents.setStatus(seat.agent_id, "reserved");
+  await pool.keep();
+  const [pending] = store.pending.list();
+  assert.equal(pending?.kind, "seat", "a new seat wallet waits for gas");
+  await node.setBalance({ address: pending!.wallet as Address, value: 10n ** 18n });
+
+  process.env.SA_RECEIPT_TIMEOUT_MS = "1500";
+  await node.setAutomine(false);
+  lines.length = 0;
+  await pool.keep().finally(async () => {
+    await node.mine({ blocks: 1 });
+    await node.setAutomine(true);
+    delete process.env.SA_RECEIPT_TIMEOUT_MS;
+  });
+  assert.ok(lines.some((l) => l.level === "error" && l.msg === "pool: agent not provisioned"), "the lost receipt is logged");
+  assert.equal(store.agents.list().length, 2, "nothing is recorded before the receipt is seen");
+
+  await pool.keep();
+  assert.equal(await identities(), 3n, "one identity per wallet");
+  assert.deepEqual(store.pending.list(), []);
+  const added = store.agents.list().find((r) => r.wallet === pending!.wallet)!;
+  const agentId = BigInt(added.agent_id);
+  assert.equal(await w.reads.readContract({ address: IDENTITY_REGISTRY, abi: identity8004Abi, functionName: "tokenURI", args: [agentId] }), registrationUri(config, agentId), "the URI is set on the identity it found");
+  assert.equal((await readRegistry(w.reads, registry).runtimeOf(agentId))?.evidenceHash, evidenceHashOf(added.evidence!));
+});

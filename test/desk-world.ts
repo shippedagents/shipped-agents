@@ -9,6 +9,7 @@ import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
 import { createApi, type Views } from "../src/api.ts";
+import { archive } from "../src/backup.ts";
 import { openCatalog } from "../src/catalog.ts";
 import { createMail, emailSettings, type MailProvider } from "../src/email.ts";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../src/chain.ts";
@@ -22,7 +23,6 @@ import { limiter } from "../src/limits.ts";
 import { logger } from "../src/log.ts";
 import { metrics } from "../src/metrics.ts";
 import { notebook } from "../src/notes.ts";
-import { archive } from "../src/operator.ts";
 import { policyOf } from "../src/policy.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { openRuns, openUsage } from "../src/runs.ts";
@@ -191,7 +191,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     facilitator: localFacilitator(chains, desk),
     limits,
     auth,
-    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, db: store.db, sealer: enclave.sealer }) },
+    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }) },
     ready: async () => ({ ok: true, checks: {} }),
     evidence: (taskId, n) => interim.get(`${taskId}:${n}`) ?? null,
     gauges: () => [{ name: "tasks", help: "Tasks.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) }],

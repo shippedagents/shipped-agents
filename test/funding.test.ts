@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { AgentPool } from "../src/agents.ts";
 import { USDG, type Chains } from "../src/chain.ts";
@@ -34,4 +35,35 @@ test("a daily cap below one bond still asks for the one bond the next job needs"
   const [need] = await fundingNeeds({ config, chains, pool, desk });
   assert.equal(need!.amount, "1");
   assert.match(need!.why, /bonds on 1 job of 10 USDG/);
+});
+
+test("a chain that cannot be read lists its needs with no amount, and the other chains' needs still show", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CHAIN_ID: "4663" });
+  const agent = privateKeyToAccount(generatePrivateKey()).address;
+  const down = () => Promise.reject(new Error("rate limited"));
+  const home = { getBalance: async () => 0n, readContract: async () => 0n } as unknown as PublicClient;
+  const other = { getBalance: down } as unknown as PublicClient;
+  const chains = {
+    reads: home,
+    networks: new Map([
+      [4663, { reads: home, spec: { name: "chain 4663", gas: true, minGas: 1n } }],
+      [9999, { reads: other, spec: { name: "Another Chain", gas: true, minGas: 1n } }],
+    ]),
+  } as unknown as Chains;
+  const pool = { waiting: () => [], all: () => [{ id: 1n, row: { agent_id: "1", kind: "pool", status: "idle" }, account: { address: agent } }] } as unknown as AgentPool;
+
+  const needs = await fundingNeeds({ config, chains, pool, desk });
+  assert.deepEqual(
+    needs.map((n) => [n.address, n.token, n.chain, n.amount]),
+    [
+      [desk, "ETH", "chain 4663", "0.0001"],
+      [agent, "ETH", "chain 4663", "0.00005"],
+      [agent, "ETH", "Another Chain", null],
+      [agent, "USDG", "chain 4663", "50"],
+    ],
+  );
+
+  const failing = { getBalance: down, readContract: down } as unknown as PublicClient;
+  const offline = await fundingNeeds({ config, chains: { reads: failing } as unknown as Chains, pool, desk });
+  assert.deepEqual(offline.map((n) => [n.address, n.token, n.amount]), [[desk, "ETH", null], [agent, "ETH", null], [agent, "USDG", null]], "the home chain down still lists every wallet");
 });

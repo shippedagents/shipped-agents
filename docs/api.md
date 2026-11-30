@@ -1501,7 +1501,7 @@ Answers:
 
 ### `POST /v1/ops/backup`
 
-A sealed archive of the data directory, with a consistent copy of the store. It opens only in a CVM of the same app.
+A sealed archive of the data directory, streamed: the store and every file as they were at one moment. It opens only in a CVM of the same app.
 
 Signed: **operator**.
 
@@ -1513,10 +1513,34 @@ Signed: **operator**.
 
 Answers:
 
-- `200` The archive.
+- `200` The archive. A stream that stops before its end frame is not a backup.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/restore`
+
+Restore a backup. Only a desk started with SA_RESTORE=1 on an empty data directory takes one, before it makes any key; the body is the archive, and X-Body-Sha256 its sha256, which the operator signs in place of the body.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` Restored; the desk starts from it. Fields: `restored`.
+- `400` Not a whole backup this desk can open; nothing was written.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` This desk runs from its own data.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
