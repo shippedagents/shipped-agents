@@ -206,8 +206,9 @@ forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-se
 
 From the repository root, `npm run contracts:test` runs `forge test`, and `npm run abi` rebuilds the contract and
 regenerates `src/abi`. The fuzz statistics in the snapshot repeat exactly with a fixed seed on one thread; more
-threads draw the inputs in a different order. The invariant suite is left out of the snapshot, because it counts calls
-and has no gas figures.
+threads draw the inputs in a different order. The figures CI checks are the ones its own runner produces; another
+platform can differ slightly, and [CONTRIBUTING](../CONTRIBUTING.md#the-gas-snapshot) says how to update the file
+then. The invariant suite is left out of the snapshot, because it counts calls and has no gas figures.
 
 ### Build and verification
 

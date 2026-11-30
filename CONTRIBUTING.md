@@ -47,6 +47,20 @@ CI also builds the web app twice and compares the output byte for byte, checks t
 `src/abi` is the contract it tested, builds the Docker image, boots it in development mode, rebuilds it from scratch to
 compare the image digest, and runs CodeQL.
 
+### The gas snapshot
+
+CI checks `contracts/.gas-snapshot` against the figures its own runner produces (Ubuntu, Foundry 1.8.1). After a change
+to a contract or to its tests, renamed tests included, update the file with CI's command and commit it:
+
+```sh
+cd contracts
+forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1
+```
+
+On another platform the fuzz figures can come out slightly different, so the Contracts job's Gas snapshot step may
+still fail. Its log lists each entry that differs, with the figures CI measured as `consumed`: put those into
+`.gas-snapshot` and push again.
+
 A separate job, Fork rehearsal, runs the smoke desk, the fork rehearsal and the fork tests on an anvil fork of
 Robinhood Chain through its public RPC. It is not a required check, so an outage or a rate limit there does not block
 a merge; read its result before merging a change to the desk, payments, seats or the worker.
@@ -85,8 +99,7 @@ permanent. A change to `contracts/src/` needs:
 
 - a test for every rule it adds or changes, in the spec suite, and fuzz or invariant coverage where it applies;
 - `FOUNDRY_PROFILE=deep forge test` run locally, with the result in the pull request;
-- the gas snapshot updated in `contracts/` with CI's command, which CI runs with `--check`
-  (`forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1`);
+- the gas snapshot updated ([The gas snapshot](#the-gas-snapshot));
 - `npm run abi`, so `src/abi/` stays byte for byte what `forge build` produces;
 - an update to `contracts/README.md` when a rule, an invariant or a security note changes.
 

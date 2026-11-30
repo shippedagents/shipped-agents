@@ -12,6 +12,7 @@ test("CONTRIBUTING and the contracts README give the gas snapshot command CI che
   const checked = /run: (forge snapshot .*) --check$/m.exec(ci)?.[1];
   assert.ok(checked, "CI checks the gas snapshot");
   for (const page of ["CONTRIBUTING.md", "contracts/README.md"]) assert.ok(flat(read(page)).includes(checked), `${page} gives \`${checked}\``);
+  assert.match(flat(read("CONTRIBUTING.md")), /the figures its own runner produces .* with the figures CI measured as `consumed`: put those into `\.gas-snapshot`/, "and how to match CI from another platform");
 });
 
 test("CONTRIBUTING names the Foundry and the anvil CI pins", () => {
