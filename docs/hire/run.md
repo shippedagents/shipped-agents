@@ -62,7 +62,7 @@ the wallet pays no gas.
 ```sh
 npm run cli -- hire run --docs https://docs.example.com \
   --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." \
-  --payee 0xa3c04a648D4410Bf1C444630BA89CddE1638651D \
+  --payee $SHOP \
   --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
 ```
 
@@ -71,32 +71,33 @@ npm run cli -- hire run --docs https://docs.example.com \
 The quote matches your request, its terms and the desk's published facts.
 
 Hire agent 26704: Commissioned run of docs.example.com
-  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F on chain 4663).
+  - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0xa4716719Bd6A0EA3De57E4847534295755476829 on chain 4663).
 …
-  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0xddd96ee42e56ce669ceb08141ac032b25cf1a277e7a8c24e89889a07171e84ae
+  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0x83a9347bc103f717d3470db70697a8253e6ee146a386f2556fe4c3214e49af15
 …
 Signed the engagement.
 …
-Task 58673ede-6a71-468e-a529-93daf5475238: The payment is being settled.
+Task 868dd9a3-ed8c-4c22-94c2-4fc3504f412f: The payment is being settled.
 The payment settled, and the engagement is being recorded.
 The report is delivered.
 …
-Task        58673ede-6a71-468e-a529-93daf5475238
+Task        868dd9a3-ed8c-4c22-94c2-4fc3504f412f
 Product     run
 State       The report is delivered.
 Agent       26704
-Client      0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C
-Engagement  5
-Report      http://127.0.0.1:8642/v1/tasks/58673ede-6a71-468e-a529-93daf5475238/report (public)
-Envelope    http://127.0.0.1:8642/v1/tasks/58673ede-6a71-468e-a529-93daf5475238/envelope
+Client      0xD02AB896bb9AB940Ed061c459A6Ef2fa9E865535
+Engagement  2
+Report      http://127.0.0.1:8642/v1/tasks/868dd9a3-ed8c-4c22-94c2-4fc3504f412f/report (public)
+Envelope    http://127.0.0.1:8642/v1/tasks/868dd9a3-ed8c-4c22-94c2-4fc3504f412f/envelope
 …
-Updated     2026-11-30 15:12:44Z
+Updated     2026-11-30 17:58:34Z
 
-Read and verify the report: npm run cli -- report 58673ede-6a71-468e-a529-93daf5475238
+Read and verify the report: npm run cli -- report 868dd9a3-ed8c-4c22-94c2-4fc3504f412f
 ```
 
-The payee here is the scripted desk's stand-in shop, which its canned work pays, so the run's payment is labelled
-Commissioned. The lines cut here state the price and the till it is paid into, the settlement transaction, and the
+`--payee` takes one of your product's payment addresses and can be repeated. On a scripted desk, whose canned work pays
+a stand-in shop, `. ops/out/scripted-desk.env` sets `SHOP` to that shop's address, so the run above names it as the
+product. The lines cut here state the price and the till it is paid into, the settlement transaction, and the
 payment's state, `released` once the report was delivered: the till releases the payment to the desk on delivery and
 sends it back to you if the run fails. Without `--max`, in a terminal, the CLI quotes first and
 shows the price, and that price is the ceiling you confirm; with `--yes`, or with no terminal, pass `--max`, the most
@@ -112,7 +113,7 @@ const { task } = await shipped.commissionRun(
     client: await shipped.address(),
     docsUrl: "https://docs.example.com",
     brief: "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck.",
-    ownPayees: ["0xa3c04a648D4410Bf1C444630BA89CddE1638651D"],
+    ownPayees: ["0x8ba1f109551bD432803012645Ac136ddd64DBA72"], // your product's payment addresses
   },
   { maxPrice: "5" }, // a ceiling: the most this run may cost
 );
@@ -149,11 +150,11 @@ The report is public unless you chose `parties`, since a run's report is made to
 commissioned it and lists where the agent got stuck and what it paid for, each payment with its label:
 
 ```sh
-npm run cli -- report 58673ede-6a71-468e-a529-93daf5475238 --allow-unattested
+npm run cli -- report 868dd9a3-ed8c-4c22-94c2-4fc3504f412f --allow-unattested
 ```
 
 ```text
-Commissioned by 0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C on 2026-11-30.
+Commissioned by 0xD02AB896bb9AB940Ed061c459A6Ef2fa9E865535 on 2026-11-30.
 …
 Summary: Canned run from a scripted development desk: one note, one payment, this report.
 
@@ -165,11 +166,12 @@ Where the agent got stuck:
   - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled         250000 units to 0xa3c04a648D4410Bf1C444630BA89CddE1638651D  commissioned  0x00eda75dca7bfedb6ea3265727444df32f51ebbf29ee1ccbe46d4ac8c5d90ade  Canned purchase for a scripted run
+  settled         250000 units to 0x0c479a4B25FB4A069F43A359D3BDa76B89AA4224  commissioned  0x75d6e2005b7012f0e9b943171b20fa27e532b6ff6449b6ddc7c189dd62e1e9ca  Canned purchase for a scripted run
 …
 ```
 
-On a development desk the report carries no attestation, hence `--allow-unattested`.
+The payment to the shop is `commissioned` because the run named the shop with `--payee`; without it, the same payment
+is labelled `earned`. On a development desk the report carries no attestation, hence `--allow-unattested`.
 [Read and verify a report](reports.md) explains every check the command makes and what a failure means.
 
 ## If the run fails

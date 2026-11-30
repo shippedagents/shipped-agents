@@ -2,19 +2,23 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createPublicClient, http } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { startFork } from "../ops/anvil.ts";
 import { buildWeb } from "../ops/build-web.ts";
 import { renderCompose, type Release } from "../ops/release-compose.ts";
-import { rulesOnly, scriptedWork } from "../ops/scripted.ts";
+import { deskLog, rulesOnly, scriptedWork } from "../ops/scripted.ts";
 import { SCRIPTED } from "../src/api.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { silent } from "../src/log.ts";
 import { policyOf } from "../src/policy.ts";
 import type { Terms } from "../src/quote.ts";
-import { world, type World } from "./anvil.ts";
+import { freePort, tool, world, type World } from "./anvil.ts";
 
 process.env.SA_PAY_CHAINS = "";
 
@@ -120,10 +124,48 @@ test("the scripted entry refuses development mode off, and its startup line says
     assert.equal((line.config as { runtime: string }).runtime, "dev");
     let config: Response | null = null;
     for (let i = 0; i < 50 && !config; i++) config = await fetch(`http://127.0.0.1:${port}/v1/config`).catch(() => new Promise<null>((r) => setTimeout(() => r(null), 100)));
-    assert.equal(((await config!.json()) as { work: string }).work, "scripted");
+    const served = (await config!.json()) as { work: string; takesWork: boolean };
+    assert.equal(served.work, "scripted");
+    assert.deepEqual([(line.config as { takesWork: boolean }).takesWork, served.takesWork], [true, true], "the startup line says it takes work, as /v1/config does");
   } finally {
     const exited = new Promise((resolve) => child.once("exit", resolve));
     child.kill("SIGTERM");
     await exited;
   }
+});
+
+test("when its fork goes stale, a scripted desk says so once, in one plain line after the desk's own", async (t) => {
+  // An upstream that serves the block anvil forks at, then prunes its state as a public node does after a while.
+  let pruned = false;
+  const block = { number: "0x100", hash: `0x${"11".repeat(32)}`, parentHash: `0x${"22".repeat(32)}`, nonce: "0x0000000000000000", sha3Uncles: `0x${"33".repeat(32)}`, logsBloom: `0x${"00".repeat(256)}`, transactionsRoot: `0x${"44".repeat(32)}`, stateRoot: `0x${"55".repeat(32)}`, receiptsRoot: `0x${"44".repeat(32)}`, miner: `0x${"00".repeat(20)}`, difficulty: "0x0", totalDifficulty: "0x0", extraData: "0x", size: "0x200", gasLimit: "0x1c9c380", gasUsed: "0x0", timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}`, transactions: [], uncles: [], baseFeePerGas: "0x1", mixHash: `0x${"00".repeat(32)}` };
+  const results: Record<string, unknown> = { eth_chainId: "0x1237", eth_blockNumber: "0x100", eth_getBlockByNumber: block, eth_gasPrice: "0x1", eth_getBalance: "0x0", eth_getTransactionCount: "0x0", eth_getCode: "0x" };
+  const upstream = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const answer = (call: { id: number; method: string }) => {
+      if (pruned && call.method.startsWith("eth_get") && call.method !== "eth_getBlockByNumber") return { jsonrpc: "2.0", id: call.id, error: { code: -32000, message: `historical state ${"55".repeat(32)} is not available` } };
+      return call.method in results ? { jsonrpc: "2.0", id: call.id, result: results[call.method] } : { jsonrpc: "2.0", id: call.id, error: { code: -32601, message: "the method does not exist" } };
+    };
+    const parsed = JSON.parse(body) as { id: number; method: string } | { id: number; method: string }[];
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(Array.isArray(parsed) ? parsed.map(answer) : answer(parsed)));
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const port = await freePort();
+  const anvil = await startFork(tool("anvil"), `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, port);
+  t.after(() => {
+    anvil.kill("SIGKILL");
+    upstream.closeAllConnections();
+    upstream.close();
+  });
+
+  pruned = true;
+  const reads = createPublicClient({ transport: http(`http://127.0.0.1:${port}`, { retryCount: 0 }) });
+  const error = await reads.getBalance({ address: privateKeyToAccount(generatePrivateKey()).address }).then(() => null, (e: Error) => e);
+  assert.match(String(error), /historical state \w+ is not available/, "anvil passes the upstream's answer on");
+  const lines: string[] = [];
+  const log = deskLog((line) => lines.push(line));
+  log.warn("treasury pass failed", { error });
+  log.error("pool loop failed", { error });
+  log.info("ops: request", { path: "/v1/ops/funding" });
+  assert.deepEqual(lines.map((line) => (line.startsWith("{") ? (JSON.parse(line) as { msg: string }).msg : line)), ["treasury pass failed", "The fork has gone stale: its RPC no longer serves the state of the block it was forked from. Restart it to fork from the latest block.", "pool loop failed"]);
 });

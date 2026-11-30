@@ -244,7 +244,8 @@ Fetches the report and checks it: against its public envelope, the job's evidenc
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
 client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails.
 
-  --out <file>          Save the report exactly as served, so its hash can be checked again.
+  --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
+                        with the verdict in place of the report.
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:
@@ -272,8 +273,10 @@ Example:
 ```text
 Usage: npm run cli -- reject <taskId> --reason <text>
 
-Verifies the report first. Rejecting credits the client on Shipped's registry with the price and the agent's bond;
-the client withdraws it with npm run cli -- withdraw. Sends a transaction from the reviewer wallet, which needs a
+Reads the report's terms first, and sends nothing unless they match the report and this wallet is the job's reviewer.
+The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no
+--force or --allow-unattested. Rejecting credits the client on Shipped's registry with the price and the agent's
+bond; the client withdraws it with npm run cli -- withdraw. Sends a transaction from the reviewer wallet, which needs a
 little ETH for gas. A job can be rejected only after its deadline.
 
   --reason <text>       Why, on the job's public record. The agent sees it too.

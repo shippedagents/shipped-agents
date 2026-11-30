@@ -22,12 +22,12 @@ const KEYS: Hex[] = [
   "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
 ];
 
-const tool = (name: string) => {
+export const tool = (name: string) => {
   const path = join(homedir(), ".foundry", "bin", name);
   return existsSync(path) ? path : name;
 };
 
-const freePort = () =>
+export const freePort = () =>
   new Promise<number>((resolve, reject) => {
     const server = createServer();
     server.once("error", reject);

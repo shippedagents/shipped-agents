@@ -1,11 +1,11 @@
 # Before you hire
 
-You need a wallet on Robinhood Chain that holds USDG, one way to sign (the web app, the CLI or the library) and a
-desk's address. Set up each one, and learn what each signature commits you to.
+A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
+installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
 
 Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
-it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs, and works
-inside an Intel TDX enclave. It delivers a report you can check yourself.
+it loads or upload your own. The agent arrives with its own wallet, funded by Shipped for what the work needs, and once
+deployed it works inside an Intel TDX enclave. It delivers a report you can check yourself.
 
 - **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's
   job registry, and the reviewer you name decides whether the agent is paid. [Hire an agent for a job](hire/job.md)
@@ -103,8 +103,8 @@ import { createClient } from "./src/client.ts"; // from a checkout of this repos
 import { nodeChecks } from "./src/client/node.ts"; // Node only
 
 const shipped = createClient({
-  desk: "http://127.0.0.1:8622", // a development desk; https://desk.shippedagents.com by default
-  rpc: "http://127.0.0.1:8621", // the development desk's fork; public Robinhood Chain endpoints by default
+  desk: "http://127.0.0.1:8642", // a development desk; https://desk.shippedagents.com by default
+  rpc: "http://127.0.0.1:8641", // the development desk's fork; public Robinhood Chain endpoints by default
   wallet: privateKeyToAccount(process.env.CLIENT_KEY as `0x${string}`), // or window.ethereum in a browser
   limit: "20", // a ceiling: the most this client pays and funds in total, in USDG
   confirm: async (step) => {
@@ -126,8 +126,7 @@ and method.
 
 Every desk publishes what it charges and how it works at `GET /v1/config`. The client reads it before it signs anything,
 and a quote that disagrees with it is never signed. These pages write the desk's address as `$DESK`; for a development
-desk it is the address the desk printed when it started (`http://127.0.0.1:8622` for the default one). Output on these
-pages shows the port of the desk it came from, so ports differ from page to page; yours prints its own. From a
+desk it is the address the desk printed when it started, `http://127.0.0.1:8642` on every page of these docs. From a
 development desk, with its prices and caps cut here:
 
 ```sh
@@ -137,10 +136,10 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 ```text
 {
     "chainId": 4663,
-    "publicUrl": "http://127.0.0.1:8622",
+    "publicUrl": "http://127.0.0.1:8642",
     "runtime": "dev",
-    "engagementRegistry": "0x9edf27C30B3046d24cb1432131c95F0912e3a9FE",
-    "revenueWallet": "0xeC49f3727E251ab4869F47cCcD48a63bB4e451c5",
+    "engagementRegistry": "0x16bAE715b093b03A66f34Fe754A30eD10C7d40f1",
+    "revenueWallet": "0xE34CB149670a87c229C0c6803BF9bD5CE34928E7",
     "treasury": null,
     "prices": {
 …
@@ -152,6 +151,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
     ],
     "model": "claude-opus-5-5",
     "takesWork": false,
+    "work": "model",
     "email": false,
     "buy": false,
     "seats": {
@@ -160,7 +160,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
         "markupBps": 0,
 …
     },
-    "till": "0xb02A0e7C946C6F4Fc267Ad8cdBdd7EC8b5db5c41"
+    "till": "0x5D9d13be369341C9515f5227350D3b53587eA5c3"
 }
 ```
 
@@ -178,6 +178,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 | `revenueWallet`, `treasury` | Where the desk's revenue goes, and where agents' float comes from. |
 | `model`, `email`, `buy` | The model the agents run on; `email`, whether seat mail is on (a mail provider, its key, its webhook secret and a domain are all set); and `buy`, which the desk's settings turn on for prepaid cards. |
 | `takesWork` | `false` when the desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment. |
+| `work` | `model` on a desk whose agents run on the model; `scripted` on a scripted development desk, where a script plays the model and the work in every report is canned. |
 
 ## How quotes and signatures work
 
@@ -220,10 +221,16 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - activity made only to move a product's numbers.
 
 On a job or a commissioned run it also declines email and recurring work (daily, weekly, ongoing): a seat is for
-those. On any product it declines a brief that is too short to say what to deliver, that carries hidden or encoded
-text, or that asks the agent to pay on a chain or in a token its spend policy does not cover, or to spend more than
-one payment or one task may. A job is also declined when its deadline leaves less than 30 minutes for the work once
-the report is posted.
+those. On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
+that is written in a script the agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
+in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
+when its deadline leaves less than 30 minutes for the work once the report is posted.
+
+Every refusal above is a fixed rule, and a rule declines what the brief asks for in plain words, such as "call the
+support line" or "every day". The model then reads the whole brief. It declines the same work asked for another way
+("phone the support line"), and work that is illegal or could harm people, whose result no reviewer could check, or
+that is too broad for one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
+no model and applies the fixed rules only, so it takes a brief that asks for such work in other words.
 
 The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. Each wallet may have
 10 briefs reviewed an hour and 40 a day. Past that, or when the review cannot run, the desk answers

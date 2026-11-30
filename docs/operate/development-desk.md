@@ -31,6 +31,9 @@ In a terminal of its own:
 `--block-time 2` mines a block every two seconds. The desk's indexer reads the registry 20 blocks behind the head, and
 without the flag a fork mines only when a transaction arrives.
 
+The fork takes port 8641 and the desk 8642, the pair every page of these docs uses. The scripts move both with
+`FORK_PORT`; here you start each one yourself, so to use other ports, change both numbers in every command below.
+
 ## Deploy the Engagement Registry
 
 Make a throwaway deployer wallet with `cast wallet new`, give it ETH on the fork, build the contract and deploy it:
@@ -101,8 +104,9 @@ only, at `SA_PORT`; to reach it from another machine, or from outside a containe
 ## Fund the agents
 
 When it starts, the desk creates its own wallet and the till's; on its first pass it creates a wallet for each agent it
-keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment, whoever holds the
-treasury sends what is needed; on a fork you send it yourself. In a second terminal, with the operator's key:
+keeps. An agent's wallet waits until it holds gas, then registers the agent. In a deployment, the treasury's Safe sends
+what is needed, from the batch file `ops funding --batch` writes ([Fund from the Safe](operations.md#fund-from-the-safe));
+on a fork you send it yourself. In a second terminal, with the operator's key:
 
 ```sh
 export SA_OPERATOR_KEY=0x...

@@ -3,10 +3,12 @@
 import type { Address } from "viem";
 import type { DeskOptions } from "../src/bin/desk.ts";
 import type { Screening } from "../src/desk.ts";
+import { logger, type Logger } from "../src/log.ts";
 import { scriptedDriver, type Step } from "../src/model.ts";
 import type { Policy } from "../src/policy.ts";
 import { rules, screenSettings } from "../src/screen.ts";
 import { workerSettings } from "../src/worker.ts";
+import { forkTrouble } from "./anvil.ts";
 
 /** What each task's one payment costs: small enough to leave a seat's allowance and an agent's float nearly whole. */
 export const CANNED_PAYMENT = "0.25";
@@ -52,6 +54,24 @@ export function rulesOnly(policy: Policy): Screening {
   const { margin, maxSeconds } = workerSettings();
   const { minWorkMinutes } = screenSettings();
   return async (terms) => rules(terms, { policy, margin, maxSeconds, minWorkMinutes, now: Math.floor(Date.now() / 1000) }) ?? { decision: "take", code: "taken", reason: "The rules passed the brief; a scripted desk has no model to review it.", retryAfter: null };
+}
+
+/**
+ * The desk's own log lines, without one per request or per treasury pass. The first time a line shows the fork's RPC
+ * refusing reads, or the fork gone stale, a plain line after it says so.
+ */
+export function deskLog(write: (line: string) => void = (line) => void process.stdout.write(`${line}\n`)): Logger {
+  const said = new Set<string>();
+  return logger({
+    write: (line) => {
+      if (/"msg":"(ops: )?request"/.test(line)) return;
+      write(line);
+      const trouble = forkTrouble(line);
+      if (!trouble || said.has(trouble)) return;
+      said.add(trouble);
+      write(trouble);
+    },
+  });
 }
 
 /** `openDesk`'s `scripted` option: the canned work, paying `shop`, and the rules-only review. */

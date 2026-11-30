@@ -102,25 +102,42 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   await h.postEvidence(taskId, envelope, "envelope");
 
   const read = terminal(reviewerKey);
-  assert.equal(await read.run(["report", taskId, "--allow-unattested", "--out", join(home, "report.json")]), EXIT.ok, read.text());
+  assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.ok, read.text());
   assert.match(read.text(), /^  ok    envelope /m);
   assert.match(read.text(), /^  ok    payments /m);
   assert.match(read.text(), /NOT FULLY CHECKED: task \S+ report passed .*envelope.*\. enclave failed and was allowed by --allow-unattested\./, "an excused check is named, never counted as passed");
   assert.doesNotMatch(read.text(), /^VERIFIED/m);
-  assert.equal(readFileSync(join(home, "report.json"), "utf8"), h.store.tasks.get(taskId)!.report, "saved byte for byte");
+
+  const saved = terminal(reviewerKey);
+  const file = join(home, "report.json");
+  assert.equal(await saved.run(["report", taskId, "--allow-unattested", "--out", file]), EXIT.ok, saved.text());
+  assert.equal(readFileSync(file, "utf8"), h.store.tasks.get(taskId)!.report, "saved byte for byte");
+  assert.deepEqual([saved.out, saved.err], [[`Saved the report, byte for byte as served, to ${file}. Verdict: NOT FULLY CHECKED.`], []], "one line instead of the report");
 
   const strict = terminal(reviewerKey);
   assert.equal(await strict.run(["report", taskId]), EXIT.check, "a development report fails unless allowed");
   assert.match(strict.text(), /NOT VERIFIED: enclave failed/);
+  const strictSaved = terminal(reviewerKey);
+  assert.equal(await strictSaved.run(["report", taskId, "--out", file]), EXIT.check);
+  assert.equal(strictSaved.text(), `Saved the report, byte for byte as served, to ${file}. Verdict: NOT VERIFIED.`);
 
   const refused = terminal(reviewerKey);
   assert.equal(await refused.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes"]), EXIT.check, refused.text());
-  assert.match(refused.text(), new RegExp(`^The report failed verification \\(enclave\\)\\. Nothing was sent\\. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force\\.$`, "m"));
+  assert.equal(refused.text(), `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with npm run cli -- report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`, "on a development desk the hint is the flag for its runtime");
+  const report = h.store.tasks.get(taskId)!.report!;
+  h.store.tasks.update(taskId, { report: report.replace("The work, in full.", "Other work.") });
+  const tampered = terminal(reviewerKey);
+  assert.equal(await tampered.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.check, tampered.text());
+  assert.equal(tampered.text(), `The report failed verification (envelope, deliverable). Nothing was sent. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force.`);
+  h.store.tasks.update(taskId, { report });
   assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
 
   const unused = terminal(reviewerKey);
   assert.equal(await unused.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested"]), EXIT.usage, "reject takes no flag that only accepting uses");
   assert.match(unused.text(), /There is no option --allow-unattested/);
+  const rejected = terminal(reviewerKey);
+  assert.equal(await rejected.run(["reject", taskId, "--reason", "Missing sources.", "--yes"]), EXIT.ok, rejected.text());
+  assert.match(rejected.text(), /^Rejected job \d+: 0x(ef){32}$/m, "a report that fails a check can still be rejected");
 
   const accept = terminal(reviewerKey);
   assert.equal(await accept.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.ok, accept.text());
@@ -303,6 +320,11 @@ test("usage errors, help and exit codes", async () => {
   const acceptHelp = terminal(null);
   await acceptHelp.run(["accept", "--help"]);
   for (const flag of ["--reason", "--force", "--allow-unattested"]) assert.match(acceptHelp.text(), new RegExp(`^  ${flag} `, "m"), `accept --help lists ${flag}`);
+  const rejectHelp = terminal(null);
+  await rejectHelp.run(["reject", "--help"]);
+  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force or --allow-unattested\./m);
+  assert.doesNotMatch(rejectHelp.text(), /^  --(force|allow-unattested) /m);
+  assert.doesNotMatch(rejectHelp.text(), /Verifies the report/);
   const skillsList = terminal(null);
   assert.equal(await skillsList.run(["seat", "skills", seatId]), EXIT.ok, skillsList.text());
   assert.ok(Array.isArray((JSON.parse(skillsList.out.join("\n")) as { skills: unknown[] }).skills), "the public skills list needs no wallet");
@@ -369,6 +391,15 @@ test("a refused funding prints this product's own message, and the client withdr
   assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
   assert.match(t.text(), new RegExp(`^${address} holds 1 USDG, and funding job \\d+ needs 10 USDG\\. Nothing was funded\\. Add USDG to it and run the hire again\\.$`, "m"));
   assert.doesNotMatch(t.text(), /Something went wrong|\bCall\b|CALLS_/);
+
+  // An operator stops the unfunded job: the desk gives it up on Shipped, which credits the agent's bond to the client.
+  const taskId = taskIn(t.text());
+  assert.ok(h.store.tasks.get(taskId)!.job_id);
+  h.store.tasks.update(taskId, { state: "failed", error: "Stopped by the operator: the client asked to cancel." });
+  const stopped = terminal(null);
+  assert.equal(await stopped.run(["status", taskId]), EXIT.ok, stopped.text());
+  assert.match(stopped.text(), /^State +The task stopped: Stopped by the operator: the client asked to cancel\.$/m);
+  assert.match(stopped.text(), /^The job was given up on Shipped, so its registry holds the agent's bond for the client, and the price too if the job was funded\. Withdraw it from the client's wallet: npm run cli -- withdraw$/m);
 
   owed.set(address, 11_000_000n);
   const w = terminal(key, { interactive: true, answers: ["y"] });

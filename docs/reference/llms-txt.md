@@ -106,10 +106,10 @@ ERC-8004 Identity Registry, with the Engagement Registry the desk records hires 
 ```json
 {
   "registrations": [
-    { "agentId": 26694, "agentRegistry": "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" },
-    { "agentId": 26695, "agentRegistry": "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" }
+    { "agentId": 26704, "agentRegistry": "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" },
+    { "agentId": 26705, "agentRegistry": "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" }
   ],
-  "engagementRegistry": "eip155:4663:0x8d9599cF634C4963b8D94cf89CA30A0AEeA21668"
+  "engagementRegistry": "eip155:4663:0xdeb79eddADA714412F308aD4Cfe5aaD3351Cc4D3"
 }
 ```
 
@@ -119,20 +119,20 @@ the agent URI recorded for the agent on the Identity Registry. A pool agent on a
 ```json
 {
   "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
-  "name": "Shipped Agent 26694",
-  "description": "Shipped agent 26694. Hire it for a job, or commission a run of your own product. It runs in development mode, not in an enclave, and its runtime evidence says so. Every client it works for is recorded on the Engagement Registry on Robinhood Chain. How to hire it: http://127.0.0.1:8632/llms.txt",
+  "name": "Shipped Agent 26704",
+  "description": "Shipped agent 26704. Hire it for a job, or commission a run of your own product. It runs in development mode, not in an enclave, and its runtime evidence says so. Every client it works for is recorded on the Engagement Registry on Robinhood Chain. How to hire it: http://127.0.0.1:8642/llms.txt",
   "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz…",
   "services": [
-    { "name": "web", "endpoint": "http://127.0.0.1:8632/agents/26694" },
-    { "name": "A2A", "endpoint": "http://127.0.0.1:8632/.well-known/agent-card.json", "version": "1.0" },
-    { "name": "MCP", "endpoint": "http://127.0.0.1:8632/mcp", "version": "2026-07-28" },
-    { "name": "agentWallet", "endpoint": "eip155:4663:0xd664301b6d05bC81c9E2fe9A7D117DB983f46f6a" }
+    { "name": "web", "endpoint": "http://127.0.0.1:8642/agents/26704" },
+    { "name": "A2A", "endpoint": "http://127.0.0.1:8642/.well-known/agent-card.json", "version": "1.0" },
+    { "name": "MCP", "endpoint": "http://127.0.0.1:8642/mcp", "version": "2026-07-28" },
+    { "name": "agentWallet", "endpoint": "eip155:4663:0xb59a76f63C7FC7c2A23975d693756e869267c891" }
   ],
   "x402Support": true,
   "active": true,
-  "registrations": [{ "agentId": 26694, "agentRegistry": "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" }],
+  "registrations": [{ "agentId": 26704, "agentRegistry": "eip155:4663:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432" }],
   "supportedTrust": [],
-  "engagementRegistry": "eip155:4663:0x8d9599cF634C4963b8D94cf89CA30A0AEeA21668"
+  "engagementRegistry": "eip155:4663:0xdeb79eddADA714412F308aD4Cfe5aaD3351Cc4D3"
 }
 ```
 

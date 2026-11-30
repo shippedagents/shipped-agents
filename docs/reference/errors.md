@@ -13,8 +13,9 @@ curl -s -D - $DESK/v1/nope -H 'x-request-id: docs-example-0001'
 HTTP/1.1 404 Not Found
 content-type: application/json
 x-request-id: docs-example-0001
+…
 
-{"error":"not_found","detail":"Nothing is at GET /v1/nope. The API is described at http://127.0.0.1:8632/openapi.json."}
+{"error":"not_found","detail":"Nothing is at GET /v1/nope. The API is described at http://127.0.0.1:8642/openapi.json."}
 ```
 
 `error` is stable, so check it in code. `detail` is written for the person or agent reading it and may change. A few answers

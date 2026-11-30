@@ -1,9 +1,13 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anvilBin } from "../ops/anvil.ts";
+import { anvilBin, startFork } from "../ops/anvil.ts";
+import { freePort, tool } from "./anvil.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-anvil-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -21,4 +25,53 @@ test("the fork scripts say which anvil they start, and where its path came from"
   const stable = fake(join(dir, ".foundry", "versions", "stable", "anvil"), "1.5.1-stable");
   assert.deepEqual(anvilBin({}, dir), { path: stable, line: `anvil 1.5.1-stable at ${stable} (the default while ANVIL_BIN is not set)` });
   assert.throws(() => anvilBin({ ANVIL_BIN: join(dir, "missing") }, dir), { message: `No anvil runs at ${join(dir, "missing")} (from ANVIL_BIN). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested.` });
+});
+
+const CHALLENGE = '<!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title></head><body><div id="challenge-error-text">Enable JavaScript and cookies to continue</div></body></html>';
+const REFUSED = "The fork's RPC refused a request with HTTP 403 instead of a JSON-RPC answer. Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet RPC endpoint.";
+
+/** An RPC behind a challenge page, as the public endpoint sometimes is, or one that takes requests and never answers. */
+async function upstream(answer: boolean) {
+  const server: Server = createServer((_req, res) => void (answer && res.writeHead(403, { "content-type": "text/html; charset=UTF-8" }).end(CHALLENGE)));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/secret-key`, close };
+}
+
+const serving = (port: number) => fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then(() => true, () => false);
+
+test("a fork whose RPC refuses, cannot be reached or does not answer stops with one line, and no anvil is left", async (t) => {
+  const refusing = await upstream(true);
+  const silent = await upstream(false);
+  t.after(() => [refusing, silent].forEach((s) => s.close()));
+  const port = await freePort();
+
+  await assert.rejects(startFork(tool("anvil"), refusing.url, port), { message: REFUSED });
+  await assert.rejects(startFork(tool("anvil"), "http://127.0.0.1:1/v1/secret-key", port), { message: "The fork's RPC could not be reached. Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet RPC endpoint." }, "anvil quotes the URL here, and the line leaves it out");
+  const at = Date.now();
+  await assert.rejects(startFork(tool("anvil"), silent.url, port, { seconds: 2 }), { message: "The fork's RPC did not answer within 2 s. Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet RPC endpoint." });
+  assert.ok(Date.now() - at < 5_000, `stopped after ${Date.now() - at} ms`);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(await serving(port), false, "the anvil it started is gone");
+});
+
+test("desk:scripted, the smoke desk and the rehearsal print that one line, never the page, and exit 1", async (t) => {
+  const refusing = await upstream(true);
+  t.after(() => refusing.close());
+  for (const script of ["scripted-desk.ts", "smoke-desk.ts", "rehearse-fork.ts"]) {
+    const port = await freePort();
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(port), ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (err += chunk));
+    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    assert.equal(code, 1, `${script}:\n${out}${err}`);
+    assert.equal(err, `${REFUSED}\n`, script);
+    assert.match(out, /^- anvil \S+ at .* \(from ANVIL_BIN\)\n$/, script);
+    assert.doesNotMatch(out + err, /<|secret-key/, script);
+  }
 });

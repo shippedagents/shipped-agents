@@ -279,10 +279,11 @@ test("an RPC that fails is a check that could not run, never a missing agent", a
   const out: string[] = [];
   t.mock.method(console, "log", (line: string) => out.push(line));
   t.mock.method(console, "error", (line: string) => out.push(line));
-  const run = (agentId: bigint) => main(["agent", agentId.toString(), "--registry", w.registry, "--rpc", `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`], { verifyQuote, fetchEvidence: plainFetch, env: {} });
+  const origin = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
+  const run = (agentId: bigint) => main(["agent", agentId.toString(), "--registry", w.registry, "--rpc", `${origin}/v1/secret-key`], { verifyQuote, fetchEvidence: plainFetch, env: {} });
   assert.equal(await run(ids.dev), EXIT.unavailable);
-  assert.match(out.join("\n"), /^Verification could not run/);
-  assert.doesNotMatch(out.join("\n"), /has no agent/);
+  assert.equal(out.at(-1), `Verification could not run: The RPC at ${origin} (from --rpc) answered HTTP 503. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC.`);
+  assert.doesNotMatch(out.join("\n"), /has no agent|secret-key/);
   assert.equal(await main(["agent", "999", "--registry", w.registry, "--rpc", w.url], { verifyQuote, fetchEvidence: plainFetch, env: {} }), EXIT.failed, "an agent the registry refuses is missing");
 });
 
@@ -343,9 +344,20 @@ test("the CLI separates exit codes, reads pins files, prints JSON and never prin
   assert.ok(out.length > 0 && out.every((line) => !line.includes(w.url)));
 
   out.length = 0;
-  assert.equal(await run(["agent", ids.dev.toString(), "--registry", w.registry, "--rpc", "http://127.0.0.1:1"]), EXIT.unavailable);
-  assert.match(out.join("\n"), /^Verification could not run/);
-  assert.ok(!out.join("\n").includes("127.0.0.1"));
+  assert.equal(await run(["agent", ids.dev.toString(), "--registry", w.registry, "--rpc", "http://reader:pass@127.0.0.1:1/v1/secret-key"]), EXIT.unavailable);
+  assert.deepEqual(out, ["Verification could not run: The RPC at http://127.0.0.1:1 (from --rpc) could not be reached. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC."], "the RPC by its origin only: a key can sit in the path or before the host");
+});
+
+test("an RPC that cannot be reached is named by its origin and the setting it came from", async (t) => {
+  const out: string[] = [];
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const run = (env: NodeJS.ProcessEnv) => main(["agent", ids.dev.toString(), "--registry", w.registry], { verifyQuote, fetchEvidence: plainFetch, env });
+  const tail = "could not be reached. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC.";
+  assert.equal(await run({ SHIPPED_AGENTS_RPC: "http://127.0.0.1:9/key", SA_RPC_URL: w.url }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The RPC at http://127.0.0.1:9 (from SHIPPED_AGENTS_RPC) ${tail}`);
+  assert.equal(await run({ SA_RPC_URL: "http://127.0.0.1:9/key" }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The RPC at http://127.0.0.1:9 (from SA_RPC_URL) ${tail}`);
+  assert.ok(out.every((line) => !line.includes("key")));
 });
 
 test("verify ledger recomputes the chain, checks it against an attested checkpoint and finds every payment on chain", async () => {

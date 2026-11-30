@@ -228,17 +228,17 @@ FAILED: attested
 With it, `attested` is listed as not checked, so a development desk reaches exit 3 at best and never `VERIFIED`.
 
 When the document the runtime record points to does not answer, the run stops at `fetch`. A scripted desk serves
-every agent it registered, so this example comes from an earlier development desk on a fork, where agent 26694 had been
-registered by a desk whose data was since deleted:
+every agent it registered, so this example comes from a development desk on a fork that was restarted with a new data
+folder: agent 26704, registered by the desk before, points at an address the new desk does not serve:
 
 ```text
 Failed (1)
-  FAIL  fetch                  Could not fetch the evidence from http://127.0.0.1:8672/agents/26694/evidence.json: The server answered 404.
+  FAIL  fetch                  Could not fetch the evidence from http://127.0.0.1:8642/agents/26704/evidence.json: The server answered 404.
 
 Passed (6)
-  ok    agent                  Agent 26694 exists on the Identity Registry.
-  ok    provider               The registry names 0x5A0906c86ab134086cd2fda5101754a114Bb2799 as the provider.
-  ok    wallet                 The agent wallet is 0xec1beD546a44Fa5b88f9F6Ef14890DA13edd4e0d.
+  ok    agent                  Agent 26704 exists on the Identity Registry.
+  ok    provider               The registry names 0xe6c0F96c297D230Ac34b5f83af9D325288950A5F as the provider.
+  ok    wallet                 The agent wallet is 0xb59a76f63C7FC7c2A23975d693756e869267c891.
   ok    runtime                The registry holds a current runtime record.
   ok    age                    The evidence was recorded 0 days ago; the limit is 30.
   ok    event                  Found the RuntimeSet event that published the record.

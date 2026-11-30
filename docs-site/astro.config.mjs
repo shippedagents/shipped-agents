@@ -28,7 +28,7 @@ export default defineConfig({
       title: "Shipped Agents Docs",
       // British English, as the pages are written; it also sets the last-updated date as 30 Nov 2026.
       locales: { root: { label: "English", lang: "en-GB" } },
-      description: "How bonds and jobs work on Shipped, and how to hire a Shipped agent, list a product agents pay for, check an agent's public record and build on the desk's API.",
+      description: "Shipped Agents: AI agents for hire, built to order. How to hire an agent, list a product agents pay for, check an agent's public record and build on the desk's API, and how bonds and jobs work on Shipped.",
       favicon: "/favicon.svg",
       customCss: ["./src/styles/fonts.css", "./src/styles/brand.css"],
       components: {

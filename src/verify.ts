@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, isAddress, parseAbiItem, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
 import { canonical } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
@@ -930,6 +930,14 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
     }
   };
   const rpc = values.rpc ?? (env.SHIPPED_AGENTS_RPC || env.SA_RPC_URL || undefined);
+  const rpcFrom = values.rpc ? "from --rpc" : env.SHIPPED_AGENTS_RPC ? "from SHIPPED_AGENTS_RPC" : env.SA_RPC_URL ? "from SA_RPC_URL" : "Robinhood Chain's public endpoint, the default while --rpc and SHIPPED_AGENTS_RPC are not set";
+  // Only the RPC's origin is printed: a key can sit in its path.
+  const unreadable = (error: unknown) => {
+    const failed = error instanceof BaseError ? error.walk((e) => e instanceof HttpRequestError || e instanceof TimeoutError) : null;
+    if (!(failed instanceof HttpRequestError || failed instanceof TimeoutError) || !URL.canParse(failed.url)) return null;
+    const how = failed instanceof TimeoutError ? "did not answer in time" : failed.status ? `answered HTTP ${failed.status}` : "could not be reached";
+    return `The RPC at ${new URL(failed.url).origin} (${rpcFrom}) ${how}. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC.`;
+  };
   const maxAgeDays = values["max-age"] === undefined ? undefined : Number(values["max-age"]);
   if (maxAgeDays !== undefined && !(maxAgeDays > 0)) {
     console.error("--max-age is a number of days.");
@@ -969,7 +977,7 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
     if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: reach }));
     return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: reach }));
   } catch (error) {
-    console.error(`Verification could not run: ${error instanceof Unreached ? error.message : reasonOf(error)}`);
+    console.error(`Verification could not run: ${error instanceof Unreached ? error.message : (unreadable(error) ?? reasonOf(error))}`);
     return EXIT.unavailable;
   }
 }

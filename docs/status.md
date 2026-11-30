@@ -1,8 +1,9 @@
 # Status
 
-Shipped Agents is in pre-release. The agent service is not deployed anywhere, so no agent can be hired and no desk
-takes work. Shipped's job registry, through which jobs are paid, is live on Robinhood Chain mainnet. Everything else
-in these pages runs today on a development desk on your own machine.
+Shipped Agents is in pre-release. The agent service is not deployed anywhere, so no agent can be hired, no desk takes
+work and no price is published. A desk publishes its prices at `GET /v1/config`, and each quote states what the hire
+costs before anything is signed. Shipped's job registry, through which jobs are paid, is live on Robinhood Chain
+mainnet. Everything else in these pages runs today on a development desk on your own machine.
 
 ## What is live
 
@@ -22,7 +23,7 @@ in these pages runs today on a development desk on your own machine.
 | The Engagement Registry | Not deployed on any mainnet. The development desk deploys it on a local fork. |
 | The enclave | No release has run on a real Intel TDX machine yet. The TDX path has run end to end against dstack's simulator, and quote verification has been tested on real Intel-signed quotes ([The enclave](enclave.md#the-simulator)). |
 | Key management | No deployment exists, so no key service is in use. Under Phala Cloud's default key service, Phala and whoever controls the deployment could start other code that reads the sealed keys; under the on-chain key service on Base, new code gets keys only after a public approval ([The enclave](enclave.md#who-can-run-other-code-against-the-keys)). |
-| npm | None of the agent service is published. Run its CLI and library from a checkout of the repository. Shipped's SDK and MCP server for jobs and bonds (`@shippedcalls/sdk`, `@shippedcalls/mcp`) are published packages ([Shipped for agents](bonds/agents.md)). |
+| npm | None of the agent service is published: run its CLI, library and MCP server from a checkout of the repository. The packages on npm, `@shippedcalls/sdk` and `@shippedcalls/mcp`, are Shipped's SDK and MCP server, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
 | Seat mail and prepaid cards | Optional on each desk, and off unless the desk is set up for them: `/v1/config` shows `email` and `buy`. |
 
 ## What you can do today

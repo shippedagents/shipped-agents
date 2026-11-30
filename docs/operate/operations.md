@@ -147,7 +147,7 @@ shipped_agents_seat_releases_stuck 0
 | `shipped_agents_http_requests_total{method,route,status}` | counter | Requests by route and status |
 | `shipped_agents_http_request_duration_seconds{method,route}` | histogram | Request time, in buckets from 0.01 to 30 seconds |
 | `shipped_agents_rate_limited_total{rule}` | counter | Requests refused by a rate limit: `ip`, `ops` (signed operator routes, counted apart) or `quote-ip` |
-| `shipped_agents_loop_errors_total{loop}` | counter | Failed passes of the `desk`, `seats`, `pool`, `till` and `alerts` loops |
+| `shipped_agents_loop_errors_total{loop}` | counter | Failed passes of the `desk`, `seats`, `pool`, `gas`, `till` and `alerts` loops |
 | `shipped_agents_tasks{product,state}` | gauge | Tasks by product and state |
 | `shipped_agents_quotes_open` | gauge | Quotes open now |
 | `shipped_agents_till_payments{state}` | gauge | The till's payments by state |
@@ -165,7 +165,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 
 | Kind | Raised when | Key |
 | --- | --- | --- |
-| `loop_failing` | A background loop failed 4 passes in a row | `loop:<desk, seats, pool, till or alerts>` |
+| `loop_failing` | A background loop failed 4 passes in a row | `loop:<desk, seats, pool, gas, till or alerts>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
@@ -251,27 +251,29 @@ of work, and whoever holds the treasury sends it:
 npm run cli -- ops funding
 ```
 
+Here the pool agent had just locked its bond on a job:
+
 ```json
 {
   "needs": [
     {
-      "address": "0x729f24D2e7b2aB27eabA18848E54AD6b234C2060",
-      "amount": "0.0001",
-      "token": "ETH",
+      "token": "USDG",
       "chain": "Robinhood Chain",
-      "why": "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till"
-    },
-    {
-      "address": "0xe94f930C6ac63331c40c545c16bD9e59663b769C",
-      "amount": "0.00005",
-      "token": "ETH",
-      "chain": "Robinhood Chain",
-      "why": "new pool agent: registers itself on ERC-8004"
-    },
-…
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "decimals": 6,
+      "address": "0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C",
+      "why": "agent 26704: worker bonds on 50 jobs of … USDG, as many as its daily cap lets it open",
+      "amount": "…",
+      "floor": "…",
+      "units": "…"
+    }
   ]
 }
 ```
+
+`amount` is the shortfall in the token, and `units` is the same in its smallest unit. `floor` is what the wallet should
+hold, also in the smallest unit; a need never asks for more. `asset` is `null` for ETH.
 
 What each wallet needs:
 
@@ -282,18 +284,77 @@ What each wallet needs:
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions |
 | The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
+| The pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
 
 A seat agent is listed for USDG only once a client holds its seat; while it waits idle, it needs gas alone. When a seat
 starts, and when a top-up settles and raises a seat's spending allowance, the agent's need grows at once, and the desk
-raises the `funding` alert for it in the same moment. Until the treasury sends the money, a payment the seat's work
-needs that is larger than the agent's wallet holds is not made: nothing is paid or charged, and the seat's holder reads
-that the seat is waiting for funds ([Top up](../hire/seat-month.md#top-up)). What an accepted job costs the pool agent's
-float, besides its purchases, is in [How a job settles](../concepts/bond-registry.md#outcomes).
+raises the `funding` alert for it in the same moment. Until the treasury sends the money, a payment that the agent's
+wallet cannot cover, or whose gas it cannot pay, is not made. Nothing is paid or charged, and the agent is told to go
+on without it and to report it under stuck in its delivery. A seat's message also carries a notice for its holder
+([Top up](../hire/seat-month.md#top-up)): "The seat is waiting for funds from the desk: a payment of … could not be
+made, because its wallet holds too little ETH for its gas. Nothing was paid, and nothing was charged to you." When the
+wallet lacks the token itself, the notice says what it holds instead. An accepted job gives the pool agent its bond
+back whole, because every fee comes out of the revenue it sweeps ([How a job
+settles](../concepts/bond-registry.md#what-the-agent-keeps)).
 
 An empty list, `{"needs": []}`, means every wallet holds enough. The till needs nothing: the desk submits its payments
 and pays their gas. A need whose `amount` is `null` names a wallet whose balance could not be read just then; the
 other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. Each need is also a `funding`
 alert until it is met.
+
+### Fund from the Safe
+
+The treasury is the Safe that `SA_TREASURY` names, at the same address on every chain, and a chain where that address
+has no code gets no file. `ops funding --batch` turns the funding list into one file per chain for that Safe's
+Transaction Builder: the desk builds each file and the CLI saves it. Nothing in the desk signs or sends a file, and no
+key is used.
+
+```sh
+npm run cli -- ops funding --batch safe-batch.json
+```
+
+On the development desk, with a Safe on the fork as `SA_TREASURY` and the same need open:
+
+```text
+Safe 0xa257ecD2d54A437eD33867261343112727C3F2aD on Robinhood Chain (chain 4663): 1 transfer, checksum 0xd3430ba38ca145420dae9bce946c2a09c87148f0f058650dfafb30d41a294a23.
+  … USDG to 0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C, up to its floor of … USDG: agent 26704: worker bonds on 50 jobs of … USDG, as many as its daily cap lets it open.
+  In all … USDG. The Safe holds 100 USDG.
+Wrote safe-batch-4663.json. Load it into the Transaction Builder of that Safe, and sign only if it shows the same Safe, chain and transfers, with no warning that the file was changed.
+```
+
+Each file takes the name you give with the chain id before `.json`, so on Robinhood Chain `safe-batch.json` becomes
+`safe-batch-4663.json`. It holds one transfer per need: ETH as a plain transfer to the wallet, a token as a call of the
+token's `transfer(to, value)`, which the Transaction Builder shows with its two inputs. The file's checksum is the one
+the Transaction Builder computes, so it warns when a file was changed after the desk wrote it.
+
+Before the desk builds a chain's file, it checks every transfer. A chain that fails a check gets no file, and the CLI
+prints `No batch for <chain> (chain <id>): <reason>`; the other chains still get theirs.
+
+| The desk checks that | The reason it prints otherwise |
+| --- | --- |
+| The chain is the home chain or one agents pay on, and the desk is connected to it | `<chain> is not a chain agents pay on.`, `<chain> is not connected, so its balances cannot be read.` |
+| Every balance was read | `The balance of <token> for <wallet> could not be read. Ask again once <chain> answers.` |
+| Every recipient is a wallet the desk runs: the desk, an agent that is not retired, a new wallet waiting to register, or the card wallet | `<wallet> is not a wallet the desk runs.` |
+| No recipient is the Safe | `<wallet> is the Safe itself.` |
+| Every amount is above zero and within the wallet's floor | `The <token> for <wallet> is <amount>, outside its floor of <floor>.` |
+| Every token is one agents hold on that chain | `<token contract> is not a token agents hold on <chain>.` |
+| No wallet and token come twice | `<token> for <wallet> is listed twice.` |
+| The Safe has code on that chain | `No contract is at <Safe> on <chain>: the Safe in SA_TREASURY is not deployed there.` |
+
+The CLI then checks each file again before writing it: its checksum
+matches its contents, it is for the chain it was built for, and its Safe is the treasury the desk publishes at
+`/v1/config`. A file that fails is not written, and the CLI says why, for example `No batch written for <chain> (chain
+<id>): its Safe is not the treasury the desk publishes (<address>).`
+
+To fund the wallets, open the Safe on that chain, start its Transaction Builder and drop the file on it. Check that it
+shows the Safe, the chain and the transfers the CLI printed, with no warning that the file was changed, then create the
+batch and sign it as the Safe's owners sign any transaction. When the Safe holds less of a token than the batch moves,
+the CLI says "add the difference before signing".
+
+The command exits 0 when every chain with a need got its file, or when there is nothing to fund ("Every wallet holds
+its floor: there is nothing to fund."), and 1 when a chain got none. On a desk without `SA_TREASURY` it is refused
+with 409 `no_treasury`: "No Safe is set: SA_TREASURY names the Safe that funds the desk's wallets, and each batch is
+built for it."
 
 ## Agents
 
@@ -528,14 +589,18 @@ npm run cli -- ops fail ef82a9dc-279c-48f3-8d36-3922f43c7ad6 The docs site was d
 | The task | What `fail` does |
 | --- | --- |
 | A run | Fails it; the till sends the payment back to the wallet that paid |
-| A job opened on Shipped's job registry | Concedes the job, which pays the client back on chain, then fails the task |
+| A job opened on Shipped's job registry, funded or not | Concedes the job: the registry credits the client everything the job holds (the agent's bond alone, if it was never funded) for the client to withdraw. Then fails the task |
 | A seat's month | Ends the seat as `end-seat` does, with the client's grace period |
 | A task still opening | Fails the opening; a run's or seat's payment goes back, and an engagement already recorded ends |
 
-The desk refuses while the payment is still settling (409 `paying`) and for a task that has already finished (409
-`finished`). The reason is written into the task, and the client sees it. A run of the task stops at once: every tool
-call after that answers `stopped`, and the run ends before its next model turn. Failing a seat's month also fails its
-messages still running, with the seat's end message.
+The reason is written into the task, and the client sees it. A run of the task stops at once: every tool call after
+that answers `stopped`, and the run ends before its next model turn. Failing a seat's month also fails its messages
+still running, with the seat's end message.
+
+The desk refuses while the payment is still settling (409 `paying`), and once the work is delivered or the task has
+ended (409 `finished`, such as "The task is already delivered."). A delivered job waits for its ruling, and no operator
+command changes where its money goes: the reviewer accepts or rejects it, or the client is refunded in full once the
+review window closes ([If nobody rules](../hire/review.md#if-nobody-rules)).
 
 ### Refund a payment
 
@@ -801,50 +866,219 @@ npm run cli -- ops reject 5fb7fe1e-3aab-4da0-ad1e-b77e3bbb1152 The site is the A
 
 ## Accounts and usage
 
-`ops accounts` shows the revenue wallet's and the till's USDG, the till's payments by state, and recent tasks with what
-each agent spent on them by label:
+`ops accounts` books what the desk and its agents took in and spent, per task and in total, and the margin left, for
+the current UTC month unless you name another period. Each amount stays in its own asset (USDG, each chain's ETH, the
+model's cost in US dollars) and is converted only when you give prices.
 
 ```sh
-npm run cli -- ops accounts
+npm run cli -- ops accounts --month 2026-11 --prices ETH=3000,USDG=1
 ```
+
+On the development desk after one job, accepted by a reviewer wallet, and one run that paid the client's own shop:
 
 ```json
 {
   "revenue": {
-    "address": "0xc7A63c097Cbf9bdcbCD956C783fE99581f334f04",
-    "usdg": "0"
+    "address": "0xd8a7649e38d3D04C88AD930Dd474eD72E180067E",
+    "usdg": "…"
   },
   "till": {
-    "address": "0xf20b815B8f042B12Cd24497720Ada8C2a45B4195",
+    "address": "0x76F21441A8E6285aFD53E5EbB8230cdCA59D4Aaa",
+    "usdg": "0",
 …
-    "payments": [
-      {
-        "state": "held",
-        "n": 1,
-…
-      },
-      {
-        "state": "refunded",
-        "n": 2,
-…
-      }
-    ]
   },
-  "tasks": [
-    {
-      "taskId": "6a865e74-61f7-4bcd-a1b7-9db3d06aa859",
-      "product": "seat",
-      "state": "working",
+  "period": {
+    "from": 1793491200,
+    "to": 1796083200,
+    "label": "2026-11"
+  },
 …
-      "spend": {},
-      "model": "0"
+  "totals": [
+    {
+      "item": "taken",
+      "label": null,
+      "product": "run",
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "symbol": "USDG",
+      "amount": "…"
     },
 …
-  ]
-}
+    {
+      "item": "spend",
+      "label": "earned",
+      "product": "job",
+      "chainId": 4663,
+      "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+      "symbol": "USDG",
+      "amount": "0.25"
+    },
+…
+    {
+      "item": "gas",
+      "label": "job",
+      "product": "job",
+      "chainId": 4663,
+      "asset": null,
+      "symbol": "ETH",
+      "amount": "0.000754051318645287"
+    },
+…
+  ],
+  "margin": [
+    {
+      "item": "margin",
+      "label": null,
+      "chainId": 4663,
+      "asset": null,
+      "symbol": "ETH",
+      "amount": "-0.002690241927997652"
+    },
+…
+  ],
+  "converted": {
+    "usd": "…",
+    "missing": []
+  },
+…
+  "pendingGas": 0,
+  "taskCount": 2,
+  "tasks": [
+    {
+      "taskId": "c944049b-3c76-4925-9fd6-1899a25311b2",
+      "product": "run",
+      "agentId": "26704",
+      "client": "0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A",
+      "state": "delivered",
+      "outcome": null,
+      "createdAt": 1796067407,
+      "price": "…",
+…
 ```
 
-`--task <taskId>` narrows it to one task, and `--limit` (1 to 500, default 100) sets how many recent tasks it lists.
+The job's totals were `revenue`, `registry_fee` and `bond_fee` (no `reviewer_fee`, since a reviewer wallet takes no
+fee), the canned `spend` labelled `earned`, gas for `engagement`, `evidence`, `job`, `payment` and `sweep`, and
+`bond_locked`, `bond_returned` and `collected`. The run's were `taken`, `revenue`, a `spend` labelled `commissioned`
+and gas for `engagement`, `payment` and `till`. Registering the agents and recording their evidence was overhead.
+
+### Choose the period and the tasks
+
+| Flag | What it selects |
+| --- | --- |
+| `--month YYYY-MM` | A UTC month. With no period given, the current one. |
+| `--day YYYY-MM-DD` | A UTC day. |
+| `--from t --to t` | A range, where `t` is unix seconds or a date such as `2026-11-30`. `--to` is not included and is now when left out; `--to` alone covers everything before it. |
+| `--task <taskId>` | One task over all time; the period is ignored. A seat top-up is `topup:<id>`. |
+| `--agent <agentId>`, `--product <job, run or seat>` | The lines of one agent, or of one product. |
+| `--prices ETH=3150.25,USDG=1` | Prices in dollars, by symbol, that turn the margin into one figure. The model's dollars need none. |
+| `--limit n` | How many tasks the answer lists, newest first: 1 to 500, 100 unless set. The totals cover every task. |
+| `--csv <file>`, `--json <file>` | Every task of the period, written to a file ([Export the accounts](#export-the-accounts)). |
+
+Give one period at a time. A period or prices the desk cannot read are refused with 400 `bad_request`, and the detail
+is one of "month is a UTC month such as 2026-11.", "day is a UTC date such as 2026-11-30.", "from is unix seconds or a
+date such as 2026-11-30." (or `to`), "to has to come after from.", "Pick one period: month, day, or from and to.", or
+`prices: "<what you gave>" is not SYMBOL=price, such as ETH=3150.25.`
+
+### What the answer holds
+
+| Field | What it is |
+| --- | --- |
+| `revenue`, `till` | The revenue wallet's and the till's USDG now, and the till's payments by state |
+| `period` | `from` and `to` in unix seconds, and a `label` |
+| `filters` | The `agent`, `product` and `task` you asked for, or `null` |
+| `totals` | Every line of the period, summed by item, label, product and asset |
+| `margin` | The period's margin, one line per asset |
+| `converted` | `null` without `--prices`. With them, `usd` is the margin in dollars, or `null` with the symbols that had no price in `missing`. |
+| `overhead` | Lines that belong to no task: registering agents, renewing their evidence, rotating wallets |
+| `pendingGas` | Transactions signed in the period and not mined yet; their gas joins the totals once they are |
+| `taskCount`, `tasks` | How many tasks have lines in the period, and the newest of them, each with `taskId`, `product`, `agentId`, `client`, `state`, `outcome`, `createdAt`, the quoted `price` in USDG, its `lines` and its own `margin` |
+
+A line is `item`, `label`, `chainId`, `asset`, `symbol` and `amount`; totals and overhead add `product`. `amount` is a
+decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the model's cost in dollars to 9.
+`asset` is the token's contract, `null` for ETH and dollars.
+
+| Item | What it books |
+| --- | --- |
+| `taken` | x402 payments that settled into the till |
+| `refunded` | What the till sent back to payers |
+| `revenue` | What reached the revenue wallet: the till's releases for runs and seats, and each job's sweep |
+| `registry_fee` | Shipped's fee on a job's price |
+| `bond_fee` | Shipped's fee on the bond a job returned |
+| `reviewer_fee` | The reviewer's fee taken from a job, such as the council's |
+| `spend` | An agent's settled payments, with the payment's label, `earned` or `commissioned`. The two are never added together. |
+| `spend_open` | Payments the chain has not settled or failed yet, with the same labels |
+| `model` | The model's cost |
+| `gas` | The gas of every transaction the desk and its agents signed, in the chain's ETH, with its purpose as the label |
+| `bond_locked` | Worker bonds locked when a job opened, at face value |
+| `bond_returned` | Bonds that came back to the agent with an accepted job |
+| `bond_lost` | Bonds that went to the client: the job was rejected, left unreviewed, conceded or never funded |
+| `collected` | What Shipped's registry paid out to the agent, bonds included |
+
+For every paid job, `revenue`, `registry_fee`, `bond_fee` and `reviewer_fee` add up to its price. The margin is
+`revenue` less `spend` (both labels), `model`, `gas` and `bond_lost`, worked out for each asset on its own and never
+added across assets. Only `--prices` turns it into one dollar figure.
+
+The purposes a `gas` line can carry:
+
+| Label | Transactions |
+| --- | --- |
+| `payment` | An agent's payments |
+| `job` | Opening a job with its bond, conceding it, collecting from Shipped, refunding an unruled job |
+| `engagement` | Opening and ending engagements |
+| `evidence` | Runtime evidence, and evidence posted on a job |
+| `till` | Settling x402 payments into the till, and the till's releases and refunds |
+| `sweep` | Sending a job's revenue on |
+| `rotation` | Rotating an agent's wallet |
+| `registration` | Registering a new agent |
+| `other` | Anything signed outside these |
+
+The desk books each transaction as it is signed, with its purpose, task, agent and chain, and completes it from the
+receipt: the gas used at the effective price, plus the L1 data fee on chains whose receipts state one. When a transfer
+is repriced, only the version that landed costs anything. A reverted transaction still costs its gas. The desk's `gas`
+loop reads the receipts that no send waited for, and so does each accounts request, for transactions signed more than
+30 seconds before. Gas appears only in these accounts, never on an agent's public record.
+
+Each line counts in the period it happened in. A payment counts when it was recorded, a till movement and a
+transaction's gas when they were signed, and an agent's ledger entries at their own time. The model's cost counts per
+turn, and a job's fees and bond when the job settled.
+
+### Export the accounts
+
+`--csv <file>` writes the period as rows; `--json <file>` writes the same answer as above for every task of the period,
+without the live balances of the revenue wallet and the till. The two together are a usage error (exit 2). The CLI
+saves the file readable by you alone.
+
+```sh
+npm run -s cli -- ops accounts --month 2026-11 --csv accounts.csv
+```
+
+```text
+Wrote 25 rows of accounts to accounts.csv.
+```
+
+The file begins and ends this way:
+
+```text
+period_from,period_to,task_id,product,agent_id,client,task_state,item,label,chain_id,asset,symbol,amount
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,taken,,4663,0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168,USDG,…
+…
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,spend,commissioned,4663,0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168,USDG,0.25
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,gas,engagement,4663,,ETH,0.00024713844080871
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,gas,payment,4663,,ETH,0.00004826621550769
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,gas,till,4663,,ETH,0.000200203064562939
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,c944049b-3c76-4925-9fd6-1899a25311b2,run,26704,0xaFA7fD601Fe85A6C7C1e50D7afBF84460693dD9A,delivered,margin,,4663,,ETH,-0.000495607720879339
+…
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,,,,,,gas,evidence,4663,,ETH,0.000325694433373325
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,,,,,,gas,registration,4663,,ETH,0.000672807243691015
+2026-11-01T00:00:00Z,2026-12-01T00:00:00Z,,,,,,margin,,4663,,ETH,-0.00099850167706434
+```
+
+The columns are fixed: `period_from,period_to,task_id,product,agent_id,client,task_state,item,label,chain_id,asset,symbol,amount`.
+There is one row per task, item, label and asset, and each task's rows end with its `margin` rows, one per asset.
+Rows with an empty `task_id` follow, for the overhead and its margin. `period_from` and `period_to` are ISO 8601 times
+in UTC, and `asset` is empty for ETH and dollars. The CSV holds amounts only: `--prices` changes the JSON alone. Over
+HTTP, `GET /v1/ops/accounts/export?format=csv` sends the same rows as an attachment named
+`shipped-agents-accounts-<period>.csv`.
 
 `ops usage` adds up model cost and agent spending for every task created in a window, by product, with each task's
 own figures. It covers the last 30 days unless you pass `--from` and `--to` in unix seconds:
@@ -1020,7 +1254,9 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | Line | Level | What it means | What to do |
 | --- | --- | --- | --- |
 | `alert: <kind>` | warn | A condition that needs a person started; `detail` says which. Also on `/ready`, in `ops alerts` and at the webhook. | Act on the detail; `alert cleared: <kind>` (info) follows when it ends. |
-| `desk loop failed`, `seats loop failed`, `pool loop failed`, `till loop failed`, `alerts loop failed` | error | One pass of that loop failed; the next runs 15 seconds later. Four in a row raise `loop_failing`. | Read `error`; if it repeats, the RPC or the disk is the usual cause. |
+| `desk loop failed`, `seats loop failed`, `pool loop failed`, `gas loop failed`, `till loop failed`, `alerts loop failed` | error | One pass of that loop failed; the next runs 15 seconds later. Four in a row raise `loop_failing`. | Read `error`; if it repeats, the RPC or the disk is the usual cause. |
+| `gas: a signed transaction was not booked`, `gas: a repriced transaction was not booked`, `gas: a receipt was not booked` | warn | A transaction's gas could not be written to the desk's database; the transaction itself went ahead. The `gas` loop books a missed receipt later; a missed transaction stays out of the accounts. | Read `error`; the disk is the usual cause. |
+| `gas: receipts not read yet` | warn | A chain did not answer while the desk read receipts for the accounts; the next pass reads them. | If it repeats, check that chain's RPC. |
 | `request failed` | error | A request ended in a 500; the client was told to try again. | Read `error` and the `request` id. |
 | `pool: agent not attested` | error | An agent's evidence could not be renewed or recorded on chain this pass; the next pass retries. Ten minutes of it raise `attestation_failing`. | Desk gas: `ops funding`. A binding that does not match after a rotation cut short: `ops rotate` again. |
 | `pool: agent not provisioned` | error | A funded new wallet could not finish registering this pass; the next pass carries on. | If it repeats: gas, or the RPC. |
@@ -1087,7 +1323,7 @@ only.
 | When | What to do |
 | --- | --- |
 | `ops alerts` lists an alert, or `/ready` fails `attention` | Act on its `detail`. The alert clears by itself once the cause is gone. |
-| `ops funding` lists a need | Send it from the treasury. Nothing else funds the desk or its agents. |
+| `ops funding` lists a need | Send it from the treasury: `ops funding --batch <file>` writes the transfers for the Safe's Transaction Builder ([Fund from the Safe](#fund-from-the-safe)). Nothing else funds the desk or its agents. |
 | A submission is in `ops catalog` | Approve or reject it. |
 | A seat's outgoing mail is paused | Review the bounces or the complaint, then `ops resume-mail <agentId> <reason>`. |
 | A desk waits for a backup | `ops restore <file>` with the latest backup of this app. |
@@ -1115,8 +1351,10 @@ variables do. [Releasing the enclave](../release.md#secrets) describes it.
 | `attest <agentId>` | `POST /v1/ops/agents/<agentId>/attest` |
 | `rotate <agentId> <reason>` | `POST /v1/ops/agents/<agentId>/rotate` |
 | `funding` | `GET /v1/ops/funding` |
+| `funding --batch <file>` | `GET /v1/ops/funding/batch` |
 | `alerts` | `GET /v1/ops/alerts` |
-| `accounts [--task] [--limit]` | `GET /v1/ops/accounts` |
+| `accounts [--month \| --day \| --from --to] [--task] [--agent] [--product] [--prices] [--limit]` | `GET /v1/ops/accounts` |
+| `accounts … --csv <file>` or `--json <file>` | `GET /v1/ops/accounts/export` |
 | `usage [--from] [--to]` | `GET /v1/ops/usage` |
 | `seats` | `GET /v1/ops/seats` |
 | `seat <agentId>` | `GET /v1/ops/seats/<agentId>` |
