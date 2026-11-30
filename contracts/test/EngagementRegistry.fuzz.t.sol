@@ -256,11 +256,12 @@ contract EngagementRegistryFuzzTest is Test {
     }
 
     function testFuzz_providerConsentForAnythingElseIsRefused(uint8 field, uint256 salt) public {
-        field = uint8(bound(field, 0, 7));
+        field = uint8(bound(field, 0, 8));
         uint256 deadline = block.timestamp + 1 hours;
         bytes32 domain = registry.DOMAIN_SEPARATOR();
         bytes32 typehash = registry.PROVIDER_TYPEHASH();
         uint256 id = agentId;
+        address named = provider;
         address agentOwner = owner;
         uint256 nonce = 1;
         uint256 signedDeadline = deadline;
@@ -283,13 +284,15 @@ contract EngagementRegistryFuzzTest is Test {
         } else if (field == 6) {
             vm.assume(salt != nonce);
             nonce = salt;
-        } else {
+        } else if (field == 7) {
             vm.assume(salt != deadline);
             signedDeadline = salt;
+        } else {
+            vm.assume(address(uint160(salt)) != provider);
+            named = address(uint160(salt));
         }
-        bytes memory sig = _sign(
-            providerKey, domain, keccak256(abi.encode(typehash, id, provider, agentOwner, nonce, signedDeadline))
-        );
+        bytes memory sig =
+            _sign(providerKey, domain, keccak256(abi.encode(typehash, id, named, agentOwner, nonce, signedDeadline)));
 
         vm.prank(owner);
         vm.expectRevert(IEngagementRegistry.InvalidSignature.selector);

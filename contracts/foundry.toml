@@ -17,6 +17,8 @@ auto_detect_remappings = false
 # it only changes when a source file or a setting above does.
 bytecode_hash = "ipfs"
 cbor_metadata = true
+# test_noFunctionTakesEther reads the contract's ABI from the build.
+fs_permissions = [{ access = "read", path = "./out" }]
 
 [profile.default.fuzz]
 runs = 1024

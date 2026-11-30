@@ -101,8 +101,9 @@ jobs:
           node ops/abi.ts
           git diff --exit-code -- src/abi || { echo "::error::src/abi does not match contracts/src. Run npm run abi and commit the result."; exit 1; }
       - run: forge test
+      # A fixed seed on one thread makes the fuzz statistics repeat exactly; more threads draw the inputs in another order.
       - name: Gas snapshot
-        run: forge snapshot --no-match-path "test/EngagementRegistry.{fuzz,invariant}.t.sol" --check
+        run: forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1 --check
 
   audit:
     name: Dependency audit

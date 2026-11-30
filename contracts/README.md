@@ -18,36 +18,44 @@ The registry is not deployed on any mainnet.
 | Path | What it holds |
 | --- | --- |
 | `src/EngagementRegistry.sol`, `src/IEngagementRegistry.sol` | The contract and its interface |
-| `test/EngagementRegistry.t.sol` | Every rule of the interface and its reference values, 72 tests. It depends on nothing else in `test/` |
+| `test/EngagementRegistry.t.sol` | Every rule of the interface and its reference values, 75 tests. It depends on nothing else in `test/` |
 | `test/EngagementRegistry.fuzz.t.sol` | 47 fuzz tests, at least one for each external function |
 | `test/EngagementRegistry.security.t.sol` | 21 tests for the security notes below |
 | `test/EngagementRegistry.invariant.t.sol` | The stateful invariant suite and its handler |
 | `test/mocks/` | An Identity Registry that answers like the one on Robinhood Chain, and ERC-1271 signers that misbehave in every way the tests need |
 | `lib/forge-std/` | [forge-std](https://github.com/foundry-rs/forge-std) v1.16.2, `src/` only, under its MIT or Apache-2.0 licence |
-| `.gas-snapshot` | `forge snapshot` output for the spec and security suites |
+| `.gas-snapshot` | `forge snapshot` output for the spec, fuzz and security suites |
+| `mutation-test.sh` | Makes 43 deliberate changes to the contract, one at a time, and checks that each one makes a test fail |
 
 ## Running the tests
 
 ```sh
-forge test                        # about 75 s: 1,024 runs per fuzz test, 256 invariant runs of 100 calls
+forge test                        # about 2 min: 1,024 runs per fuzz test, 256 invariant runs of 100 calls
 FOUNDRY_PROFILE=deep forge test   # about 28 min: 20,000 runs per fuzz test, 1,024 invariant runs of 250 calls
 forge test --gas-report
-forge snapshot --no-match-path "test/EngagementRegistry.{fuzz,invariant}.t.sol" --check
+forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1 --check
+./mutation-test.sh                # about 30 min: every deliberate change, each against every suite
 ```
 
 From the repository root, `npm run contracts:test` runs `forge test`, and `npm run abi` rebuilds the contract and
-regenerates `src/abi`. The snapshot covers the spec and security suites only: fuzz statistics depend on how many
-threads run the campaign, so they differ between machines, and the invariant suite reports no gas.
+regenerates `src/abi`. The snapshot covers the spec, security and fuzz suites. The fuzz statistics in it repeat
+exactly with a fixed seed on one thread; more threads draw the inputs in a different order. The invariant suite
+reports calls rather than gas and is left out.
 
 ## Invariants
 
-The handler drives the registry and the Identity Registry with random sequences of calls. It names, replaces and
-removes providers; opens engagements with every kind of term; ends them; records evidence; and resubmits signatures
-that were already used. Signatures come in valid, forged, expired, high-s and wrong-length forms, and callers include
-owners, approved addresses, operators, providers, clients and strangers. Between those calls it transfers agents,
-changes approvals and wallets, switches a contract signer's answer off and on, moves time forward and sends ether.
-Before each call it predicts the outcome (success, or the exact error) from a ghost copy of the registry, and it
-fails on any difference. After every call these hold:
+The handler drives the registry and the Identity Registry with random sequences of calls. Each run starts with a
+signed provider and an open engagement on each of three agents. The handler names, replaces and removes providers;
+opens engagements with every kind of term; ends them; records evidence; and resubmits signatures that were already
+used. Signatures come in valid, forged, expired, high-s and wrong-length forms, and callers include owners, approved
+addresses, operators, providers, clients and strangers. Between those calls it transfers agents, changes approvals and
+wallets, switches a contract signer's answer off and on, moves time forward and sends ether. Three calls in four are
+built to succeed, which gives every run records to check. The fourth draws each input from its full range, so every
+error keeps coming up.
+
+Before each call the handler predicts the outcome from a ghost copy of the registry: success with its event, or the
+exact error. A call that reverts where success was predicted, succeeds where an error was predicted, or reverts with
+other data than the predicted error fails the run. After every call these hold:
 
 1. Engagement ids run 1, 2, 3 with no gaps. Each id appears exactly once, in order, in its agent's list and in its
    client's list. No id is reused and no engagement is deleted.
@@ -65,11 +73,17 @@ fails on any difference. After every call these hold:
    time.
 9. The registry never holds ether.
 
-To check that the suites catch real mistakes, the contract was broken on purpose in 18 ways: nonces not marked, high
-`s` allowed, backdating allowed, an inclusive end, any ERC-1271 success accepted, the owner not compared, ids reused,
-anyone allowed to end or unset, a fixed chain id, a deadline off by one, `runtimeOf` ignoring its provider or its
-binding, evidence kept when a provider is named, and a second early end allowed, among others. Every break made at
-least one test fail.
+A run of 100 calls averages about 16 provider changes, 15 engagements opened, 14 ended and 17 evidence records. At
+the end of each run the suite requires at least one of each and at least 20 writes in all, so a run in which the
+calls stop succeeding fails.
+
+`mutation-test.sh` checks that the suites notice a wrong contract. In a scratch copy it makes 43 deliberate changes,
+one at a time, and runs every suite against each: nonces not checked or not spent, signatures or deadlines not
+checked, a deadline off by one, high `s` allowed, any ERC-1271 success accepted, backdating allowed, ids reused, an
+engagement never stored, an end never written, an inclusive end, the wrong party allowed to end an engagement, remove
+a provider or record evidence, evidence kept when a provider is named, `runtimeOf` ignoring its provider or its
+binding, a fixed chain id, events with the wrong values, and a payable, delegating or self-destructing function added,
+among others. Each change makes at least one test fail, and the script exits with an error if one does not.
 
 ## Build and verification
 
