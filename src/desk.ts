@@ -3,7 +3,7 @@ import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAdd
 import { CallsError, hashJson } from "@shippedcalls/sdk";
 import { signedTyped } from "./access.ts";
 import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
-import { DEEDS, USDG, type Chains } from "./chain.ts";
+import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -17,7 +17,7 @@ import type { Holdings } from "./lifecycle.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
-import { exactPayload, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
+import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { LIVE, type HoldingRow, type Outcome, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -26,15 +26,16 @@ export { DeskError };
 /** What the desk uses of the agent pool; tests stand in for it with the real registry and plain accounts. */
 export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest">;
 
-/** A paid quote needs this long left: its engagement is opened with the client's signature after the payment settles. */
-const PAY_MARGIN = 120;
+/**
+ * A paid quote needs this long left: its engagement is opened with the client's signature after the payment settles,
+ * which can be as late as the payment's authorization stays valid.
+ */
+const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
 const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
 /** Gas an agent should hold before it opens a job: a little over one approve and one create. */
 const JOB_GAS = MIN_GAS / 5n;
 const DAY = 86_400;
-/** Blocks per log query: RPC providers cap the range of one eth_getLogs. */
-const LOG_SPAN = 9_000n;
 /**
  * A renewal before the end is signed to start at the current end, so it has to be recorded before then. It is not
  * quoted in the last few minutes, when it might be paid too late; after the end, a renewal starts when it is recorded.
@@ -265,7 +266,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   async function payable(quoteId: string, signature: Hex): Promise<TaskRow | null> {
     const { row, prior } = await signedQuote(quoteId, signature, "pay");
     if (prior) return prior;
-    if (row.expires_at - now() < PAY_MARGIN) throw new DeskError(410, "quote_expired", "That quote expires in under two minutes, too soon to record it after payment. Ask for a new one.");
+    if (row.expires_at - now() < PAY_MARGIN) throw new DeskError(410, "quote_expired", `That quote expires in under ${PAY_MARGIN / 60} minutes, too soon to record it after payment. Ask for a new one.`);
     const agent = usable(row.agent_id);
     if (renewal(row)) {
       const stale = renewalFits(row);

@@ -26,7 +26,7 @@ import { openapi, signatureBody } from "./openapi.ts";
 import { operatorGate, opsRoutes, type OpsDeps } from "./operator.ts";
 import type { Seats } from "./seats.ts";
 import { mountSecrets, type Vault } from "./secrets.ts";
-import type { Till } from "./settlement.ts";
+import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { HttpError } from "./skills/signed.ts";
 import { IllegalMove, type Store, type TaskRow } from "./store.ts";
@@ -236,7 +236,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
                 if (!quote || quote.product === "job") throw new DeskError(404, "unknown_quote", "No paid quote has that id.");
                 return { asset: USDG, amount: quote.price, extra: { ...USDG_DOMAIN } };
               },
-              maxTimeoutSeconds: 300,
+              maxTimeoutSeconds: PAY_TIMEOUT,
             },
             description: "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
             mimeType: "application/json",
@@ -251,7 +251,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
                 if (!topup || topup.state !== "open") throw new DeskError(404, "unknown_topup", "No open top-up has that id.");
                 return { asset: USDG, amount: topup.amount, extra: { ...USDG_DOMAIN } };
               },
-              maxTimeoutSeconds: 300,
+              maxTimeoutSeconds: PAY_TIMEOUT,
             },
             description: "Shipped Agents: usage paid in advance for a seat you hold.",
             mimeType: "application/json",

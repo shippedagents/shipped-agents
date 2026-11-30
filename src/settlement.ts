@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { concat, getAddress, keccak256, parseAbi, parseAbiItem, parseSignature, toHex, type Address, type Hash, type Hex, type LocalAccount, type PublicClient } from "viem";
+import { concat, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, parseSignature, toHex, type Address, type Hash, type Hex, type LocalAccount, type PublicClient } from "viem";
 import { z } from "zod";
+import { LOG_SPAN } from "./chain.ts";
+import { DeskError } from "./errors.ts";
 import type { Logger } from "./log.ts";
 
 /**
@@ -27,6 +29,7 @@ export const tokenAbi = parseAbi([
   "function transferWithAuthorization(address from, address to, uint256 value, uint256 validAfter, uint256 validBefore, bytes32 nonce, uint8 v, bytes32 r, bytes32 s)",
 ]);
 const authorizationUsed = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
+const transferEvent = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
 
 const transferTypes = {
   TransferWithAuthorization: [
@@ -41,7 +44,14 @@ const transferTypes = {
 
 /** How long a movement's authorization stays valid. A dead one is replaced on the next pass. */
 export const MOVE_TTL = 3_600;
-/** A payment verified but not settled this long ago is checked against the chain. */
+/** How long a client's x402 authorization is asked to stay valid: the pay routes' maxTimeoutSeconds. */
+export const PAY_TIMEOUT = 300;
+/**
+ * The longest a client's authorization may stay valid when the till takes it, for a client clock that runs a little
+ * ahead. Every payment the till holds as pending settles or lapses within this.
+ */
+export const PAY_WINDOW = PAY_TIMEOUT + 120;
+/** How long a settlement is given to show on chain before the till decides without it. */
 const SETTLE_GRACE = 60;
 
 const units = z.union([z.string().regex(/^\d+$/), z.number().int().nonnegative()]).transform(String);
@@ -118,7 +128,7 @@ export const remaining = (p: Pick<PaymentRow, "amount" | "released" | "refunded"
 
 export type Submit = (request: { address: Address; abi: typeof tokenAbi; functionName: "transferWithAuthorization"; args: readonly unknown[] }) => Promise<Hash>;
 
-type Reads = Pick<PublicClient, "readContract" | "getBlock" | "getBlockNumber" | "getLogs" | "waitForTransactionReceipt">;
+type Reads = Pick<PublicClient, "readContract" | "getBlock" | "getBlockNumber" | "getLogs" | "getTransactionReceipt" | "waitForTransactionReceipt">;
 
 export function createTill({ db, tx, reads, chainId, asset, domain, till, submit, revenue, log, receiptTimeout = 120_000 }: { db: DatabaseSync; tx: <T>(work: () => T) => T; reads: Reads; chainId: number; asset: Address; domain: { name: string; version: string }; till: LocalAccount; submit: Submit; revenue: Address | null; log: Logger; receiptTimeout?: number }) {
   db.exec(`
@@ -152,7 +162,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     return Number(run(`update till_payments set ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? where id = ? and state = ?`, ...keys.map((k) => patch[k] ?? null), now(), id, from).changes) === 1;
   };
   const chainTime = async () => (await reads.getBlock({ blockTag: "latest" })).timestamp;
-  const used = (authorizer: string, nonce: string) => reads.readContract({ address: asset, abi: tokenAbi, functionName: "authorizationState", args: [authorizer as Address, nonce as Hex] });
+  const used = (authorizer: string, nonce: string, blockNumber?: bigint) => reads.readContract({ address: asset, abi: tokenAbi, functionName: "authorizationState", args: [authorizer as Address, nonce as Hex], blockNumber });
 
   async function txOf(authorizer: string, nonce: string, fromBlock: number): Promise<Hash | null> {
     try {
@@ -161,6 +171,37 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     } catch {
       return null;
     }
+  }
+
+  /** The log of a nonce being used between two blocks, read in spans the RPC accepts. */
+  async function usedLog(authorizer: Address, nonce: Hex, fromBlock: bigint, toBlock: bigint) {
+    for (let from = fromBlock; from <= toBlock; from += LOG_SPAN) {
+      const [entry] = await reads.getLogs({ address: asset, event: authorizationUsed, args: { authorizer, nonce }, fromBlock: from, toBlock: from + LOG_SPAN - 1n < toBlock ? from + LOG_SPAN - 1n : toBlock });
+      if (entry) return entry;
+    }
+    return undefined;
+  }
+
+  /**
+   * What the chain says, at `head`, about a client's authorization: the transaction that paid the till with it, the
+   * reason nothing reached the till, or null while it can still settle. A read that fails throws.
+   *
+   * Its nonce being used is not enough. The payer can use the nonce without paying, by cancelling the authorization or
+   * by signing another transfer with it. USDG logs the transfer an authorization makes right after marking its nonce
+   * used, so that Transfer has to move exactly the authorized amount from the payer to the till.
+   */
+  async function arrival(auth: Authorization, fromBlock: number, head: { number: bigint; timestamp: bigint }): Promise<{ tx: Hash } | { reason: string } | null> {
+    const lapsed = (by: number) => head.timestamp > BigInt(auth.validBefore) + BigInt(by);
+    if (!(await used(auth.from, auth.nonce, head.number))) return lapsed(0) ? { reason: "The payment was never settled." } : null;
+    const unpaid = { reason: "The authorization was used without paying the till." };
+    const entry = await usedLog(auth.from, auth.nonce as Hex, BigInt(fromBlock), head.number);
+    // Used by no transaction the logs show: cancelled, or the node answering is behind. Decided once any settlement
+    // would have shown.
+    if (!entry) return lapsed(SETTLE_GRACE) ? unpaid : null;
+    const { logs } = await reads.getTransactionReceipt({ hash: entry.transactionHash });
+    const [transfer] = parseEventLogs({ abi: [transferEvent], logs: logs.filter((l) => l.logIndex === entry.logIndex + 1 && isAddressEqual(l.address, asset)) });
+    const paid = transfer && isAddressEqual(transfer.args.from, auth.from) && isAddressEqual(transfer.args.to, till.address) && transfer.args.value === BigInt(auth.value);
+    return paid ? { tx: entry.transactionHash } : unpaid;
   }
 
   // Movements go one at a time: each waits for the chain before the next is decided.
@@ -210,8 +251,8 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   }
 
   /** True, and the movement recorded as done, once the chain shows the authorization used. */
-  async function landed(move: MoveRow): Promise<boolean> {
-    if (!(await used(till.address, move.nonce))) return false;
+  async function landed(move: MoveRow, blockNumber?: bigint): Promise<boolean> {
+    if (!(await used(till.address, move.nonce, blockNumber))) return false;
     finish(move, move.tx ? (move.tx as Hash) : await txOf(till.address, move.nonce, move.block));
     return true;
   }
@@ -223,8 +264,11 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       await reads.waitForTransactionReceipt({ hash: move.tx as Hash, timeout: receiptTimeout }).catch(() => null);
       if (await landed(move)) return;
     }
-    if ((await chainTime()) >= BigInt(move.valid_before)) {
-      // Unused and past its validBefore: the token will never accept it, so a fresh one is safe to sign.
+    const head = await reads.getBlock({ blockTag: "latest" });
+    if (head.timestamp >= BigInt(move.valid_before)) {
+      // Unused and past its validBefore: the token will never accept it, so a fresh one is safe to sign. Both are read at
+      // one block, so a node that is behind cannot call a used one unused.
+      if (await landed(move, head.number)) return;
       run("update till_moves set state = 'dead', error = 'expired unused' where nonce = ? and state = 'signed'", move.nonce);
       return;
     }
@@ -293,6 +337,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       const parsed = exactPayload.parse(payload);
       const auth = parsed.authorization;
       if (auth.to !== getAddress(till.address)) throw new Error("The payment is not addressed to the till.");
+      if (BigInt(auth.validBefore) > BigInt(now() + PAY_WINDOW)) throw new DeskError(400, "bad_payment", `The payment authorization stays valid too long. Sign one that expires within ${PAY_TIMEOUT} seconds. Nothing was charged.`);
       const id = paymentIdOf(auth);
       run(
         "insert into till_payments (id, task_id, quote_id, payer, amount, authorization, block, settle_tx, state, want, want_amount, released, refunded, moved_tx, reason, created_at, updated_at) values (?, ?, ?, null, ?, ?, ?, null, 'pending', null, null, '0', '0', null, null, ?, ?)",
@@ -355,25 +400,30 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     },
 
     /**
-     * Brings every payment in line with the chain: verified payments whose settlement was lost are found by their
-     * authorization, dead ones are voided, and decided movements are pushed. Callbacks run inside the transaction that
-     * changes the payment, so the task moves with it.
+     * Brings every payment in line with the chain: verified payments whose settlement was lost are found by the transfer
+     * their authorization made, ones that never paid the till are voided, and decided movements are pushed. A payment
+     * the chain cannot be read for stays pending. Callbacks run inside the transaction that changes the payment, so the
+     * task moves with it.
      */
     async reconcile({ onHeld, onVoid }: { onHeld: (p: PaymentRow) => void; onVoid: (p: PaymentRow) => void }) {
-      const at = await chainTime();
+      const head = await reads.getBlock({ blockTag: "latest" });
       for (const payment of all<PaymentRow>("select * from till_payments where state = 'pending' and created_at < ?", now() - SETTLE_GRACE)) {
         const auth = (JSON.parse(payment.authorization) as { authorization: Authorization }).authorization;
-        if (await used(auth.from, auth.nonce)) {
-          const hash = await txOf(auth.from, auth.nonce, payment.block);
+        const found = await arrival(auth, payment.block, head).catch((error: Error) => {
+          log.warn("till: payment not checked against the chain yet", { payment: payment.id, error });
+          return null;
+        });
+        if (!found) continue;
+        if ("tx" in found) {
           tx(() => {
-            if (setPayment(payment.id, "pending", { state: "held", payer: auth.from, settle_tx: hash })) onHeld(get(payment.id)!);
+            if (setPayment(payment.id, "pending", { state: "held", payer: auth.from, settle_tx: found.tx })) onHeld(get(payment.id)!);
           });
-          log.info("till: found a settlement that was not recorded", { payment: payment.id, tx: hash });
-        } else if (at > BigInt(auth.validBefore)) {
-          tx(() => {
-            if (setPayment(payment.id, "pending", { state: "void", reason: "The payment was never settled." })) onVoid(get(payment.id)!);
-          });
+          log.info("till: found a settlement that was not recorded", { payment: payment.id, tx: found.tx });
+          continue;
         }
+        tx(() => {
+          if (setPayment(payment.id, "pending", { state: "void", reason: found.reason })) onVoid(get(payment.id)!);
+        });
       }
       for (const payment of all<PaymentRow>("select * from till_payments where state = 'held' and want is not null order by created_at")) {
         await drive(payment.id).catch((error: Error) => log.warn("till: movement not done yet", { payment: payment.id, error }));

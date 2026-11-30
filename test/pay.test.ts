@@ -212,3 +212,27 @@ test("a brief the screen declines, or cannot judge yet, is refused before any pa
   assert.equal(await d.balance(buyer.address), 10_000_000n);
   assert.ok(screened >= 2);
 });
+
+test("a quote too close to its end to record the engagement after payment is refused before any payment is asked for", async () => {
+  const buyer = await d.client(10_000_000n);
+  const q = await d.quote(run(buyer.address));
+  d.store.db.prepare("update quotes set expires_at = ? where id = ?").run(Math.floor(Date.now() / 1000) + 300, q.quoteId);
+  const seen: Request[] = [];
+  const res = await d.payer(buyer, undefined, seen)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(buyer, q) }) });
+  assert.equal(res.status, 410);
+  assert.equal(((await res.json()) as { error: string }).error, "quote_expired");
+  assert.equal(seen.length, 1, "no payment was asked for");
+  assert.equal(await d.balance(buyer.address), 10_000_000n);
+});
+
+test("a payment authorization that stays valid past the payment window is refused, and nothing is reserved for it", async () => {
+  await d.addAgent("seat");
+  const a = await d.client(10_000_000n);
+  const q = await d.quote(seat(a.address));
+  const agentId = (q.terms as { agentId: string }).agentId;
+  const payload = { signature: `0x${"11".repeat(65)}`, authorization: { from: a.address, to: d.tillAddress, value: SEAT.toString(), validAfter: "0", validBefore: String(Math.floor(Date.now() / 1000) + 86_400), nonce: `0x${"04".repeat(32)}` } };
+  await assert.rejects(d.desk.holdPaid(q.quoteId, await d.sign(a, q), payload), { status: 400, code: "bad_payment" });
+  assert.equal(d.store.tasks.forQuote(q.quoteId), undefined);
+  assert.equal(d.store.quotes.get(q.quoteId)!.status, "open");
+  assert.equal(d.store.agents.get(agentId)!.status, "idle");
+});

@@ -21,8 +21,8 @@ export interface Facts {
   config: DeskConfig;
 }
 
-/** Seconds a quote must still be open for each step: the desk itself refuses to take a payment in its last two minutes. */
-export const MARGIN = { job: 60, run: 150, seat: 150 } as const;
+/** Seconds a quote must still be open for each step: the desk itself refuses to take a payment in its last ten minutes. */
+export const MARGIN = { job: 60, run: 630, seat: 630 } as const;
 
 const DAY = 86_400;
 const same = (a: string | null | undefined, b: string | null | undefined) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
