@@ -46,6 +46,7 @@ npm run rehearse:fork
 It finishes in under a minute:
 
 ```text
+- anvil 1.5.1-v1.5.1 at ~/foundry-1.5.1/anvil (from ANVIL_BIN)
 - fork up at block 126416180
 - Engagement Registry deployed on the fork against the live Identity Registry
 - desk funded with gas; the till holds no gas and needs none
@@ -72,7 +73,7 @@ It finishes in under a minute:
   [desk] task 78d582f6-8a42-4247-a9ed-1853a62c8252: delivered
 - usage: 0.85 of … of spending this month; the client was told at 80%
   [desk] till: released payment
-- renewal quoted in the last week: … for the month plus 0.85 USDG of usage, itemised in the signed terms; paid over x402; its engagement starts at 2026-12-30, so the months join
+- renewal quoted in the last week: … for the month plus 0.85 USDG of usage, the total in the signed terms and itemised in the holder's statement; paid over x402; its engagement starts at 2026-12-30, so the months join
   [desk] seats: month over, in grace
   [desk] till: released payment
   [desk] till: released payment
@@ -85,9 +86,10 @@ It finishes in under a minute:
 PASS
 ```
 
-Lines starting with `-` are the rehearsal's own steps. Lines starting with `[desk]` are the desk's log, one line per
-event. Every step is also an assertion: if anything did not happen as described, the script stops there with the
-reason. Agent ids, the job id and task ids depend on the live chain when you start the fork, so yours will differ.
+Lines starting with `-` are the rehearsal's own steps; the first names the anvil it starts, with your home folder in
+place of `~`. Lines starting with `[desk]` are the desk's log, one line per event. Every step is also an assertion: if
+anything did not happen as described, the script stops there with the reason. Agent ids, the job id and task ids
+depend on the live chain when you start the fork, so yours will differ.
 
 ## Reading the output, scenario by scenario
 
@@ -151,8 +153,9 @@ line): the revenue wallet, what the till holds, and one payment each held, refun
   delivers.
 - **The allowance warning.** The rehearsal gives the seat a small spending allowance, so the next message comes back
   with a notice that the month's spending has passed 80%.
-- **Renewal.** The clocks move to the last week of the month. A renewal quote itemises the month's fee and the usage
-  billed on top, inside the signed terms. Once paid, the new month's engagement starts exactly where the first ends.
+- **Renewal.** The clocks move to the last week of the month. A renewal quote bills the month's fee and the usage since
+  the last bill: the signed terms carry the totals, and the holder's usage statement itemises the usage. Once paid,
+  the new month's engagement starts exactly where the first ends.
 - **Grace.** The clocks move past the second month. The seat is in grace: a new instruction is refused with
   `seat_ended`, mail that arrives waits without waking the seat (the "messages wait" in the output above), and the
   client can still read everything the seat holds.

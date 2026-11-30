@@ -65,7 +65,7 @@ as a child of the month's task.
 | Setting | Default | What it limits |
 | --- | --- | --- |
 | `SA_TASK_MAX_SECONDS` | 7,200 (two hours), at least 300 | The longest one task may run |
-| `SA_DEADLINE_MARGIN_SECONDS` | 900, at least 60 | How long before a job's deadline its run is cut, to leave time to post the report |
+| `SA_DEADLINE_MARGIN_SECONDS` | 900, at least 60 | How long before a job's or a commissioned run's deadline its run is cut, to leave time to post the report |
 | `SA_WORK_ATTEMPTS` | 3, at least 1 | How often a run that keeps failing is resumed before the task fails |
 | `SA_WORKERS` | 4, at least 1 | Runs at once across all agents |
 
@@ -77,10 +77,14 @@ A task also has a model budget, counted across every attempt:
 | `SA_TASK_MAX_INPUT_TOKENS` | 4,000,000, at least 100,000 | Input tokens in one task, cache reads included |
 | `SA_TASK_MAX_OUTPUT_TOKENS` | 200,000, at least 10,000 | Output tokens in one task |
 
-A run stops at whichever comes first: the task limit, a job's deadline less the margin, or the end of its model
-budget. At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. When the budget
-runs out, or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from
-then on. A run that ends without one fails with the reason, such as "The run used its model budget and did not
+A run stops at whichever comes first: the task limit, the deadline less the margin, or the end of its model budget.
+A job's deadline is the one its client set, a commissioned run's is three days after its quote, and a seat's messages
+have none. A task whose cutoff passes before its work can start fails with "The task's time ran out before the work
+could start.", and a run's payment goes back from the till.
+
+At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. When the budget runs
+out, or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from then
+on. A run that ends without one fails with the reason, such as "The run used its model budget and did not
 deliver when asked to." Work is resumable: a run cut off by a restart continues from its last checkpoint, and a tool
 call it was making is never repeated ([The spend policy](spend-policy.md#the-ledger)). A transcript whose last line a
 crash cut short is repaired when it is opened again, and the run resumes. A model reply that hit the output limit has
@@ -132,7 +136,7 @@ A seat has a second lifecycle for the month it is held, beside the tasks it runs
 | State | What works |
 | --- | --- |
 | `active` | Everything: messages, schedules, mail, skills, secrets, top-ups, renewal |
-| `grace` | Reading the seat, deleting schedules, cancelling a renewal, deleting data and renewing. New messages, contacts, schedules, skills, secrets and top-ups are refused, and schedules do not fire. |
+| `grace` | Reading the seat, deleting schedules, deleting data and renewing (unless the seat was ended early). New messages, contacts, schedules, skills, secrets and top-ups are refused, and schedules do not fire. |
 | `releasing` | The desk settles the month's usage, wipes the seat's notes, inbox, skills, secrets, schedules, messages and memory, checks each part on disk and in the store, and ends the open engagements on chain. |
 | `released` | The agent is free for the next client. |
 

@@ -35,10 +35,11 @@ The **Kind** column says where a setting comes from in a release:
 ## What the desk publishes
 
 `GET /v1/config` serves the settings clients rely on: the chain, the public address, the runtime (`dev` or `tdx`), the
-Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps, the
-model, whether seat mail is on, `buy` (true when `SA_BUY_SELLER_URL` is set; agents buy prepaid cards only when
-`SA_CARD_SELLER` is set too), and the seat settings. Mail shows as on only when
-its provider, key, webhook secret and domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
+Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps on
+each chain the agents pay on, the model, whether the desk takes work (`takesWork`, false when it has no model key),
+whether seat mail is on, `buy` (true when `SA_BUY_SELLER_URL` is set; agents buy prepaid cards only when
+`SA_CARD_SELLER` is set too), and the seat settings. Mail shows as on only when its provider, key, webhook secret and
+domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
 webhook secrets and the blocked payees are never served or logged.
 
 ## Units
@@ -112,7 +113,7 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_WORKERS` | Desk, measured | `4` | How many model runs go at once, across every agent. | `src/worker.ts` |
 | `SA_TASK_MAX_SECONDS` | Desk, measured | `7200` | The longest one task may run, in seconds. | `src/worker.ts` |
-| `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's deadline its run is cut, to leave time to post the report, in seconds. | `src/worker.ts` |
+| `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's or a commissioned run's deadline the work is cut, to leave time to post the report, in seconds. | `src/worker.ts` |
 | `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How many times a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
 
 ### Brief screening

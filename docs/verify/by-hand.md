@@ -563,8 +563,10 @@ cast call $DEEDS "$SIG" 11 --rpc-url $RPC --json | jq -c '.[0] | {creator: .[0],
 ```
 
 The amount is cut here, since it is the job's price. The job id is the hire's `job.id` in `/numbers/hires.json`.
-`verify numbers` checks that the deed exists and that `refundTo` is the hire's client; compare the creator with the
-hire's `agentWallet` yourself (here both are `0x421dcC2ccB99eDE58F0ACD6C77D6C7DB00Ce790D`).
+`verify numbers` checks that the deed exists, that `refundTo` is the hire's client, and that the creator is a wallet
+the hire's agent had: the hire's `agentWallet` or one its `MetadataSet` events set (the `cast logs` query in
+[A settled payment](#a-settled-payment), from the block the numbers start at). Here the creator is the hire's
+`agentWallet`, `0x421dcC2ccB99eDE58F0ACD6C77D6C7DB00Ce790D`.
 [verify numbers](numbers.md#the-figures-and-their-methods) explains how each outcome counts.
 
 ## The remaining checks
@@ -578,7 +580,7 @@ These checks compare one value with another, with the commands above or one `cas
 | `format`, `subject` | The document's `format` is `shipped-agents/runtime-evidence/v1`, its `chainId` is 4663, and its `identityRegistry`, `agentId` and `agentWallet` are `$IDENTITY`, `$ID` and `$WALLET` |
 | `attested` | `type` is `tdx` and the document has a quote |
 | `allowed`, `app_pinned`, `kms_pinned`, `os_pinned`, `boot_pinned` | The measured compose hash, app id, key provider id, OS image and MRTD with RTMR0 to RTMR2 are among the values you trust ([Pins and where each value comes from](evidence.md#pins-and-where-each-value-comes-from)) |
-| `checkpoint_format`, `checkpoint_subject` | The latest checkpoint's `format` is `shipped-agents/ledger-checkpoint/v1`, `count` is a whole number, `head` and `ledgerHead` are 32 bytes of lowercase hex, `chainId` is 4663 and `agentId` is `$ID` |
+| `checkpoint_format`, `checkpoint_subject` | The latest checkpoint's `format` is `shipped-agents/ledger-checkpoint/v1`, `count` is a whole number, `head` and `ledgerHead` are 32 bytes of lowercase hex, `chainId` is 4663, `identityRegistry` is `$IDENTITY` and `agentId` is `$ID` |
 | `chain` (numbers) | `cast chain-id --rpc-url $RPC` is the numbers' `chainId` |
 | `ledgers_complete`, `ledgers` | Every agent hired on chain has an entry in the numbers' `ledgers`, and each of those ledgers passes the ledger steps above |
 | The figures | Recomputed from the hires, the jobs and the ledgers with the methods in [verify numbers](numbers.md#the-figures-and-their-methods), they equal each figure's `value` in `/numbers.json` |

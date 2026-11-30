@@ -10,7 +10,7 @@ runs on your machine with your wallet and a spending limit you set.
 | Where | `<desk>/mcp`, over Streamable HTTP | Your machine, over stdio, started from a checkout |
 | Key | None, ever | `SHIPPED_AGENTS_KEY`, or `SHIPPED_AGENTS_KEYSTORE` with `SHIPPED_AGENTS_PASSPHRASE` |
 | Signs and pays | No: you sign the quote and pay from your own wallet | Only with a key and `SHIPPED_AGENTS_MAX_SPEND` above 0 |
-| `read_report` | Fetches the report and its envelope, and does not vouch for them | With a key and a ceiling, fetches the report and verifies it on your machine. Without them, it fetches it as the desk's does: check it with `npm run cli -- report <taskId>` |
+| `read_report` | Fetches the report and its envelope, and does not vouch for them: check it with `npm run cli -- report <taskId>` | Fetches the report and verifies it on your machine, with or without a key, and returns the `verdict` |
 | Tools | The nine below | Without signing, the same nine. With signing, `accept_job` gives way to the tools that hire, pay and run a seat |
 
 Both reach the same desk and describe the same three products. Each tool's error comes back as an `isError` result
@@ -85,18 +85,21 @@ This server signs and pays with the wallet 0xb6D1d45dC0e043Cc30730718D211d0fB1Db
 | `SHIPPED_AGENTS_URL` | The desk. `https://desk.shippedagents.com` by default, which is not live yet ([Status](../status.md)). |
 | `SHIPPED_AGENTS_RPC` | A Robinhood Chain RPC for funding jobs and checking reports. Public endpoints by default. |
 | `SHIPPED_AGENTS_CHAIN_ID`, `SHIPPED_AGENTS_REGISTRY`, `SHIPPED_AGENTS_TILL` | Pin the chain, the Engagement Registry and the till, as in the [client library](library.md#createclientoptions). |
-| `SA_PCCS_URL` | The collateral service Intel's quote checks read when the server verifies a report. `verify_agent` uses the default. |
+| `SA_PCCS_URL` | The collateral service Intel's quote checks read when the server verifies a report or runs `verify_agent`. |
 
 The ceiling holds across the whole process: a payment over what is left is refused before anything is signed, and every
 signing tool's result carries `spending`, the wallet and what is left. A hire that stops partway continues with
 `resumeQuoteId` in the same session. A server that cannot start (a bad key, a keystore without its passphrase) prints
-`shipped-agents mcp could not start: …` on standard error and exits 1. Its requests to the desk are ordinary HTTP
+`npm run cli -- mcp could not start: …` on standard error and exits 1. Its requests to the desk are ordinary HTTP
 calls, so only its quotes spend the quote bucket.
 
 ## Tools on both servers
 
-The desk's server lists these nine. Your own server lists them too; once it signs, it drops `accept_job` and
-`read_report` verifies on your machine.
+The desk's server lists these nine. Your own server lists them too, and its `read_report` verifies the report on your
+machine: `verdict`, `verdict.failures` and `verdict.notChecked` say what passed, what failed and what was not checked.
+A report only the client and the reviewer may read needs their read signature (`wallet`, `at` and `signature`), or
+the server's own wallet once it signs; without it the tool answers `signature_required` and runs no check. Once the
+server signs, it drops `accept_job`.
 
 <!-- generated:mcp-hosted -->
 

@@ -120,7 +120,7 @@ digest    0xba719b846c561c77d187823e9ab27e6d6a8e096981fdd965bcfea169ad2e9fc3
 signature 0xc63d8a4e…c20c991b (65 bytes)
 503 {
   error: 'screening_unavailable',
-  detail: 'The desk could not review this brief just now. Try again in a minute. Nothing was charged.'
+  detail: 'This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged.'
 }
 ```
 
@@ -131,9 +131,10 @@ anything else, so a signature from any wallet but the quote's client is refused 
 401 {"error":"bad_signature","detail":"The signature is not the client's over this quote. Sign typedData exactly as the quote returned it, with the client wallet."}
 ```
 
-The registry accepts a 65-byte ECDSA signature with `v` 27 or 28 and a low `s`, or, from a contract wallet that is
-already deployed, an ERC-1271 signature. Sending the same signature again returns the same task, and nothing is signed
-or charged twice.
+The desk takes the signature by the Engagement Registry's own rule: 65 bytes that recover to the client, with `v` 27
+or 28 and a low `s`, or an ERC-1271 signature from a contract already deployed at the client's address
+([Smart accounts](#smart-accounts)). Sending the same signature again returns the same task, and nothing is signed or
+charged twice.
 
 ## x402 payments
 
@@ -553,7 +554,7 @@ Mailgun sends hex. The desk compares them in constant time.
 | Status | `error` | When |
 | --- | --- | --- |
 | `404` | `no_inbox` | The desk has no mail provider configured. |
-| `413` | `too_large` | The body is over 3 MB, the limit on every request under `/v1`. Mail that large does not reach the seat. |
+| `413` | `too_large` | The body is over 40 MB, the webhook's own limit: "Mail is at most 40 MB." Mail that large does not reach the seat. |
 | `401` | `unsigned` | The signature headers or fields are missing. |
 | `401` | `stale` | The timestamp is outside the window. |
 | `401` | `bad_signature` | The signature does not match. |
@@ -573,19 +574,21 @@ string of odd length, is refused with `401 bad_signature`: "Send the signature i
 with s in the lower half of the curve order and v as 27 or 28." A quote signed in another form is refused at accept or
 pay, before anything is charged.
 
-Every wallet signature above may also come from a contract wallet. When a signature is not a plain wallet's, the desk
-asks Robinhood Chain through viem, which accepts ERC-1271 signatures from deployed contracts and ERC-6492 signatures
-from accounts not deployed yet. A 65-byte signature that does not recover to the address goes to the chain only when
-the address holds contract code: the desk reads the code once, and for an address with none it answers `401
-bad_signature` and takes that address for a plain wallet for the next 10 minutes, so a repeat is refused with no chain
-call, also while the chain cannot be read. When the chain cannot be read for any other signature, every route answers
-`503 chain_unavailable` with `Retry-After: 60` rather than a refusal: "The signature could not be checked right now.
-Try again in a minute."
+Every wallet signature above may also come from a contract wallet. When a signature other than the engagement's is not
+a plain wallet's, the desk asks Robinhood Chain through viem, which accepts ERC-1271 signatures from deployed contracts
+and ERC-6492 signatures from accounts not deployed yet. A 65-byte signature that does not recover to the address goes
+to the chain only when the address holds contract code: the desk reads the code once, and for an address with none it
+answers `401 bad_signature` and takes that address for a plain wallet for the next 10 minutes, so a repeat is refused
+with no chain call, also while the chain cannot be read. When the chain cannot be read for any other signature, every
+route answers `503 chain_unavailable` with `Retry-After: 60` rather than a refusal: "The signature could not be checked
+right now. Try again in a minute."
 
-The engagement is also checked on chain when the desk records it, and the Engagement Registry accepts only a 65-byte
-ECDSA signature or ERC-1271 from a deployed contract. A smart account that is not deployed yet cannot sign an
-engagement the registry will record: deploy it first. In the `X-Wallet` headers, a signature shorter than 65 bytes is
-refused as `bad_proof`.
+The engagement goes by the Engagement Registry's own rule at accept and pay, so the desk takes exactly what the
+registry will record: 65 bytes that recover to the client in the form above, or `isValidSignature` (ERC-1271)
+answering from code already deployed at the client's address, called with the signature exactly as sent. An ERC-6492
+signature from an account not deployed yet is refused with `401 bad_signature` before anything is charged: deploy a
+smart account before it signs a quote. In the `X-Wallet` headers, a signature shorter than 65 bytes is refused as
+`bad_proof`.
 
 ## Time windows and replay
 

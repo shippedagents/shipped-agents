@@ -31,7 +31,7 @@ Passed (12)
   ok    hires_complete           The 2 hires are exactly the 2 engagements these providers opened on chain.
   ok    payments                 Every x402 payment and till movement in the export is on chain as listed.
   ok    till_complete            Every transfer out of the till is a refund or a release the export lists.
-  ok    jobs                     Every job is on Shipped's deeds registry with the hire's client.
+  ok    jobs                     Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.
   ok    ledgers_complete         A ledger is published for each of the 1 hired agents.
   ok    ledgers                  Every published ledger passed its checks.
   ok    figure_paying_hirers     Distinct paying hirers: 1
@@ -62,7 +62,9 @@ checks named.
    history therefore does not depend on the start block the desk publishes.
 4. For each run and seat with a payment: the receipt of the payment and of every till movement the export lists.
 5. Every `Transfer` out of the till over the same blocks, in each asset hires were paid in.
-6. Each job's record on Shipped's job registry (`ShippedDeeds.getDeed`, `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F`).
+6. Each job's record on Shipped's job registry (`ShippedDeeds.getDeed`, `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F`),
+   and the wallets each hired agent has had: the Identity Registry's `MetadataSet` events for its `agentWallet`, over
+   the same blocks.
 7. Every ledger the document lists, through the same checks as [verify ledger](ledger.md), with your `--pins`,
    `--allow-unattested`, `--max-age` and `--chain-rpc`.
 
@@ -70,13 +72,13 @@ checks named.
 
 | Line | Passes when | Fails when |
 | --- | --- | --- |
-| `exports` | Appears only as a failure | `/numbers.json` or the hires export could not be downloaded or read. The run stops |
+| `exports` | Appears only as a failure | `/numbers.json` or the hires export answered with an error or could not be read. The run stops. A desk that cannot be reached stops the command with exit 4 instead ([Exit codes](../verify.md#exit-codes)) |
 | `registry` | Appears only as a failure | You pinned a registry and the desk computes its numbers from another |
 | `chain` | The endpoint serves the chain the numbers are for | Wrong chain |
 | `hires_complete` | The hires export is exactly the engagements the listed providers opened on chain, with the same agent, client and provider | A hire is missing, invented or altered |
 | `payments` | Every x402 payment moved the stated amount from the payer to the till, every listed till movement happened, every refund went back to the payer, and each transfer backs one payment or one movement of one hire | A listed transaction does not do what the export says, or a transfer already backs another hire. That hire's payment then counts toward nothing |
 | `till_complete` | Every transfer out of the till over the blocks read, matched by transaction and log, is a refund or a release of a hire that checked out. Only when the desk has a till | The till moved money the export leaves out |
-| `jobs` | Every job is on Shipped's job registry, with the hire's client as the one refunded. Only when a hire has a job | A job does not exist or belongs to someone else |
+| `jobs` | Every job is on Shipped's job registry, with the hire's client as the one refunded and a wallet of the hire's agent as its creator: the hire's `agentWallet`, or any wallet the agent's `MetadataSet` events set. Only when a hire has a job | A job does not exist, belongs to another client, or was opened by a wallet the agent never had: "job … of hire …: its creator is …, which was never agent …'s wallet" |
 | `ledgers_complete` | Every agent hired on chain has a published ledger | A hired agent's ledger is missing |
 | `ledgers` | Every listed ledger passes its checks | One fails; its payments then count toward nothing |
 | `figure_paying_hirers`, `figure_repeat_rate`, `figure_accepted_jobs`, `figure_fees`, `figure_payments_by_label` | The recomputed figure's value equals the published one, compared as canonical JSON | It differs, or the document publishes a second copy with another value; both values are printed |

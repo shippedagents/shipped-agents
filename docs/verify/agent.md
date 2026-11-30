@@ -80,9 +80,13 @@ one verdict line.
 6. Intel's collateral for the quote, from Phala's PCCS unless `SA_PCCS_URL` names another.
 
 Pass `--registry` (or set `SHIPPED_AGENTS_REGISTRY`) with an address you trust from elsewhere, so the desk does not
-choose the registry you check against. A variable that is not an address is ignored, so check the `Registry` line of
-the report. `--rpc` (or `SHIPPED_AGENTS_RPC`) is any Robinhood Chain endpoint; public endpoints are used when you give
-none, and any honest node gives the same answers.
+choose the registry you check against. `--registry` comes first; a variable that is not an address stops the command
+with exit 2 before anything is read. `--rpc` (or `SHIPPED_AGENTS_RPC`) is any Robinhood Chain endpoint; public
+endpoints are used when you give none, and any honest node gives the same answers.
+
+When no registry is given and the desk cannot be reached, the command stops with exit 4 and names the desk it tried:
+"Verification could not run: The desk at … (…) could not be reached. Name the desk with --desk <url> or
+SHIPPED_AGENTS_URL." ([Exit codes](../verify.md#exit-codes) has an example.)
 
 ## Every line
 
@@ -91,16 +95,16 @@ Lines run in this order. Where a line says the run stops, the lines after it do 
 | Line | Passes when | Fails when |
 | --- | --- | --- |
 | `agent` | The Identity Registry has an owner for the id | No such agent: the registry reverts the read. The run stops. An RPC that fails ends the run as `Verification could not run` (exit 4) instead |
-| `provider` | The Engagement Registry names a provider now | No provider: none was named, or the agent was transferred since |
+| `provider` | The Engagement Registry names a provider now | No provider on this Engagement Registry: the agent was never set up on it, as with an id from another desk, or it was transferred since. The detail reads "Agent … is on the Identity Registry but not on this Engagement Registry, so no desk that uses this registry runs it. Check the agent id, or the desk you verify against." The run stops, so this is the one failed line |
 | `wallet` | The agent has a wallet on the Identity Registry | The wallet was cleared, which a transfer does |
-| `runtime` | The registry holds a runtime record for the current provider and wallet | None was recorded, or the provider or wallet changed since. If any of these three fail, the run stops |
+| `runtime` | The registry holds a runtime record for the current provider and wallet | None was recorded, or the provider or wallet changed since. If `wallet` or `runtime` fails, the run stops here |
 | `age` | The record is at most `--max-age` days old by the chain's clock (30 by default) | It is older. Intel's TCB data changes, so old evidence says less |
 | `event` | A `RuntimeSet` event with the record's hash exists | The record has no matching event. The run stops |
 | `fetch` | The document could be downloaded from the event's URI | The URI did not answer, answered with an error, or was refused by the network guard. The run stops |
 | `hash`, `format`, `subject`, `binding`, `compose` | As in [What the checks establish](evidence.md#what-the-checks-establish) | The document was changed after it was recorded, is about another agent or an earlier wallet, or describes other code |
 | `attested` | Appears only as a failure | The evidence comes from a development runtime. The evidence checks stop here |
 | `quote`, `report_data`, `td_attributes` | The quote parses, carries this agent's binding, and the TD runs without debug, profiling, migration or service TDs and with SEPT_VE_DISABLE | The quote is for something else, or the TD's attributes let the host read or move it |
-| `attestation`, `event_log`, `boot_log`, `rtmr3`, `runtime_events` | The quote, the event log and dstack's attestation agree, and the log replays to the quote's measurements | Any of them was edited |
+| `attestation`, `event_log`, `boot_log`, `rtmr3`, `runtime_events` | The quote, the event log, the VM configuration and dstack's attestation agree, and the log replays to the quote's measurements | Any of them was edited |
 | `compose_event`, `app_id`, `instance_id`, `os_image` | The measured values are the document's | The document claims values the hardware did not measure |
 | `key_provider` | Keys come from a key management service | Keys came from somewhere else |
 | `images_pinned` | Every container image is pinned by digest | An image could change without changing the measurement |

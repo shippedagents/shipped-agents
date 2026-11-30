@@ -42,7 +42,7 @@ Passed (9)
   ok    chain                  Every entry follows from the one before it, from entry 0 to entry 15.
   ok    checkpoint_history     Every one of the 2 checkpoints names a head this export has.
   ok    checkpoint_format      Checkpoint over 16 entries.
-  ok    checkpoint_subject     It is for agent 26695 on chain 4663.
+  ok    checkpoint_subject     It is for agent 26695 of the Identity Registry 0x8004A169FB4a3325136EB29fA0ceB6D2e539a432 on chain 4663.
   ok    checkpoint_data        Its 32 bytes follow from the agent, the entry count and the heads it states.
   ok    checkpoint_head        The latest checkpoint covers 16 entries and its head is the export's head after them.
   ok    transactions           Each of the 6 settled entries matches its transaction on chain.
@@ -84,12 +84,12 @@ never add the two labels together.
 | Line | Passes when | Fails when |
 | --- | --- | --- |
 | `agent_runtime` | The agent's evidence had no failed check | It failed; run `verify agent` for why. A checkpoint is worth only what the runtime that signed it is worth |
-| `export` | Both files downloaded, and every line of the export is one entry in canonical JSON | A file did not answer, the checkpoint list is malformed, or a line was reformatted or is not JSON. The run stops |
+| `export` | Both files downloaded, and every line of the export is one entry in canonical JSON | A file answered with an error, the checkpoint list is malformed, or a line was reformatted or is not JSON. A 404 means the desk does not run the agent: "The desk at … does not run agent …, so it publishes no ledger for it." The run stops. A desk that cannot be reached stops the command with exit 4 instead ([Exit codes](../verify.md#exit-codes)) |
 | `chain` | Every entry recomputes and follows from the one before (below) | An entry was edited, removed, reordered or inserted, or is malformed. The run stops |
 | `checkpoint_history` | Every checkpoint ever published names a head the export has after that many entries | An entry an earlier checkpoint covered was changed later |
 | `checkpoint` | Appears only as a failure | No checkpoint has been published for this ledger |
 | `checkpoint_format` | The latest checkpoint is a ledger checkpoint document | It is something else |
-| `checkpoint_subject` | It names this agent id and this chain (the Identity Registry it names is hashed into `data` but not compared) | It is about another agent or chain |
+| `checkpoint_subject` | It names this agent id, the agent's Identity Registry and this chain | It is about another agent, registry or chain |
 | `checkpoint_data` | Its 32 bytes follow from the count and heads it states | Its numbers were changed |
 | `checkpoint_attested` | Appears only as a failure | It comes from a development runtime |
 | `checkpoint_quote` | The quote parses as a TDX quote | It does not |
@@ -220,7 +220,7 @@ quote.
 | Field | Meaning |
 | --- | --- |
 | `format` | `shipped-agents/ledger-checkpoint/v1` |
-| `chainId`, `identityRegistry`, `agentId` | The agent the checkpoint is about. `checkpoint_subject` compares `chainId` and `agentId` |
+| `chainId`, `identityRegistry`, `agentId` | The agent the checkpoint is about. `checkpoint_subject` compares all three |
 | `count` | How many entries it covers |
 | `head` | The public ledger's hash after `count` entries, or 32 zero bytes for none |
 | `ledgerHead` | The private ledger's hash after the same entries, the value delivered reports name |

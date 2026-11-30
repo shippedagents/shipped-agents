@@ -37,8 +37,8 @@ raised by the top-ups paid during that month:
 - **During a run**, the model allowance is checked when the work starts, so a run under way finishes. Spending is held
   to what is left of the month's spending allowance from the moment a run starts.
 
-Usage is billed in arrears: each renewal quote itemises the usage since the last bill, less any top-up credit. Nothing
-is taken from your wallet without your signature on a quote or a top-up.
+Usage is billed in arrears: each renewal quote bills the usage since the last bill, less any top-up credit, and the
+usage statement below itemises it. Nothing is taken from your wallet without your signature on a quote or a top-up.
 
 <!-- tabs -->
 
@@ -88,8 +88,8 @@ npm run -s cli -- seat usage 26697 | jq '{months: [.months[] | {start, end, mode
 
 The full statement gives, for each month, the model's `turns`, `inputTokens`, `outputTokens`, `cost`, `charge`, `cap`
 and `percent`, and the spending `items`, `cost`, `charge`, `cap` and `percent`; then the `bills` paid with each month,
-what is `unbilled` since the last bill, the `credit` left from top-ups, every top-up, and the `notices`. Amounts are
-USDG units: 1 USDG is `1000000`.
+each with its itemised `usage`; what is `unbilled` since the last bill, the `credit` left from top-ups, every top-up,
+and the `notices`. Only the seat's holder reads it. Amounts are USDG units: 1 USDG is `1000000`.
 
 #### Library
 
@@ -164,21 +164,24 @@ wallet that holds the seat.
 - **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. Several
   renewal quotes can be open at once, and paying one makes the others stale: paying a quote the seat has outgrown is
   refused with `renewal_stale`, and nothing is charged.
-- **What it bills.** The quote's terms, titled "Monthly seat, renewed", itemise the bill: the month's fee, then the
-  usage since the last bill (model turns, tokens and cost; spending by label and asset), the handling fee, the top-up
-  credit applied, and what is due. The total is the fee plus what is due, and you sign it with the terms. `renews`
-  names the engagement of the month it continues.
-- **Skills.** Catalog products named in the renewal's `skills` move to their listed version when the new month opens.
+- **What it bills.** The quote's terms, titled "Monthly seat, renewed", carry the bill as totals:
+  `bill: { fee, usage: { due }, total }`, where `due` is the usage since the last bill after top-up credit. The total
+  is the fee plus what is due, and you sign it with the terms. Only your usage statement itemises the usage: each paid
+  bill's `usage` there lists model turns, tokens and cost, spending by label and asset, the handling fee and the
+  credit applied. The terms' `renews` names the engagement of the month it continues.
+- **Skills.** Catalog products named in the renewal's `skills` are added, or moved to their listed version, when the
+  new month opens.
 
-A seat an operator ended cannot be renewed (409 `seat_closed`), and a wallet that does not hold the seat gets 404
+A seat an operator ended early cannot be renewed (409 `seat_closed`), and a wallet that does not hold the seat gets 404
 `no_seat`.
 
 <!-- tabs -->
 
 #### Web app
 
-On **Usage and billing**, choose **Renew seat 26697**, or open `/hire/seat?renew=26697`. The quote's **Bill** itemises
-the fee, the usage and the credit.
+On **Usage and billing**, under **Renewal**, choose **Renew seat 26697**, or open `/hire/seat?renew=26697`. The button
+shows while the seat is active or in grace, unless it was ended early. The quote's **Bill** gives the fee and the
+usage after top-up credit; your usage statement itemises the usage.
 
 #### CLI
 
@@ -211,42 +214,44 @@ const { task } = await shipped.takeSeat(
 
 ## Cancel the renewal
 
-Cancelling takes back a renewal you already paid for: the month that has not started is cut at its start, its fee
+Cancelling takes back a renewal you paid for whose month has not started: that month is cut at its start, its fee
 comes back in full (usage it paid for stays paid), its engagement ends, and its task ends with "Renewal cancelled by
-the client before the month started." The seat then ends with the month it is in. If you have paid no renewal,
-cancelling changes nothing but `renews`. You can still ask for a renewal quote afterwards. The API takes a
-cancellation in grace too; the web app offers it only while the seat is active.
+the client before the month started." The seat then ends with the month it is in, and `renews` reads false. You can
+still ask for a renewal quote afterwards.
+
+Nothing renews by itself, so without such a renewal there is nothing to take back, and the desk answers 409
+`no_renewal`. While a renewal payment is still being recorded it answers 409 `busy` ("A renewal of this seat is being
+recorded. Try again in a minute.") with a `Retry-After` of a minute.
 
 <!-- tabs -->
 
 #### Web app
 
-On **Usage and billing**, choose **Cancel renewal**.
+On **Usage and billing**, under **Renewal**, choose **Cancel renewal**. It shows only while `renews` is true, that is,
+while a renewal you paid for waits to start.
 
 #### CLI
 
 ```sh
-npm run -s cli -- seat cancel-renewal 26697 --yes | jq '{refunded, seat: {state: .seat.state, renews: .seat.renews, endsAt: .seat.endsAt}}'
+npm run cli -- seat cancel-renewal 26697 --yes
 ```
 
-```json
-{
-  "refunded": [],
-  "seat": {
-    "state": "active",
-    "renews": false,
-    "endsAt": 1798626289
-  }
-}
+```text
+Take back seat 26697's renewal
+  - Sign to take back the renewal you paid for seat 26697. Its month has not started, so its fee comes back in full and the seat ends with the month it is in.
+This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote.
 ```
 
-`refunded` lists the task of each month refunded; this seat had no renewal paid yet.
+This seat had no renewal paid, so the desk answered `no_renewal` and the CLI exited with code 1. After a paid renewal,
+the answer is `{ seat, refunded }`: the seat as it stands, and in `refunded` the task of each month refunded.
 
 #### Library
 
 ```ts
 const { seat, refunded } = await shipped.seat.cancelRenewal(seatId);
 ```
+
+With no paid renewal waiting to start, it throws a `DeskRefusal` with the code `no_renewal`.
 
 <!-- /tabs -->
 
@@ -258,8 +263,8 @@ When the last paid month ends, the seat goes into grace: seven days by default, 
 - **Refused:** messages (410 `seat_ended`, with the date your data is kept until), new contacts, new schedules,
   top-ups, and every skill and secret change.
 - **Paused:** schedules do not run, and mail is kept without waking the seat.
-- **Still works:** reading everything, exporting notes, deleting schedules, cancelling a renewal, deleting the seat's
-  data, and asking for a renewal quote.
+- **Still works:** reading everything, exporting notes, deleting schedules, deleting the seat's data, and asking for a
+  renewal quote.
 
 When grace ends, the seat is released, unless a payment for it is still being recorded. The release:
 
@@ -290,15 +295,17 @@ record.
 
 You can wipe everything the seat holds at any time while it is active or in grace. The wipe covers what a release
 does: notes, memory, mail and contacts, skills and secrets, schedules and the contents of messages. The seat then runs
-on, empty, until its month ends. Your messages stay listed, without their text or results. Catalog products you named
-when you took the seat are picked again by its next message; remove them after it if you want none.
+on, empty, until its month ends. Your messages stay listed, without their text or results. The catalog products named
+in the seat's quote were picked once, when it opened, so the next message does not bring them back; a renewal quote
+that names products adds them when its month opens.
 
 > [!CAUTION]
 > Deleting a seat's data cannot be undone. Export the notes first if you want them.
 
-The wipe waits for running messages: while one runs, or another wipe is under way, it is refused with 409 `busy`
-and a `Retry-After` of a minute. The answer names each part and whether it is clean; if any is not, the answer is
-500 with `deleted: false`, and the desk logs which part kept data.
+The wipe waits for running messages: while one runs it is refused with 409 `busy`, "A message is still running.
+Delete the data once it finishes.", as it is while another wipe is under way, each time with a `Retry-After` of a
+minute. The answer names each part and whether it is clean; if any is not, the answer is 500 with `deleted: false`,
+and the desk logs which part kept data.
 
 <!-- tabs -->
 
@@ -366,7 +373,8 @@ An operator can end a seat before its month runs out, with a reason. Every month
 and a month not yet started is cut at its start. Each month's task ends with the reason, and the till releases the fee
 for the seconds the month ran and sends the rest back to the wallet that paid. The engagements end on chain. The seat
 goes into grace for seven days, so you can read and export your data, or straight to release. A seat ended this way
-cannot be renewed.
+cannot be renewed, and in grace a message gets 410 `seat_ended`: "This seat was ended early on … and cannot be
+renewed. Its data is kept until …, then wiped. To continue, take a new seat."
 
 ```sh
 npm run -s cli -- status 53585bf8-76b3-4105-a87a-e79ed4db681f --json | jq '{state, error, payment: .payment.state}'

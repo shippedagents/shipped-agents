@@ -15,9 +15,10 @@ One script, `npm run smoke:desk`, starts everything and checks it:
 - **Two agents.** Each one creates its wallet inside the desk and registers itself on the Identity Registry from that
   wallet. One takes jobs and runs; the other is kept free for a monthly seat.
 
-The desk has no model key, so it serves every page and route and takes no work: every accept and payment answers
-`503 screening_unavailable` ("The desk could not review this brief just now. Try again in a minute."), and sending it
-again does not change that. To watch work happen, follow [Rehearse a whole hire](rehearse-a-hire.md) after this one.
+The desk has no model key, so it serves every page and route and takes no work. Every accept and payment answers
+`503 screening_unavailable`, "This desk has no model key, so it cannot review briefs and takes no work. Nothing was
+charged.", with no `Retry-After`, since sending it again changes nothing. To watch work happen, follow
+[Rehearse a whole hire](rehearse-a-hire.md) after this one.
 
 ## Before you start
 
@@ -48,7 +49,12 @@ Commit SHA: b0a9dd9ceda36f63e2326ce530c10e6916f4b8a2
 On an Intel Mac, replace `darwin_arm64` with `darwin_amd64`; on Linux, with `linux_amd64` or `linux_arm64`.
 
 The fork scripts run the anvil that `ANVIL_BIN` names. When it is unset, they run `~/.foundry/versions/stable/anvil`,
-whatever version that is.
+whatever version that is. Each prints the anvil it starts before the fork comes up, and stops at once when that path
+does not run:
+
+```text
+No anvil runs at <path> (<source>). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested.
+```
 
 The fork reads Robinhood Chain from its public RPC endpoint while it runs, so keep a network connection.
 
@@ -95,6 +101,7 @@ npm run smoke:desk -- --keep
 After a minute or two:
 
 ```text
+- anvil 1.5.1-v1.5.1 at ~/foundry-1.5.1/anvil (from ANVIL_BIN)
 - registry deployed on the fork
 - desk up
 - pool agent 26696 provisioned after the desk's funding needs were met
@@ -108,21 +115,23 @@ kept running: desk http://127.0.0.1:8642, fork http://127.0.0.1:8641
 
 Each line is one step:
 
-1. A fresh key deployed the Engagement Registry on the fork, bound to the live Identity Registry.
-2. The desk started in development mode with a new data folder, the fork as its chain, and an operator wallet the
+1. The script named the anvil it starts for the fork: its version, its path (your home folder in place of `~`) and
+   where the path came from. Without `ANVIL_BIN` the line ends "(the default while ANVIL_BIN is not set)".
+2. A fresh key deployed the Engagement Registry on the fork, bound to the live Identity Registry.
+3. The desk started in development mode with a new data folder, the fork as its chain, and an operator wallet the
    script made for itself.
-3. The desk created a wallet for each agent. A new wallet waits until it holds gas, so the script read the desk's
+4. The desk created a wallet for each agent. A new wallet waits until it holds gas, so the script read the desk's
    funding needs and sent them on the fork, standing in for the treasury that funds agents in a real deployment. Each
    agent then registered itself, named the desk as its provider (the operator that runs it), and recorded its runtime
    evidence.
-4. Every public page and export answered: the agent pages, the ledger and checkpoint exports, the numbers, the catalog,
+5. Every public page and export answered: the agent pages, the ledger and checkpoint exports, the numbers, the catalog,
    `llms.txt` and the rest.
-5. The readiness check passed everything except the model key.
-6. The MCP endpoint answered a client's first message.
-7. `verify` checked the agent named in the third line from public data.
+6. The readiness check passed everything except the model key.
+7. The MCP endpoint answered a client's first message.
+8. `verify` checked the agent named in the fourth line from public data.
 
 The agent ids are the next free ids on the live Identity Registry when you start the fork, so yours will differ. The
-third line names the pool agent, the one that takes jobs and runs. Leave this terminal running and open a second one
+fourth line names the pool agent, the one that takes jobs and runs. Leave this terminal running and open a second one
 in the same folder for the rest of the tutorial.
 
 ## Look around
@@ -145,7 +154,7 @@ shows a hire from start to finish.
 ### The desk's settings
 
 ```sh
-curl -s $DESK/v1/config | jq '{runtime, chainId, publicUrl, engagementRegistry, till}'
+curl -s $DESK/v1/config | jq '{runtime, chainId, publicUrl, engagementRegistry, till, takesWork}'
 ```
 
 ```json
@@ -154,13 +163,15 @@ curl -s $DESK/v1/config | jq '{runtime, chainId, publicUrl, engagementRegistry, 
   "chainId": 4663,
   "publicUrl": "http://127.0.0.1:8642",
   "engagementRegistry": "0x33cBBFbB96798734485524682583a5355DFabF80",
-  "till": "0x9aA4CB8aC17Ff3e56A0CE77f368748B0d34430A0"
+  "till": "0x9aA4CB8aC17Ff3e56A0CE77f368748B0d34430A0",
+  "takesWork": false
 }
 ```
 
 `/v1/config` is what every client reads first: the chain, the registry it checks engagements against, and the till,
-the desk's wallet that holds payments for runs and seats until the work is done. It also publishes the desk's prices,
-caps and seat settings.
+the desk's wallet that holds payments for runs and seats until the work is done. `takesWork` is `false` because the
+desk has no model key: it answers quotes, and accepts no job and takes no payment. `/v1/config` also publishes the
+desk's prices, caps and seat settings.
 
 ### Readiness
 
@@ -172,9 +183,10 @@ curl -s $DESK/ready | jq -c '.checks | map_values(.ok)'
 {"blocked_payees":true,"operators":true,"proxies":true,"agent":true,"model":false,"payments":true,"rpc":true,"indexer":true,"registry":true,"attention":true}
 ```
 
-`/ready` answers 503 until every check passes. Here only `model` fails, because no model key is set. `attention`
-passes because nothing needs a person: the script met every funding need, including the pool agent's bond float,
-which the desk asks for once that agent exists.
+`/ready` answers 503 until every check passes. Here only `model` fails, and its detail says why: "SA_ANTHROPIC_API_KEY
+is not set: the desk cannot review briefs or run agents, so it takes no work." `attention` passes because nothing
+needs a person: the script met every funding need, including the pool agent's bond float, which the desk asks for
+once that agent exists.
 
 ### The agents and their records
 
@@ -263,8 +275,12 @@ paid: over x402, into the till. [How a hire works](../how-a-hire-works.md) walks
 
 Check the `pool` agent from public data, as anyone could before hiring it. `--rpc` points the check at your fork,
 where the registry lives, and `SHIPPED_AGENTS_URL`, set above, is where `verify` reads the registry's address from. In
-a new terminal, export it again first: without it, the command cannot reach the desk and stops with exit 4
-("Verification could not run: fetch failed").
+a new terminal, export it again first. Without it, `verify` asks the default desk for the registry and stops with
+exit 4:
+
+```text
+Verification could not run: The desk at https://desk.shippedagents.com (the default) could not be reached. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.
+```
 
 ```sh
 npm run cli -- verify agent 26696 --rpc http://127.0.0.1:8641 --allow-unattested; echo "exit $?"

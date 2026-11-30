@@ -132,7 +132,9 @@ refresh**. [Signatures and authentication](../reference/authentication.md#seats)
 Open **Your seats** at `/seats`, or **Open a seat by its number** with the seat's agent id, and choose **Sign and open
 the console**. The console's tabs are **Messages**, **Skills**, **Secrets**, **Mail contacts**, **Schedules**, **Usage
 and billing**, **Notes** and **Delete data**, under a header with the seat's state and the month's model use and
-spending.
+spending. A line under the seat's number says when the month ends and that nothing renews by itself; once you have
+paid a renewal, the date the seat is paid through; in grace, until when your data is kept and whether the seat can
+still be renewed.
 
 #### CLI
 
@@ -146,7 +148,7 @@ npm run -s cli -- seat status 26697 | jq '{state, since, endsAt, graceUntil, ren
   "since": 1796030689,
   "endsAt": 1798626289,
   "graceUntil": null,
-  "renews": true,
+  "renews": false,
   "endedBy": null,
   "inbox": null,
   "next": null
@@ -154,8 +156,10 @@ npm run -s cli -- seat status 26697 | jq '{state, since, endsAt, graceUntil, ren
 ```
 
 The full answer adds each month (`periods`, with its engagement, fee and what the till released or refunded), the
-month's `usage` against its allowances, top-up `credit` and the desk's `notices`. `renews` turns false once you
-cancel; it does not mean a payment is scheduled, since a seat renews only when you pay a renewal quote. `inbox` is null on a desk without mail.
+month's `usage` against its allowances, top-up `credit` and the desk's `notices`. `renews` is true only while a paid
+month follows the current one, so a new seat shows false. Nothing renews by itself: a seat continues only when you pay
+a renewal quote. `next` says what to do as the month nears its end or once the seat is in grace. `inbox` is null on a
+desk without mail.
 
 #### Library
 
@@ -168,7 +172,7 @@ const seat = await shipped.seat.status(seatId);
 | State | What it means | What you can do |
 | --- | --- | --- |
 | `active` | A paid month covers now. | Everything on this page. |
-| `grace` | The last paid month ended, or an operator ended the seat. Messages wait and your data is kept, for seven days unless the desk publishes another `seats.grace` in `/v1/config`. | Read, export, delete schedules, delete data, cancel a renewal, renew (unless an operator ended it). |
+| `grace` | The last paid month ended, or an operator ended the seat early. It takes no new messages, and your data is kept for seven days unless the desk publishes another `seats.grace` in `/v1/config`. | Read, export, delete schedules, delete data, renew (unless the seat was ended early). |
 | `releasing` | Grace is over. The seat's data is being wiped and checked. | Nothing: reads answer `no_seat`. |
 | `released` | The agent is idle again, for the next client. | Take a new seat. |
 
@@ -222,7 +226,7 @@ naming the share used, and the seat's notices keep one copy of it. A top-up rais
 | Refusal | Why | What to do |
 | --- | --- | --- |
 | 404 `no_seat` | No client holds a seat with that id. | Check the agent id. |
-| 410 `seat_ended` | The month is over and the seat is in grace. | Renew it ([Renew](seat-month.md#renew)). |
+| 410 `seat_ended` | The seat is in grace: its month is over, or it was ended early. The answer says which, and the date its data is kept until. | After a month that ran out, renew it ([Renew](seat-month.md#renew)). A seat ended early cannot be renewed: take what you need from it, then take a new seat. |
 | 410 `seat_released` | The seat has ended and is being released. | Take a new seat. |
 | 409 `not_started` | Between months: the next paid month starts later. The answer names the date. | Wait for it. |
 | 409 `usage_cap` | An allowance for the month is used up. | Top up, or wait for the next month. |
@@ -325,8 +329,8 @@ Each due time has one outcome, which the schedule's `recent` list keeps (the las
 | `cap` | Skipped: allowance used | An allowance for the month is used up. |
 | `paused` | Skipped: paused | No paid month covers the time. |
 
-Schedules run only while the seat is active. The CLI lists them; adding and deleting them is in the web app and the
-library.
+Schedules run only while the seat is active. Adding one needs an active seat; deleting one works in grace too. The
+CLI lists them; adding and deleting them is in the web app and the library.
 
 <!-- tabs -->
 
@@ -499,6 +503,8 @@ const { notes } = await shipped.seat.notes.list(seatId);
 const note = await shipped.seat.notes.read(seatId, "closes-tsla");
 const notebook = await shipped.seat.notes.export(seatId);
 ```
+
+Each entry in `notes` is `{ name, bytes, url }`, where `url` is the note's download address.
 
 <!-- /tabs -->
 

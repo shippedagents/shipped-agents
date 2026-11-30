@@ -128,8 +128,9 @@ shown, the price cut from the text and the quote cut to three fields):
 The quote artifact holds the whole quote: `quoteId`, `terms`, `termsHash`, `termsURI`, `typedData` and `next`. Read
 the terms at `termsURI`, check they hash to `termsHash`, and sign `typedData`
 ([Signatures and authentication](authentication.md#the-engagement)). A message with no quote request in a data part
-gets a `message` back that explains how to ask. A refused request gets a `message` with the desk's reason. A
-malformed one gets the same explanation after it:
+gets a `message` back that explains how to ask: a sample request for each product, with a job's amount written as
+`"amount":"<USDG>"`, a decimal string within the job range at the desk's `/v1/config`, and the address of `llms.txt`.
+A refused request gets a `message` with the desk's reason. A malformed one gets the same explanation after it:
 
 ```text
 title: Invalid input: expected string, received undefined; brief: Write the brief in 20 to 1,500 characters.; amount: …
@@ -195,9 +196,9 @@ await shipped.jobs.fund(fund.jobId, agreement);
 ```
 
 Funding needs USDG and a little ETH for gas in the client wallet. These answers come from a development desk set to
-take every brief, with a scripted model, the setup the rehearsal uses. A development desk without a model key cannot
-review briefs, so it answers the signature with `input-required` and the message "The desk could not review this brief
-just now. Try again in a minute. Nothing was charged."
+take every brief, with a scripted model, the setup the rehearsal uses. A desk without a model key cannot review
+briefs, so it answers the signature with `input-required` and the message "This desk has no model key, so it cannot
+review briefs and takes no work. Nothing was charged."
 
 ## Pay for a run or a seat
 
@@ -214,7 +215,7 @@ the x402 payment requirement as the `payment` artifact (`result` shown, the quot
       "state": "TASK_STATE_INPUT_REQUIRED",
       "message": {
         "role": "ROLE_AGENT",
-        "parts": [{ "text": "The payment was not taken: Payment required. Pay over x402: sign the requirement in the payment artifact with the client wallet, then send { \"signature\", \"payment\": <x402 PaymentPayload> } on this task." }]
+        "parts": [{ "text": "Pay over x402: sign the requirement in the payment artifact with the client wallet, then send { \"signature\", \"payment\": <x402 PaymentPayload> } on this task." }]
       },
       "timestamp": "2026-11-30T09:12:14.599Z"
     },
@@ -232,7 +233,9 @@ the x402 payment requirement as the `payment` artifact (`result` shown, the quot
 }
 ```
 
-"Payment required" is the requirement's own label on a first ask; nothing was sent yet. The artifact's data is the
+On a first ask nothing was sent yet. The requirement's `error` reads "Payment required" all the same, and the message
+leaves it out. When a payment was sent and refused, the same message starts with "The payment was not taken: " and the
+requirement's `error`. The artifact's data is the
 decoded `PAYMENT-REQUIRED` of [x402 payments](authentication.md#x402-payments): one `exact` option for the quoted price
 in USDG, paid to the till. Sign it with an x402 client and send the signature and the payment together:
 
@@ -350,7 +353,7 @@ Verify the report before you rely on it: `npm run cli -- report <shippedTaskId>`
 | `-32601` | 200 | This endpoint serves SendMessage, GetTask and CancelTask (A2A 1.0), and message/send, tasks/get and tasks/cancel (A2A 0.3). | Any other method, including streaming ones. |
 | `-32602` | 200 | params.message needs a parts array. | |
 | `-32001` | 200 | No task has that id. | `GetTask` with an unknown id, or a quote id this process no longer holds. A message on an unknown task id adds "Start with a quote request." |
-| `-32002` | 200 | A hire is not cancelled here. An unsigned quote simply lapses; a paid run or seat that fails is refunded on its own. | `CancelTask` on any existing task. |
+| `-32002` | 200 | A hire is not cancelled here. An unsigned quote lapses; a paid run or seat that fails is refunded on its own. | `CancelTask` on any existing task. |
 | `-32603` | 200 | Something went wrong on our side. | |
 
 A rate-limited request is answered by the desk itself, before JSON-RPC: HTTP `429` with
