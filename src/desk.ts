@@ -646,6 +646,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     });
     for (const task of store.tasks.inState("opening")) if (task.next_at <= now()) await advance(task);
     await outcomes();
+    for (const task of store.tasks.unended()) await endEngagement(task);
     await endRetired();
   }
 
@@ -672,6 +673,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     store.tasks.move(taskId, task.state, "failed", { error: reason });
     await failed(store.tasks.get(taskId)!, reason);
+    await endEngagement(store.tasks.get(taskId)!);
     return store.tasks.get(taskId)!;
   }
 

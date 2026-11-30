@@ -349,6 +349,8 @@ export function openStore(dataDir: string) {
       outcomes: (client: string, outcome: Outcome) => Number(one<{ n: number }>("select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome = ? and report is not null", client, outcome)!.n),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */
       openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid', 'refunded') order by created_at"),
+      /** Failed tasks whose engagement is on chain and not ended yet. */
+      unended: () => all<TaskRow>("select * from tasks where state = 'failed' and parent is null and engagement_id is not null and engagement_ended_at is null order by created_at"),
       counts: () => all<{ product: Product; state: TaskState; n: number }>("select product, state, count(*) as n from tasks group by product, state"),
       /** Writes a patch; a state in it must be a legal move from the task's current state. Throws IllegalMove if not. */
       update: (id: string, patch: Patch) => {

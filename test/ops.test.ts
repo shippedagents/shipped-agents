@@ -103,6 +103,19 @@ test("failing a working run refunds it, and a refunded task is not retried", asy
   assert.equal((await post(`/v1/ops/tasks/${taskId}/retry`, {})).status, 409, "a refunded task is not retried");
 });
 
+test("a failed task's engagement ends, and an end that did not go through is tried again on the next pass", async () => {
+  const { taskId } = await paidRun();
+  const end = d.w.deskWrites.endEngagement;
+  d.w.deskWrites.endEngagement = async () => Promise.reject(new Error("the RPC is down"));
+  assert.equal((await post(`/v1/ops/tasks/${taskId}/fail`, { reason: "The product's docs are down." })).status, 200);
+  assert.equal(d.store.tasks.get(taskId)!.engagement_ended_at, null);
+  d.w.deskWrites.endEngagement = end;
+  await d.desk.tick();
+  assert.ok(d.store.tasks.get(taskId)!.engagement_ended_at, "the next pass ends it");
+  const engagement = await d.w.reader.engagement(BigInt(d.store.tasks.get(taskId)!.engagement_id!));
+  assert.ok(engagement.end <= (await d.w.reads.getBlock()).timestamp, "ended on chain");
+});
+
 test("a job that fails while opening stays failed: retry refuses it and opens nothing", async () => {
   await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 10_000_000n);
   let opened = 0;
