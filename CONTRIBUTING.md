@@ -85,7 +85,8 @@ permanent. A change to `contracts/src/` needs:
 
 - a test for every rule it adds or changes, in the spec suite, and fuzz or invariant coverage where it applies;
 - `FOUNDRY_PROFILE=deep forge test` run locally, with the result in the pull request;
-- the gas snapshot updated (`forge snapshot --no-match-path "test/EngagementRegistry.{fuzz,invariant}.t.sol"`);
+- the gas snapshot updated in `contracts/` with CI's command, which CI runs with `--check`
+  (`forge snapshot --no-match-path test/EngagementRegistry.invariant.t.sol --fuzz-seed 0x5a -j 1`);
 - `npm run abi`, so `src/abi/` stays byte for byte what `forge build` produces;
 - an update to `contracts/README.md` when a rule, an invariant or a security note changes.
 
