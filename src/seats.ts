@@ -441,26 +441,35 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     app.get("/:agentId/notes", async (c) => {
       const agentId = c.req.param("agentId");
       await reader(c, agentId);
-      const book = notebook(agentId);
-      return c.json({ notes: book.list().map((name) => ({ name, bytes: Buffer.byteLength(book.read(name) ?? ""), url: `${config.publicUrl}/v1/seats/${agentId}/notes/${name}` })), notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
+      const notes = readNotes(notebook(agentId)).map((n) => ({ name: n.name, bytes: n.text === null ? null : Buffer.byteLength(n.text), ...(n.text === null ? { unreadable: true as const } : {}), url: `${config.publicUrl}/v1/seats/${agentId}/notes/${n.name}` }));
+      return c.json({ notes, notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
     });
 
     app.get("/:agentId/notes/:name", async (c) => {
       const agentId = c.req.param("agentId");
       await reader(c, agentId);
       const name = c.req.param("name").replace(/\.md$/, "");
+      const note = readNotes(notebook(agentId)).find((n) => n.name === name);
+      if (!note) throw new DeskError(404, "not_found", "The notebook has no note with that name.");
+      if (note.text === null) throw new DeskError(409, "note_unreadable", NOTE_UNREADABLE);
+      return c.body(noteMarkdown(name, note.text), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="${name}.md"`, "cache-control": "private, no-store" });
+    });
+
+    app.post("/:agentId/notes/:name/delete", async (c) => {
+      const agentId = c.req.param("agentId");
+      const name = c.req.param("name");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      await act(agentId, h, body, hashJson({ action: "note.delete", name }));
       const book = notebook(agentId);
-      const text = book.list().includes(name) ? book.read(name) : null;
-      if (text === null) throw new DeskError(404, "not_found", "The notebook has no note with that name.");
-      return c.body(noteMarkdown(name, text), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="${name}.md"`, "cache-control": "private, no-store" });
+      if (!book.list().includes(name) || !book.remove(name)) throw new DeskError(404, "not_found", "The notebook has no note with that name.");
+      return c.json({ deleted: name });
     });
 
     app.get("/:agentId/notebook", async (c) => {
       const agentId = c.req.param("agentId");
       const h = await reader(c, agentId);
-      const book = notebook(agentId);
-      const notes = book.list().map((name) => ({ name, text: book.read(name) ?? "" }));
-      return c.body(notebookMarkdown(agentId, getAddress(h.client as Address), notes, now()), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="seat-${agentId}-notebook.md"`, "cache-control": "private, no-store" });
+      return c.body(notebookMarkdown(agentId, getAddress(h.client as Address), readNotes(notebook(agentId)), now()), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="seat-${agentId}-notebook.md"`, "cache-control": "private, no-store" });
     });
 
     return app;
@@ -545,9 +554,25 @@ export function noteMarkdown(name: string, text: string) {
   return `# ${name}\n\n${fence(text).trimEnd()}\n`;
 }
 
-export function notebookMarkdown(agentId: string, client: string, notes: readonly { name: string; text: string }[], at: number) {
-  const head = [`# Notebook of seat ${agentId}`, "", `Exported for ${client} on ${new Date(at * 1000).toISOString().slice(0, 10)}. ${notes.length} ${notes.length === 1 ? "note" : "notes"}.`, ""];
-  if (notes.length === 0) return `${[...head, "The notebook is empty."].join("\n")}\n`;
+export const NOTE_UNREADABLE = "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again.";
+
+/** Every note with its text, or text null for one whose sealed file does not open: cut short, or sealed under another key. */
+export function readNotes(book: Pick<Notebook, "list" | "read">): { name: string; text: string | null }[] {
+  return book.list().map((name) => {
+    try {
+      return { name, text: book.read(name) ?? "" };
+    } catch {
+      return { name, text: null };
+    }
+  });
+}
+
+export function notebookMarkdown(agentId: string, client: string, all: readonly { name: string; text: string | null }[], at: number) {
+  const notes = all.filter((n): n is { name: string; text: string } => n.text !== null);
+  const unreadable = all.filter((n) => n.text === null).map((n) => n.name);
+  const left = unreadable.length ? ` Left out because their stored copies can no longer be opened: ${unreadable.join(", ")}.` : "";
+  const head = [`# Notebook of seat ${agentId}`, "", `Exported for ${client} on ${new Date(at * 1000).toISOString().slice(0, 10)}. ${notes.length} ${notes.length === 1 ? "note" : "notes"}.${left}`, ""];
+  if (notes.length === 0) return `${(unreadable.length ? head.slice(0, -1) : [...head, "The notebook is empty."]).join("\n")}\n`;
   const contents = notes.map((n) => `- [${n.name}](#${n.name.replace(/[^a-z0-9-]/g, "-")})`);
   const bodies = notes.map((n) => `## ${n.name}\n\n${fence(n.text).trimEnd()}\n`);
   return `${[...head, ...contents, "", ...bodies].join("\n")}`;

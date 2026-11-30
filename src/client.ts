@@ -714,12 +714,17 @@ export function createClient(options: ClientOptions = {}) {
     /** The seat's usage by month, its bills and its caps. */
     usage: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/usage"),
     notes: {
-      /** The notes by name and size, with each note's address on the desk: `read` returns its text. */
-      list: (agentId: string) => seatGet<{ notes: { name: string; bytes: number; url: string }[]; notebook: string }>(agentId, "/notes"),
+      /** The notes by name and size, with each note's address on the desk: `read` returns its text. A note whose stored copy no longer opens is `unreadable`, with no size. */
+      list: (agentId: string) => seatGet<{ notes: { name: string; bytes: number | null; unreadable?: true; url: string }[]; notebook: string }>(agentId, "/notes"),
       /** One note, as Markdown. */
       read: (agentId: string, name: string) => seatText(agentId, `/notes/${encodeURIComponent(name)}`),
       /** Every note in one Markdown file. */
       export: (agentId: string) => seatText(agentId, "/notebook"),
+      /** Removes one note, such as one whose stored copy no longer opens. The agent can write it again. */
+      async remove(agentId: string, name: string) {
+        const proof = await seatAction(agentId, contentHash.deleteNote(name), { title: `Remove the note ${name} from seat ${agentId}`, lines: [`Sign to remove the note ${name} from seat ${agentId}'s notebook. The agent can write it again.`] });
+        return api.post<{ deleted: string }>(`/v1/seats/${agentId}/notes/${encodeURIComponent(name)}/delete`, proof);
+      },
     },
     contacts: {
       list: (agentId: string) => seatGet<{ contacts: unknown[] }>(agentId, "/contacts"),

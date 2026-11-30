@@ -18,6 +18,7 @@ import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
 import type { Terms } from "../src/quote.ts";
 import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
+import { notebookRoot } from "../src/notes.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
@@ -603,6 +604,34 @@ test("the notebook exports as Markdown, one note at a time and as one document",
   assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
   assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/missing`)).status, 404);
   assert.match(notebookMarkdown("1", client.address, [], 0), /The notebook is empty\./);
+});
+
+test("a note that no longer opens is listed as unreadable, left out of the export and refused alone, and its holder removes it", async () => {
+  const { client, agentId } = await buy();
+  d.notes(agentId).write("partners", "Acme prefers mail before noon.");
+  d.notes(agentId).write("prices", "Example Prices charges 0.05 USDG a request.");
+  writeFileSync(join(notebookRoot(d.dataDir, `seat-${agentId}`), "prices.sealed"), "cut short");
+  const list = (await (await read(client, agentId, `/v1/seats/${agentId}/notes`)).json()) as { notes: Record<string, unknown>[] };
+  assert.deepEqual(list.notes, [
+    { name: "partners", bytes: 30, url: `http://desk.test/v1/seats/${agentId}/notes/partners` },
+    { name: "prices", bytes: null, unreadable: true, url: `http://desk.test/v1/seats/${agentId}/notes/prices` },
+  ]);
+  const one = await read(client, agentId, `/v1/seats/${agentId}/notes/prices`);
+  assert.equal(one.status, 409);
+  assert.deepEqual(await one.json(), { error: "note_unreadable", detail: "This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again." });
+  assert.equal((await read(client, agentId, `/v1/seats/${agentId}/notes/partners`)).status, 200);
+  const all = await (await read(client, agentId, `/v1/seats/${agentId}/notebook`)).text();
+  assert.match(all, /1 note\. Left out because their stored copies can no longer be opened: prices\.\n/);
+  assert.match(all, /## partners\n\nAcme prefers mail before noon\./);
+
+  const remove = async (name: string, by = client) => d.post(`/v1/seats/${agentId}/notes/${name}/delete`, await act(by, agentId, hashJson({ action: "note.delete", name })));
+  assert.equal((await remove("prices", privateKeyToAccount(generatePrivateKey()))).status, 401, "only the holder removes a note");
+  assert.deepEqual(d.notes(agentId).list(), ["partners", "prices"]);
+  const removed = await remove("prices");
+  assert.deepEqual([removed.status, await removed.json()], [200, { deleted: "prices" }]);
+  assert.deepEqual(d.notes(agentId).list(), ["partners"]);
+  assert.equal((await remove("missing")).status, 404);
+  assert.match(notebookMarkdown("1", client.address, [{ name: "prices", text: null }], 0), /0 notes\. Left out because their stored copies can no longer be opened: prices\.\n$/);
 });
 
 test("schedules are limited, run as ordinary messages under the caps, and a firing missed by downtime is skipped", async () => {

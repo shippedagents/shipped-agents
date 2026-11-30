@@ -678,6 +678,36 @@ Answers:
 - `401` Sign the read with the wallet that holds the seat.
 - `403` That wallet does not hold the seat.
 - `404` No client holds that seat.
+- `409` The note's stored copy can no longer be opened (note_unreadable). Remove it; the agent can write it again.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
+### `POST /v1/seats/{agentId}/notes/{name}/delete`
+
+Remove one note from the notebook, such as one that can no longer be opened. Sign hashJson({ action: "note.delete", name }).
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `agentId` | path | string | yes |
+| `name` | path | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `at` | integer | yes |  |
+| `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
+
+Answers:
+
+- `200` Removed. Fields: `deleted`.
+- `400` A field needs changing; detail names it.
+- `401` Not the holder's signature, or the signed time is off.
+- `404` No client holds that seat.
+- `409` That signature was already used.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
+- `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
