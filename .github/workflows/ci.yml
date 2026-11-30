@@ -184,8 +184,9 @@ jobs:
           fi
           echo "image $(cat "$RUNNER_TEMP/a.digest")" >> "$GITHUB_STEP_SUMMARY"
 
-  # The smoke desk, the fork rehearsal and the fork tests on an anvil fork of Robinhood Chain mainnet, through its
-  # public RPC. Informational, not a required check: a rate limit or an outage there must not block unrelated changes.
+  # The smoke desk, the scripted desk's tour, the fork rehearsal and the fork tests on an anvil fork of Robinhood Chain
+  # mainnet, through its public RPC. Informational, not a required check: a rate limit or an outage there must not block
+  # unrelated changes.
   fork:
     name: Fork rehearsal
     runs-on: ubuntu-24.04
@@ -215,6 +216,8 @@ jobs:
           echo "ANVIL_BIN=$RUNNER_TEMP/anvil/anvil" >> "$GITHUB_ENV"
       - run: npm run build:web
       - run: npm run smoke:desk
+      - name: Scripted desk, toured with the CLI
+        run: npm run desk:scripted -- --check
       - run: npm run rehearse:fork
       - name: Fork tests
         run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/client-fork.test.ts test/job-fork.test.ts test/wallets.test.ts
