@@ -62,7 +62,7 @@ export function parseWhen(value: string, now = Math.floor(Date.now() / 1000)): n
   if (relative) return now + Number(relative[1]) * UNITS[relative[2]!.toLowerCase()]!;
   if (/^\d{9,11}$/.test(text)) return Number(text);
   const at = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T23:59:59Z` : text);
-  if (Number.isNaN(at)) throw new Error(`"${value}" is not a time. Write 3d for three days from now, a date such as 2026-12-03, or unix seconds.`);
+  if (Number.isNaN(at)) throw new Error(`"${value}" is not a time. Write 3d, 48h or 90m from now, a date such as 2026-12-03, or unix seconds.`);
   return Math.floor(at / 1000);
 }
 

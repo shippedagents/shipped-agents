@@ -260,7 +260,7 @@ function SeatHead() {
           ? `This month runs from ${date(seat.since)} to ${dateTime(seat.endsAt)}, ${relative(seat.endsAt, now)}. ${seat.renews ? "It renews when you pay the renewal quote." : "Renewal is cancelled; the seat is released after the month."}`
           : seat.state === "grace"
             ? `The month ended. Messages wait and your data is kept until ${dateTime(until)}, ${relative(until, now)}. Renew to continue.`
-            : "The seat is being released. Its notes, inbox, skills and secrets are wiped before the agent works for anyone else."}
+            : "The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else."}
       </p>
       {seat.next && (
         <Notice tone="gold" title="Next">

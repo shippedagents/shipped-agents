@@ -38,7 +38,7 @@ export function termsFields(terms: Terms, { termsHash, termsURI }: { termsHash: 
     );
   } else {
     fields.push({ k: "Paid through", v: "x402, into the desk's till" });
-    if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "—", wide: true });
+    if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "None", wide: true });
     if (terms.product === "seat") {
       fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, { k: "Skills", v: terms.skills.length ? terms.skills.join(", ") : "None" });
       const bill = terms.bill;

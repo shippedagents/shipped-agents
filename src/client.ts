@@ -609,7 +609,7 @@ export function createClient(options: ClientOptions = {}) {
     const reviewer = terms.review?.reviewer;
     if (reviewer === "council") throw new ShippedError("council_reviews", `Shipped's council reviews job ${task.jobId}. It rules on its own; there is nothing for you to send.`);
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
-    if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}). Read it with report, and pass force to accept it anyway.`);
+    if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.`);
     const jobId = task.jobId;
     const job = jobsFor(s, 0n);
     const about = { jobId, deadline: terms.deadline };

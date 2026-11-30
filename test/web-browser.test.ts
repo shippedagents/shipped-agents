@@ -161,6 +161,16 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   const note = (await page.locator(".disclosure-body").first().textContent()) ?? "";
   assert.match(note, /Three new sellers this week, each with a source\./);
   assert.doesNotMatch(note, /https?:\/\//, "the note, not its address");
+
+  // The desk stops serving a seat once its release starts, so the test serves that state itself.
+  await page.route(`${DESK}/v1/seats/${seatId}`, async (route) => {
+    const request = route.request();
+    const seat = (await (await world.fetcher()(new Request(request.url(), { headers: request.headers() }))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...seat, state: "releasing" } });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await page.getByText("The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else.").waitFor({ timeout: 20_000 });
   assert.deepEqual(problems, []);
   await context.close();
 });

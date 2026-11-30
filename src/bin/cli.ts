@@ -143,6 +143,14 @@ async function need<T>(io: Io, value: T | undefined, flag: string, question: str
   return askUntil(io, question, parseAnswer);
 }
 
+const deadlineOf = (value: string) => {
+  try {
+    return parseWhen(value);
+  } catch (error) {
+    throw new Usage(`--deadline: ${(error as Error).message}`);
+  }
+};
+
 const brief = (text: string) => {
   if (text.length < 20 || text.length > 1500) throw new Error("Write the brief in 20 to 1,500 characters.");
   return text;
@@ -253,7 +261,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         if (!/^\d+(\.\d{1,6})?$/.test(a)) throw new Error('Give the price as a number of USDG, such as "10" or "12.5".');
         return a;
       }),
-      deadline: values.deadline ? parseWhen(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
+      deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
       reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "The reviewer"))),
     } as QuoteInput;
   } else if (product === "run") {
@@ -383,14 +391,28 @@ async function report(argv: string[], ctx: Context): Promise<number> {
   return result.verdict.ok ? EXIT.ok : EXIT.check;
 }
 
+// Only accepting depends on the report's checks, so only accept takes the flags that relax them.
+const RULE_FLAGS = {
+  accept: { reason: { type: "string" }, force: { type: "boolean" }, "allow-unattested": { type: "boolean" } },
+  reject: { reason: { type: "string" } },
+} as const satisfies Record<string, ParseArgsConfig["options"]>;
+
 async function rule(decision: "accept" | "reject", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { reason: { type: "string" }, force: { type: "boolean" }, "allow-unattested": { type: "boolean" } });
-  if (values.help || positionals.length !== 1) return help(io, decision, values.help ? EXIT.ok : EXIT.usage);
-  if (decision === "reject" && !values.reason) throw new Usage("Pass --reason: the agent and the record see why the work was rejected.");
+  const parsed = parse(argv, RULE_FLAGS[decision]);
+  const values = parsed.values as Values;
+  const [taskId, ...extra] = parsed.positionals;
+  if (values.help || !taskId || extra.length) return help(io, decision, values.help ? EXIT.ok : EXIT.usage);
+  const reason = str(values, "reason");
+  if (decision === "reject" && !reason) throw new Usage("Pass --reason: the agent and the record see why the work was rejected.");
   const client = await clientFor(values, ctx, { needsWallet: true });
-  const opts = { allowUnattested: values["allow-unattested"] === true, ...(decision === "accept" ? { force: values.force === true } : {}) };
-  const result = decision === "accept" ? await client.accept(positionals[0]!, values.reason ?? "", opts) : await client.reject(positionals[0]!, values.reason!, opts);
+  const accepting = () =>
+    client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch((error: unknown) => {
+      if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
+      const failed = /\(([^)]+)\)/.exec(error.message)?.[1] ?? "a check";
+      throw new CheckFailed("report", `The report failed verification (${failed}). Nothing was sent. Read it with ${CLI} report ${taskId}; to accept it anyway, run accept again with --force.`);
+    });
+  const result = decision === "accept" ? await accepting() : await client.reject(taskId, reason!);
   if (values.json) json(io, result);
   else if (!result.tx) io.out(`Job ${result.jobId} was already ruled on (${result.state}). Nothing was sent.`);
   else io.out(`${decision === "accept" ? "Accepted" : "Rejected"} job ${result.jobId}: ${result.tx}`);

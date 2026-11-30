@@ -107,7 +107,7 @@ test("a tampered report is returned with the failing check named, and the review
   const read = await review.report(task.id, { allowUnattested: true });
   assert.equal(read.verdict.ok, false);
   assert.deepEqual(read.verdict.failures, ["envelope", "deliverable"]);
-  await assert.rejects(review.accept(task.id, "Fine.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report" && /envelope, deliverable/.test(e.message));
+  await assert.rejects(review.accept(task.id, "Fine.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report" && e.message === "The report failed verification (envelope, deliverable). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.");
   assert.ok(!sdk.calls.some((c) => c.startsWith("accept")), "nothing was sent");
   const rejected = await review.reject(task.id, "The report does not match its envelope.", { allowUnattested: true });
   assert.equal(rejected.state, "refunded");

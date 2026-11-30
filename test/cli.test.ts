@@ -112,6 +112,15 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.equal(await strict.run(["report", taskId]), EXIT.check, "a development report fails unless allowed");
   assert.match(strict.text(), /NOT VERIFIED: enclave failed/);
 
+  const refused = terminal(reviewerKey);
+  assert.equal(await refused.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes"]), EXIT.check, refused.text());
+  assert.match(refused.text(), new RegExp(`^The report failed verification \\(enclave\\)\\. Nothing was sent\\. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force\\.$`, "m"));
+  assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
+
+  const unused = terminal(reviewerKey);
+  assert.equal(await unused.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested"]), EXIT.usage, "reject takes no flag that only accepting uses");
+  assert.match(unused.text(), /There is no option --allow-unattested/);
+
   const accept = terminal(reviewerKey);
   assert.equal(await accept.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.ok, accept.text());
   assert.match(accept.text(), /Accepted job \d+: 0x(cd){32}/);
@@ -132,6 +141,11 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   const scripted = terminal(generatePrivateKey());
   assert.equal(await scripted.run(["hire", "job", "--title", "Gas report"]), EXIT.usage);
   assert.match(scripted.text(), /Pass --brief\./);
+
+  const late = terminal(generatePrivateKey());
+  assert.equal(await late.run(["hire", "job", "--title", "Gas report", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "8", "--deadline", "next friday", "--reviewer", reviewer]), EXIT.usage, late.text());
+  assert.match(late.text(), /^--deadline: "next friday" is not a time\. Write 3d, 48h or 90m from now, a date such as 2026-12-03, or unix seconds\.$/m);
+  assert.doesNotMatch(late.text(), /Something went wrong/);
 });
 
 test("hire run pays over x402 with a ceiling, and the public report verifies as JSON", async () => {
@@ -269,7 +283,7 @@ test("usage errors, help and exit codes", async () => {
     assert.equal(await one.run([...name, "--help"]), EXIT.ok, name.join(" "));
     assert.match(one.text(), /\nExample:\n[^\n]*(\n  [^\n]*)*npm run cli -- [^\n]*\n\nEvery command also takes:/, `${name.join(" ")} has an example to run from a checkout`);
     assert.match(one.text(), /^Usage: npm run cli -- /, `${name.join(" ")} names the command as it runs from a checkout`);
-    assert.doesNotMatch(one.text(), /—|shipped-agents /, `${name.join(" ")}: no em dashes, no command that is not installed`);
+    assert.doesNotMatch(one.text(), /\u2014|shipped-agents /, `${name.join(" ")}: no em dashes, no command that is not installed`);
   }
   const seatHelp = terminal(null);
   await seatHelp.run(["hire", "seat", "--help"]);
