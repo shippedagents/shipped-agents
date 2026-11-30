@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { brotliDecompressSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { buildWeb, type Built } from "../ops/build-web.ts";
 import { contentSecurityPolicy, mountWebapp, webTree } from "../src/webapp.ts";
@@ -34,6 +34,11 @@ test("the build is byte for byte reproducible, with nothing from the machine tha
   const manifest = JSON.parse(readFileSync(join(first.out, "manifest.json"), "utf8")) as { tree: string; files: { path: string; sha256: string }[] };
   for (const f of manifest.files) assert.equal(createHash("sha256").update(readFileSync(join(first.out, f.path))).digest("hex"), f.sha256, f.path);
   assert.equal(webTree(first.out), first.tree);
+  for (const file of a.filter((f) => f.endsWith(".gz"))) {
+    const gz = readFileSync(join(first.out, file));
+    assert.equal(gz[9], 255, `${file} names the OS it was built on, so the tree would differ between a Mac and Linux`);
+    assert.ok(gunzipSync(gz).equals(readFileSync(join(first.out, file.slice(0, -3)))), file);
+  }
 });
 
 test("index.html runs no inline code and loads only its own hashed files, each pinned by integrity", () => {
