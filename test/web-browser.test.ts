@@ -62,6 +62,10 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
 
   const { envelope } = await world.deliver(id);
   await world.postEvidence(id, envelope, "envelope");
+  await page.getByRole("link", { name: "Read the report" }).click({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
+  await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
   const reviewing = await world.open({ wallet: reviewer });
   await reviewing.page.goto(`${DESK}/tasks/${id}`);
   await heading(reviewing.page, "Market scan of x402 sellers");

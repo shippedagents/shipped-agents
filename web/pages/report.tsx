@@ -7,9 +7,10 @@ import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, date, dateTime, short, usdg } from "../format.ts";
 import { href } from "../routes.ts";
+import { viewerOf } from "../task.ts";
 import { listOf, summarize } from "../verdict.ts";
 import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Raw, Skeleton } from "../ui.tsx";
-import { txLink } from "./task.tsx";
+import { txLink, useTerms } from "./task.tsx";
 
 type Payment = NonNullable<ReportResult["report"]>["deliverable"]["payments"][number];
 
@@ -159,6 +160,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
   const [result, setResult] = useState<ReportResult | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reading, setReading] = useState(false);
+  const terms = useTerms(task);
   usePage(result?.report?.deliverable.heading ?? "Report");
 
   useEffect(() => {
@@ -319,7 +321,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
               <p class="summary">The desk served something that is not a report. It is kept below exactly as served.</p>
             </header>
           )}
-          {task.product === "job" && task.state === "delivered" && (
+          {task.product === "job" && task.state === "delivered" && viewerOf(task, terms, session?.account ?? null) === "reviewer" && (
             <p style={{ marginTop: "32px" }}>
               <A href={href.task(task.id)} class="btn">
                 Back to the task to rule on it
