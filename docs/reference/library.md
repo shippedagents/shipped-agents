@@ -28,14 +28,14 @@ for (const r of (await shipped.agents()) as Record[]) {
 Against a development desk:
 
 ```sh
-SHIPPED_AGENTS_URL=http://127.0.0.1:8632 node read-record.ts   # the address your development desk printed
+SHIPPED_AGENTS_URL=http://127.0.0.1:8642 node read-record.ts   # the address your development desk printed
 ```
 
 ```text
-desk http://127.0.0.1:8632: chain 4663, runtime dev
-Engagement Registry 0x8d9599cF634C4963b8D94cf89CA30A0AEeA21668, till 0x8B4004D38eE8cEAdD83b59BE45dfeECC7f297076
-agent 26694: pool, idle, run by Shipped Agents, runtime dev
-agent 26695: seat, idle, run by Shipped Agents, runtime dev
+desk http://127.0.0.1:8642: chain 4663, runtime dev
+Engagement Registry 0xdeb79eddADA714412F308aD4Cfe5aaD3351Cc4D3, till 0x2F12f75433c8Ba30b096B4C3248f2Bfd44dE3B88
+agent 26704: pool, idle, run by Shipped Agents, runtime dev
+agent 26705: seat, idle, run by Shipped Agents, runtime dev
 ```
 
 A script elsewhere can import `src/client.ts` by its path; the library's own imports still resolve from the checkout,
@@ -87,7 +87,10 @@ const shipped = createClient({ rpc, ...nodeChecks({ rpc }) });
 ```
 
 `pccsUrl` names the collateral service Intel's quote checks read (`SA_PCCS_URL` in the CLI). Without `nodeChecks`, a
-report's `intel` check is listed as not checked and `verifyAgent` throws `needs_node`.
+report's `intel` check is listed as not checked and `verifyAgent` throws `needs_node`. `verifyAgent` reads the agent's
+evidence through the network guard, which allows only public `https` addresses, so an agent on a development desk at
+`http://127.0.0.1` fails `fetch` ("Only https URLs are allowed."); `npm run cli -- verify agent` reads it from the desk
+you name.
 
 ## The client
 

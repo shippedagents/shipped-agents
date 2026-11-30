@@ -68,13 +68,13 @@ tools, gave its instructions and answered `wallet_status`:
 
 ```text
 tools: quote, task_status, wait_for_task, read_report, list_agents, list_catalog, hire_job, commission_run, take_seat, review_job, seat_message, seat_results, seat_usage, seat_notes, wallet_status, check_skill, verify_agent
-This server signs and pays with the wallet 0xb6D1d45dC0e043Cc30730718D211d0fB1Dbe1CF8, and pays at most 5 USDG in this session, across every call. It refuses any payment over what is left.
+This server signs and pays with the wallet 0x7B70bA9f0a649eaD6c4577C6194e38c95482B34b, and pays at most 5 USDG in this session, across every call. It refuses any payment over what is left.
 {
-  "wallet": "0xb6D1d45dC0e043Cc30730718D211d0fB1Dbe1CF8",
+  "wallet": "0x7B70bA9f0a649eaD6c4577C6194e38c95482B34b",
   "limit": "5",
   "spent": "0",
   "left": "5",
-  "spending": "Wallet 0xb6D1d45dC0e043Cc30730718D211d0fB1Dbe1CF8; 5 of 5 USDG left to spend this session."
+  "spending": "Wallet 0x7B70bA9f0a649eaD6c4577C6194e38c95482B34b; 5 of 5 USDG left to spend this session."
 }
 ```
 
