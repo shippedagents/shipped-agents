@@ -115,9 +115,27 @@ test("a smart account's signature is checked through the chain, and an unreachab
   const wallet = "0x00000000000000000000000000000000000000a1";
   const message = readMessage("t", 1);
   const signature = `0x${"12".repeat(65)}` as const;
-  assert.equal(await signedBy({ verifyMessage: async () => true } as never, wallet, message, signature), true);
-  assert.equal(await signedBy({ verifyMessage: async () => false } as never, wallet, message, signature), false);
-  await assert.rejects(signedBy({ verifyMessage: async () => Promise.reject(new Error("fetch failed")) } as never, wallet, message, signature), { code: "chain_unavailable", status: 503 });
+  const account = { getCode: async () => "0x6080" as const };
+  assert.equal(await signedBy({ ...account, verifyMessage: async () => true } as never, wallet, message, signature), true);
+  assert.equal(await signedBy({ ...account, verifyMessage: async () => false } as never, wallet, message, signature), false);
+  await assert.rejects(signedBy({ ...account, verifyMessage: async () => Promise.reject(new Error("fetch failed")) } as never, wallet, message, signature), { code: "chain_unavailable", status: 503 });
+});
+
+test("a plain wallet's wrong signature is refused without asking the chain to check it, also while the chain is down", async () => {
+  const wallet = "0x00000000000000000000000000000000000000a2";
+  const message = readMessage("t", 1);
+  const signature = `0x${"12".repeat(65)}` as const;
+  const calls: string[] = [];
+  let up = true;
+  const reads = {
+    getCode: async () => (calls.push("getCode"), up ? undefined : Promise.reject(new Error("fetch failed"))),
+    verifyMessage: async () => (calls.push("verifyMessage"), Promise.reject(new Error("fetch failed"))),
+  };
+  assert.equal(await signedBy(reads as never, wallet, message, signature), false);
+  up = false;
+  assert.equal(await signedBy(reads as never, wallet, message, signature), false, "the wallet is known to hold no code");
+  assert.deepEqual(calls, ["getCode"], "one look at the code, and never a verification call");
+  await assert.rejects(signedBy(reads as never, "0x00000000000000000000000000000000000000a3", message, signature), { code: "chain_unavailable", status: 503 }, "an address not seen before cannot be told apart while the chain is down");
 });
 
 test("interim evidence the agent posted is served byte for byte, under the report's rule", async () => {

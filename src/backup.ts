@@ -126,7 +126,7 @@ async function* signedBody(body: ReadableStream<Uint8Array>, digest: string) {
  * a backup (`ops restore`), restore it, and return so the desk boots from it. Until then the desk's port answers
  * /health, /ready and `POST /v1/ops/restore` only. A data directory that holds a desk boots as it is.
  */
-export async function awaitRestore({ config, enclave, reads, log }: { config: Config; enclave: Pick<Enclave, "sealer" | "sealerAt">; reads: Pick<PublicClient, "verifyMessage">; log: Logger }) {
+export async function awaitRestore({ config, enclave, reads, log }: { config: Config; enclave: Pick<Enclave, "sealer" | "sealerAt">; reads: Pick<PublicClient, "verifyMessage" | "getCode">; log: Logger }) {
   const holding = occupied(config.dataDir);
   if (holding.length) {
     log.info("restore: the data directory holds a desk, which starts as it is");
