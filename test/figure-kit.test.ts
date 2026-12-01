@@ -8,6 +8,7 @@ import { agentOf, filesOf, FITTINGS } from "../src/figure/agent.ts";
 import { BUILD_NAMES, createKit, isSeed, orderOf, type Kit } from "../src/figure/kit.ts";
 import { landed, layoutRobot } from "../src/figure/layout.ts";
 import { checkRobot } from "../src/figure/rules.ts";
+import { recipeOf } from "../src/figure/claim.ts";
 import { agentSvg, moneyIn } from "../src/figure/svg.ts";
 import { KIT_VERSION } from "../src/figure/version.ts";
 import { createCompositor, type Context2D } from "../web/compositor.ts";
@@ -81,13 +82,16 @@ test("the kit's check passes on the first 2,000 orders and on 2,000 draft ids wi
     for (const f of checkRobot(layoutRobot(r, kit), r)) fails.push(`order ${n} (${r.build}): ${f.rule}: ${f.why}`);
   }
   let short = 0;
+  let bare = 0;
   for (let n = 0; n < 2_000; n++) {
     const a = agentOf(kit, draft(n));
     if (a.layout.fittings.length < FITTINGS) short++;
+    if (a.recipe.slots.shoulder === "none" || !a.layout.pads[-1] || !a.layout.pads[1]) bare++;
     for (const f of checkRobot(a.layout, a.recipe)) fails.push(`draft ${draft(n)} (${a.recipe.build}): ${f.rule}: ${f.why}`);
   }
   assert.deepEqual(fails.slice(0, 20), [], `${fails.length} failures`);
   assert.equal(short, 0, "every agent carries three fittings for the first three skills");
+  assert.equal(bare, 0, "every agent wears a pair of shoulder guards, so the strip never names a part it lacks");
 });
 
 test("a draft is the same agent every time and at every kit version after its own; different drafts are different agents, spread over every build", () => {
@@ -211,4 +215,13 @@ test("money is in once a job is funded and until it goes back, once a run or a s
   assert.equal(moneyIn({ product: "run", state: "working", payment: "held" }), true);
   assert.equal(moneyIn({ product: "seat", state: "working" }), true);
   assert.equal(moneyIn({ product: "run", state: "refunded", payment: "refunded" }), false);
+});
+
+test("agents already drawn stay as they are: 100 draft ids keep their build, parts, fittings and recipe hash", () => {
+  const issued = JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "kit-agents.json"), "utf8")) as { version: number; agents: { seed: string; build: string; slots: Record<string, string>; fittings: [string, string][]; recipe: string }[] };
+  for (const a of issued.agents) {
+    const now = agentOf(kit, a.seed, issued.version).recipe;
+    assert.deepEqual({ build: now.build, slots: now.slots, fittings: now.attach.map((x) => [x.mount, x.type]) }, { build: a.build, slots: a.slots, fittings: a.fittings }, a.seed);
+    assert.equal(recipeOf(kit, { seed: a.seed, kit: issued.version }), a.recipe, `${a.seed}: the hash its hire claims`);
+  }
 });

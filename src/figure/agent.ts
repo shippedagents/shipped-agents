@@ -1,6 +1,7 @@
 // One order's agent: its body from the kit's assembler, and the mounts its skills' fittings take, in the order the
 // skills are picked. The first fittings are the kit's own for that body; the rest are drawn from the same seed among
-// the mounts left, and a fitting is placed only where every one of the kit's rules passes.
+// the mounts left, and a fitting is placed only where every one of the kit's rules passes. The kit may draw a body
+// without shoulder guards; an order's agent always has a pair, since its skills bring them.
 
 import { createKit, hashOf, isSeed, MOUNTS, orderOf, pickOf, type Kit, type KitApi, type Placement, type Recipe } from "./kit.ts";
 import { layoutRobot, type Layout } from "./layout.ts";
@@ -27,7 +28,10 @@ function extraPlacements(kit: KitApi, seed: string, version: number, taken: read
 
 export function agentOf(kit: Kit, seed: string, version = kit.version, api: KitApi = createKit(kit)): Agent {
   if (!isSeed(seed)) throw new Error("An agent's seed is a draft id: a lowercase UUID.");
-  const body = api.recipe(seed, { version, order: orderOf(api, seed, version) });
+  const kitBody = api.recipe(seed, { version, order: orderOf(api, seed, version) });
+  // Every agent wears shoulder guards, which its skills bring: where the kit's draw has none, the seed picks a pair.
+  const guards = api.eligible("shoulder", kitBody.build, version).filter((id) => id !== "none");
+  const body = kitBody.slots.shoulder === "none" && guards.length ? { ...kitBody, slots: { ...kitBody.slots, shoulder: guards[pickOf(guards.length, seed, "shoulder")]! } } : kitBody;
   const candidates = [...body.attach, ...extraPlacements(api, seed, version, body.attach)];
   const trial = layoutRobot({ ...body, attach: candidates }, kit);
   const placed = new Set(trial.fittings.filter((f) => checkFitting(trial, f).length === 0).map((f) => f.mount));
