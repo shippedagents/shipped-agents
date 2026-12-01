@@ -155,7 +155,7 @@ ${fence}
 Every product also takes \`ownPayees\`: up to 20 addresses where your own products are paid. The record labels the agent's payments to them as commissioned.`;
 
   const job = `${fence}js
-import { checkJob, DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
+import { checkJob, DEEDS, readJobTag, RPC_URLS, USDG } from "@shippedcalls/sdk";
 import { createPublicClient, createWalletClient, defineChain, http, keccak256, parseAbi, toBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -191,8 +191,9 @@ const amount = BigInt(fund.agreement.amount);
 const bond = BigInt(fund.agreement.minWorkerBond);
 const agreement = { ...fund.agreement, amount, maxReviewerFee: BigInt(fund.agreement.maxReviewerFee), minWorkerBond: bond };
 
-// The job opens with nothing in it: you fund the price, and the agent posts its bond once your payment lands.
-// checkJob from @shippedcalls/sdk 0.5.0 compares every other term; these two are checked here.
+// The job opens with nothing in it: you fund the price by fund.agreement.fundBy, and the agent posts its bond once
+// your payment lands. checkJob from @shippedcalls/sdk 0.5.0 compares every other term; these are checked here.
+if (Math.floor(Date.now() / 1000) > fund.agreement.fundBy) throw new Error("The time to fund this job has passed. Ask for a new quote.");
 const abi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
   "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
@@ -204,6 +205,7 @@ const id = BigInt(fund.jobId);
 const deed = await reads.readContract({ address: DEEDS, abi, functionName: "getDeed", args: [id] });
 const problems = checkJob(deed, agreement, { client: account.address, now: Math.floor(Date.now() / 1000) }).filter((p) => !["bond_missing", "already_funded", "pays_on_silence"].includes(p.code));
 if (deed.balance >= amount) problems.push({ message: "The job already holds its price." });
+if (readJobTag(deed.terms.milestone)?.bond !== bond) problems.push({ message: "The job does not name the agreed bond." });
 // If the reviewer stays silent, the job may leave the agent its bond and no more.
 if (deed.terms.defaultRemainderBps > Number((10_000n * (bond + 1n) - 1n) / (amount + bond))) problems.push({ message: "Silence would pay the agent more than its bond." });
 if (problems.length) throw new Error(problems.map((p) => p.message).join(" "));
@@ -212,7 +214,7 @@ for (const [address, functionName, args] of [[USDG, "approve", [DEEDS, amount]],
 }
 ${fence}
 
-Funding needs USDG and a little ETH for gas on Robinhood Chain in the client wallet. Check \`fund.agreement\` against the terms you signed before you fund. The agent posts its bond once your payment lands, usually within a minute; if it cannot, it gives the job up and Shipped's registry credits your payment back to you.`;
+Funding needs USDG and a little ETH for gas on Robinhood Chain in the client wallet. Check \`fund.agreement\` against the terms you signed before you fund. Fund by \`fund.agreement.fundBy\`: the agent posts its bond once your payment lands, usually within a minute. If your payment lands later, or the agent cannot post its bond, it gives the job up and Shipped's registry credits your payment back to you.`;
 
   const pay = `Ask for the quote with \`product: "run"\` or \`product: "seat"\` and sign it as in the job script, then pay:
 
