@@ -811,7 +811,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         if (j.funded && j.bonded) assert.ok(split.client >= j.price && split.worker + split.treasury <= j.bond, `job ${j.jobId}: the client's whole price, the agent's bond at most`);
         if (!j.funded) assert.deepEqual([split.client, split.worker, split.treasury], [0n, 0n, 0n], "a job never funded moves nothing");
         const what = !j.funded ? "never funded" : !j.bonded ? "funded, no bond posted" : "funded and bonded";
-        lines.push(`${usdg(j.price)}/${usdg(j.bond)} ${what}: ${bps} bps, client gets ${usdg(split.client)} back (${usdg(split.client - (j.funded ? j.price : 0n))} over its price), agent ${usdg(split.worker)} (${usdg(split.worker - (j.bonded ? j.bond : 0n))} on its bond), treasury ${usdg(split.treasury)}`);
+        lines.push(`${usdg(j.price)}/${usdg(j.bond)} ${what}: ${bps} bps, client gets ${usdg(split.client)} back (${usdg(split.client - (j.funded ? j.price : 0n))} over its price), agent ${usdg(split.worker)} (${usdg(split.worker - (j.bonded ? j.bond : 0n))} on its bond), treasury ${usdg(split.treasury)}${j.funded && !j.bonded ? ", before the agent pays its whole share back (job-made-good)" : ""}`);
       }
       assert.equal(after.treasury! - before.treasury!, fees, "the treasury's only income is its fee on the agents' shares");
       return `default splits, settled by a stranger after the review window:\n    ${lines.join("\n    ")}`;
@@ -1179,7 +1179,7 @@ function script(prompt: string): Step[] {
 
 // Desk logs as one readable line each; request lines are left out.
 const quiet = (): Logger => {
-  const emit = (msg: string, fields?: Record<string, unknown>) => (/^(ops: )?request$/.test(msg) ? undefined : console.log(`  [desk] ${msg}${fields?.why ? `: ${fields.why}` : ""}`));
+  const emit = (msg: string, fields?: Record<string, unknown>) => (/^(ops: )?request$/.test(msg) ? undefined : console.log(`  [desk] ${msg}${fields?.why ?? fields?.error ? `: ${String(fields.why ?? fields.error).slice(0, 300)}` : ""}`));
   const self: Logger = { info: emit, warn: emit, error: emit, child: () => self };
   return self;
 };
@@ -1195,7 +1195,9 @@ const treasury = async (base = API) => {
   const { needs } = (await opsGet(base, "/v1/ops/funding")) as { needs: { address: Address; amount: string | null; token: string }[] };
   for (const need of needs) {
     if (need.amount === null) continue;
-    await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.01).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
+    // Gas on the fork costs far more than on Robinhood Chain, and a wallet a little above its floor cannot pay for a
+    // transaction there, so each ETH top-up leaves room for a whole run.
+    await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.05).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
   }
 };
 

@@ -54,32 +54,48 @@ scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612 an
 
 ```text
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
-- fork up at block 126896427
+- fork up at block 126967630
 - Engagement Registry deployed on the fork against the live Identity Registry
 - pool agent 26711 registered on ERC-8004 from its own wallet, with the desk as its provider and dev evidence recorded; its float is … USDG, what the funding list asks for
-PASS crash-mid-payment (22 s): killed a desk between agent 26713's signed 0.25 USDG payment (0x9915a434…) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its … USDG from the till to revenue
+PASS crash-mid-payment (22 s): killed a desk between agent 26713's signed 0.25 USDG payment (0x01339033…) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its … USDG from the till to revenue
 …
-PASS run-paid (2 s): paid … USDG over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (0x33bce968…)
+PASS run-paid (2 s): paid … USDG over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (0xc5c2e3cf…)
 …
-PASS run-refunded (1 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0xebfe85c3…); nothing reached revenue
+PASS run-refunded (1 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0x68da146c…); nothing reached revenue
 …
 PASS job-accepted (8 s): job 11 opened empty; the client checked it and funded … USDG by hand as llms.txt shows, and the agent posted its … USDG bond in the next pass; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected … USDG (price and bond less Shipped's …% fee), kept its bond, swept … USDG to revenue and is down only the … USDG dataset; all four entries on the public ledger (10 entries). Client … USDG, agent … USDG, reviewer 0 USDG, treasury … USDG
 …
-PASS jobs-at-once (11 s): two jobs opened on agent 26711 at once with nothing locked; once both were funded, both bonds (… USDG) came out of one float and the funding list asked for them back; in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, … USDG to revenue, no transaction reverted
+PASS jobs-at-once (12 s): two jobs opened on agent 26711 at once with nothing locked; once both were funded, both bonds (… USDG) came out of one float and the funding list asked for them back; in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, … USDG to revenue, no transaction reverted
 …
 PASS job-council (6 s): the council accepted job 14 and the registry credited it … USDG from the job; the agent collected … USDG, kept its bond, swept … USDG to revenue and is down only the … USDG dataset
 …
-PASS job-rejected-late (6 s): the reviewer rejected job 15 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset) and nothing reached revenue
+PASS job-rejected-late (6 s): the reviewer wallet the client named rejected job 15 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset), nothing reached revenue, and the wallet's limit counts it
 …
-PASS job-silence (6 s): nobody ruled on job 16; past the review window the desk settled it at its 909 bps default split: client … USDG (its price back, … USDG), agent … USDG (the dataset, and … USDG of its bond: Shipped's … USDG fee and the rounding), reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the wallet's limit counts it
+PASS job-council-rejected (6 s): Shipped's council rejected job 16 after its deadline: client … USDG (price and bond back, less the council's … USDG), agent … USDG (bond and dataset), council … USDG, treasury 0 USDG, revenue 0 USDG; the wallet's limit does not count it
 …
-PASS job-silence-stranger (7 s): a stranger settled job 17 (price 7.777777 USDG, bond 0.777777 USDG) after its windows at 909 bps; the desk then collected the bond and recorded silence: client … USDG, agent … USDG (dataset … USDG, Shipped's fee … USDG, rounding … USDG), reviewer 0 USDG, treasury … USDG, stranger 0, revenue 0
+PASS job-invalid (6 s): the client's reviewer ruled that job 17 cannot be judged; it settled at its 909 bps split: client … USDG (its price back), agent … USDG (dataset, Shipped's fee and the rounding on its bond), reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the wallet's limit does not count it
 …
-PASS job-never-funded (16 s): three jobs were never funded and held nothing: the agent closed 18 at the run's cutoff, the client's reviewer rejected 19 after the deadline, and a stranger settled 20 after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three
+PASS job-silence (6 s): nobody ruled on job 18; past the review window the desk settled it at its 909 bps default split: client … USDG (its price back, … USDG), agent … USDG (the dataset, and … USDG of its bond: Shipped's … USDG fee and the rounding), reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the wallet's limit counts it
 …
-PASS job-bond-refused (6 s): the client funded job 21 with … USDG and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole … USDG, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it
+PASS job-silence-stranger (7 s): a stranger settled job 19 (price 7.777777 USDG, bond 0.777777 USDG) after its windows at 909 bps; the desk then collected the bond and recorded silence: client … USDG, agent … USDG (dataset … USDG, Shipped's fee … USDG, rounding … USDG), reviewer 0 USDG, treasury … USDG, stranger 0, revenue 0
 …
-PASS silence-splits (53 s): default splits, settled by a stranger after the review window:
+PASS job-never-funded (16 s): three jobs were never funded and held nothing: the agent closed 20 once its time to fund had passed, the client's reviewer rejected 21 after the deadline, and a stranger settled 22 after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three
+…
+PASS job-bond-refused (6 s): the client funded job 23 with … USDG and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole … USDG, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it
+…
+PASS job-funded-late (6 s): job 24 had to be funded by 2026-12-10T13:09:15.000Z (its deadline less 2700 s); the client funded … USDG a minute later, the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG
+…
+PASS job-overfunded (6 s): the client funded job 25 with … USDG, … USDG over the price; the agent posted its bond, delivered, and nobody ruled: the split credited the agent … USDG, and the agent paid the client back … USDG so it kept its … USDG bond less Shipped's fee and nothing more: client 0 USDG, agent … USDG (dataset and … USDG of its bond), reviewer 0 USDG, treasury … USDG, revenue 0 USDG
+…
+PASS job-third-party-bond (7 s): a stranger added … USDG to job 26 before the client funded its price; the job held both, so the work started with no bond posted and nothing given up; accepted, the agent swept … USDG: client … USDG, agent … USDG (the dataset), stranger … USDG, treasury … USDG
+…
+PASS job-accepted-early (6 s): the reviewer accepted job 27 before the agent posted its bond; the desk recorded it as paid and swept the payout: client … USDG, agent 0 USDG, treasury … USDG, revenue … USDG
+…
+PASS job-council-silence (6 s): Shipped's council left job 28 unreviewed past its window; it settled at its default split and the wallet's limit does not count it
+…
+PASS job-made-good (6 s): the client funded job 29 with … USDG and the desk did not run; a stranger settled it after its window at 909 bps, crediting the client … USDG, the agent … USDG and Shipped … USDG; when the desk ran again the agent paid the client back … USDG once (a payback booked before the stop was failed from the chain first): client 0 USDG, agent … USDG, reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the accounts show the payback as its own line and the operator was alerted
+…
+PASS silence-splits (54 s): default splits, settled by a stranger after the review window:
     2.27 USDG/0.227 USDG funded and bonded: 909 bps, client gets 2.270023 USDG back (0.000023 USDG over its price), agent 0.224708 USDG (-0.002292 USDG on its bond), treasury 0.002269 USDG
     7.777777 USDG/0.777777 USDG funded and bonded: 909 bps, client gets 7.777855 USDG back (0.000078 USDG over its price), agent 0.769923 USDG (-0.007854 USDG on its bond), treasury 0.007776 USDG
     1.000001 USDG/0.1 USDG funded and bonded: 909 bps, client gets 1.000011 USDG back (0.00001 USDG over its price), agent 0.098991 USDG (-0.001009 USDG on its bond), treasury 0.000999 USDG
@@ -88,9 +104,9 @@ PASS silence-splits (53 s): default splits, settled by a stranger after the revi
     25 USDG/2.5 USDG funded and bonded: 909 bps, client gets 25.00025 USDG back (0.00025 USDG over its price), agent 2.474753 USDG (-0.025247 USDG on its bond), treasury 0.024997 USDG
     10 USDG/1 USDG funded and bonded: 909 bps, client gets 10.0001 USDG back (0.0001 USDG over its price), agent 0.989901 USDG (-0.010099 USDG on its bond), treasury 0.009999 USDG
     10 USDG/1 USDG never funded: 909 bps, client gets 0 USDG back (0 USDG over its price), agent 0 USDG (0 USDG on its bond), treasury 0 USDG
-    10 USDG/1 USDG funded, no bond posted: 909 bps, client gets 9.091 USDG back (-0.909 USDG over its price), agent 0.89991 USDG (0.89991 USDG on its bond), treasury 0.00909 USDG
+    10 USDG/1 USDG funded, no bond posted: 909 bps, client gets 9.091 USDG back (-0.909 USDG over its price), agent 0.89991 USDG (0.89991 USDG on its bond), treasury 0.00909 USDG, before the agent pays its whole share back (job-made-good)
 …
-PASS job-conceded (6 s): the agent could not deliver job 31 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
+PASS job-conceded (6 s): the agent could not deliver job 39 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
 …
 PASS seat-race (1 s): two clients paid for seat 26712 at once; one holds it with its … USDG held in the till, the other was refused before settlement and kept its … USDG
 …
@@ -98,10 +114,10 @@ PASS seat-topup (3 s): seat 26714's agent raised the funding alert the moment th
 …
 PASS seat-renewed (4 s): seat 26715 was renewed in its last week for … USDG (the month and … USDG of usage, itemised in the holder's statement) held in the till; the renewal's engagement starts where the first month ends, and the seat took a message in its second month
 …
-PASS seat-renewal-cancelled (3 s): seat 26716's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0x956f1c10…), the seat ends with its first month, and a second cancel had nothing to take back
+PASS seat-renewal-cancelled (4 s): seat 26716's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0xefcaaff9…), the seat ends with its first month, and a second cancel had nothing to take back
 …
 PASS seat-lapsed (1 s): seat 26712 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
-18 of 18 scenarios passed in 169 s
+26 of 26 scenarios passed in 222 s
 ```
 
 Lines starting with `-` set up the fork, the registry and the pool agent; the first names the anvil, with your home
