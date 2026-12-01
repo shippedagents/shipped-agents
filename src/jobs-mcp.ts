@@ -578,8 +578,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       annotations: READS,
     },
     async ({ job_id, number }: { job_id?: string; number?: string }) => {
+      const id = idOf({ id: job_id, number }, "job");
       const h = await head();
-      return { source: source(h), job: await jobView(idOf({ id: job_id, number }, "job"), h), note: JOB_TEXT };
+      return { source: source(h), job: await jobView(id, h), note: JOB_TEXT };
     },
   );
 
@@ -592,8 +593,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       annotations: READS,
     },
     async ({ bond_id, number }: { bond_id?: string; number?: string }) => {
-      const h = await head();
       const id = idOf({ id: bond_id, number }, "bond");
+      const h = await head();
       const [{ deed, timeline }, events] = await Promise.all([deedAt(id, h), chain.events(id, h.number)]);
       const t = deed.terms;
       const tag = readJobTag(t.milestone);
@@ -840,8 +841,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
           spend.release(p.moves);
           // An approval that went in for a call that did not is taken back, so no allowance stands for money that stayed.
           if (p.approves > 0n && landed.length === 1) {
-            const back = await chain.send(approve(0n)).then(() => "It set the approval back to 0.", () => `Its approval of ${usdg(p.approves)} USDG to the registry still stands.`);
-            if (error instanceof ShippedError) throw new ShippedError(error.code, `${error.message} The approval sent before it landed in ${landed[0]!.hash}. ${back}`);
+            const back = await chain.send(approve(0n)).then(() => "was set back to 0", () => "still stands");
+            if (error instanceof ShippedError) throw new ShippedError(error.code, `${error.message} The approval of ${usdg(p.approves)} USDG sent before it, in ${landed[0]!.hash}, ${back}.`);
           }
           throw error;
         }
