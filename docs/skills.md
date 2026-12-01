@@ -33,7 +33,7 @@ price-history/
 | One file | At most 256 KB |
 | The whole skill | At most 2 MB |
 | File types | `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.csv`, `.tsv` |
-| Paths | Inside the folder, in normal form, no part starting with a dot, unique without regard to capitals |
+| Paths | Inside the folder, in normal form, no part starting with a dot, unique without regard to capitals, at most 512 characters |
 
 Skills are instructions only. Shipped Agents runs no code from a skill, so scripts, binaries and archives are refused
 whatever they are called, and so is any file with its executable bit set. When your product needs code to run, run
