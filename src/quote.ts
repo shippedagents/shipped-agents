@@ -23,6 +23,12 @@ export type Visibility = "public" | "parties";
 const visibility = z.enum(["public", "parties"]).optional();
 const brief = z.string().min(20, "Write the brief in 20 to 1,500 characters.").max(1500, "Write the brief in 20 to 1,500 characters.");
 const ownPayees = z.array(address).max(20, "List at most 20 payees.").default([]);
+/** Catalog products by id. The quote names each at the version listed when it is issued, with its skill hash. */
+const skills = z
+  .array(z.string().max(64))
+  .max(20, "Pick at most 20 skills.")
+  .refine((list) => new Set(list).size === list.length, "Pick each skill once.")
+  .default([]);
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
@@ -37,6 +43,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     reviewer: z.union([z.literal("council"), address], 'Name "council" or a reviewer wallet other than the client.'),
     visibility,
     ownPayees,
+    skills,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -51,7 +58,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     product: z.literal("seat"),
     client: address,
     brief,
-    skills: z.array(z.string().max(64)).max(20, "Pick at most 20 skills.").default([]),
+    skills,
     visibility,
     ownPayees,
     /** The seat's own skills, each by name and skill hash: staged on the desk before the seat is recorded, loaded when it is. */
@@ -81,6 +88,12 @@ export interface Terms {
   brief: string;
   docsUrl: string | null;
   skills: string[];
+  /**
+   * A job's or a seat's catalog skills, `skills` in order, each at the version the desk loads and with that version's
+   * skill hash. The desk loads exactly these, and refuses the hire when one is no longer offered. Absent from runs, and
+   * from terms issued before quotes named versions.
+   */
+  catalog?: CatalogPin[];
   deadline: number | null;
   seatDays: number | null;
   /**
@@ -101,6 +114,14 @@ export interface Terms {
   uploads?: { name: string; hash: string }[];
   issuedAt: number;
   validUntil: number;
+}
+
+/** A catalog skill as a quote names it: the product, its catalog version, the skill's own version and its hash. */
+export interface CatalogPin {
+  id: string;
+  version: number;
+  skillVersion: string;
+  hash: string;
 }
 
 /** How a seat quote's month runs: from its start (0: when it is recorded) to its end, and what it bills. */
@@ -181,10 +202,19 @@ export function priceOf(request: QuoteRequest, config: Config): bigint {
   return amount;
 }
 
+/** The pins for `skills`, in their order. A skill the desk did not pin is not listed, and the quote is refused. */
+function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): CatalogPin[] {
+  return skills.map((id) => {
+    const pin = pins.find((p) => p.id === id);
+    if (!pin) throw new QuoteError("unknown_skills", `Nothing is listed in the catalog as ${id}.`);
+    return { id, version: pin.version, skillVersion: pin.skillVersion, hash: pin.hash.toLowerCase() };
+  });
+}
+
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[] }): Quote {
   const { config, now } = ctx;
   const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config);
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
@@ -218,7 +248,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     title: request.product === "job" ? request.title : request.product === "run" ? `Commissioned run of ${new URL(request.docsUrl).host}` : ctx.seat?.renews ? "Monthly seat, renewed" : "Monthly seat",
     brief: request.brief,
     docsUrl: request.product === "run" ? request.docsUrl : null,
-    skills: request.product === "seat" ? request.skills : [],
+    skills: request.product === "run" ? [] : request.skills,
+    ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
     review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds } : null,

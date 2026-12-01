@@ -213,10 +213,13 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     usage.billed(store.seats.get(holding.id)!, bill);
     if (store.seats.get(holding.id)!.state === "active") status(task.agent_id, "active");
     if (skills && terms.skills.length) {
-      if (!existing) skills.adopt(task.agent_id, terms.skills);
-      else for (const name of terms.skills) {
+      // Each catalog skill loads at the version the quote named; quotes from before versions were named carry ids alone.
+      const picks = terms.catalog ?? terms.skills;
+      if (!existing) skills.adopt(task.agent_id, picks);
+      else for (const pick of picks) {
+        const name = typeof pick === "string" ? pick : pick.id;
         try {
-          skills.select(task.agent_id, name);
+          skills.select(task.agent_id, name, typeof pick === "string" ? undefined : pick);
         } catch (error) {
           log.warn("seats: a renewal's catalog pick was not added", { agent: task.agent_id, skill: name, error });
         }
