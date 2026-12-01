@@ -8,7 +8,14 @@ import { plural } from "./plural.ts";
 import type { Store } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
+/** The least ETH the desk keeps, whatever gas costs: 0.0001 ETH. */
 export const DESK_MIN_GAS = 100_000_000_000_000n;
+/**
+ * Gas units the desk keeps on hand at what gas costs now, when that is more than DESK_MIN_GAS: some twenty-five of its
+ * sends (an engagement opened, evidence recorded, an x402 payment settled or moved out of the till), which is
+ * DESK_MIN_GAS at 0.02 gwei.
+ */
+export const DESK_GAS = 5_000_000n;
 
 export interface Need {
   address: Address;
@@ -79,7 +86,8 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       if (floor > 0n) await short(tokenOf(net.reads, rule.asset, address), floor, { address, token: spec.symbol, chain: net.spec?.name ?? `chain ${rule.chainId}`, why: `${who}: one payment at the ${formatUnits(rule.perPayment, rule.decimals)} ${spec.symbol} cap on ${net.spec?.name ?? `chain ${rule.chainId}`}`, chainId: rule.chainId, asset: rule.asset, decimals: rule.decimals });
     }
   };
-  await homeGas(desk, DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
+  const deskGas = DESK_GAS * (await gasFee(chains.reads).catch(() => 0n));
+  await homeGas(desk, deskGas > DESK_MIN_GAS ? deskGas : DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
   for (const { wallet, kind } of pool.waiting()) await homeGas(wallet, MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const bond = (config.prices.jobMax * BigInt(config.workerBondBps)) / 10_000n;
   // A bond counts against the agent's daily USDG cap like any payment, so a day of that cap bounds the jobs it can open

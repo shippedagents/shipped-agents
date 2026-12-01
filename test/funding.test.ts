@@ -37,6 +37,18 @@ test("a daily cap below one bond still asks for the one bond the next job needs"
   assert.match(need!.why, /bonds on 1 job of 10 USDG/);
 });
 
+test("the desk's gas floor follows what gas costs now, and never drops below 0.0001 ETH", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding" });
+  const pool = { waiting: () => [], all: () => [] } as unknown as AgentPool;
+  const deskNeed = async (maxFeePerGas: bigint) => {
+    const chains = { reads: { getBalance: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas }) } } as unknown as Chains;
+    return (await fundingNeeds({ config, chains, pool, desk })).find((n) => n.address === desk)!.amount;
+  };
+  assert.equal(await deskNeed(20_000_000n), "0.0001", "at 0.02 gwei, as before");
+  assert.equal(await deskNeed(1_000_000n), "0.0001", "the floor holds when gas is cheaper");
+  assert.equal(await deskNeed(1_000_000_000n), "0.005", "at 1 gwei it keeps twenty-five sends' worth");
+});
+
 test("a chain that cannot be read lists its needs with no amount, and the other chains' needs still show", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CHAIN_ID: "4663" });
   const agent = privateKeyToAccount(generatePrivateKey()).address;

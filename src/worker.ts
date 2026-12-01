@@ -10,13 +10,13 @@ import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { deedsAbi, type BondJob } from "./jobs.ts";
 import type { TaskHooks } from "./hooks.ts";
-import type { Books, Ledger } from "./ledger.ts";
+import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { modelSettings, type Driver, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { resolve } from "./payments.ts";
+import { blockAt, CLOCK_MARGIN, resolve } from "./payments.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
@@ -141,6 +141,7 @@ export function paybackOf(deed: Deed, price: bigint, posted: bigint) {
   return { owe: (core > posted ? core - posted : 0n) + (share - core) - (fee - coreFee), share, fee, coreFee };
 }
 const funded = getAbiItem({ abi: deedsAbi, name: "Funded" });
+const transferEvent = getAbiItem({ abi: erc20Abi, name: "Transfer" });
 const identity = (value: unknown) => value;
 /** What a seat message came from: a message the client signed, or the runtime waking the seat for mail. */
 const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith("mail:") ? "mail" : "client");
@@ -832,17 +833,71 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return next;
   }
 
+  /**
+   * The withdrawal is in the ledger, for what Shipped owes, before it is sent, so one a stop cut short is booked from the
+   * chain on the next pass, as the other sends are.
+   */
   async function withdraw(task: TaskRow, agent: Agent, book: Ledger) {
+    await recoverWithdrawals(agent, book);
     const owed = BigInt(await agent.shipped.jobs.owed());
     if (owed === 0n) return;
-    const { tx } = await sends("job", task, () => agent.shipped.jobs.collect());
-    const receipt = await chains.reads.getTransactionReceipt({ hash: tx.hash as Hex });
+    const intent = book.authorize(policy, agent.account.address, floatOf(task, agent, owed));
+    let tx: Hash;
+    try {
+      tx = (await sends("job", task, () => agent.shipped.jobs.collect())).tx.hash as Hash;
+    } catch (error) {
+      // Refused before anything was sent: there is nothing to look for later.
+      if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) book.fail(intent.seq, error.message.slice(0, 200));
+      throw error;
+    }
+    await bookWithdrawal(task, agent, book, intent, tx);
+  }
+
+  const floatOf = (task: TaskRow, agent: Agent, amount: bigint) => ({ kind: "float" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Collected from Shipped", chainId: config.chainId, asset: USDG, amount, to: agent.account.address });
+
+  /**
+   * Books what the withdrawal in `tx` brought in against its ledger entry. A withdrawal takes everything owed when it
+   * lands, which can be more than was owed when it was booked; then the entry is failed and what came in is booked.
+   */
+  async function bookWithdrawal(task: TaskRow, agent: Agent, book: Ledger, intent: Authorized, tx: Hash) {
+    const receipt = await chains.reads.getTransactionReceipt({ hash: tx });
     const received = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
-      .filter((l) => getAddress(l.address) === USDG && getAddress(l.args.to) === agent.account.address)
+      .filter((l) => getAddress(l.address) === USDG && getAddress(l.args.from) === DEEDS && getAddress(l.args.to) === agent.account.address)
       .reduce((sum, l) => sum + l.args.value, 0n);
-    if (received === 0n) return;
-    const entry = book.authorize(policy, agent.account.address, { kind: "float", agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Collected from Shipped", chainId: config.chainId, asset: USDG, amount: received, to: agent.account.address });
-    book.settle(entry.seq, tx.hash as Hex);
+    if (received === BigInt(intent.amount)) return void book.settle(intent.seq, tx);
+    book.fail(intent.seq, `The withdrawal in ${tx} brought in ${received} USDG units, not ${intent.amount}.`);
+    if (received > 0n) book.settle(book.authorize(policy, agent.account.address, floatOf(task, agent, received)).seq, tx);
+  }
+
+  /**
+   * Withdrawals in the ledger with no outcome, as a stop between sending one and booking it leaves them: each is booked
+   * from a transfer from Shipped's registry to the agent that no entry holds yet, or failed when none came and nothing
+   * from the agent is still pending.
+   */
+  async function recoverWithdrawals(agent: Agent, book: Ledger) {
+    const open = book.payments((e) => e.kind === "float").filter((e) => e.status === "pending");
+    if (!open.length) return;
+    const head = (await chains.reads.getBlock({ blockTag: "latest" })).number;
+    const from = await blockAt(chains.reads, BigInt(Math.min(...open.map((e) => e.at)) - CLOCK_MARGIN), head);
+    const booked = new Set(book.payments((e) => e.kind === "float").map((e) => e.tx));
+    const unbooked: Hash[] = [];
+    for (let start = from; start <= head; start += LOG_SPAN) {
+      const end = start + LOG_SPAN - 1n < head ? start + LOG_SPAN - 1n : head;
+      const logs = await chains.reads.getLogs({ address: USDG, event: transferEvent, args: { from: DEEDS, to: agent.account.address }, fromBlock: start, toBlock: end });
+      for (const l of logs) if (!booked.has(l.transactionHash) && !unbooked.includes(l.transactionHash)) unbooked.push(l.transactionHash);
+    }
+    for (const intent of open) {
+      const task = store.tasks.get(intent.scope.replace(/^task:/, ""))!;
+      const tx = unbooked.shift();
+      if (tx) {
+        await bookWithdrawal(task, agent, book, intent, tx);
+        log(`task ${task.id}: a withdrawal cut short was booked from ${tx}`, "warn");
+        continue;
+      }
+      const [mined, pending] = await Promise.all([chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "latest" }), chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "pending" })]);
+      if (pending > mined) throw new Error("An earlier transaction from the agent is still pending.");
+      book.fail(intent.seq, "The withdrawal did not land.");
+    }
   }
 
   /** Payments of tasks nothing is running for, settled or failed from the chain where it has the answer. */

@@ -15,7 +15,7 @@ import { chainOf, USDG, type Chains, type Network } from "../src/chain.ts";
 import { BASE, chainRegistry, USDC_BASE } from "../src/chains.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { DeskError } from "../src/errors.ts";
-import { batchChecksum, fundingBatches, fundingNeeds, serializeBatch, type Need } from "../src/funding.ts";
+import { batchChecksum, DESK_GAS, DESK_MIN_GAS, fundingBatches, fundingNeeds, serializeBatch, type Need } from "../src/funding.ts";
 import { books as openBooks } from "../src/ledger.ts";
 import { logger } from "../src/log.ts";
 import { batchPath, opsMain, opsRoutes, type OpsDeps } from "../src/operator.ts";
@@ -137,17 +137,24 @@ test("the checksum is the Transaction Builder's own, on its published vector and
   assert.equal(serializeBatch({ b: [1, { d: undefined, c: "x" }], a: null }), '{["a","b"]null,[1,{["c","d"]"x",null,}],}');
 });
 
+/** The desk's gas floor: what its sends cost at what gas costs now, with 0.0001 ETH the least. */
+const deskFloor = async () => {
+  const atFee = DESK_GAS * (await gasFee(chains.reads));
+  return atFee > DESK_MIN_GAS ? atFee : DESK_MIN_GAS;
+};
+
 test("a batch per chain tops every wallet the desk runs up to its floor, and once the Safe runs it every need reads empty", async () => {
   // The pool agent's gas floor covers as many jobs as its bonds floor (a 50 USDG daily cap, fifty bonds of 1 USDG on
   // the largest job), at what gas costs on this chain now.
   const jobs = 50n * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * (await gasFee(chains.reads));
   const poolGas = jobs > MIN_GAS ? jobs : MIN_GAS;
+  const deskGas = await deskFloor();
   const listed = await needs();
   assert.deepEqual(
     listed.map((n) => [n.address, n.token, n.chainId, n.amount, n.floor]),
     [
       [card.address, "USDC", BASE, "20", "25000000"],
-      [desk.address, "ETH", HOME, "0.0001", "100000000000000"],
+      [desk.address, "ETH", HOME, formatEther(deskGas), deskGas.toString()],
       [pending.address, "ETH", HOME, "0.00005", "50000000000000"],
       [poolAgent.address, "ETH", HOME, formatEther(poolGas), poolGas.toString()],
       [poolAgent.address, "USDG", HOME, "47", "50000000"],
@@ -172,11 +179,11 @@ test("a batch per chain tops every wallet the desk runs up to its floor, and onc
   }
   const homeFile = batches[1]!.file;
   assert.equal(homeFile.meta.name, "Shipped Agents funding, chain 31337, 2026-11-30");
-  const eth = formatEther(100_000_000_000_000n + 3n * MIN_GAS + poolGas - MIN_GAS);
+  const eth = formatEther(deskGas + 3n * MIN_GAS + poolGas - MIN_GAS);
   assert.ok(homeFile.meta.description.startsWith(`Tops up 5 wallets the desk runs to their floors on chain 31337: ${eth} ETH, 47 USDG. Computed by the desk at 2026-11-30T`), homeFile.meta.description);
   assert.deepEqual(homeFile.transactions.find((t) => t.contractMethod)!.contractInputsValues, { to: poolAgent.address, value: "47000000" });
   assert.equal(homeFile.transactions.find((t) => t.contractMethod)!.to, USDG);
-  assert.equal(homeFile.transactions[0]!.description, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till: 0.0001 ETH to " + desk.address + ", its floor 0.0001 ETH.");
+  assert.equal(homeFile.transactions[0]!.description, `desk: opens engagements, records evidence, settles x402 payments and moves them out of the till: ${formatEther(deskGas)} ETH to ${desk.address}, its floor ${formatEther(deskGas)} ETH.`);
   assert.deepEqual(batches[0]!.totals, [{ token: "USDC", amount: "24", holds: "1000", enough: true }]);
 
   for (const [n, b] of [[base, batches[0]!], [home, batches[1]!]] as const) {
@@ -244,20 +251,21 @@ test("ops funding --batch writes each chain's file after checking it against the
   };
 
   const file = join(dataDir, "funding.json");
+  const deskGas = await deskFloor();
   const done = await run(deskAt(safe, safe), file);
   assert.equal(done.code, 0, done.err);
   assert.equal(batchPath(file, HOME), join(dataDir, `funding-${HOME}.json`));
   const written = JSON.parse(readFileSync(batchPath(file, HOME), "utf8"));
   assert.ok(BatchFile.safeParse(written).success);
   assert.ok(validateChecksum(structuredClone(written)));
-  assert.deepEqual(written.transactions.map(rawOf), [{ to: desk.address, value: 100_000_000_000_000n, data: "0x" }]);
+  assert.deepEqual(written.transactions.map(rawOf), [{ to: desk.address, value: deskGas, data: "0x" }]);
   assert.ok(!existsSync(batchPath(file, BASE)), "Base has nothing to fund, so no file");
   assert.equal(
     done.out,
     [
       `Safe ${safe} on chain ${HOME} (chain ${HOME}): 1 transfer, checksum ${written.meta.checksum}.`,
-      `  0.0001 ETH to ${desk.address}, up to its floor of 0.0001 ETH: desk: opens engagements, records evidence, settles x402 payments and moves them out of the till.`,
-      `  In all 0.0001 ETH. The Safe holds ${formatEther(await home.reads.getBalance({ address: safe }))} ETH.`,
+      `  ${formatEther(deskGas)} ETH to ${desk.address}, up to its floor of ${formatEther(deskGas)} ETH: desk: opens engagements, records evidence, settles x402 payments and moves them out of the till.`,
+      `  In all ${formatEther(deskGas)} ETH. The Safe holds ${formatEther(await home.reads.getBalance({ address: safe }))} ETH.`,
       `Wrote ${batchPath(file, HOME)}. Load it into the Transaction Builder of that Safe, and sign only if it shows the same Safe, chain and transfers, with no warning that the file was changed.`,
     ].join("\n"),
   );

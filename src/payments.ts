@@ -13,7 +13,7 @@ const authorizationAbi = parseAbi(["function authorizationState(address authoriz
 const authorizationUsed = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
 
 /** How far behind the ledger's clock the chain's block times may run, when searching for a payment's blocks. */
-const CLOCK_MARGIN = 600;
+export const CLOCK_MARGIN = 600;
 
 export interface Resolution {
   status: Status;
@@ -116,7 +116,7 @@ async function usedIn(reads: PublicClient, entry: Authorized, payer: Address, no
 }
 
 /** The first block at or after `time`, up to `latest`. */
-async function blockAt(reads: PublicClient, time: bigint, latest: bigint): Promise<bigint> {
+export async function blockAt(reads: PublicClient, time: bigint, latest: bigint): Promise<bigint> {
   let lo = 0n;
   let hi = latest;
   while (lo < hi) {
