@@ -454,7 +454,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                   setHire(h);
                   setPhase(p);
-                }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} /> : null} />
+                }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
             ),
           )}
         </ol>
@@ -828,7 +828,7 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
         )}
       </div>
       {!job && uploads}
-      <ReachSheet reach={reach} chosen={build.skills.length + (job ? 0 : build.uploads.length)} conflicts={conflicts} id="skills-reach" onRetry={onReread} />
+      <ReachSheet reach={reach} chosen={build.skills.length + (job ? 0 : build.uploads.length)} conflicts={conflicts} id="skills-reach" onRetry={onReread} job={job} />
     </div>
   );
 }

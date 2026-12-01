@@ -178,7 +178,6 @@ it("a job's catalog skills: picked in the build sheet with what each reaches, on
   await page.getByText(keyed).first().waitFor({ timeout: 20_000 });
   await openStep(page, "review");
   await page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ }).click();
-  await pickWallet(page).catch(() => undefined);
   await page.getByText("job-crm needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick other skills for the job.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.db.prepare("select count(*) as n from quotes where client = ? collate nocase").get(client.account.address)!.n, 0, "no quote while a skill needs a secret");
 
@@ -190,11 +189,15 @@ it("a job's catalog skills: picked in the build sheet with what each reaches, on
   await reach.getByText("prices.example.com").first().waitFor({ timeout: 20_000 });
   assert.match((await reach.textContent()) ?? "", /prices\.example\.com \(job-prices\)/);
   assert.match((await reach.textContent()) ?? "", /Earned/, "a payee of a skill the client does not publish is Earned");
+  assert.doesNotMatch((await reach.textContent()) ?? "", /month allowance/, "a job has no month");
 
   // A new version is listed while the build sheet is open: the quote waits until the client keeps it.
   await listProduct(world, "job-prices", undefined, { owner, version: "1.1.0" });
   await openStep(page, "review");
-  await page.getByRole("button", { name: /^(Get a quote|Ask for a new quote)$/ }).click();
+  const ask = page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ });
+  const connecting = (await ask.textContent())?.includes("Connect");
+  await ask.click();
+  if (connecting) await pickWallet(page);
   const updated = page.getByRole("status").filter({ hasText: "job-prices has a new version" });
   await updated.waitFor({ timeout: 20_000 });
   assert.match((await updated.textContent()) ?? "", /you chose version 1, and version 2 is listed now/);

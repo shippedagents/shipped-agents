@@ -156,7 +156,7 @@ export async function listKeyed(world: WebWorld, name: string) {
   writeFileSync(join(dir, "SKILL.md"), readFileSync(join(dir, "SKILL.md"), "utf8").replace(/^name: crm-lookup$/m, `name: ${name}`));
   const { readDir, toBundle } = await import("../src/skills/check.ts");
   const client = createClient({ desk: DESK, chainId: 31337, rpc: world.w.url, wallet: owner, fetch: world.fetcher() });
-  const submission = (await client.catalog.submit({ id: name, name: "Example CRM", description: "Looks up contacts in the client's CRM through its API and its MCP server.", site: "https://crm.example.com", owner: owner.address, payees: [] }, toBundle(readDir(dir)))) as { id: string };
+  const submission = (await client.catalog.submit({ id: name, name: "Example CRM", description: "Looks up contacts in the client's CRM through its API and its MCP server.", site: "https://api.crm.example.com", owner: owner.address, payees: [] }, toBundle(readDir(dir)))) as { id: string };
   world.catalog.approve(submission.id);
   return { owner };
 }
