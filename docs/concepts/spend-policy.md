@@ -68,7 +68,9 @@ flowchart TB
 3. **The caps.** Each asset on each chain has caps per payment, per task and per day, and dollar stablecoins share a
    dollar total across chains, so paying on two chains never doubles the exposure. The day is the last 24 hours.
    Payments still pending count against the caps; failed ones stop counting. A job's bond counts too, so the cap for one
-   payment has to cover the bond on the largest job the desk quotes.
+   payment has to cover the bond on the largest job the desk quotes. The desk checks a job's bond against the caps
+   when the client accepts, with the bonds of the agent's other jobs still waiting for funds, and refuses a job its
+   agent could not bond (`503 agent_unavailable`).
 4. **A seat's allowance.** On a seat, a payment in a dollar stablecoin or by card must also fit what is left of the
    month's spending allowance; a top-up by the client raises it. A payment in another asset (none out of the box) is
    held to the caps only and listed on the bill without a cost.

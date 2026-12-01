@@ -1,6 +1,6 @@
 # Rehearse a whole hire
 
-Run eighteen scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
+Run twenty-six scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
 and see each one checked end to end. The whole rehearsal takes about two minutes.
 
 ## What the rehearsal does
@@ -116,7 +116,7 @@ npm run rehearse:fork -- --list
 npm run rehearse:fork -- --only seat-topup,seat-lapsed
 ```
 
-## The eighteen scenarios
+## The twenty-six scenarios
 
 | Scenario | What it asserts |
 | --- | --- |
@@ -131,8 +131,13 @@ npm run rehearse:fork -- --only seat-topup,seat-lapsed
 | `job-invalid` | The client's reviewer wallet rules after the deadline that the job cannot be judged: it settles at the default split, the client gets its whole price back and the agent its bond less Shipped's fee, and the wallet's limit does not count it. |
 | `job-silence` | With no ruling past the review window, the desk settles the job at its default split: the client withdraws its whole price, the agent collects its bond less Shipped's fee as float and books none of it as revenue, and the wallet's limit counts it. |
 | `job-silence-stranger` | A third party settles a delivered job at an awkward price after its windows; the desk then collects the bond and records the silence, every wallet moves what the split says, and the stranger moves nothing. |
-| `job-never-funded` | Three jobs never funded hold nothing, and none of their endings moves money: the agent closing one at the run's cutoff, the client's reviewer rejecting one after the deadline, and a stranger settling one after the review window. No bond is ever locked, and the wallet's limit counts all three. |
+| `job-never-funded` | Three jobs never funded hold nothing, and none of their endings moves money: the agent closing one once its fund-by time has passed, the client's reviewer rejecting one after the deadline, and a stranger settling one after the review window. No bond is ever locked, and the wallet's limit counts all three. |
 | `job-bond-refused` | The client funds the price and the agent holds nothing for its bond: the agent concedes in the same pass, the client withdraws its whole price, nothing else moves, and the wallet's limit does not count it. |
+| `job-funded-late` | The terms' `fundBy` is the deadline less the desk's `minWorkSeconds`; the client funds a minute after it, and the agent posts no bond and concedes: every wallet ends where it started, no bond is booked, and the wallet's limit does not count it. |
+| `job-overfunded` | The client funds more than the price, the agent posts its bond and delivers, and nobody rules: the split credits the agent more than its bond, the agent pays the client the difference back once, the client ends with everything it paid, and the agent keeps its bond less Shipped's fee as float, none of it revenue. |
+| `job-third-party-bond` | A stranger adds the bond's amount before the client funds the price: the job holds both, so the work starts with no bond posted or booked and nothing given up, and after the accept the agent sweeps the whole payout. |
+| `job-accepted-early` | The client's reviewer accepts right after the funding, before the agent posts its bond: the task is recorded as paid, and the agent collects and sweeps the payout without ever locking a bond. |
+| `job-council-silence` | With Shipped's council as the reviewer, nobody rules past the window: the job settles at its default split, and the wallet's limit does not count the silence. |
 | `job-made-good` | The client funds the price while the desk does not run, and a stranger settles the job after its window, which credits the agent part of the client's money. When the desk runs again, the agent pays the client back all of it, once, even after a stop that left the payback booked and unsigned: the client ends with exactly what it paid, the accounts show the payback as its own line, nothing is revenue, and the operator is alerted. |
 | `silence-splits` | At seven prices from 1.000001 to 25 USDG, opened straight on the registry, silence returns each client at least its whole price and each agent its bond less Shipped's fee and the rounding, to the unit; a job never funded moves nothing, and a job whose agent never posted its bond shows the share of the price a silent reviewer would leave the agent, which is why the desk concedes instead. |
 | `job-conceded` | An agent that cannot deliver concedes the job at once, and the client withdraws the price and the bond. |

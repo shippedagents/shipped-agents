@@ -107,7 +107,7 @@ the messages under [Funding a job](#funding-a-job).
 | Code | Status | Cause | What to do |
 | --- | --- | --- | --- |
 | `bad_request` | 400 | The body is not JSON, has a field the desk does not know, or a field breaks its rule. The detail names each field, such as `brief: Write the brief in 20 to 1,500 characters.; request: Unrecognized key: "price"`. | Fix each field it names. |
-| `bad_deadline` | 400 | A job's deadline is less than an hour or more than 14 days away. | Pick a deadline in that range. |
+| `bad_deadline` | 400 | A job's deadline is less than an hour or more than 14 days away, or, on a desk with a longer `minWorkSeconds`, too close to fund in time; the detail names the least. | Pick a deadline in that range. |
 | `below_minimum`, `above_maximum` | 400 | A job's price is outside the desk's range. The detail names the bound. | Read `prices.jobMin` and `prices.jobMax` at `/v1/config`. |
 | `council_reads_public` | 400 | A council job asked for a private report. | Drop `visibility`, or name a reviewer wallet. |
 | `reviewer_is_client` | 400 | The reviewer is the client wallet. The CLI refuses this before asking (exit 2). | Name the council or another wallet. |
@@ -115,7 +115,7 @@ the messages under [Funding a job](#funding-a-job).
 | `bad_payees` | 400 | `ownPayees` lists the client itself. | Leave it out: the client always counts as its own. |
 | `bad_brief`, `bad_title` | 400 | On chain, the job's brief with its tag passes 2,048 bytes, or the title passes 96 bytes. | Shorten it: a multi-byte character takes more than one byte. |
 | `unknown_skills` | 400 | A seat names a skill the catalog does not list. | Pick from `/v1/catalog`, or upload your own once the seat is yours. |
-| `not_taking_work` | 403 | Two jobs of this wallet's were left unfunded, delivered and left without a ruling, or rejected by a reviewer wallet it named. A rejection by Shipped's council, an overturned ruling and a ruling that the job cannot be judged never count. | The desk takes no new work from this wallet. Fund the jobs you accept, and rule on delivered ones before their review windows close. |
+| `not_taking_work` | 403 | Two jobs of this wallet's were left unfunded, or rejected or left without a ruling after delivery by a reviewer wallet it named. Nothing Shipped's council does counts, nor does an overturned ruling, a ruling that the job cannot be judged, or a concession by the agent. | The desk takes no new work from this wallet. Fund the jobs you accept, and rule on delivered ones before their review windows close. |
 | `no_agent` | 503 | No agent is free. `Retry-After: 300`. | Ask again in a few minutes. |
 | `too_many_quotes`, `too_many_open_quotes`, `rate_limited` | 429 | A rate limit; see below. | Wait `Retry-After` seconds, or accept a quote you hold. |
 
@@ -129,7 +129,7 @@ the messages under [Funding a job](#funding-a-job).
 | `insufficient_usdg` | 409 | The client wallet holds less USDG than this job and its other jobs still waiting for funds need. Nothing was recorded, and the quote stays open. | Add USDG, then accept again with the same signature (`npm run cli -- hire job --resume <quoteId>`) before the quote expires. |
 | `wrong_route` | 400 | A job sent to `/pay`, or a run or seat to `/accept`. | Use the address in the quote's `next`. |
 | `unknown_quote` | 404 | No quote has that id. | Ask for a quote first. |
-| `agent_unavailable` | 503 | The agent was retired, or cannot open the job right now (short of gas or of its bond). | Ask again in a few minutes for a new quote. |
+| `agent_unavailable` | 503 | The agent was retired, or cannot take the job right now: it holds too little ETH for the gas the job can take or too little USDG for the bonds of its waiting jobs, or the bond does not fit its spending limits with theirs (the detail says so). Nothing was recorded. | Ask for a new quote, after `Retry-After` when the answer carries one. When the detail names the spending limits, a lower price may be needed. |
 | `not_opened` | 503 | The job could not be opened; the detail says why, such as the agent's bond refused by its own spending caps. | Ask for a new quote; a lower price may be needed. Nothing was funded. |
 | `declined` | 422 | The desk's review of the brief refused it; the detail gives the reason ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). Nothing was recorded or charged. | Rewrite the brief so the agent can do it as written, or take a seat for standing work and email. |
 | `screening_unavailable` | 503 | The review could not run now, or this wallet has had 10 briefs reviewed in the last hour or 40 in the last day. Nothing was charged. A desk without a model key answers every accept and payment with "This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged.", with no `Retry-After`: sending it again does not change that, and its `/v1/config` shows `takesWork: false`. | Try again after `Retry-After`: up to an hour for the hourly limit, a day for the daily one. On a development desk without a model key, start a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) to see the work run. |
@@ -151,7 +151,8 @@ hire with nothing funded:
 | `<wallet> holds … USDG, and funding job <id> needs … USDG. Nothing was funded. Add USDG to it and run the hire again.` (`no_usdg`) | Too little USDG for the price. | Add USDG, then `npm run cli -- hire job --resume <quoteId>`. |
 | `<wallet> has too little ETH for gas on Robinhood Chain. Nothing was funded. Add a little ETH to it and run this again.` (`no_gas`) | Funding sends transactions. | Add a little ETH, then resume. |
 | `The desk asks you to fund a job that does not match the terms you signed (…). Nothing was funded.` (`CheckFailed`, check `agreement`) | The desk's funding agreement disagrees with your terms. | Do not fund it by hand. Report the task. |
-| `Job <id> on chain does not match the terms you signed: … Nothing was funded.` (check `job`) | The job on the registry differs from your terms, or its deadline is under ten minutes away. | Do not fund it. If only the deadline is close, the job can no longer be done in time. |
+| `Job <id> had to be funded by … for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.` (`too_late`) | The fund-by time in the terms has passed, so the agent would give the job up. | Ask for a new quote. |
+| `Job <id> on chain does not match the terms you signed: … Nothing was funded.` (check `job`) | The job on the registry differs from your terms, such as a bond other than the agreed one (`bond_not_agreed`), or its deadline is under ten minutes away. | Do not fund it. If only the deadline is close, the job can no longer be done in time. |
 | `Robinhood Chain did not answer on any RPC endpoint. Nothing was funded. Try again in a minute, or through another RPC endpoint.` (`chain_unavailable`) | No RPC answered. | Pass a working `--rpc` (or `rpc` in the library) and resume. |
 | `You declined in your wallet. Nothing was funded.` (exit 4) | The wallet declined the transaction. | Run the hire again with `--resume` when you are ready. |
 
@@ -185,6 +186,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `usage_cap` | 409 | A monthly allowance is used up. | Top up ([Top up](seat-month.md#top-up)). |
 | A message's `notice` reads "The seat is waiting for funds from the desk: a payment of … could not be made, because its wallet …" | none | The seat agent's wallet could not make a payment the work needed: the payment was larger than the wallet held ("because its wallet holds …"), or the wallet had too little ETH for the gas ("because its wallet holds too little ETH for its gas"). Nothing was paid or charged. | Send the work again later, once the desk's operator has funded the agent's wallet ([Top up](seat-month.md#top-up)). |
 | A job's or a run's `notice`, on the task page and in `status`, reads "The agent is waiting for funds from the desk: …" | none | The same, for the agent doing your job or run: it went on without the payment and lists it under stuck in its delivery. Nothing was paid or charged. | Read what the delivery lists under stuck. |
+| A job's `notice` reads "This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back … as soon as it can." | none | The job settled without a ruling, and the agent owes you what the split credited it beyond its own bond. It cannot send it yet. | Nothing: the payment arrives on its own, and the task then names its transaction. |
 | `seat_ended` | 410 | The seat is in grace: its month is over, or it was ended early ("This seat was ended early on … and cannot be renewed. …"). | After a month that ran out, renew to continue ([Renew](seat-month.md#renew)). A seat ended early cannot be renewed: take what you need before its data is wiped, and ask for a new seat. |
 | `seat_released` | 410 | The seat has ended and is being released. | Ask for a new seat. |
 | `not_started` | 409 | Between months: the next paid month has not begun. | Wait for the date in the detail. |
@@ -229,7 +231,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
 | Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
 | Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
-| Silences per wallet | Jobs left unfunded, delivered jobs left without a ruling, and jobs a reviewer wallet the client named rejected | 2, then `not_taking_work` |
+| Silences per wallet | Jobs left unfunded, and jobs a reviewer wallet the client named rejected or left without a ruling after delivery | 2, then `not_taking_work` |
 | Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
 | Brief checks per network address | Model reviews at `POST /v1/briefs/check`, before any quote | A burst of 6, then one every five minutes; past it the fixed rules answer alone |
 | Brief checks per wallet | The same, for the wallet a check names, from anywhere | A burst of 6, then one every five minutes |

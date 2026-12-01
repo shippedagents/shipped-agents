@@ -13,8 +13,8 @@ it is held.
 | `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. | The client, then the agent |
 | `working` | The agent is working. | The agent |
 | `delivered` | The report is stored. Final for a run and for a seat's message; a job waits here for its reviewer. | The reviewer (a job) |
-| `paid` | The reviewer accepted the job and the agent was paid. | Nobody |
-| `refunded` | A job's money is credited back to the client on Shipped's job registry (rejected, conceded, or no ruling, when the agent also gets its bond back), or a job never funded was closed with nothing in it, or a run's or seat's payment went back to the wallet that paid. | The client withdraws a job's refund from the registry |
+| `paid` | The reviewer accepted the job and the agent was paid, even when the reviewer accepted before the agent's bond was posted. | Nobody |
+| `refunded` | A job's money is credited back to the client on Shipped's job registry (rejected, conceded, or no ruling, when the agent keeps only its own bond), or a job never funded was closed with nothing in it, or a run's or seat's payment went back to the wallet that paid. | The client withdraws a job's refund from the registry |
 | `ended` | A seat's month ended before it ran out. | Nobody |
 | `failed` | The task stopped. `error` says why. | An operator, for some failures |
 
@@ -26,7 +26,7 @@ state with what happens next and who acts.
 ```mermaid
 stateDiagram-v2
   accTitle: The states of a task
-  accDescr: A run or seat starts paying, a job starts opening. Opening leads to awaiting funds for a job or working for a run or seat. Working leads to delivered, ended or failed. A delivered job ends paid or refunded. A failed task is final.
+  accDescr: A run or seat starts paying, a job starts opening. Opening leads to awaiting funds for a job or working for a run or seat. A job awaiting funds moves to working, or ends refunded, or paid when its reviewer accepted before the bond. Working leads to delivered, ended or failed. A delivered job ends paid or refunded. A failed task is final.
   [*] --> paying: run or seat paid over x402
   [*] --> opening: job engagement signed
   paying --> opening: payment settled
@@ -34,8 +34,9 @@ stateDiagram-v2
   opening --> awaiting_funds: job opened on Shipped
   opening --> working: run or seat engagement recorded
   opening --> failed
-  awaiting_funds --> working: client funded the job, agent posted its bond
-  awaiting_funds --> refunded: not funded in time, or bond not posted, given up by the agent
+  awaiting_funds --> working: client funded the job, the bond is in
+  awaiting_funds --> paid: reviewer accepted before the bond
+  awaiting_funds --> refunded: given up by the agent, or settled before the work
   awaiting_funds --> failed
   working --> delivered: report stored
   working --> ended: seat month ended early
@@ -55,9 +56,10 @@ as a child of the month's task.
 ## Per product
 
 - **A job**: `opening` → `awaiting_funds` → `working` → `delivered` → `paid` or `refunded`. It leaves `awaiting_funds`
-  once it holds the client's price and the agent's bond. A job the client never funds is closed by the agent 15
-  minutes before its deadline and moves to `refunded` with nothing moved; one whose bond the agent cannot post is
-  conceded, and the client's payment is credited back.
+  once it holds the client's price and the bond's amount. A job the client never funds is closed by the agent once
+  the fund-by time in its terms has passed (`review.fundBy`, the deadline less `SA_MIN_WORK_SECONDS`) and moves to
+  `refunded` with nothing moved; one funded after that time, or whose bond the agent cannot post, is conceded, and the
+  client's payment is credited back. A job its reviewer accepts before the bond is posted moves straight to `paid`.
 - **A commissioned run**: `paying` → `opening` → `working` → `delivered`. The till releases the payment on delivery.
 - **A seat's month**: `paying` → `opening` → `working` for as long as the month runs, then `delivered` when it ends on
   time or `ended` when it is cut short.
@@ -68,6 +70,7 @@ as a child of the month's task.
 | --- | --- | --- |
 | `SA_TASK_MAX_SECONDS` | 7,200 (two hours), at least 300 | The longest one task may run |
 | `SA_DEADLINE_MARGIN_SECONDS` | 900, at least 60 | How long before a job's or a commissioned run's deadline its run is cut, to leave time to post the report |
+| `SA_MIN_WORK_SECONDS` | 2,700 (an hour less `SA_DEADLINE_MARGIN_SECONDS`), more than that margin | How long before a job's deadline the client's payment has to land for the agent to take the job; the terms name the time as `review.fundBy`, and the desk quotes only deadlines at least this plus 10 minutes away |
 | `SA_WORK_ATTEMPTS` | 3, at least 1 | How often a run that keeps failing is resumed before the task fails |
 | `SA_WORKERS` | 4, at least 1 | Runs at once across all agents |
 

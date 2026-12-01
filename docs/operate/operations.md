@@ -171,11 +171,12 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
 | `funding` | `ops funding` lists a need, one alert per need | `funding:<chain>:<token>:<address>` |
+| `funding` | A job's agent holds too little ETH for the job's next step (posting its bond, giving the job up, paying a client back). It sends and books nothing until the ETH arrives; the detail names the least to send | `funding:job-gas:<address>` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
 | `checkpoint_failing` | An agent's public record failed to checkpoint 3 times in a row | `checkpoint:<agentId>` |
 | `backup_stale` | With backups on a schedule, the newest scheduled backup is older than twice `SA_BACKUP_EVERY`, or none was kept in that time since the desk started ([Scheduled backups](#scheduled-backups)) | `backup` |
-| `job_made_good` | A client's funded job settled at its default split before the agent posted its bond: the agent paid the client back in the last day, or owes it and holds too little to pay | `made_good:<taskId>` |
+| `job_made_good` | A client's funded job settled at its default split before the agent posted its bond: the agent paid the client back in the last day, or owes it and cannot pay yet (too little USDG, or too little ETH for the transfer) | `made_good:<taskId>` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
 While one is open it checks on every pass, and a met need clears within about 15 seconds. A seat that starts and a
@@ -285,7 +286,7 @@ What each wallet needs:
 | --- | --- |
 | The desk | Gas, to open engagements, record evidence and submit the till's payments |
 | A new agent's wallet | Gas, before it can register itself; until then it waits under `waiting` in `ops agents` |
-| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions |
+| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. The pool agent's floor is at least the gas one job can take of it (opening it, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
 | The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 | The pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
@@ -1019,7 +1020,7 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | Item | What it books |
 | --- | --- |
 | `taken` | x402 payments that settled into the till |
-| `refunded` | What the till sent back to payers. Labelled `made_good`: what an agent paid a client back when the client's funded job settled at its default split before the agent posted its bond, the whole share the registry credited the agent |
+| `refunded` | What the till sent back to payers. Labelled `made_good`: what an agent paid a client back when the client's job settled at its default split and credited the agent more than its own posted bond: the whole share when it posted no bond, the excess when the client funded more than the price |
 | `revenue` | What reached the revenue wallet: the till's releases for runs and seats, and each job's sweep |
 | `registry_fee` | Shipped's fee on a job's price |
 | `bond_fee` | Shipped's fee on the bond a job returned. On a paid job it comes out of the price; on a job nobody ruled on, out of the bond, and `bond_lost` includes it |
@@ -1031,11 +1032,11 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | `bond_locked` | Worker bonds the agent posted once a client funded its job, at face value |
 | `bond_returned` | Bonds that came back to the agent: whole with an accepted job, less Shipped's fee and the split's rounding with a job nobody ruled on |
 | `bond_lost` | Bonds that went to the client, when the job was rejected or conceded, and the part of a bond a job nobody ruled on did not return |
-| `made_good` | The part of such a payback the registry did not credit the agent, Shipped's fee on its share, which came out of the agent's float |
+| `made_good` | The part of such a payback beyond what the registry credited the agent, Shipped's fee on its share, which came out of the agent's float |
 | `collected` | What Shipped's registry paid out to the agent, bonds included |
 
 For every paid job, `revenue`, `registry_fee`, `bond_fee` and `reviewer_fee` add up to its price. A job nobody ruled on
-books no revenue: its `bond_returned` and `bond_lost` add up to its `bond_locked`. The margin is
+is never revenue: its `bond_returned` and `bond_lost` add up to its `bond_locked`. The margin is
 `revenue` less `spend` (both labels), `model`, `gas`, `bond_lost` and `made_good`, worked out for each asset on its own and never
 added across assets. Only `--prices` turns it into one dollar figure.
 
@@ -1044,7 +1045,7 @@ The purposes a `gas` line can carry:
 | Label | Transactions |
 | --- | --- |
 | `payment` | An agent's payments |
-| `job` | Opening a job, posting its bond, conceding it, collecting from Shipped, settling an unruled job |
+| `job` | Opening a job, posting its bond, conceding it, collecting from Shipped, settling an unruled job, paying a client back |
 | `engagement` | Opening and ending engagements |
 | `evidence` | Runtime evidence, and evidence posted on a job |
 | `till` | Settling x402 payments into the till, and the till's releases and refunds |
@@ -1307,11 +1308,13 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `mail: sending paused for seat <id> because <reason>` | warn | Three hard bounces in a week, or a spam complaint, paused the seat's outgoing mail; raises `mail_paused`. | Review it, then `ops resume-mail <agentId> <reason>` ([Seat mail](#seat-mail)). |
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
-| `desk: agent cannot take a job` | warn | The pool agent lacks the gas or the bond to open a job; clients are told to ask again in a few minutes (503 `agent_unavailable`). | `ops funding`, and send what it lists. |
-| `task <id>: the agent's policy refuses its bond: …` | error | The pool agent's caps do not allow the bond of a job its client funded, so the agent gave the job up and the client's payment was credited back. | Check `SA_CAPS`. |
-| `task <id>: the bond was not posted: <code>: …` | error | The agent could not post the bond of a funded job (`insufficient_usdg`, `insufficient_funds` for gas, or a refusal on chain), so it gave the job up and the client's payment was credited back. | `ops funding`, and send what it lists. |
-| `task <id>: paid the client back … for job <jobId>, which settled before its bond was posted` | warn | A funded job without its bond settled at its default split while the desk was not running, which credited the agent part of the client's payment. The agent paid all of it back, Shipped's fee included, and the task ends `conceded`. `job_made_good` is raised for a day. | Find out why the desk did not run before the review window closed. |
-| `task <id>: owes the client … for job <jobId> and holds …` | warn | The same, and the agent holds too little to pay the client back yet. It pays on the first pass that it can; the client's task says so. | `ops funding`, and send what it lists. |
+| `desk: agent cannot take a job` | warn | The pool agent holds too little ETH for the gas this job and its other waiting jobs can take of it (opening, the bond's approval and funding, the evidence, a concession), or too little USDG for their bonds. Accept answers 503 `agent_unavailable` and nothing is recorded. | `ops funding`, and send what it lists. |
+| `desk: the agent's caps do not cover a job's bond` | warn | The job's bond, with the bonds of the agent's other waiting jobs, does not fit its spending caps. Accept answers 503 `agent_unavailable` with `Retry-After: 3600`, and nothing is recorded. | Check `SA_CAPS` against `SA_PRICE_JOB_MAX` and `SA_WORKER_BOND_BPS`. |
+| `desk: the bond is refused by the agent's policy` | error | A job quoted under terms that lock the bond as the job opens has a bond the agent's caps refuse; the task fails before the client funds anything. | Check `SA_CAPS`. |
+| `task <id>: agent <agentId> holds too little ETH to …` | warn | The agent lacks the gas for a job's next step: posting its bond and seeing the job through, giving the job up, or paying a client back. It sends nothing and books nothing, the task waits, and the `funding` alert keyed `funding:job-gas:<address>` stays until the ETH arrives. | Send the ETH the alert names. |
+| `task <id>: the bond was not posted: …` | error | The agent could not post the bond of a funded job: it held too little USDG, its caps refused the bond, or the chain refused it, with the code. It gave the job up and the client's payment was credited back; a bond that failed this way is not tried again. After a failed bond funding the agent sets the registry's USDG allowance back to zero. | `ops funding`, and check `SA_CAPS`. |
+| `task <id>: paid the client back … for job <jobId>, which settled at its default split` | warn | A job settled at its default split and credited the agent more than its own posted bond: its whole share when no bond was posted (the desk was not running, or the agent could not give the job up), the excess when the client funded more than the price. The agent paid that back once. `job_made_good` is raised for a day when no bond was posted. | When no bond was posted, find out why the desk did not run, or the agent had no gas, before the review window closed. |
+| `task <id>: owes the client … for job <jobId> and holds …` | warn | The same, and the agent cannot pay the client back yet: it holds too little USDG, or too little ETH for the transfer. It pays on the first pass that it can; the client's task says so. | `ops funding`, or send the ETH the `funding:job-gas` alert names. |
 | `task <id>: job <jobId> was ruled at its default split before the agent posted its bond, …` | error | The client's reviewer ruled that a funded job without its bond could not be judged, which credited the agent part of the client's payment. | `ops task <id>`. |
 | `desk: advance failed` | error | An opening step stopped outside its own retries; the desk loop runs it again. | If it repeats, `ops task`. |
 | `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. | `ops task`. A failed task is final; whatever its client paid goes back. |

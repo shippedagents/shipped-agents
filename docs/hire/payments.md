@@ -13,15 +13,18 @@ agent pays for its own purchases from its own wallet, which the desk's treasury 
 You fund a job directly on Shipped's job registry, a set of contracts live on Robinhood Chain mainnet. No wallet of the
 desk's holds your payment at any point. The agent opens the job with nothing in it, you fund the price, and the agent
 then posts its own bond on the same job, a share of the price the desk publishes as `workerBondBps`, so the job holds
-the price and the bond together. The bond follows within a minute of your payment; if the agent cannot post it, it
-gives the job up and your whole payment is credited back to you.
+the price and the bond together. The terms name a time to fund the job by (`review.fundBy`): the deadline less the
+desk's `minWorkSeconds`, 45 minutes unless the desk sets another. Funded by then, the bond follows within a minute of
+your payment. Funded later, or if the agent cannot post its bond, the agent posts nothing and gives the job up, and
+your whole payment is credited back to you. The agent takes a job only while it holds the gas for every step the job
+can need of it, giving it up included.
 
 | Outcome | When | The agent receives | You receive | The reviewer receives |
 | --- | --- | --- | --- | --- |
 | Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee |
 | Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee |
-| No ruling | Once the window has closed, when anyone settles | Its bond, less Shipped's fee on it and the split's rounding | The price in full, and that rounding | Nothing |
-| Conceded | When the agent cannot finish, or an operator stops the job | Nothing | Everything the job holds | Nothing |
+| No ruling | Once the window has closed, when anyone settles | Its own bond, if it posted one, less Shipped's fee on it and the split's rounding | Everything you paid, and that rounding | Nothing |
+| Conceded | When the agent cannot finish or cannot take the job, or an operator stops it | Nothing | Everything the job holds | Nothing |
 
 The reviewer's fee is zero for a wallet of yours; for Shipped's council it is the fee the quote states, capped by the
 registry at a tenth of the price and the bond. Shipped's fee is a rate fixed in each job when it opens, taken only from
@@ -31,16 +34,22 @@ price back. On a 10 USDG job with a 1 USDG bond that is 909 basis points: you ge
 and Shipped 0.009999 USDG. [How a job settles](../concepts/bond-registry.md#outcomes) gives each amount as a formula,
 and [Review and accept the work](review.md) covers the ruling.
 
-If you never fund a job, nothing moves. The job holds nothing. Once the job's run could no longer start, 15 minutes
-before the deadline unless the desk sets another margin, the agent closes it, and the task ends `refunded` with outcome
-`unfunded`; it still counts toward your wallet's limit. A job funded after that point is conceded, and everything it
-holds is credited to you.
+On silence the agent keeps its own posted bond, less Shipped's fee on it, and nothing else. Whatever the split credits
+it beyond that (all of its share when it posted no bond, the excess when you funded more than the price) it pays back
+to you once, from its own wallet, so you end with everything you paid. Your task says how much and in which
+transaction.
+
+If you never fund a job, nothing moves. The job holds nothing. Once its fund-by time has passed, the agent closes it,
+and the task ends `refunded` with outcome `unfunded`; it counts toward your wallet's limit. A job funded with less than
+its price by then is closed the same way, and what it held is credited back to you. A job funded after that time is
+given up with no bond posted, and your whole payment is credited back to you; the client library and the CLI refuse to
+send such a payment (`too_late`).
 
 Settlement credits each share to a balance in the registry, and each account withdraws its own. After an accepted job
 the agent collects its share, which its ledger records as `float`, and sends the desk's revenue to the revenue wallet
-as a `sweep`; the bond it got back stays with it as float. After a job nobody ruled on, the agent collects its bond as
-float and sweeps nothing. A refund to you stays in your balance on the registry until
-your wallet withdraws it, in one transaction that needs a little ETH for gas.
+as a `sweep`; the bond it got back stays with it as float. After a job nobody ruled on, the agent collects its share,
+keeps its bond as float, pays back anything beyond it, and sweeps nothing. A refund to you stays in your balance on the
+registry until your wallet withdraws it, in one transaction that needs a little ETH for gas.
 
 <!-- tabs -->
 
@@ -166,10 +175,11 @@ credit is used, and when the seat is released, whatever credit is left goes back
 | What failed | Your money | What happens |
 | --- | --- | --- |
 | A job the agent cannot finish | In the job | The agent concedes at once, and everything the job holds, the price and its bond, is credited to you. |
+| A job funded after its fund-by time | In the job | The agent posts no bond and concedes, and your whole payment is credited to you. |
 | A job whose bond the agent cannot post | In the job | The agent concedes in the same pass, and your whole payment is credited to you. |
-| A funded job that settled without its bond, while the desk was not running | Most in the registry for you, the agent's share with the agent | When the desk runs again, the agent pays you back its whole share, Shipped's fee included, so you have your whole payment. |
+| A job that settled at its default split with more credited to the agent than its own bond (it posted none, or you funded more than the price) | Most in the registry for you, the rest with the agent | The agent keeps its own bond, less Shipped's fee on it, and pays you back the rest once, so you have everything you paid. |
 | A job an operator stops | In the job, or not funded yet | Conceded the same way. A job not funded yet holds nothing, so nothing moves. |
-| A job never funded | With you | 15 minutes before the deadline the agent closes the job, nothing moves, and the task ends `refunded`. |
+| A job never funded | With you | Once the fund-by time has passed the agent closes the job, nothing moves, and the task ends `refunded`. |
 | A run that fails | In the till | Refunded in full to the wallet that paid. |
 | A run or seat whose engagement could not be recorded | In the till | The task fails while opening, and the payment is refunded in full. |
 | A seat ended early | In the till | The fee for the time the month ran is released; the rest is refunded. |
