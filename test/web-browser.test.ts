@@ -6,7 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
@@ -158,6 +158,63 @@ it("a job's terms in the build sheet: the fund-by time from the quote, the bond 
   assert.equal(world.jobs.filter((j) => j.op === "collect" && j.args[0] === client.account.address).length, 1);
   assert.deepEqual([...problems, ...other.problems], []);
   await other.context.close();
+  await context.close();
+});
+
+it("a job's catalog skills: picked in the build sheet with what each reaches, one that needs a secret refused, a newer version shown before the quote, and each named in the terms at its version and hash", async () => {
+  const { owner } = await listProduct(world, "job-prices");
+  await listKeyed(world, "job-crm");
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = await world.wallet();
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillJob(page, { reviewer: reviewer.account.address });
+  await openStep(page, "skills");
+  await page.getByText("The job loads exactly the skills you pick, at the version shown, and no others.", { exact: false }).waitFor();
+
+  const crm = page.locator("#c-skill-job-crm");
+  await crm.waitFor({ timeout: 20_000 });
+  await crm.click();
+  const keyed = "job-crm needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick another skill for the job.";
+  await page.getByText(keyed).first().waitFor({ timeout: 20_000 });
+  await openStep(page, "review");
+  await page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ }).click();
+  await page.getByText("job-crm needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick other skills for the job.").first().waitFor({ timeout: 20_000 });
+  assert.equal(world.store.db.prepare("select count(*) as n from quotes where client = ? collate nocase").get(client.account.address)!.n, 0, "no quote while a skill needs a secret");
+
+  await openStep(page, "skills");
+  await crm.click();
+  const prices = page.locator("#c-skill-job-prices");
+  await prices.click();
+  const reach = page.getByRole("region", { name: "What the chosen skills let the agent do" });
+  await reach.getByText("prices.example.com").first().waitFor({ timeout: 20_000 });
+  assert.match((await reach.textContent()) ?? "", /prices\.example\.com \(job-prices\)/);
+  assert.match((await reach.textContent()) ?? "", /Earned/, "a payee of a skill the client does not publish is Earned");
+  assert.doesNotMatch((await reach.textContent()) ?? "", /month allowance/, "a job has no month");
+
+  // A new version is listed while the build sheet is open: the quote waits until the client keeps it.
+  await listProduct(world, "job-prices", undefined, { owner, version: "1.1.0" });
+  await openStep(page, "review");
+  // The listing is read again before the wallet is asked for anything.
+  await page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ }).click();
+  const updated = page.getByRole("status").filter({ hasText: "job-prices has a new version" });
+  await updated.waitFor({ timeout: 20_000 });
+  assert.match((await updated.textContent()) ?? "", /you chose version 1, and version 2 is listed now/);
+  await updated.getByRole("button", { name: "Keep the new version" }).click();
+  await updated.waitFor({ state: "detached" });
+
+  const quoteId = await getQuote(page);
+  const listed = world.catalog.get("job-prices")!;
+  const pins = (JSON.parse(world.store.quotes.get(quoteId)!.terms) as { catalog: unknown }).catalog;
+  assert.deepEqual(pins, [{ id: "job-prices", version: 2, skillVersion: "1.1.0", hash: listed.skill.hash.toLowerCase() }]);
+  const signs = (await page.locator('dl[aria-label="What you sign"]').textContent()) ?? "";
+  assert.match(signs, /Skillsjob-prices version 2 \(skill 1\.1\.0\)/);
+  assert.match((await page.locator("#step-review-body .reach-sheet").textContent()) ?? "", /prices\.example\.com \(job-prices\)/, "review repeats the reach sheet");
+
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await page.getByRole("link", { name: "job-prices" }).first().waitFor({ timeout: 20_000 });
+  assert.equal(world.store.tasks.get(id)!.quote_id, quoteId);
+  assert.deepEqual(problems, []);
   await context.close();
 });
 
@@ -629,7 +686,8 @@ it("the build sheet: steps in any order, answers kept across engagements, proble
   await openStep(page, "terms");
   assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "10", "another engagement resets nothing");
   await openStep(page, "skills");
-  await page.getByText("takes no skills of your choosing").waitFor();
+  await page.getByText("The job loads exactly the skills you pick, at the version shown, and no others.", { exact: false }).waitFor();
+  await page.getByText(/^0 of 20 catalog skills chosen\.$/).waitFor();
 
   const first = await getQuote(page);
   await openStep(page, "terms");

@@ -142,8 +142,9 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `fee_too_low` | The council's fee is at least …. | `POST /v1/quotes` |
 | `reviewer_is_client` | The reviewer has to be a different wallet from the client, who gets the money back on a rejection. | `POST /v1/quotes` |
 | `reviewer_is_worker` | The reviewer is the agent's own wallet. Name another wallet, or the council. | `POST /v1/quotes` |
+| `skill_needs_secrets` | … which only a monthly seat can hold. Take a seat to use …, or pick other skills for the job. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_often` | Times in a schedule are at least … apart. | `/v1/seats` |
-| `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog, or upload your own once the seat is yours. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog…. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `wrong_product` | Only a seat takes skills of your own. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `wrong_route` | A … is paid over x402: POST …/v1/quotes/…/pay. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 
@@ -180,7 +181,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `not_delivered` | The report is not ready yet. Follow the task until it is delivered. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope` |
 | `not_found` | Not found. (and 19 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
-| `not_listed` | Nothing is listed in the catalog as …. | `/v1/seats/{agentId}/skills` |
+| `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |
 | `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `unknown_topup` | This seat has no top-up with that id. Ask for one first. (and 2 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
 
@@ -223,6 +224,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `retired` | A retired agent's wallet is not rotated. (and 1 more) | `/v1/ops` |
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `skill_changed` | This quote names the catalog skill …, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many` | A seat keeps at most … secrets. Delete one first. | `/v1/seats/{agentId}/secrets` |
 | `too_many_schedules` | A seat keeps at most … schedules. Delete one first. | `/v1/seats` |
 | `too_often` | A seat runs at most … scheduled instructions a day, and this would make … on …. | `/v1/seats` |

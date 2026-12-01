@@ -5,7 +5,7 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -21,6 +21,7 @@ import { changeLine, figureOf, PARTS, partWords, type Figure } from "../figure.t
 import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
+import type { Listing } from "../types.ts";
 import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
@@ -82,19 +83,27 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     update({ quoteId: kept.quote.quoteId });
     focusStep("review");
   });
-  const catalog = useCatalog(build.product === "seat");
+  const skilled = takesSkills(build.product);
+  const catalog = useCatalog(skilled);
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
   const unkept = build.product === "seat" && !build.seat ? build.uploads.filter((u) => u.state === "waiting" && !filesOf(u.hash)).map((u) => u.name) : [];
   const loadout = useMemo(() => (catalog.listings ?? []).filter((l) => build.skills.includes(l.id)), [catalog.listings, build.skills]);
-  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : [], build.product === "seat" ? build.skills : []), [loadout, catalog.bundled, session?.account, build.uploads, build.product, build.skills]);
-  const unread = build.product === "seat" && !build.seat ? reach.unread : [];
-  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept, unread }), [build, config, session?.account, now, listed, unkept.join(), unread.join()]);
+  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : [], skilled ? build.skills : []), [loadout, catalog.bundled, session?.account, build.uploads, skilled, build.product, build.skills]);
+  const unread = skilled && !build.seat ? reach.unread : [];
+  const changed = skilled ? changedOf(build, catalog.listings) : [];
+  const keyed = build.product === "job" ? build.skills.filter((id) => reach.secrets.some((s) => s.skills.includes(id))) : [];
+  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept, unread, changed, keyed }), [build, config, session?.account, now, listed, unkept.join(), unread.join(), changed.join(), keyed.join()]);
+  // A skill chosen before this page kept versions, or added by a link, is taken at the version listed when first seen.
+  useEffect(() => {
+    const unseen = build.skills.filter((id) => !build.versions[id]);
+    if (unseen.length && catalog.listings) update({ versions: chosenAt(build.versions, unseen, catalog.listings) });
+  }, [catalog.listings, build.skills.join()]);
   // Reads the catalog again when it could not be read, or each chosen skill whose files did not arrive.
   const reread = () => {
     if (catalog.error !== null || !catalog.listings) return catalog.reload();
     for (const l of catalog.listings) if (build.skills.includes(l.id) && !catalog.bundled.get(l.id)) void catalog.retry(l).catch(() => undefined);
   };
-  const conflicts = useMemo(() => [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)], [build.skills, build.uploads, reach]);
+  const conflicts = useMemo(() => (build.product === "job" ? conflictsOf(build.skills, reach, SKILL_LIMIT, "job") : [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)]), [build.product, build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
   const [seatActive, setSeatActive] = useState(false);
   // The draft the desk is reading now, as its JSON, and why the last check could not be made.
@@ -227,6 +236,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const askQuote = async (again = false) => {
     update({ confirmed: STEPS.map((s) => s.key) });
     if (!readyToQuote(problems)) return;
+    // The listing is read again as the quote is asked for: a skill updated since it was chosen is read before it is signed.
+    if (skilled && build.skills.length) {
+      const fresh = await catalog.refresh().catch(() => null);
+      if (fresh && changedOf(build, fresh).length) return goTo("skills", "skills");
+    }
     // Every brief is checked before its quote, so a decline shows here and not after signing.
     if (!advice && (await checkBrief())?.decision === "declined") return goTo("brief", "brief");
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
@@ -440,7 +454,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                   setHire(h);
                   setPhase(p);
-                }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
+                }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
             ),
           )}
         </ol>
@@ -461,8 +475,9 @@ function briefSummary(b: Build) {
 }
 
 function skillsSummary(b: Build) {
-  if (b.product === "job" || b.product === "run") return `Not chosen for ${b.product === "job" ? "a job" : "a run"}`;
-  if (b.product === null) return "Chosen for a seat";
+  if (b.product === "run") return "Not chosen for a run";
+  if (b.product === null) return "Chosen for a job or a seat";
+  if (b.product === "job") return b.skills.length ? `${b.skills.length} of ${SKILL_LIMIT} from the catalog` : "None chosen";
   const own = b.uploads.length ? `, ${b.uploads.length} of your own` : "";
   return b.skills.length || b.uploads.length ? `${b.skills.length} of ${SKILL_LIMIT} from the catalog${own}` : "None chosen";
 }
@@ -764,20 +779,32 @@ function BriefStep({ build, update, locked, err, answer }: StepProps & { answer:
 }
 
 function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, uploads, onReread }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; uploads: ComponentChildren; onReread: () => void }) {
-  if (build.product !== "seat") {
+  if (!takesSkills(build.product)) {
     return (
       <div class="stack-sm">
-        <p>One-off work runs on the desk's shared agent. It loads the built-in skills and reads any skill listed in the catalog when the brief needs it, so a {build.product === "run" ? "run" : "job"} takes no skills of your choosing.</p>
-        <p class="muted">Choosing catalog skills comes with a monthly seat, which can also load skills you upload.</p>
+        <p>A run works from the docs you name. It loads the built-in skills and reads any skill listed in the catalog when the brief needs it, so it takes no skills of your choosing.</p>
+        <p class="muted">Catalog skills come with a job, which loads exactly the ones you pick, or a monthly seat, which can also load skills you upload.</p>
       </div>
     );
   }
-  const toggle = (id: string) => update({ skills: build.skills.includes(id) ? build.skills.filter((s) => s !== id) : [...build.skills, id] });
+  const job = build.product === "job";
+  const toggle = (id: string) => {
+    if (build.skills.includes(id)) {
+      const { [id]: _, ...versions } = build.versions;
+      return update({ skills: build.skills.filter((s) => s !== id), versions });
+    }
+    update({ skills: [...build.skills, id], versions: chosenAt(build.versions, [id], catalog.listings) });
+  };
   const error = err("skills");
   const open = sheet ? catalog.listings?.find((l) => l.id === sheet) ?? null : null;
+  const moved = changedOf(build, catalog.listings);
   return (
     <div class="stack">
-      <p>A skill teaches the agent one product: how to use it, which hosts it may call and what it may spend there. Each line shows what it reaches, spends, pays and needs.</p>
+      <p>
+        A skill teaches the agent one product: how to use it, which hosts it may call and what it may spend there. Each line shows what it reaches, spends, pays and needs.
+        {job ? " The job loads exactly the skills you pick, at the version shown, and no others. Skills that need a secret, such as an API key, come with a monthly seat." : ""}
+      </p>
+      {moved.length > 0 && <Updated ids={moved} build={build} listings={catalog.listings ?? []} locked={locked} onRead={onSheet} onKeep={(ids) => update({ versions: chosenAt(build.versions, ids, catalog.listings) })} />}
       {error && (
         <p class="field-error" id="c-skills" role="alert" tabIndex={-1}>
           {error}
@@ -800,9 +827,35 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
           />
         )}
       </div>
-      {uploads}
-      <ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="skills-reach" onRetry={onReread} />
+      {!job && uploads}
+      <ReachSheet reach={reach} chosen={build.skills.length + (job ? 0 : build.uploads.length)} conflicts={conflicts} id="skills-reach" onRetry={onReread} job={job} />
     </div>
+  );
+}
+
+/** Chosen skills listed at a newer version since they were chosen: read it, then keep it, before the quote names it. */
+function Updated({ ids, build, listings, locked, onRead, onKeep }: { ids: string[]; build: Build; listings: readonly Listing[]; locked: boolean; onRead: (id: string) => void; onKeep: (ids: string[]) => void }) {
+  return (
+    <Notice tone="gold" role="status" title={ids.length === 1 ? `${ids[0]} has a new version` : `${ids.length} skills have new versions`}>
+      <ul class="stack-sm">
+        {ids.map((id) => {
+          const now = listings.find((l) => l.id === id);
+          return (
+            <li key={id}>
+              <strong>{id}</strong>: you chose version {build.versions[id]?.version}, and version {now?.version} is listed now. The quote names the version listed when you ask for it.{" "}
+              <Button size="sm" onClick={() => onRead(id)}>
+                Read version {now?.version}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      <div class="btn-row">
+        <Button size="sm" kind="solid" disabled={locked} onClick={() => onKeep(ids)}>
+          {ids.length === 1 ? "Keep the new version" : "Keep the new versions"}
+        </Button>
+      </div>
+    </Notice>
   );
 }
 

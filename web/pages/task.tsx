@@ -150,6 +150,25 @@ export function TaskPage({ taskId }: { taskId: string }) {
     fields.push({ k: "Payment", v: tx ? <a href={tx} target="_blank" rel="noopener">{PAYMENT[task.payment.state] ?? task.payment.state}</a> : (PAYMENT[task.payment.state] ?? task.payment.state), wide: true });
   }
   fields.push({ k: "Report", v: task.visibility === "public" ? "Public" : "For the parties" });
+  // The catalog skills the agent loads for this job or seat, each at the version and hash its terms name.
+  if (terms?.catalog?.length) {
+    fields.push({
+      k: "Skills",
+      v: (
+        <span class="pins">
+          {terms.catalog.map((p) => (
+            <span key={p.id}>
+              <a href={href.listing(p.id)}>{p.id}</a> v{p.version}{" "}
+              <span class="addr" title={p.hash}>
+                {short(p.hash)}
+              </span>
+            </span>
+          ))}
+        </span>
+      ),
+      wide: true,
+    });
+  }
 
   return (
     <div class="wrap page">

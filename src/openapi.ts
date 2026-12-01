@@ -110,7 +110,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, or the client's wallet holds less USDG than this job and its other unfunded jobs need."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, or the client's wallet holds less USDG than this job and its other unfunded jobs need."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
   },
   {
     method: "post",
@@ -128,7 +128,7 @@ export const ROUTES: Route[] = [
       402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
-      409: problem("The quote was used, or another client took the seat first. Nothing was charged."),
+      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, or another client took the seat first. Nothing was charged."),
       410: problem("The quote expired."),
       ...takenUp,
       422: problem("The brief was declined. Nothing was charged."),

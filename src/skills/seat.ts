@@ -7,6 +7,7 @@ import { blocks, type Policy } from "../policy.ts";
 import type { Sealer } from "../seal.ts";
 import type { Vault } from "../secrets.ts";
 import type { TaskRow } from "../store.ts";
+import type { CatalogPin, Terms } from "../quote.ts";
 import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
 import { BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
 import { answer, bodyOf, HttpError, seatMessage, signatures, signedBody, type Verify } from "./signed.ts";
@@ -120,16 +121,25 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     }
   }
 
-  /** A seat bought with catalog skills in its quote starts with them selected, once. */
-  function adopt(agentId: string, names: readonly string[]) {
+  /** The version a quote pinned, when it still loads with the hash the quote named; else none. */
+  const pinned = (pin: CatalogPin) => {
+    const at = catalog.skillAt(pin.id, pin.version);
+    return at && at.hash.toLowerCase() === pin.hash.toLowerCase() ? at : null;
+  };
+
+  /**
+   * A seat bought with catalog skills in its quote starts with them selected, once: at the version each was quoted at
+   * (`CatalogPin`), or the version listed now for quotes that named a skill by id alone.
+   */
+  function adopt(agentId: string, skills: readonly (string | CatalogPin)[]) {
     if (one("select 1 from seat_adopted where agent_id = ?", agentId)) return;
     run("insert into seat_adopted (agent_id, at) values (?, ?)", agentId, now());
     const own = new Set(uploads(dataDir, agentId));
-    for (const name of names) {
-      const live = liveOf(name);
-      if (!live || own.has(name)) continue;
-      run("insert or ignore into seat_catalog (agent_id, product, version, selected_at) values (?, ?, ?, ?)", agentId, name, live.product.version, now());
-      note(agentId, "selected", "catalog", name, live.skillVersion, live.hash, live.product.version);
+    for (const skill of skills) {
+      const at = typeof skill === "string" ? liveOf(skill) : pinned(skill);
+      if (!at || own.has(at.product.id)) continue;
+      run("insert or ignore into seat_catalog (agent_id, product, version, selected_at) values (?, ?, ?, ?)", agentId, at.product.id, at.product.version, now());
+      note(agentId, "selected", "catalog", at.product.id, at.skillVersion, at.hash, at.product.version);
     }
   }
 
@@ -157,10 +167,17 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
      * seat's picks from its quote were adopted when it opened, so a client who removed them, or deleted the seat's data,
      * does not get them back here.
      */
-    load(task: TaskLike): Loaded {
+    load(task: TaskLike, terms?: Pick<Terms, "catalog">): Loaded {
       const agentId = task.agent_id;
       let loaded: Loaded;
-      if (task.product === "seat") {
+      if (task.product === "job" && terms?.catalog) {
+        // A job loads the catalog skills its terms name, each at its pinned version, and no others. Terms from before
+        // jobs named skills carry no list, and their jobs read the catalog's index as runs do.
+        const picked = terms.catalog.map((pin) => ({ pin, at: pinned(pin) }));
+        loaded = loadSkills({ dataDir, builtinDir, catalog: picked.flatMap((p) => (p.at ? [p.at] : [])), policy });
+        for (const { pin } of picked.filter((p) => !p.at)) loaded.skipped.push({ name: pin.id, reason: `The catalog no longer offers it at version ${pin.version}, the version this job's terms name.` });
+        for (const { at } of picked) if (at && !one("select 1 from skill_record where agent_id = ? and action = 'used' and name = ? and hash = ?", agentId, at.product.id, at.hash)) note(agentId, "used", "catalog", at.product.id, at.skillVersion, at.hash, at.product.version);
+      } else if (task.product === "seat") {
         const picked: CatalogSkill[] = [];
         for (const s of selections(agentId)) {
           const at = catalog.skillAt(s.product, s.version);
@@ -177,9 +194,21 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
       return { ...loaded, library: tracked(agentId, loaded.library, loaded) };
     },
 
+    /**
+     * Why a job cannot start with the catalog skills its terms name, in words for its client, or null when every one
+     * still loads at its version.
+     */
+    gone(terms: Pick<Terms, "catalog">): string | null {
+      const pin = (terms.catalog ?? []).find((p) => !pinned(p));
+      if (!pin) return null;
+      const now = liveOf(pin.id);
+      const listed = now ? ` Version ${now.product.version} is listed now: read it in the catalog, then ask for a new quote.` : " It was withdrawn from the catalog.";
+      return `This job names the catalog skill ${pin.id} at version ${pin.version}, which is no longer offered, so the agent posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.${listed}`;
+    },
+
     /** For `createWorker({ skills })`. */
     source() {
-      return (task: TaskLike) => api.load(task);
+      return (task: TaskLike, terms: Pick<Terms, "catalog">) => api.load(task, terms);
     },
 
     list(agentId: string) {
@@ -209,10 +238,11 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
       return result;
     },
 
-    /** Picks a listed catalog skill, or moves a picked one to the version listed now. */
-    select(agentId: string, product: string) {
-      const live = liveOf(product);
-      if (!live) throw new SeatSkillError(404, "not_listed", `Nothing is listed in the catalog as ${product}.`);
+    /** Picks a listed catalog skill, or moves a picked one to the version listed now, or to the version `pin` names. */
+    select(agentId: string, product: string, pin?: CatalogPin) {
+      const live = pin ? pinned(pin) : liveOf(product);
+      if (!live && !pin) throw new SeatSkillError(404, "not_listed", `Nothing is listed in the catalog as ${product}.`);
+      if (!live) throw new SeatSkillError(404, "not_listed", `The catalog no longer offers ${product} at version ${pin!.version}.`);
       if (uploads(dataDir, agentId).includes(product)) throw new SeatSkillError(409, "name_taken", `This seat has its own skill named ${product}. Remove it first.`);
       if (builtinNames().includes(product)) throw new SeatSkillError(409, "name_taken", `${product} is a built-in skill.`);
       const prev = one<{ version: number }>("select version from seat_catalog where agent_id = ? and product = ?", agentId, product);

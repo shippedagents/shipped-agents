@@ -133,7 +133,7 @@ export function openFor(config: Pick<DeskConfig, "engagementRegistry" | "till" |
   return null;
 }
 
-export function jobRequest(form: JobForm, client: Address): Extract<QuoteInput, { product: "job" }> {
+export function jobRequest(form: JobForm, client: Address, skills: readonly string[] = []): Extract<QuoteInput, { product: "job" }> {
   const council = form.reviewer === "council";
   return {
     product: "job",
@@ -144,6 +144,7 @@ export function jobRequest(form: JobForm, client: Address): Extract<QuoteInput, 
     deadline: form.deadline!,
     reviewer: council ? "council" : getAddress(form.reviewerWallet.trim()),
     visibility: council ? "public" : form.visibility,
+    ...(skills.length ? { skills: [...skills] } : {}),
   };
 }
 

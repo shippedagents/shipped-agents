@@ -293,6 +293,7 @@ export function createClient(options: ClientOptions = {}) {
       lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
     }
+    if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
     lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`);
     return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };

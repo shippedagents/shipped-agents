@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { adviceOf, buildOf, capsOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
+import { adviceOf, buildOf, capsOf, changedOf, chosenAt, keyedText, linkFor, linkOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
 import type { Advice } from "../src/screen.ts";
 import { href, match } from "../web/routes.ts";
 
@@ -53,8 +53,37 @@ test("console: a ready job becomes the same request the job form sends", () => {
   const p = problemsOf(b, ctx);
   assert.equal(readyToQuote(p), true);
   assert.deepEqual(requestOf(b, client), { product: "job", client, title: "Market scan", brief, amount: "10", deadline: NOW + 86_400, reviewer, visibility: "public" });
-  assert.equal(statusOf("skills", b, p), "none", "a job takes no skills of the client's choosing");
-  assert.equal(nextStep("brief", b, p), "review");
+  assert.equal(statusOf("skills", b, p), "todo", "a job's skills are the client's to choose, none included");
+  assert.equal(nextStep("brief", b, p), "skills");
+  assert.equal(nextStep("brief", { ...b, confirmed: ["skills"] }, p), "review", "once the client has looked, none chosen is an answer");
+  assert.equal(statusOf("skills", { ...b, product: "run" }, problemsOf({ ...b, product: "run" }, ctx)), "none", "a run takes none");
+});
+
+test("console: a job's catalog skills go into its request and its link, each kept at the version it was chosen at", () => {
+  const listings = [{ id: "tide-prices", version: 2, skill: { hash: `0x${"AB".repeat(32)}` } }];
+  const picked: Build = { ...job({ reviewer: "wallet", reviewerWallet: reviewer }), skills: ["tide-prices"], versions: chosenAt({}, ["tide-prices"], listings) };
+  assert.deepEqual(picked.versions, { "tide-prices": { version: 2, hash: `0x${"ab".repeat(32)}` } });
+  assert.deepEqual((requestOf(picked, client) as { skills?: string[] }).skills, ["tide-prices"]);
+  assert.equal("skills" in requestOf({ ...picked, skills: [] }, client), false, "a job with none asks as it always did");
+  assert.deepEqual(buildOf(requestOf(picked, client)).skills, ["tide-prices"]);
+  assert.deepEqual(linkOf(linkFor(picked)).skills, ["tide-prices"], "a job's link carries its skills");
+  assert.deepEqual(restoreBuild(JSON.parse(JSON.stringify(picked)), NOW).versions, picked.versions);
+  assert.deepEqual(restoreBuild({ ...picked, versions: { "tide-prices": { version: 0, hash: "x" }, "../x": { version: 1, hash: `0x${"ab".repeat(32)}` } } }, NOW).versions, {}, "versions out of shape are dropped");
+
+  assert.deepEqual(changedOf(picked, listings), []);
+  const moved = [{ id: "tide-prices", version: 3, skill: { hash: `0x${"cd".repeat(32)}` } }];
+  assert.deepEqual(changedOf(picked, moved), ["tide-prices"]);
+  const p = problemsOf(picked, { ...ctx, listed: ["tide-prices"], changed: ["tide-prices"] });
+  assert.equal(p.skills.skills, "tide-prices changed in the catalog since you chose it. Read the new version, then keep it to ask for a quote.");
+  assert.equal(readyToQuote(p), false);
+  assert.deepEqual(changedOf({ ...picked, versions: chosenAt(picked.versions, ["tide-prices"], moved) }, moved), [], "keeping the new version clears it");
+  assert.deepEqual(changedOf({ ...picked, versions: {} }, moved), [], "a skill chosen before versions were kept is not called changed");
+
+  const keyed = problemsOf(picked, { ...ctx, listed: ["tide-prices"], keyed: ["tide-prices"] });
+  assert.equal(keyed.skills.skills, keyedText(["tide-prices"]));
+  assert.equal(keyedText(["tide-prices"]), "tide-prices needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick other skills for the job.");
+  assert.deepEqual(problemsOf({ ...picked, product: "seat" }, { ...ctx, listed: ["tide-prices"], keyed: ["tide-prices"] }).skills, {}, "a seat holds secrets");
+  assert.match(problemsOf({ ...picked, skills: Array.from({ length: 21 }, (_, i) => `s${i}`) }, ctx).skills.skills!, /at most 20/);
 });
 
 test("console: choosing another engagement keeps every earlier answer, and choosing back restores them", () => {

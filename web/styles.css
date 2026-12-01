@@ -408,6 +408,7 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .terms > dt, .terms > dd { padding: 11px 0; border-bottom: 1px solid var(--line); }
 .terms > dt { padding-right: 24px; color: var(--ink-2); font-size: 14px; }
 .terms > dd { font-size: 14.5px; min-width: 0; overflow-wrap: anywhere; }
+.pins { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 @media (max-width: 560px) { .terms { grid-template-columns: 1fr; } .terms > dt { padding-bottom: 0; border: 0; } }
 .sign-steps { display: grid; gap: 0; counter-reset: sign; border-top: 1px solid var(--line-strong); }
 .sign-steps > li { list-style: none; display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 4px 12px; padding: 18px 0; border-bottom: 1px solid var(--line); counter-increment: sign; }

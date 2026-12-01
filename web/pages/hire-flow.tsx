@@ -69,18 +69,47 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
       ...(terms.review.bondAfterFunding ? [{ k: "If nobody rules", v: "The agent keeps only its own bond, and your payment comes back to you." }] : []),
       { k: "Review window", v: `${span(terms.review.window)} after the deadline` },
       { k: "Paid through", v: "A Shipped job you fund" },
+      skillsField(terms),
     );
   } else {
     fields.push({ k: "Paid through", v: "x402, into the desk's till" });
     if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "None", wide: true });
     if (terms.product === "seat") {
-      fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, { k: "Skills", v: terms.skills.length ? terms.skills.join(", ") : "None" });
+      fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, skillsField(terms));
       const bill = terms.bill;
       if (bill?.usage) fields.push({ k: "Bill", v: <>Fee {usdg(bill.fee)}, plus usage {usdg(bill.usage.due)} after top-up credit. Your usage statement itemises it.</>, wide: true });
     }
   }
   fields.push({ k: "Agent wallet", v: <Addr value={terms.agentWallet} /> }, { k: "Report", v: terms.visibility === "public" ? "Public, to anyone with its link" : terms.product === "job" ? "You and your reviewer" : "Only you" });
   return fields;
+}
+
+/**
+ * The catalog skills the terms name, each at the version the agent loads and with that version's skill hash. Terms from
+ * before versions were named list the skills by name.
+ */
+function skillsField(terms: Hire["quote"]["terms"]): LabelField {
+  if (!terms.skills.length) return { k: "Skills", v: terms.product === "job" && terms.catalog ? "None: the job loads the built-in skills only" : "None" };
+  if (!terms.catalog?.length) return { k: "Skills", v: terms.skills.join(", ") };
+  return {
+    k: "Skills",
+    v: (
+      <ul class="pins">
+        {terms.catalog.map((p) => (
+          <li key={p.id}>
+            <a href={href.listing(p.id)} target="_blank" rel="noopener">
+              {p.id}
+            </a>{" "}
+            version {p.version} <span class="muted">(skill {p.skillVersion})</span>{" "}
+            <span class="addr" title={p.hash}>
+              {short(p.hash)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    ),
+    wide: true,
+  };
 }
 
 /** What the wallet will be asked, in order, for each kind of hire. */

@@ -27,8 +27,10 @@ export interface Build {
   brief: string;
   job: Omit<JobForm, "brief">;
   run: Omit<RunForm, "brief">;
-  /** Catalog product ids, for a seat. Kept when another engagement is chosen, and used again if the seat comes back. */
+  /** Catalog product ids, for a job or a seat. Kept when another engagement is chosen, and used again when it comes back. */
   skills: string[];
+  /** The catalog version and skill hash of each chosen skill as it was listed when chosen, so a later update shows. */
+  versions: Record<string, Chosen>;
   /** The seat a renewal is for. */
   renew: string | null;
   /** Skills of the client's own for a seat, checked in the page; they upload once the seat is active. */
@@ -46,8 +48,17 @@ export interface Build {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], uploads: [], seat: null, renew: null, check: null, quoteId: null, confirmed: [] };
+  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, check: null, quoteId: null, confirmed: [] };
 };
+
+/** A catalog skill as the client chose it: its catalog version and that version's skill hash. */
+export interface Chosen {
+  version: number;
+  hash: string;
+}
+
+/** The products that take catalog skills: a job loads exactly the ones chosen, a seat keeps them for its month. */
+export const takesSkills = (product: Product | null): product is "job" | "seat" => product === "job" || product === "seat";
 
 /** What the desk checks before a quote: the product and what the client wrote at step 02, as the request sends it. */
 export type Draft = { product: "job"; title: string; brief: string } | { product: "run"; docsUrl: string; brief: string } | { product: "seat"; brief: string };
@@ -133,6 +144,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
     },
     run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "parties" ? "parties" : "public" },
     skills: Array.isArray(r.skills) ? [...new Set(r.skills.filter((s): s is string => typeof s === "string" && s.length <= 64 && SKILL_ID.test(s)))].slice(0, 100) : [],
+    versions: restoreVersions(r.versions),
     uploads: Array.isArray(r.uploads)
       ? r.uploads
           .filter((u): u is Staged => {
@@ -162,6 +174,10 @@ export interface Context {
   unkept?: readonly string[];
   /** Chosen catalog skills whose limits the page has not read: the quote waits for them. */
   unread?: readonly string[];
+  /** Chosen catalog skills whose listing moved on since they were chosen: the client reads the new version first. */
+  changed?: readonly string[];
+  /** Chosen catalog skills that ask for secrets, which only a seat holds. */
+  keyed?: readonly string[];
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
@@ -177,7 +193,7 @@ const FIELDS: Record<StepKey, string[]> = {
 const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
 
 /** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
-export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [], unread = [] }: Context): Record<StepKey, Errors> {
+export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [], unread = [], changed = [], keyed = [] }: Context): Record<StepKey, Errors> {
   const all: Errors =
     build.product === "job"
       ? checkJob(jobForm(build), { config, client, now })
@@ -186,19 +202,26 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
         : checkSeat({ brief: build.brief, skills: build.skills });
   const engagement: Errors = build.product === null ? { product: "Choose a job, a run or a seat." } : openFor(config, build.product) ? { product: openFor(config, build.product)! } : {};
   const gone = listed ? build.skills.filter((id) => !listed.includes(id)) : [];
-  const clash = uploadConflicts(build.uploads, build.skills).find((c) => c.kind === "blocking");
-  const skills: Errors =
-    build.product !== "seat"
-      ? {}
-      : gone.length
-        ? { skills: `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the catalog. Remove ${gone.length === 1 ? "it" : "them"} to ask for a quote.` }
+  const seat = build.product === "seat";
+  const clash = seat ? uploadConflicts(build.uploads, build.skills).find((c) => c.kind === "blocking") : undefined;
+  const one = (list: readonly string[]) => list.length === 1;
+  const skills: Errors = !takesSkills(build.product)
+    ? {}
+    : gone.length
+      ? { skills: `${gone.join(", ")} ${one(gone) ? "is" : "are"} no longer in the catalog. Remove ${one(gone) ? "it" : "them"} to ask for a quote.` }
+      : build.product === "job" && keyed.length
+        ? { skills: keyedText(keyed) }
         : clash
           ? { skills: clash.message }
-          : unkept.length
-            ? { skills: `The files of ${unkept.join(", ")} are not kept in this browser tab. Drop ${unkept.length === 1 ? "its folder" : "their folders"} again, or remove ${unkept.length === 1 ? "it" : "them"}, to ask for a quote.` }
+          : seat && unkept.length
+            ? { skills: `The files of ${unkept.join(", ")} are not kept in this browser tab. Drop ${one(unkept) ? "its folder" : "their folders"} again, or remove ${one(unkept) ? "it" : "them"}, to ask for a quote.` }
             : unread.length
-              ? { skills: `This page has not read what ${unread.join(", ")} ${unread.length === 1 ? "lets" : "let"} the agent do. The quote waits until every chosen skill is read.` }
-              : pick(all, FIELDS.skills);
+              ? { skills: `This page has not read what ${unread.join(", ")} ${one(unread) ? "lets" : "let"} the agent do. The quote waits until every chosen skill is read.` }
+              : changed.length
+                ? { skills: `${changed.join(", ")} changed in the catalog since you chose ${one(changed) ? "it" : "them"}. Read the new version, then keep it to ask for a quote.` }
+                : build.product === "job" && build.skills.length > SKILL_LIMIT
+                  ? { skills: `Pick at most ${SKILL_LIMIT} skills.` }
+                  : pick(all, FIELDS.skills);
   const own = pick(all, FIELDS.brief);
   const advice = Object.keys(own).length ? null : adviceOf(build);
   return {
@@ -209,6 +232,40 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
     wallet: {},
     review: {},
   };
+}
+
+/** Why a job cannot take skills that ask for secrets, said at the Skills step and the same as the desk's refusal. */
+export const keyedText = (ids: readonly string[]) =>
+  `${ids.join(", ")} ${ids.length === 1 ? "needs a secret, such as an API key," : "need secrets, such as API keys,"} which only a monthly seat can hold. Take a seat to use ${ids.length === 1 ? "it" : "them"}, or pick other skills for the job.`;
+
+/** Chosen skills whose listing moved on since they were chosen. A skill chosen before versions were kept counts as unchanged. */
+export const changedOf = (build: Pick<Build, "skills" | "versions">, listings: readonly { id: string; version: number; skill: { hash: string } }[] | null) =>
+  listings
+    ? build.skills.filter((id) => {
+        const chosen = build.versions[id];
+        const now = listings.find((l) => l.id === id);
+        return Boolean(chosen && now && (chosen.version !== now.version || chosen.hash.toLowerCase() !== now.skill.hash.toLowerCase()));
+      })
+    : [];
+
+/** The versions of `ids` as listed now, for skills just chosen or kept at a newer version. */
+export function chosenAt(versions: Build["versions"], ids: readonly string[], listings: readonly { id: string; version: number; skill: { hash: string } }[] | null): Build["versions"] {
+  const next = { ...versions };
+  for (const id of ids) {
+    const l = listings?.find((x) => x.id === id);
+    if (l) next[id] = { version: l.version, hash: l.skill.hash.toLowerCase() };
+  }
+  return next;
+}
+
+function restoreVersions(raw: unknown): Build["versions"] {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Build["versions"] = {};
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>).slice(0, 100)) {
+    const c = v as Partial<Chosen> | null;
+    if (id.length <= 64 && SKILL_ID.test(id) && c && Number.isInteger(c.version) && (c.version as number) > 0 && typeof c.hash === "string" && /^0x[0-9a-f]{64}$/i.test(c.hash)) out[id] = { version: c.version as number, hash: c.hash.toLowerCase() };
+  }
+  return out;
 }
 
 export const stepOf = (field: string): StepKey => (Object.entries(FIELDS).find(([, keys]) => keys.includes(field))?.[0] as StepKey | undefined) ?? "review";
@@ -227,7 +284,7 @@ export function statusOf(key: StepKey, build: Build, problems: Record<StepKey, E
     case "engagement":
       return build.product === null ? "todo" : bad ? "problem" : "done";
     case "skills":
-      return build.product !== "seat" ? "none" : bad ? "problem" : shown ? "done" : "todo";
+      return !takesSkills(build.product) ? "none" : bad ? "problem" : shown ? "done" : "todo";
     case "wallet":
       return "info";
     case "review":
@@ -249,7 +306,7 @@ export function nextStep(from: StepKey, build: Build, problems: Record<StepKey, 
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
 export function requestOf(build: Build, client: Address): QuoteInput {
-  if (build.product === "job") return jobRequest(jobForm(build), client);
+  if (build.product === "job") return jobRequest(jobForm(build), client, build.skills);
   if (build.product === "run") return runRequest(runForm(build), client);
   return seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting"));
 }
@@ -263,7 +320,7 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   if (request.product === "job") {
     const council = r.reviewer === "council";
-    return { ...base, product: "job", brief: text(r.brief), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" && !council ? "public" : "parties" }, quoteId: null };
+    return { ...base, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" && !council ? "public" : "parties" }, quoteId: null };
   }
   if (request.product === "run") {
     return { ...base, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "parties" ? "parties" : "public", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
@@ -353,7 +410,7 @@ export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): L
   const job: Link["job"] = {};
   const run: Link["run"] = {};
   const report = visibilityOf(q.get("report"));
-  const skills = product === "seat" ? [...new Set((q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s)))].slice(0, SKILL_LIMIT) : [];
+  const skills = takesSkills(product) ? [...new Set((q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s)))].slice(0, SKILL_LIMIT) : [];
   if (product === "job") {
     const amount = q.get("amount");
     const units = amount === null ? null : unitsOf(amount);
@@ -377,7 +434,7 @@ export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): L
 export function linkFor(build: Build): string {
   const q = new URLSearchParams();
   if (build.product) q.set("product", build.product);
-  if (build.product === "seat" && build.skills.length) q.set("skills", build.skills.join(","));
+  if (takesSkills(build.product) && build.skills.length) q.set("skills", build.skills.join(","));
   if (build.product === "job") {
     if (unitsOf(build.job.amount) !== null) q.set("amount", build.job.amount.trim());
     if (build.job.deadline) q.set("due", String(build.job.deadline));

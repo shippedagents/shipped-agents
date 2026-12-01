@@ -157,7 +157,7 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance, gas }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance, gas }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> }) {
   const now = () => Math.floor(Date.now() / 1000);
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -288,6 +288,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     if (!priceIn) return;
     if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now() });
+    const gone = skillsGone?.(terms) ?? null;
+    if (gone) return giveUp(task, agent, "A catalog skill the job names is no longer offered.", { outcome: "conceded", error: gone });
     if (escrow >= price + bond) return startUnseen(task, agent, book);
     // A bond the chain refused, or the agent could not cover, is not tried again: the job is given up.
     if (book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "failed" && book.status(e.seq).reason !== DID_NOT_LAND)) return cannotBond(task, agent);

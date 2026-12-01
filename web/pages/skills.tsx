@@ -27,12 +27,16 @@ export function useCatalog(enabled: boolean) {
   const [bundled, setBundled] = useState<ReadonlyMap<string, Bundled>>(new Map());
   const [unreadable, setUnreadable] = useState<ReadonlySet<string>>(new Set());
 
+  const fetchListings = () => anon.catalog.list().then((c) => (c.products as Listing[]).map((l) => ({ ...l, name: undirected(l.name), description: undirected(l.description) })));
   const load = () => {
     setError(null);
-    anon.catalog
-      .list()
-      .then((c) => setListings((c.products as Listing[]).map((l) => ({ ...l, name: undirected(l.name), description: undirected(l.description) }))))
-      .catch(setError);
+    fetchListings().then(setListings).catch(setError);
+  };
+  /** Reads the listing again now, as a quote is asked for, and answers with it. */
+  const refresh = async () => {
+    const fresh = await fetchListings();
+    setListings(fresh);
+    return fresh;
   };
   useEffect(() => {
     if (enabled && listings === null) load();
@@ -97,7 +101,7 @@ export function useCatalog(enabled: boolean) {
     return read(l);
   };
 
-  return { listings, error, reload: load, bundled, unreadable, detail, retry };
+  return { listings, error, reload: load, refresh, bundled, unreadable, detail, retry };
 }
 
 export type Catalog = ReturnType<typeof useCatalog>;
@@ -402,7 +406,7 @@ export function SkillSheet({ listing, catalog, chosen, onToggle, onClose, locked
 }
 
 /** Everything the chosen skills let the agent do, across all of them. Shown on the Skills step and again on review. */
-export function ReachSheet({ reach, chosen, conflicts, id, onRetry }: { reach: Reach; chosen: number; conflicts: Conflict[]; id: string; onRetry?: () => void }) {
+export function ReachSheet({ reach, chosen, conflicts, id, onRetry, job = false }: { reach: Reach; chosen: number; conflicts: Conflict[]; id: string; onRetry?: () => void; job?: boolean }) {
   const { config } = useApp();
   // While a chosen skill is unread, an empty row is not known to be empty.
   const none = (word: string) => (reach.unread.length ? "Not known until every skill is read" : word);
@@ -448,7 +452,7 @@ export function ReachSheet({ reach, chosen, conflicts, id, onRetry }: { reach: R
           )}
         </div>
       )}
-      {chosen > 0 && <p class="field-hint">A payment to a skill's payee is labelled Earned, or Commissioned when you publish the skill. All together the agent never spends more than the caps under Wallet and the seat's month allowance.</p>}
+      {chosen > 0 && <p class="field-hint">A payment to a skill's payee is labelled Earned, or Commissioned when you publish the skill. All together the agent never spends more than the caps under Wallet{job ? "" : " and the seat's month allowance"}.</p>}
       {conflicts.length > 0 && (
         <ul class="legend">
           {conflicts.map((c) => (

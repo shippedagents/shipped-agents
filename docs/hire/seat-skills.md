@@ -52,10 +52,13 @@ the history of every change ([Skills](../skills.md#the-skill-hash-and-the-record
 
 ## Pick a catalog skill
 
-Name products in `skills` when you take the seat (up to 20), or add them later. The products in the seat's quote are
-picked once, when the seat opens. A pick loads the version listed when you picked it and stays on it until you pick
-it again, which moves it to the version listed then, or until a renewal names it in its `skills`; a renewal that names
-a product the seat has not picked adds it when the new month opens. When its publisher withdraws a product from the
+Name products in `skills` when you take the seat (up to 20), or add them later. The quote's terms list each one in
+`catalog` with its catalog version, the skill's own version and the hash of its files, and your wallet signs that. The
+products in the seat's quote are picked once, when the seat opens, at exactly those versions, even if a newer one was
+listed in the meantime. A pick stays on its version until you pick it again, which moves it to the version listed
+then, or until a renewal names it; a renewal that names a product the seat has not picked adds it, at the version its
+quote names, when the new month opens. A quote naming a product its publisher has since withdrawn is refused at
+payment with `409 skill_changed`, and nothing is charged. When its publisher withdraws a product from the
 catalog, seats that picked it stop loading it, and it drops off the list above and the record's `current`. The
 record's `history` keeps it.
 

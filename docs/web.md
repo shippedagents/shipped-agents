@@ -37,7 +37,7 @@ The build's state, its checks, the request it becomes and the order line's figur
   the brief, the title or the docs address sets it aside until the next check. **Get a quote** checks the brief first
   when it has not been, and a brief the desk declines stops the quote here. The desk reads the brief again when you
   sign, and that reading decides.
-- **Skills**: a seat's catalog picks, up to 20, from one line per product (name, publisher, description, and what it
+- **Skills**: a job's or a seat's catalog picks, up to 20, from one line per product (name, publisher, description, and what it
   reaches, spends, pays and needs), with search over name, publisher, description and hosts, filters that keep the
   catalog's name order, a sheet per product read from its public bundle (`/v1/catalog/<id>/bundle`, read once per
   version and kept while the page is open, checked in the page with the desk's own checker, its hash compared with
@@ -46,9 +46,14 @@ The build's state, its checks, the request it becomes and the order line's figur
   Review and sign. Over 20 products, a product no longer listed, or two products asking for the same secret name are
   said at the products that cause them. A seat also takes skills of the client's own: a folder dropped on the step or
   chosen, checked in the page with the desk's checker (each finding with its rule and line), staged in the build, its
-  files kept in memory and in the tab's storage while they fit (`sessionStorage` `sa:upload:<hash>`), and uploaded
-  once the seat is active. An upload named like a built-in skill or like a chosen catalog product stops the quote. A
-  job or a run says why it takes none: the desk's shared agent reads any listed skill when the brief needs it.
+  files kept in memory and in the tab's storage while they fit (`sessionStorage` `sa:upload:<hash>`), and sent to the
+  desk with the hire, after the signature and before the payment. An upload named like a built-in skill or like a
+  chosen catalog product stops the quote. A job takes catalog skills only: one that asks for a secret stops the quote
+  at its line, since only a seat holds secrets. Each pick keeps the catalog version and skill hash it was chosen at
+  (`versions` in the build). **Get a quote** reads the listing again first; a pick listed at a newer version since it
+  was chosen stops the quote at the Skills step, which names both versions and offers to read the new one and **Keep
+  the new version**. The quote's terms list each skill with its version and hash, and the task page repeats them. A
+  run says why it takes none.
 - **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
   report; a seat's month. Under a job's deadline the step gives the fund-by time it sets (the deadline less the desk's
   `minWorkSeconds`): the agent takes the job only if the payment lands by then, and posts its bond when it starts. The

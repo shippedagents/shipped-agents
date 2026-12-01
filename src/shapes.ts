@@ -45,6 +45,10 @@ export const termsSchema = z.strictObject({
   brief: text,
   docsUrl: nullable(text),
   skills: z.array(text),
+  catalog: z
+    .array(z.strictObject({ id: text, version: z.number().int(), skillVersion: text, hash: text }))
+    .optional()
+    .describe("A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version."),
   deadline: nullable(z.number().int()),
   seatDays: nullable(z.number().int()),
   review: nullable(z.strictObject({

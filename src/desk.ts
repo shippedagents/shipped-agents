@@ -16,7 +16,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
-import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
@@ -87,7 +87,7 @@ export interface DeskDeps {
   limits: Limiter;
   holdings: Holdings;
   usage: SeatUsage;
-  catalog?: Pick<Catalog, "resolve">;
+  catalog?: Pick<Catalog, "resolve" | "skillAt" | "secretsOf">;
   screen?: Screening;
   log?: Logger;
   /** A seat started or a top-up settled, so the seat's agent needs float from the treasury now. */
@@ -199,14 +199,20 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const request = parsed.data;
     admitQuote(request.client, caller);
     store.quotes.expire();
-    if (request.product === "seat" && request.skills.length > 0 && catalog) {
-      const { missing } = catalog.resolve(request.skills);
-      if (missing.length) throw new DeskError(400, "unknown_skills", `Nothing is listed in the catalog as ${missing.join(", ")}. Pick skills from ${config.publicUrl}/v1/catalog, or upload your own once the seat is yours.`);
+    const pins: CatalogPin[] = [];
+    if (request.product !== "run" && request.skills.length > 0) {
+      const { found, missing } = catalog?.resolve(request.skills) ?? { found: [], missing: [...request.skills] };
+      if (missing.length) throw new DeskError(400, "unknown_skills", `Nothing is listed in the catalog as ${missing.join(", ")}. Pick skills from ${config.publicUrl}/v1/catalog${request.product === "seat" ? ", or upload your own once the seat is yours" : ""}.`);
+      if (request.product === "job") {
+        const keyed = found.filter((l) => catalog!.secretsOf(l.id, l.version).length > 0).map((l) => l.id);
+        if (keyed.length) throw new DeskError(400, "skill_needs_secrets", `${keyed.join(", ")} ${keyed.length === 1 ? "needs a secret, such as an API key," : "need secrets, such as API keys,"} which only a monthly seat can hold. Take a seat to use ${keyed.length === 1 ? "it" : "them"}, or pick other skills for the job.`);
+      }
+      for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
     }
     const agent = agentFor(request);
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     try {
-      const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat });
+      const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, expires_at: q.terms.validUntil });
@@ -236,7 +242,22 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (row.status !== "open") throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
     if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
     admit(message.client);
+    stillOffered(JSON.parse(row.terms) as Terms);
     return { row, message, prior: null };
+  }
+
+  /**
+   * The catalog skills a quote names, each at its version and hash, are what the agent loads; one no longer offered
+   * at that version stops the hire before anything is recorded or charged, so the client reviews what is listed now.
+   */
+  function stillOffered(terms: Terms) {
+    for (const pin of terms.catalog ?? []) {
+      const at = catalog?.skillAt(pin.id, pin.version);
+      if (at && at.hash.toLowerCase() === pin.hash.toLowerCase()) continue;
+      const now = catalog?.resolve([pin.id]).found[0];
+      if (!now) throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id}, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it.`);
+      throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id} at version ${pin.version}, which is no longer offered. Version ${now.version} is listed now. Nothing was recorded or charged. Read version ${now.version} in the catalog, then ask for a new quote.`);
+    }
   }
 
   function usable(agentId: string): Agent {
