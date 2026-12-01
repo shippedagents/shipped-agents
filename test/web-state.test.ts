@@ -224,7 +224,7 @@ test("markdown: a skill's 256 KB page reads in time proportional to its length, 
 });
 
 test("markdown: a skill's page keeps its links to the web and turns links into this site back into text", () => {
-  const blocks = foreign(parse("See [the quickstart](/hire#product=job&reviewer=0x01&amount=500), [top](#top) and [docs](https://docs.example.com).\n\n- [**seat**](/hire#product=seat&skills=a)\n\n> [q](/work)\n\n| a |\n|---|\n| [t](/seats/1) |"));
+  const blocks = foreign(parse("See [the quickstart](/hire#product=job&reviewer=0x01&amount=500), [top](#top) and [docs](https://docs/guide).\n\n- [**seat**](/hire#product=seat&skills=a)\n\n> [q](/work)\n\n| a |\n|---|\n| [t](/seats/1) |"));
   const links: string[] = [];
   const walk = (value: unknown) => {
     if (Array.isArray(value)) value.forEach(walk);
@@ -234,7 +234,7 @@ test("markdown: a skill's page keeps its links to the web and turns links into t
     }
   };
   walk(blocks);
-  assert.deepEqual(links, ["https://docs.example.com/"]);
+  assert.deepEqual(links, ["https://docs/guide"]);
   assert.deepEqual((blocks[0] as Extract<Block, { type: "paragraph" }>).children.slice(0, 3), [{ type: "text", text: "See " }, { type: "text", text: "the quickstart" }, { type: "text", text: ", " }]);
   assert.equal(parse("[x](/hire#product=job)")[0]!.type, "paragraph", "the desk's own pages still link");
 });
