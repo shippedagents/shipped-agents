@@ -86,6 +86,9 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `ip` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes have a bucket of their own, with the same numbers | 120 | 120 a minute |
 | `quoteIp` | Quotes from one network address, on top of `ip` | 20 | 0.5 a minute |
 | `quoteClient` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | 10 | 0.5 a minute |
+| `briefIp` | Model reviews of draft briefs one network address causes at `POST /v1/briefs/check`; past it the fixed rules answer alone | 6 | 0.2 a minute |
+| `briefClient` | Model reviews of draft briefs that name one wallet, from anywhere | 6 | 0.2 a minute |
+| `briefAll` | Model reviews of draft briefs for every client together, apart from the reviews signing causes | 60 | 1 a minute |
 | `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
 | `silences` | Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes | 2 | |
 
@@ -118,11 +121,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_deadline` | The deadline is the last unix second the desk takes the statement: in the future and at most … days ahead. Sign again with a new one. (and 2 more) | `/v1/catalog`; `POST /v1/quotes` |
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
 | `bad_name` | Varies. | `/v1/seats/{agentId}/secrets` |
-| `bad_payees` | List payees other than the client. The client's own address always counts as one of its payees. | `POST /v1/quotes` |
+| `bad_payees` | List payees other than the client. The client's own address always counts as one of its payees. | `POST /v1/briefs/check`; `POST /v1/quotes` |
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 16 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions |
+| `bad_request` | The body is not JSON. (and 16 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |

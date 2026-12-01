@@ -8,6 +8,7 @@ import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { partyOf, verifier, type OperatorAuth } from "./access.ts";
+import { mountBriefs, type Advise } from "./briefs.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { publicView, type Config } from "./config.ts";
@@ -74,7 +75,7 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -100,6 +101,8 @@ export interface ApiDeps {
   /** Seat mail: the inbound webhook and one-click unsubscribes. Null when no provider is configured. */
   mail: Pick<Mail, "receive" | "unsubscribe"> | null;
   facilitator: FacilitatorClient | null;
+  /** The desk's advice on a draft brief, before any quote: the brief screen's `advise`. */
+  advise: Advise;
   limits: Limiter;
   auth: OperatorAuth;
   ops: Omit<OpsDeps, "config" | "chains" | "store" | "desk" | "till" | "auth" | "log" | "holdings" | "usage">;
@@ -113,7 +116,7 @@ export interface ApiDeps {
   work?: Work;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -334,6 +337,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
   });
+  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.
   app.get("/v1/quotes/:id", (c) => {

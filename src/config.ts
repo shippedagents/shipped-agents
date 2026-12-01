@@ -87,6 +87,12 @@ export interface Limits {
   ip: Bucket;
   /** Quotes from one network address, on top of `ip`. */
   quoteIp: Bucket;
+  /** Model reviews of draft briefs one network address may cause, apart from the reviews signing causes. */
+  briefIp: Bucket;
+  /** Model reviews of draft briefs for one wallet the drafts name. */
+  briefClient: Bucket;
+  /** Model reviews of draft briefs for every client together. */
+  briefAll: Bucket;
   /** Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere. */
   quoteClient: Bucket;
   /** Quotes for one client wallet that one network address may hold open at once. */
@@ -99,6 +105,9 @@ export const DEFAULT_LIMITS: Limits = {
   ip: { burst: 120, perMinute: 120 },
   quoteIp: { burst: 20, perMinute: 0.5 },
   quoteClient: { burst: 10, perMinute: 0.5 },
+  briefIp: { burst: 6, perMinute: 0.2 },
+  briefClient: { burst: 6, perMinute: 0.2 },
+  briefAll: { burst: 60, perMinute: 1 },
   openQuotes: 5,
   silences: 2,
 };
@@ -140,7 +149,7 @@ function proxies(value: string | undefined): string[] {
 function limits(value: string | undefined): Limits {
   if (!value) return DEFAULT_LIMITS;
   const raw = JSON.parse(value) as Partial<Record<keyof Limits, unknown>>;
-  const bucket = (key: "ip" | "quoteIp" | "quoteClient"): Bucket => {
+  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll"): Bucket => {
     const b = { ...DEFAULT_LIMITS[key], ...(raw[key] as Partial<Bucket> | undefined) };
     if (!(b.burst >= 1) || !(b.perMinute > 0)) throw new Error(`SA_LIMITS.${key} needs burst of at least 1 and perMinute above 0.`);
     return { burst: Number(b.burst), perMinute: Number(b.perMinute) };
@@ -150,7 +159,7 @@ function limits(value: string | undefined): Limits {
     if (!Number.isInteger(n) || (n as number) < 1) throw new Error(`SA_LIMITS.${key} is a whole number of at least 1.`);
     return n as number;
   };
-  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), openQuotes: count("openQuotes"), silences: count("silences") };
+  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), openQuotes: count("openQuotes"), silences: count("silences") };
 }
 
 function address(env: NodeJS.ProcessEnv, key: string): Address | null {

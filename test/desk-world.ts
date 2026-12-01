@@ -16,6 +16,8 @@ import { createMail, emailSettings, type MailProvider } from "../src/email.ts";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { createDesk, type Pool, type Screening } from "../src/desk.ts";
+import type { Advise } from "../src/briefs.ts";
+import { createScreen } from "../src/screen.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { keystore } from "../src/keystore.ts";
 import { books as openBooks } from "../src/ledger.ts";
@@ -55,7 +57,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, needsFunds }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; needsFunds?: () => void } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -191,6 +193,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     seatSkills,
     mail,
     facilitator: localFacilitator(chains, desk),
+    // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
+    advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
     limits,
     auth,
     ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail, alerts },

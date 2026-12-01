@@ -209,6 +209,7 @@ const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized"
 const ROUTES: Record<string, string> = {
   "src/access.ts": "Signed requests: private reports, seat reads, `/v1/ops`",
   "src/backup.ts": "`POST /v1/ops/restore` on a desk waiting for a backup",
+  "src/briefs.ts": "`POST /v1/briefs/check`",
   "src/catalog.ts": "`/v1/catalog`",
   "src/desk.ts": "`/v1/quotes` (quote, accept, pay), `/v1/ops`",
   "src/email.ts": "`POST /v1/inbound/email`",
@@ -412,6 +413,9 @@ function errorsBlock(): string {
     `| \`ip\` | Every request from one network address (one IPv4 address, or one IPv6 /64); signed operator routes have a bucket of their own, with the same numbers | ${DEFAULT_LIMITS.ip.burst} | ${DEFAULT_LIMITS.ip.perMinute} a minute |`,
     `| \`quoteIp\` | Quotes from one network address, on top of \`ip\` | ${DEFAULT_LIMITS.quoteIp.burst} | ${DEFAULT_LIMITS.quoteIp.perMinute} a minute |`,
     `| \`quoteClient\` | Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere | ${DEFAULT_LIMITS.quoteClient.burst} | ${DEFAULT_LIMITS.quoteClient.perMinute} a minute |`,
+    `| \`briefIp\` | Model reviews of draft briefs one network address causes at \`POST /v1/briefs/check\`; past it the fixed rules answer alone | ${DEFAULT_LIMITS.briefIp.burst} | ${DEFAULT_LIMITS.briefIp.perMinute} a minute |`,
+    `| \`briefClient\` | Model reviews of draft briefs that name one wallet, from anywhere | ${DEFAULT_LIMITS.briefClient.burst} | ${DEFAULT_LIMITS.briefClient.perMinute} a minute |`,
+    `| \`briefAll\` | Model reviews of draft briefs for every client together, apart from the reviews signing causes | ${DEFAULT_LIMITS.briefAll.burst} | ${DEFAULT_LIMITS.briefAll.perMinute} a minute |`,
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
     `| \`silences\` | Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");

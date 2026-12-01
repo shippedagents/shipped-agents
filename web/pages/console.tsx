@@ -5,7 +5,9 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { useApp, usePage } from "../app.tsx";
-import { applyLink, capsOf, linkFor, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
+import { adviceOf, applyLink, capsOf, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
+import type { Advice } from "../../src/screen.ts";
+import { DeskRefusal } from "../../src/client/errors.ts";
 import { chainName, dateTime, plural, relative, usdg } from "../format.ts";
 import { fromLocalInput, LIMITS, openFor, presetDeadline, toLocalInput, type Errors } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
@@ -15,7 +17,7 @@ import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reac
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
 import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
 import { changeLine, figureOf, PARTS, partWords, type Figure } from "../figure.ts";
-import { problemOf } from "../errors.ts";
+import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
 import type { HireResult } from "./hire-flow.tsx";
@@ -83,7 +85,7 @@ const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} 
 const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
 
 export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
-  const { config, session, saved, navigate } = useApp();
+  const { config, session, saved, navigate, anon } = useApp();
   const now = useNow(30_000);
   const [build, setBuild] = useState<Build>(() => startBuild(renew, fragment));
   const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
@@ -102,7 +104,9 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const conflicts = useMemo(() => [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)], [build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
   const [seatActive, setSeatActive] = useState(false);
-  const [declined, setDeclined] = useState(false);
+  // The draft the desk is reading now, as its JSON, and why the last check could not be made.
+  const [checking, setChecking] = useState<string | null>(null);
+  const [checkProblem, setCheckProblem] = useState<Problem | null>(null);
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [sheet, setSheet] = useState<string | null>(null);
   const wide = useWide();
@@ -159,16 +163,58 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     else focusStep(key);
   };
 
+  const advice = adviceOf(build);
+  const draftKey = JSON.stringify(draftOf(build));
+
+  /** Asks the desk about the brief as it stands. Its answer is kept with the draft it read; a later edit sets it aside. */
+  const checkBrief = async (): Promise<Advice | null> => {
+    const draft = draftOf(build);
+    if (!draft || Object.keys(problems.brief).length || adviceOf(build)) return adviceOf(build);
+    const key = JSON.stringify(draft);
+    setChecking(key);
+    setCheckProblem(null);
+    try {
+      const answer = await anon.checkBrief({ ...draft, ...(session ? { client: session.account } : {}) });
+      setBuild((b) => (JSON.stringify(draftOf(b)) === key ? { ...b, check: { for: draft, advice: answer } } : b));
+      return answer;
+    } catch (e) {
+      setCheckProblem(problemOf(e));
+      return null;
+    } finally {
+      setChecking((k) => (k === key ? null : k));
+    }
+  };
+
   const proceed = (key: StepKey) => {
     confirm(key);
     const first = Object.keys(problems[key])[0];
     if (first) return focusField(first);
+    if (key === "brief") void checkBrief();
     goTo(nextStep(key, build, problems));
   };
 
-  const askQuote = () => {
+  const checkNow = () => {
+    confirm("brief");
+    const first = Object.keys(problems.brief)[0];
+    if (first) return focusField(first);
+    void checkBrief();
+  };
+
+  // A brief the desk declines at signing is kept as its answer: the hire is dropped and step 02 shows why, in the same
+  // words the check before signing uses, with the build open to change.
+  const declined = (h: Hire, detail: string) => {
+    saved.forget(h.quote.quoteId);
+    setHire(null);
+    setPhase("terms");
+    setBuild((b) => ({ ...declinedAtSigning(b, detail), quoteId: null }));
+    goTo("brief", "brief");
+  };
+
+  const askQuote = async () => {
     update({ confirmed: STEPS.map((s) => s.key) });
     if (!readyToQuote(problems)) return;
+    // Every brief is checked before its quote, so a decline shows here and not after signing.
+    if (!advice && (await checkBrief())?.decision === "declined") return goTo("brief", "brief");
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
     setHire(null);
     update({ quoteId: null });
@@ -224,7 +270,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   const summary: Record<StepKey, string> = {
     engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? PRODUCT_WORD[build.product] : "Not chosen yet",
-    brief: briefSummary(build),
+    brief: checking === draftKey ? `${briefSummary(build)} · checking with the desk` : advice?.decision === "declined" ? "Declined by the desk" : advice?.complete ? `${briefSummary(build)} · accepted by the desk` : briefSummary(build),
     skills: skillsSummary(build),
     terms: termsSummary(build, now),
     wallet: walletSummary(capsOf(config)),
@@ -237,7 +283,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     limit: SKILL_LIMIT,
     network: chainName(config.chainId),
     wallet: walletSummary(capsOf(config)),
-    hire: { signed: Boolean(hire?.signature), accepted: Boolean(hire?.taskId), paid: build.product === "job" ? Boolean(hire?.funded) : Boolean(hire?.taskId), active: seatActive, declined },
+    hire: { signed: Boolean(hire?.signature), accepted: Boolean(hire?.taskId), paid: build.product === "job" ? Boolean(hire?.funded) : Boolean(hire?.taskId), active: seatActive },
+    verdict: advice?.decision === "declined" ? "declined" : advice?.complete ? "accepted" : null,
     refused: checked && !checked.checked.ok ? checked.checked.name : null,
     now,
   });
@@ -295,7 +342,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
       <div class="split">
         <ol class="build-sheet" aria-label="Build sheet">
           {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
-          {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} />)}
+          {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
           {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
           {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
           {step("wallet", <WalletStep build={build} />)}
@@ -304,7 +351,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             build.seat ? (
               <AfterSign seat={build.seat} uploads={build.uploads} secrets={needed} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} />
             ) : (
-              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p, e) => { setHire(h); setPhase(p); setDeclined(e !== null && problemOf(e).code === "declined"); }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
+              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={askQuote} onGoTo={goTo} onChange={(h, p, e) => {
+                  if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
+                  setHire(h);
+                  setPhase(p);
+                }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
             ),
           )}
         </ol>
@@ -410,7 +461,59 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
 
 const count = (value: string, max: number) => ({ n: value.trim().length, max });
 
-function BriefStep({ build, update, locked, err }: StepProps) {
+/** The desk's answer on the brief, under the field. A decline is the field's own error, so it is not repeated here. */
+function BriefAnswer({ advice, earlier, checking, problem, onCheck, locked }: { advice: Advice | null; earlier: boolean; checking: boolean; problem: Problem | null; onCheck: () => void; locked: boolean }) {
+  const ask = (label: string) =>
+    !locked && (
+      <div class="btn-row">
+        <Button onClick={onCheck}>{label}</Button>
+      </div>
+    );
+  if (checking) {
+    return (
+      <p class="field-hint" role="status">
+        The desk is reading the brief.
+      </p>
+    );
+  }
+  if (problem) {
+    return (
+      <div class="stack-sm" role="status">
+        <p class="field-hint">The desk could not check the brief just now. {problem.detail}</p>
+        {ask("Check the brief again")}
+      </div>
+    );
+  }
+  if (advice?.decision === "declined") return null;
+  if (advice) {
+    return (
+      <div class="stack-sm brief-answer" role="status">
+        {advice.by === "model" ? (
+          <>
+            <p>
+              <strong>The desk takes this brief.</strong> {advice.reason}
+            </p>
+            {advice.deliverable && <p>What the agent would deliver: {advice.deliverable}</p>}
+          </>
+        ) : (
+          <p>
+            <strong>{advice.reason}</strong> {advice.unreviewed?.reason}
+          </p>
+        )}
+        <p class="field-hint">The desk reads the brief once more when you sign, with the price and the terms, and that reading decides.</p>
+        {!advice.complete && ask("Check the brief again")}
+      </div>
+    );
+  }
+  return (
+    <div class="stack-sm">
+      <p class="field-hint">{earlier ? "The desk checked an earlier version of this brief. Check this one before you ask for a quote." : "Before you ask for a quote, the desk reads the brief and says whether it takes it. Nothing is recorded or charged."}</p>
+      {ask("Check the brief")}
+    </div>
+  );
+}
+
+function BriefStep({ build, update, locked, err, answer }: StepProps & { answer: ComponentChildren }) {
   const p = build.product;
   const briefHint =
     p === "run" ? (
@@ -440,6 +543,7 @@ function BriefStep({ build, update, locked, err }: StepProps) {
       <Field id="c-brief" label={p === "run" ? "What a new customer should do" : "Brief"} hint={briefHint} error={err("brief")} count={count(build.brief, LIMITS.brief[1])}>
         <textarea {...described("c-brief", { hint: true, error: err("brief") })} value={build.brief} rows={p === "job" ? 7 : 6} onInput={(e) => update({ brief: e.currentTarget.value })} placeholder={p === "run" ? "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." : p === "seat" ? "Each week, find new x402 sellers on Base and keep notes on what each one charges." : "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source."} />
       </Field>
+      {p !== null && answer}
     </fieldset>
   );
 }
@@ -649,6 +753,7 @@ function ReviewStep({
   hire,
   stale,
   quoting,
+  checking,
   onAsk,
   onGoTo,
   onChange,
@@ -660,6 +765,7 @@ function ReviewStep({
   hire: Hire | null;
   stale: boolean;
   quoting: ReturnType<typeof useQuote>;
+  checking: boolean;
   onAsk: () => void;
   onGoTo: (key: StepKey, field?: string) => void;
   onChange: (hire: Hire, phase: Phase, error: unknown) => void;
@@ -697,8 +803,8 @@ function ReviewStep({
         </div>
       )}
       {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
-      <Button kind="solid" size="lg" busy={quoting.busy} disabled={closed} onClick={onAsk} block>
-        {quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
+      <Button kind="solid" size="lg" busy={quoting.busy || checking} disabled={closed} onClick={onAsk} block>
+        {checking ? "The desk is reading the brief" : quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
       </Button>
       <p class="field-hint">The quote names the agent, its record and every term. A quote is free, signs nothing and is held for an hour.</p>
     </div>

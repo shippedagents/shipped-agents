@@ -105,7 +105,7 @@ test("a verdict is reused for the same brief, also from a new quote, and never p
   const first = await run.screen.screen(terms());
   const again = await run.screen.screen(terms());
   assert.equal(run.requests.length, 1);
-  assert.deepEqual([first.decision, first.code, first.reason], ["decline", "not_checkable", "The brief has no result a reviewer could check."]);
+  assert.deepEqual([first.decision, first.code, first.reason], ["decline", "not_checkable", "The brief has no result a reviewer could check. Say what the agent hands over and how a reviewer can check it."], "the review's first sentence, then what to change");
   assert.deepEqual([again.decision, again.by], ["decline", "cache"]);
 });
 

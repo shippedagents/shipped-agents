@@ -4,6 +4,7 @@
 
 import type { Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
+import type { Advice } from "../src/screen.ts";
 import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
@@ -33,6 +34,8 @@ export interface Build {
   uploads: Staged[];
   /** The seat this build became, once signed, while its uploads go up. */
   seat: { taskId: string; agentId: string } | null;
+  /** The desk's last answer on the brief, and the draft it answered: it holds only while the draft is unchanged. */
+  check: BriefCheck | null;
   /** The quote asked for this build, kept in the browser as every hire is. */
   quoteId: string | null;
   /** Steps the client has confirmed or tried to leave: their problems show from then on. */
@@ -42,8 +45,56 @@ export interface Build {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], uploads: [], seat: null, renew: null, quoteId: null, confirmed: [] };
+  return { product: null, brief: "", job, run, skills: [], uploads: [], seat: null, renew: null, check: null, quoteId: null, confirmed: [] };
 };
+
+/** What the desk checks before a quote: the product and what the client wrote at step 02, as the request sends it. */
+export type Draft = { product: "job"; title: string; brief: string } | { product: "run"; docsUrl: string; brief: string } | { product: "seat"; brief: string };
+
+export interface BriefCheck {
+  for: Draft;
+  advice: Advice;
+}
+
+export function draftOf(build: Build): Draft | null {
+  if (build.product === "job") return { product: "job", title: build.job.title.trim(), brief: build.brief.trim() };
+  if (build.product === "run") return { product: "run", docsUrl: build.run.docsUrl.trim(), brief: build.brief.trim() };
+  if (build.product === "seat") return { product: "seat", brief: build.brief.trim() };
+  return null;
+}
+
+/** The desk's answer while it is about the brief as it now stands; null once the client changed what it read. */
+export function adviceOf(build: Build): Advice | null {
+  const draft = draftOf(build);
+  return draft && build.check && JSON.stringify(build.check.for) === JSON.stringify(draft) ? build.check.advice : null;
+}
+
+/** A decline as the client reads it, at step 02 and after signing alike: the reason, then what to change. */
+export const declineText = (advice: Pick<Advice, "reason" | "change">) => (advice.change ? `${advice.reason} ${advice.change}` : advice.reason);
+
+/**
+ * The desk's refusal at signing, kept as its answer on the brief that was signed. Its detail is the same reason and
+ * change the check before signing gives, then a line that nothing was charged.
+ */
+export function declinedAtSigning(build: Build, detail: string): Build {
+  const draft = draftOf(build);
+  if (!draft) return build;
+  const reason = detail.replace(/\s*Nothing was (recorded or )?charged\.$/, "");
+  return { ...build, check: { for: draft, advice: { decision: "declined", code: "declined", reason, change: null, deliverable: null, by: "model", complete: true, unreviewed: null } } };
+}
+
+const DRAFT_KEYS: Record<Draft["product"], string[]> = { job: ["product", "title", "brief"], run: ["product", "docsUrl", "brief"], seat: ["product", "brief"] };
+
+function restoreCheck(raw: unknown): BriefCheck | null {
+  const c = raw as { for?: Record<string, unknown>; advice?: Record<string, unknown> } | null;
+  const draft = c?.for;
+  const advice = c?.advice;
+  if (!draft || !advice || typeof draft.product !== "string" || !(draft.product in DRAFT_KEYS)) return null;
+  const keys = DRAFT_KEYS[draft.product as Draft["product"]];
+  if (Object.keys(draft).length !== keys.length || !keys.every((k) => typeof draft[k] === "string")) return null;
+  if ((advice.decision !== "accepted" && advice.decision !== "declined") || typeof advice.reason !== "string" || typeof advice.code !== "string") return null;
+  return { for: draft as Draft, advice: advice as unknown as Advice };
+}
 
 /** A saved build from an older draft or another tab, filled out to the current shape. */
 export function restoreBuild(raw: unknown): Build {
@@ -60,6 +111,7 @@ export function restoreBuild(raw: unknown): Build {
     uploads: Array.isArray(r.uploads) ? r.uploads.filter((u): u is Staged => !!u && typeof u === "object" && typeof (u as Staged).name === "string" && typeof (u as Staged).hash === "string" && !!(u as Staged).manifest) : [],
     seat: r.seat && typeof r.seat.taskId === "string" && typeof r.seat.agentId === "string" ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
     renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
+    check: restoreCheck(r.check),
     quoteId: typeof r.quoteId === "string" ? r.quoteId : null,
     confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
   };
@@ -111,9 +163,11 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
           : unkept.length
             ? { skills: `The files of ${unkept.join(", ")} are not kept in this browser tab. Drop ${unkept.length === 1 ? "its folder" : "their folders"} again, or remove ${unkept.length === 1 ? "it" : "them"}, to ask for a quote.` }
             : pick(all, FIELDS.skills);
+  const own = pick(all, FIELDS.brief);
+  const advice = Object.keys(own).length ? null : adviceOf(build);
   return {
     engagement,
-    brief: pick(all, FIELDS.brief),
+    brief: advice?.decision === "declined" ? { brief: declineText(advice) } : own,
     skills,
     terms: pick(all, FIELDS.terms),
     wallet: {},

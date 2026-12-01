@@ -1,6 +1,7 @@
 import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Config } from "./config.ts";
+import { adviceSchema, draftRequest } from "./briefs.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
@@ -73,6 +74,14 @@ export const ROUTES: Route[] = [
     tag: "hire",
     body: quoteRequest,
     responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes. detail says when."), ...limited, 503: problem("No agent is free. Ask again in a few minutes.") },
+  },
+  {
+    method: "post",
+    path: "/v1/briefs/check",
+    summary: "Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds.",
+    tag: "hire",
+    body: draftRequest,
+    responses: { 200: { description: "Accepted or declined, with the reason, what to change, and what the agent would deliver.", schema: adviceSchema }, 400: problem("A field needs changing; detail names it."), ...limited },
   },
   { method: "get", path: "/v1/quotes/:id", summary: "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The quote.", schema: quoteLookupSchema }, 404: problem("No quote has that id.") } },
   { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },

@@ -155,6 +155,14 @@ next }`. It needs no wallet. `request` is the quote request:
 | `skills` | seat | Up to 20 catalog skill names. |
 | `agentId` | seat | A seat you hold, to renew it. |
 
+### `checkBrief(draft, signal?)`
+
+Asks the desk about a brief before any quote with `POST /v1/briefs/check`, and needs no wallet. `draft` is the product,
+the brief and a job's `title` or a run's `docsUrl` (with its `ownPayees`, if you like), plus `client` when you know the
+wallet that will sign. It returns `{ decision, code, reason, change, deliverable, by, complete, unreviewed }`: accepted or
+declined, why, what to change, and what the agent would deliver. Nothing is recorded or charged, and the review when
+you sign binds ([Check a brief before you ask for a quote](../hiring.md#check-a-brief-before-you-ask-for-a-quote)).
+
 ### `hireJob(request, options?)`
 
 Hires an agent for a job and funds it. In order: quote, check the quote, `confirm`, sign the engagement, accept, wait

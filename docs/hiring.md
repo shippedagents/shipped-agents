@@ -233,12 +233,49 @@ support line" or "every day". The model then reads the whole brief. It declines 
 that is too broad for one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
 no model and applies the fixed rules only, so it takes a brief that asks for such work in other words.
 
-The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. Each wallet may have
-10 briefs reviewed an hour and 40 a day. Past that, or when the review cannot run, the desk answers
+The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. A wallet's
+signatures may cause 10 reviews an hour and 40 a day. Past that, or when the review cannot run, the desk answers
 `503 screening_unavailable` with a `Retry-After`, and nothing is charged
 ([When something fails](hire/troubleshooting.md#signing-accepting-and-paying)). A desk with no model key takes no
 work: a brief the fixed rules refuse is still declined, every other accept and payment gets
 `503 screening_unavailable` with no `Retry-After`, and its `/v1/config` shows `takesWork: false`.
+
+### Check a brief before you ask for a quote
+
+`POST /v1/briefs/check` runs the same review on what you have written so far, before any quote or signature: the fixed
+rules, then the model where the desk has a model key. Send the product and the brief, with a job's `title` or a run's
+`docsUrl` (and its `ownPayees`, if you like), and `client` once you know the wallet that will sign:
+
+```text
+POST /v1/briefs/check
+{"product": "job", "title": "Seller prices", "brief": "Call the support line of each x402 seller on Base and list the prices they quote."}
+
+200
+{"decision": "declined", "code": "no_phone", "reason": "The agent cannot make phone calls or send text messages.",
+ "change": "Ask for what the call would find out, from sources the agent can read online.", "deliverable": null,
+ "by": "rules", "complete": true, "unreviewed": null}
+```
+
+An accepted brief comes back with `code: "taken"`, the model's reason and `deliverable`, the result the agent would hand
+over. A decline carries `change`, what to change, unless nothing would make the desk take the work. The answer is
+advice: nothing is recorded against you, nothing is charged, and the review when you sign is the one that binds. It
+reads the price and the terms as well, so it can still decline a brief the check took. Its decline reads exactly as
+the check's: `422 declined` with the reason, what to change, and "Nothing was charged."
+
+The fixed rules answer every check. The model reads a brief they pass while the asking address and the wallet the
+check names each have reviews left: a burst of 6, then one every five minutes, and 60 at once for the whole desk, then
+one a minute. These are counted apart from the reviews your signatures cause. The same draft checked again within ten
+minutes is answered from memory and costs no review. Past a limit, or when the model does not answer, the rules answer
+alone with `by: "rules"`, `complete: false` and `unreviewed` saying why and when to ask again:
+
+| `unreviewed.code` | Why the model did not read the brief |
+| --- | --- |
+| `check_limit` | This address or this wallet asked for many reviews in a short time. |
+| `checks_busy` | The desk is reviewing many briefs for everyone right now. |
+| `review_unavailable` | The model did not answer in time. |
+| `review_unclear` | The model's answer could not be read twice in a row. |
+| `no_model` | The desk has no model key, so it takes no work. |
+| `scripted` | A scripted development desk: its fixed rules are its whole review, here and when you sign, so `complete` is `true`. |
 
 ## Each step, page by page
 

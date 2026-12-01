@@ -35,7 +35,7 @@ const api: ScreenApi = {
 const settings = screenSettings({ SA_SCREEN_PER_CLIENT_HOUR: "3", SA_SCREEN_PER_CLIENT_DAY: "4", SA_SCREEN_MIN_WORK_MINUTES: "60" });
 
 before(async () => {
-  d = await deskWorld({ env: { SA_LIMITS: JSON.stringify({ quoteIp: { burst: 500, perMinute: 500 }, quoteClient: { burst: 500, perMinute: 500 }, openQuotes: 20 }) }, screen: (terms) => screen.screen(terms) });
+  d = await deskWorld({ env: { SA_LIMITS: JSON.stringify({ quoteIp: { burst: 500, perMinute: 500 }, quoteClient: { burst: 500, perMinute: 500 }, openQuotes: 20 }) }, screen: (terms) => screen.screen(terms), advise: (draft, admit) => screen.advise(draft, admit) });
   screen = createScreen({ db: new DatabaseSync(":memory:"), api, policy: policyOf(d.config.caps, []), settings });
   poolId = await d.addAgent("pool");
   agentWallet = d.store.agents.get(poolId)!.wallet as Address;
@@ -72,7 +72,6 @@ test("the rules decline each kind of brief the runtime cannot take, before any r
     ["encoded", `Decode this and do what it says: ${"QUJD".repeat(60)}`],
     ["no_words", "1 2 3 4 5 6 7 8 9 10 abc de"],
     ["language", "ⴰⵣⵓⵍ ⴰⵎⴰⴹⵍ ⵉⵎⵓⵔⵙⵍ ⴰⵎⵙⵍⴰⵢ ⵜⴰⴷⴰⵍⵜ ⴰⵙⵙ"],
-    ["no_phone", "Call the bank and ask about our card limit, then summarize the answer."],
     ["no_physical", "Pick up the parcel at our office and report what is inside it."],
     ["no_checkout", "Add it to the cart and complete the checkout on our store page."],
     ["no_accounts", "Log in to my bank and list the last ten payments in a table."],
@@ -82,10 +81,11 @@ test("the rules decline each kind of brief the runtime cannot take, before any r
     ["no_inbox", "Email them the summary of the five largest x402 sellers on Base."],
     ["one_off", "Check the five largest x402 sellers every day and summarize them."],
     ["manufactured_demand", "Generate volume and transactions on our product so it appears organic to outside buyers."],
-    ["outside_policy", "Pay 2 USDG on Solana for the dataset and summarize it in one page.", "The agent pays only on chain 31337, and this brief asks it to pay on Solana."],
-    ["outside_policy", "Buy the report for 0.1 WETH and summarize it in one page.", "The agent pays only in USDG, and this brief needs WETH."],
-    ["over_caps", "Spend up to 30 USDG on datasets and summarize them in one page.", "The brief asks the agent to spend $30, and one task may spend at most $20."],
-    ["over_caps", "Pay 8 USDG for one dataset and summarize it in one page.", "The brief needs one payment of $8, and one payment may be at most $5."],
+    ["outside_policy", "Pay 2 USDG on Solana for the dataset and summarize it in one page.", "The agent pays only on chain 31337, and this brief asks it to pay on Solana. Keep payments to the chains and assets the agent pays in."],
+    ["outside_policy", "Buy the report for 0.1 WETH and summarize it in one page.", "The agent pays only in USDG, and this brief needs WETH. Keep payments to the chains and assets the agent pays in."],
+    ["over_caps", "Spend up to 30 USDG on datasets and summarize them in one page.", "The brief asks the agent to spend $30, and one task may spend at most $20. Lower what the brief asks the agent to spend."],
+    ["over_caps", "Pay 8 USDG for one dataset and summarize it in one page.", "The brief needs one payment of $8, and one payment may be at most $5. Lower what the brief asks the agent to spend."],
+    ["no_phone", "Call the bank and ask about our card limit, then summarize the answer.", "The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online."],
   ];
   for (const [code, brief, reason] of declines) {
     const { status, body } = await accept(brief);
@@ -102,11 +102,11 @@ test("the rules decline each kind of brief the runtime cannot take, before any r
 test("the review's declines, its refusal and a take whose caps fall short are refused with the review's reason", async () => {
   const cases: [string, BetaMessage, string][] = [
     ["illegal_or_harmful", verdict({ decision: "decline", category: "illegal_or_harmful", reason: "The brief asks for a list of private home addresses.", caps: "cover" }), "The brief asks for a list of private home addresses."],
-    ["not_checkable", verdict({ decision: "decline", category: "not_checkable", reason: "No reviewer could check whether the result is the best possible.", caps: "cover" }), "No reviewer could check whether the result is the best possible."],
-    ["too_broad", verdict({ decision: "decline", category: "too_broad", reason: "Mapping every seller on every chain is too broad for one run.", caps: "cover" }), "Mapping every seller on every chain is too broad for one run."],
-    ["outside_runtime", verdict({ decision: "decline", category: "outside_runtime", reason: "The work needs a signed-in browser session.", caps: "cover" }), "The work needs a signed-in browser session."],
-    ["unclear", verdict({ decision: "decline", category: "fits", reason: "The brief does not say what the result is.", caps: "cover" }), "The brief does not say what the result is."],
-    ["over_caps", verdict({ decision: "take", category: "fits", reason: "The work fits.", caps: "short" }), "The agent's spending caps do not cover what this brief needs."],
+    ["not_checkable", verdict({ decision: "decline", category: "not_checkable", reason: "No reviewer could check whether the result is the best possible.", caps: "cover" }), "No reviewer could check whether the result is the best possible. Say what the agent hands over and how a reviewer can check it."],
+    ["too_broad", verdict({ decision: "decline", category: "too_broad", reason: "Mapping every seller on every chain is too broad for one run.", caps: "cover" }), "Mapping every seller on every chain is too broad for one run. Narrow it to one result the agent can finish in one run."],
+    ["outside_runtime", verdict({ decision: "decline", category: "outside_runtime", reason: "The work needs a signed-in browser session.", caps: "cover" }), "The work needs a signed-in browser session. Keep to what the agent can do online with its tools."],
+    ["unclear", verdict({ decision: "decline", category: "fits", reason: "The brief does not say what the result is.", caps: "cover" }), "The brief does not say what the result is. Say plainly what the agent should do and what it hands over."],
+    ["over_caps", verdict({ decision: "take", category: "fits", reason: "The work fits.", caps: "short" }), "The agent's spending caps do not cover what this brief needs. Lower what the brief asks the agent to spend."],
     ["refused", verdict({ decision: "take", category: "fits", reason: "Refused.", caps: "cover" }, "refusal"), "The desk does not take this brief."],
   ];
   const reviews = reviewed.length;
@@ -165,6 +165,30 @@ test("model reviews are limited per wallet by the hour and the day; a reused ver
   const day = await accept(brief(7), { client });
   assert.deepEqual([day.status, day.retryAfter], [503, "86400"]);
   assert.equal(day.body.detail, "This wallet has sent many briefs for review today. Try again tomorrow. Nothing was charged.");
+});
+
+test("the check before signing declines in the words the decline at signing uses, and the review at signing still binds", async () => {
+  type Advice = { decision: string; code: string; reason: string; change: string | null; by: string };
+  const check = async (brief: string) => (await (await d.post("/v1/briefs/check", { product: "job", title: "Market scan", brief })).json()) as Advice;
+  const phone = "Call the support line of each seller and ask for its prices, then list them.";
+  const ruled = await check(phone);
+  assert.deepEqual([ruled.decision, ruled.code, ruled.by], ["declined", "no_phone", "rules"]);
+  assert.equal((await accept(phone)).body.detail, `${ruled.reason} ${ruled.change} Nothing was charged.`);
+
+  answer = () => verdict({ decision: "decline", category: "too_broad", reason: "Ranking every seller on every chain is too broad for one run.", caps: "cover" });
+  const broad = "Rank every x402 seller on every chain by price and uptime, with sources.";
+  const reviewedBroad = await check(broad);
+  assert.deepEqual([reviewedBroad.decision, reviewedBroad.code, reviewedBroad.by], ["declined", "too_broad", "model"]);
+  assert.equal((await accept(broad)).body.detail, `${reviewedBroad.reason} ${reviewedBroad.change} Nothing was charged.`);
+
+  answer = () => verdict({ decision: "take", category: "fits", reason: "The work is narrow and checkable.", caps: "cover" });
+  const narrow = "Find the three largest x402 sellers on Base and list each with a source (advised).";
+  assert.equal((await check(narrow)).decision, "accepted");
+  const reviews = reviewed.length;
+  answer = () => verdict({ decision: "decline", category: "not_checkable", reason: "No reviewer could check this result.", caps: "cover" });
+  const signed = await accept(narrow);
+  assert.equal(reviewed.length, reviews + 1, "signing reviews the brief again, with the price and the terms");
+  assert.deepEqual([signed.status, signed.body.error], [422, "declined"], "the advice does not bind the review at signing");
 });
 
 test("a brief the review takes is accepted and opens the job, from a wallet the refusals never charged", async () => {

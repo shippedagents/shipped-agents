@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { buildOf, capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
+import { adviceOf, buildOf, capsOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
+import type { Advice } from "../src/screen.ts";
 import { href, match } from "../web/routes.ts";
 
 const client = privateKeyToAccount(generatePrivateKey()).address;
@@ -111,6 +112,40 @@ test("console: a saved build from an older draft or a stranger is filled out to 
   assert.deepEqual(r.skills, ["a"]);
   assert.equal(r.renew, null);
   assert.deepEqual(r.confirmed, ["brief"]);
+});
+
+test("console: the desk's answer on the brief holds while the brief is unchanged, and a decline stops the quote at step 02", () => {
+  const declined: Advice = { decision: "declined", code: "too_broad", reason: "Mapping every seller is too broad for one run.", change: "Narrow it to one result the agent can finish in one run.", deliverable: null, by: "model", complete: true, unreviewed: null };
+  const b = job();
+  assert.deepEqual(draftOf(b), { product: "job", title: "Market scan", brief });
+  assert.deepEqual(draftOf({ ...emptyBuild(), product: "run", brief: ` ${brief} `, run: { ...emptyBuild().run, docsUrl: " https://docs.example.com ", payees: client } }), { product: "run", docsUrl: "https://docs.example.com", brief }, "a run's payees are not part of what the desk reads");
+  assert.equal(draftOf(emptyBuild()), null);
+  const checked: Build = { ...b, check: { for: draftOf(b)!, advice: declined } };
+  assert.equal(adviceOf(checked), declined);
+  assert.deepEqual(problemsOf(checked, ctx).brief, { brief: "Mapping every seller is too broad for one run. Narrow it to one result the agent can finish in one run." });
+  assert.equal(readyToQuote(problemsOf(checked, ctx)), false);
+  assert.equal(statusOf("brief", { ...checked, confirmed: ["brief"] }, problemsOf(checked, ctx)), "problem");
+  const edited = { ...checked, brief: `${brief} Only on Base.` };
+  assert.equal(adviceOf(edited), null, "an edit sets the answer aside");
+  assert.equal(readyToQuote(problemsOf(edited, ctx)), true);
+  assert.equal(adviceOf({ ...checked, job: { ...checked.job, title: "Another scan" } }), null, "so does a new title");
+  assert.equal(adviceOf({ ...checked, job: { ...checked.job, amount: "12" } }), declined, "the terms are not part of it");
+  assert.deepEqual(problemsOf({ ...checked, brief: "short" }, ctx).brief, { brief: "Write at least 20 characters: 15 more." }, "the brief's own problem comes first");
+
+  const atSigning = declinedAtSigning(b, `${declineText(declined)} Nothing was charged.`);
+  assert.deepEqual(problemsOf(atSigning, ctx).brief, problemsOf(checked, ctx).brief, "a decline at signing reads as the one before it");
+  assert.equal(declinedAtSigning(emptyBuild(), "Declined.").check, null);
+});
+
+test("console: a kept answer is restored only in the shape the desk gives", () => {
+  const advice: Advice = { decision: "accepted", code: "taken", reason: "The work is narrow and checkable.", change: null, deliverable: "A table of five sellers.", by: "model", complete: true, unreviewed: null };
+  const kept = JSON.parse(JSON.stringify({ ...job(), check: { for: draftOf(job()), advice } }));
+  assert.deepEqual(restoreBuild(kept).check, { for: draftOf(job()), advice });
+  assert.equal(restoreBuild({ ...kept, check: { for: { product: "job", brief }, advice } }).check, null, "a draft missing its title");
+  assert.equal(restoreBuild({ ...kept, check: { for: { ...draftOf(job()), extra: "x" }, advice } }).check, null);
+  assert.equal(restoreBuild({ ...kept, check: { for: draftOf(job()), advice: { ...advice, decision: "maybe" } } }).check, null);
+  assert.equal(restoreBuild({ ...job(), check: "yes" }).check, null);
+  assert.equal(emptyBuild().check, null);
 });
 
 test("console: due now and what the agent may spend later are two figures from the desk and the quote, never one", () => {
