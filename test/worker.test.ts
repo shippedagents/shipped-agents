@@ -396,6 +396,26 @@ test("a funded job waiting for a busy agent is given up once SA_FUND_BY_GRACE_SE
   }
 });
 
+test("a funded job the client's reviewer rejected before the agent started is recorded as rejected and not counted against the client", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  deeds.set("72", { status: 3, ruling: 2, remainderBps: 0, balance: 10_000_000n });
+  try {
+    agentIn(w, "1", { get: async () => ({ state: "refunded", escrow: "10000000", deadline: now + 3_600 }) });
+    const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "72", deadline: now + 3_600, bond: 1_000_000n, fundBy: now + 600 });
+    await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.deepEqual([task.state, task.outcome], ["refunded", "rejected"]);
+    assert.equal(w.store.tasks.lapsed(client), 0, "the agent never started, so the rejection is no strike");
+    const started = taskIn(w, "1", { product: "job", state: "working", jobId: "73", deadline: now + 3_600, bond: 1_000_000n });
+    w.store.tasks.move(started, "working", "delivered", { report: "{}" });
+    w.store.tasks.move(started, "delivered", "refunded", { outcome: "rejected" });
+    assert.equal(w.store.tasks.lapsed(client), 1, "one rejected after the agent started still counts");
+  } finally {
+    deeds.delete("72");
+  }
+});
+
 test("a payment landing in the block that closes a job the agent found empty is recorded as given up, not counted against the client", async () => {
   const w = await world();
   const now = Math.floor(Date.now() / 1000);

@@ -149,7 +149,8 @@ After two of them (the desk's `silences` limit) the desk takes no new work from 
 payments answer `403 not_taking_work`. Nothing Shipped's council does counts, since the client did not make that
 ruling or leave that silence, and neither does a ruling an appeal panel overturned, a ruling that the job cannot be
 judged, or a concession by the agent. A payment that lands in the same block as the agent closes a job it found
-unfunded is credited back to you and counts as such a concession. A funded job refunded without a ruling also lowers
+unfunded is credited back to you and counts as such a concession. Nor does a rejection of a funded job the agent never
+started: one it could neither post its bond on nor give up. A funded job refunded without a ruling also lowers
 the accepted-job rate on the desk's public numbers.
 
 ## What each outcome pays

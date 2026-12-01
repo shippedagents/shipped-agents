@@ -152,9 +152,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
-   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named rejected or left unreviewed after
-   * delivery. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that the job cannot be judged, or
-   * a concession by the agent.
+   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named left unreviewed after delivery, or
+   * rejected once the agent had started. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that
+   * the job cannot be judged, a concession by the agent, or a rejection of a funded job the agent never started.
    */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
