@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { workerSettings } from "../src/worker.ts";
 import { USDG } from "../src/chain.ts";
 
 const load = (env: Record<string, string>) => () => loadConfig({ ...DEV_PRICES, ...env });
@@ -52,4 +53,15 @@ test("SA_IDLE_SEATS keeps at most 20 seat agents ready", () => {
   assert.equal(load({ SA_IDLE_SEATS: "20" })().idleSeats, 20);
   assert.equal(load({ SA_IDLE_SEATS: "0" })().idleSeats, 0);
   assert.throws(load({ SA_IDLE_SEATS: "200" }), /^Error: SA_IDLE_SEATS is a whole number from 0 to 20\.$/);
+});
+
+test("the job timing settings are bounded, and each message names its setting", () => {
+  assert.equal(load({ SA_REVIEW_WINDOW: "2592000" })().reviewWindow, 2_592_000);
+  for (const value of ["3599", "2592001"]) assert.throws(load({ SA_REVIEW_WINDOW: value }), /^Error: SA_REVIEW_WINDOW is a whole number from 3600 to 2592000\.$/, value);
+  assert.throws(load({ SA_DEADLINE_MARGIN_SECONDS: "3600", SA_MIN_WORK_SECONDS: "7200" }), /^Error: SA_DEADLINE_MARGIN_SECONDS is a whole number from 60 to 3599\.$/);
+  assert.throws(load({ SA_MIN_WORK_SECONDS: "604801" }), /^Error: SA_MIN_WORK_SECONDS is a whole number from 1 to 604800\.$/);
+  assert.throws(load({ SA_MIN_WORK_SECONDS: "900" }), /^Error: SA_MIN_WORK_SECONDS has to be more than SA_DEADLINE_MARGIN_SECONDS/, "as before");
+  assert.throws(() => workerSettings({ SA_TASK_MAX_SECONDS: "86401" }), /^Error: SA_TASK_MAX_SECONDS is a whole number from 300 to 86400\.$/);
+  assert.throws(() => workerSettings({ SA_DEADLINE_MARGIN_SECONDS: "3600" }), /^Error: SA_DEADLINE_MARGIN_SECONDS is a whole number from 60 to 3599\.$/);
+  assert.deepEqual([workerSettings({}).maxSeconds, workerSettings({}).margin], [7_200, 900], "the defaults are unchanged");
 });

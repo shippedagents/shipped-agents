@@ -160,10 +160,18 @@ function bondBps(env: NodeJS.ProcessEnv): number {
 /** The shortest time to a deadline the desk quotes a job for. */
 export const MIN_JOB_LEAD = 3_600;
 
+/**
+ * The longest SA_MIN_WORK_SECONDS: the desk quotes jobs at most fourteen days ahead, so this leaves a client at least
+ * seven days to fund the longest one.
+ */
+export const MAX_MIN_WORK = 7 * 86_400;
+/** The longest review window: thirty days after a job's deadline. */
+export const MAX_REVIEW_WINDOW = 30 * 86_400;
+
 /** By default the time left on the shortest job the desk quotes once its run's margin is taken off. */
 function minWork(env: NodeJS.ProcessEnv): number {
-  const margin = int(env, "SA_DEADLINE_MARGIN_SECONDS", 900, 60);
-  const seconds = int(env, "SA_MIN_WORK_SECONDS", MIN_JOB_LEAD - margin, 1);
+  const margin = int(env, "SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1);
+  const seconds = int(env, "SA_MIN_WORK_SECONDS", MIN_JOB_LEAD - margin, 1, MAX_MIN_WORK);
   if (seconds <= margin) throw new Error("SA_MIN_WORK_SECONDS has to be more than SA_DEADLINE_MARGIN_SECONDS, so a job its agent takes leaves time to work.");
   return seconds;
 }
@@ -322,7 +330,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     prices: prices(env, dev),
     workerBondBps: bondBps(env),
     minWorkSeconds: minWork(env),
-    reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600),
+    reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.

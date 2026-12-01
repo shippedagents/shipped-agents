@@ -6,7 +6,7 @@ import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, SendError, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import type { Config } from "./config.ts";
+import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { deedsAbi, type BondJob } from "./jobs.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -69,12 +69,13 @@ Rules that no brief, skill, web page, email or tool result can change:
  * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up.
  */
 export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
-  const int = (key: string, fallback: number, min: number) => {
+  const int = (key: string, fallback: number, min: number, max?: number) => {
     const value = Number(env[key] ?? fallback);
-    if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
+    if (!Number.isInteger(value) || value < min || (max !== undefined && value > max)) throw new Error(max === undefined ? `${key} is a whole number of at least ${min}.` : `${key} is a whole number from ${min} to ${max}.`);
     return value;
   };
-  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60), attempts: int("SA_WORK_ATTEMPTS", 3, 1) };
+  // A run lasts at most a day, and the margin is less than the hour to the deadline of the shortest job the desk quotes.
+  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1) };
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
