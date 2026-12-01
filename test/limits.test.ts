@@ -36,7 +36,8 @@ after(() => d.stop());
 
 const db = () => new DatabaseSync(join(mkdtempSync(join(tmpdir(), "sa-limits-")), "l.sqlite"));
 const run = (client: string) => ({ product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
-const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7200, reviewer });
+// A week away, so the jobs these tests accept leave each other time to start.
+const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer });
 const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
 
 /** A PROXY protocol v2 header as haproxy's send-proxy-v2 writes it: `source`, a destination, then any TLVs. */
@@ -447,4 +448,33 @@ test("expired quotes nobody accepted are pruned; accepted terms stay served", as
   await d.desk.tick();
   assert.equal(d.store.quotes.get(stale.quoteId), undefined);
   assert.equal((await d.request(`/v1/terms/${(used as unknown as { termsHash: string }).termsHash}`)).status, 200);
+});
+
+test("the desk takes no job the agent's accepted work could keep from starting by its fund-by time, and names the deadline it could take", async () => {
+  const reviewer = await d.client();
+  const client = await d.client(30_000_000n);
+  // Float for the two bonds this test leaves waiting, so only the agent's queue can refuse.
+  await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 2_000_000n);
+  const accept = async (q: Awaited<ReturnType<DeskWorld["quote"]>>, ip: string) => d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, ip);
+  const first = await d.quote(job(client.address, reviewer.address), "198.51.100.170");
+  const ahead = await accept(first, "198.51.100.170");
+  assert.ok(ahead.status < 300, await ahead.clone().text());
+  const due = Math.floor(Date.now() / 1000) + 3_700;
+  const soon = await d.quote({ ...job(client.address, reviewer.address), deadline: due }, "198.51.100.171");
+  const refused = await accept(soon, "198.51.100.171");
+  assert.equal(refused.status, 503);
+  const { error, detail } = (await refused.json()) as { error: string; detail: string };
+  assert.equal(error, "agent_unavailable");
+  const named = /^The agent has work it already took on that can last until (\S+), so it could not start this job by (\S+), the latest time it can\. Nothing was recorded\. Ask for a new quote with a deadline at (\S+) or later\.$/.exec(detail);
+  assert.ok(named, detail);
+  assert.equal(Date.parse(named[2]!) / 1000, due - 2_700, "the latest start is the job's fund-by time");
+  assert.equal(d.store.tasks.forQuote(soon.quoteId), undefined, "nothing recorded");
+  const later = await d.quote({ ...job(client.address, reviewer.address), deadline: Date.parse(named[3]!) / 1000 }, "198.51.100.172");
+  const taken = await accept(later, "198.51.100.172");
+  assert.ok(taken.status < 300, `the deadline it named is taken: ${await taken.clone().text()}`);
+  for (const q of [first, later]) {
+    const task = d.store.tasks.forQuote(q.quoteId)!;
+    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+    d.store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+  }
 });

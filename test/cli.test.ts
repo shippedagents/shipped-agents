@@ -86,7 +86,7 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   const reviewer = privateKeyToAccount(reviewerKey).address;
   await h.mint(privateKeyToAccount(clientKey).address, 10_000_000n);
   const t = terminal(clientKey);
-  const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]);
+  const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes"]);
   assert.equal(code, EXIT.ok, t.text());
   assert.match(t.text(), /Sign the engagement for the job "Market scan" with agent \d+/);
   assert.match(t.text(), /Total: 10 USDG\./);
@@ -423,7 +423,7 @@ test("a refused funding prints this product's own message, and the client withdr
   const address = privateKeyToAccount(key).address;
   await h.mint(address, 10_000_000n);
   const t = terminal(key, { sdk: broke });
-  assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
+  assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
   assert.match(t.text(), new RegExp(`^${address} holds 1 USDG, and funding job \\d+ needs 10 USDG\\. Nothing was funded\\. Add USDG to it and run the hire again\\.$`, "m"));
   assert.doesNotMatch(t.text(), /Something went wrong|\bCall\b|CALLS_/);
 

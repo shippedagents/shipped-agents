@@ -21,6 +21,7 @@ import type { Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
+import { workerSettings } from "./worker.ts";
 import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
@@ -86,9 +87,11 @@ export interface DeskDeps {
   log?: Logger;
   /** A seat started or a top-up settled, so the seat's agent needs float from the treasury now. */
   needsFunds?: () => void;
+  /** What bounds a run: `SA_TASK_MAX_SECONDS` and `SA_DEADLINE_MARGIN_SECONDS`, as the worker reads them. */
+  run?: { maxSeconds: number; margin: number };
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings() }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -260,6 +263,24 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
+   * How long the work the agent already took on can still keep it from a new job, in seconds: the rest of the run in
+   * progress, and a whole run for every other job and run it accepted and has not finished. A run lasts at most
+   * `SA_TASK_MAX_SECONDS` from its start and ends `SA_DEADLINE_MARGIN_SECONDS` before its deadline.
+   */
+  function workAhead(agentId: string, at: number) {
+    const firstTurn = store.db.prepare("select min(at) as at from run_usage where task_id = ?");
+    let total = 0;
+    for (const t of store.tasks.forAgent(agentId)) {
+      if (t.product === "seat" || !(t.state === "opening" || t.state === "awaiting_funds" || t.state === "working")) continue;
+      const started = (firstTurn.get(t.id) as { at: number | null }).at ?? at;
+      const deadline = termsOf(t).deadline;
+      const end = Math.min(started + run.maxSeconds, deadline ? deadline - run.margin : Infinity);
+      total += Math.max(0, end - at);
+    }
+    return total;
+  }
+
+  /**
    * A job its client never funds still costs the agent gas and a place in its work, so the client's wallet has to hold
    * the price of this job and of every other job of its that is not funded yet.
    */
@@ -292,6 +313,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
       canFund(row.client, BigInt(terms.price.amount), wallet);
+      // The agent posts a job's bond only when it can start the job at once, and gives up one it cannot start by the
+      // time the terms name; so it takes no job that the work it already took on could keep waiting past that time.
+      const at = now();
+      const startBy = terms.review?.fundBy ?? terms.deadline! - run.margin;
+      const free = at + workAhead(row.agent_id, at);
+      if (free > startBy) {
+        const earliest = Math.ceil((free + terms.deadline! - startBy) / 60) * 60;
+        throw new DeskError(503, "agent_unavailable", `The agent has work it already took on that can last until ${new Date(free * 1000).toISOString()}, so it could not start this job by ${new Date(startBy * 1000).toISOString()}, the latest time it can. Nothing was recorded. Ask for a new quote with a deadline at ${new Date(earliest * 1000).toISOString()} or later.`);
+      }
       // The agent's jobs that are not bonded yet each still need their bond and their gas: accepts at the same moment
       // must not count the same money twice.
       const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && !bonded(t));
