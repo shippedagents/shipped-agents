@@ -54,7 +54,8 @@ asks it to switch, and to add Robinhood Chain first when it does not know the ch
 top of every page: "Development desk: reports are not attested".
 
 The browser keeps each hire it starts (the quote and how far the hire got, never a key), so a reload or a closed tab
-continues where it stopped. **Your work** lists the hires, seats and listings this browser started or opened. Another
+continues where it stopped. It keeps the build sheet you are filling in as well, and the address bar holds a link that
+reopens its engagement, skills and terms, never its brief. **Your work** lists the hires, seats and listings this browser started or opened. Another
 browser has its own list. [The web app](web.md) describes every page.
 
 #### CLI

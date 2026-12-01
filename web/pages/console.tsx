@@ -5,35 +5,40 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { useApp, usePage } from "../app.tsx";
-import { applyLink, capsOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
+import { applyLink, capsOf, linkFor, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
 import { chainName, dateTime, plural, relative, usdg } from "../format.ts";
 import { fromLocalInput, LIMITS, openFor, presetDeadline, toLocalInput, type Errors } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
-import { Button, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
+import { Button, Copy, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
 import { useQuote } from "./hire.tsx";
 import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
-import { AfterSign, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
+import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
+import { changeLine, figureOf, PARTS, partWords, type Figure } from "../figure.ts";
+import { problemOf } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
 import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
-const DRAFT = "sa:draft:console";
-const draftKey = (renew: string | null) => (renew ? `${DRAFT}:renew:${renew}` : DRAFT);
+// The build is kept in this browser as the client goes, so it survives a closed tab; the link in the address bar
+// carries everything but what the client wrote.
+const KEY = "sa:build:console";
+const keyOf = (renew: string | null) => (renew ? `${KEY}:renew:${renew}` : KEY);
+const EARLIER = (renew: string | null) => (renew ? `sa:draft:console:renew:${renew}` : "sa:draft:console");
 
 /** Keeps a build where the console finds it, so the quote page can send the client back to it filled in. */
 export function keepDraft(build: Build) {
   try {
-    sessionStorage.setItem(draftKey(build.renew), JSON.stringify(build));
+    localStorage.setItem(keyOf(build.renew), JSON.stringify(build));
   } catch {
-    // A build that cannot be kept is only lost on reload.
+    // A build that cannot be kept is only lost when the browser is closed.
   }
 }
 
 function readDraft(renew: string | null): Build | null {
   try {
-    const raw = sessionStorage.getItem(draftKey(renew));
+    const raw = localStorage.getItem(keyOf(renew)) ?? sessionStorage.getItem(EARLIER(renew));
     return raw ? restoreBuild(JSON.parse(raw)) : null;
   } catch {
     return null;
@@ -42,7 +47,8 @@ function readDraft(renew: string | null): Build | null {
 
 function dropDraft(renew: string | null) {
   try {
-    sessionStorage.removeItem(draftKey(renew));
+    localStorage.removeItem(keyOf(renew));
+    sessionStorage.removeItem(EARLIER(renew));
   } catch {
     // Nothing to drop.
   }
@@ -89,12 +95,14 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   });
   const catalog = useCatalog(build.product === "seat");
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
-  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed }), [build, config, session?.account, now, listed]);
+  const unkept = build.product === "seat" && !build.seat ? build.uploads.filter((u) => u.state === "waiting" && !filesOf(u.hash)).map((u) => u.name) : [];
+  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept }), [build, config, session?.account, now, listed, unkept.join()]);
   const loadout = useMemo(() => (catalog.listings ?? []).filter((l) => build.skills.includes(l.id)), [catalog.listings, build.skills]);
   const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : []), [loadout, catalog.bundled, session?.account, build.uploads, build.product]);
   const conflicts = useMemo(() => [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)], [build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
   const [seatActive, setSeatActive] = useState(false);
+  const [declined, setDeclined] = useState(false);
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [sheet, setSheet] = useState<string | null>(null);
   const wide = useWide();
@@ -102,6 +110,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const heads = useRef<Partial<Record<StepKey, HTMLButtonElement | null>>>({});
 
   useEffect(() => keepDraft(build), [build]);
+  // The address bar always holds the link that reopens this build, and an earlier form's address becomes it.
+  const link = `/hire${build.renew ? `?renew=${build.renew}` : ""}${linkFor(build) ? `#${linkFor(build)}` : ""}`;
+  useEffect(() => {
+    if (location.pathname.startsWith("/hire") && location.pathname + location.search + location.hash !== link) history.replaceState(null, "", link);
+  }, [link]);
   useEffect(() => {
     if (!renew) setBuild((b) => applyLink(b, fragment));
   }, [fragment]);
@@ -208,14 +221,6 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     loadout.map((l) => ({ skill: l.id, secrets: catalog.bundled.get(l.id)?.manifest?.secrets ?? [] })),
   );
 
-  const toggleSkill = (id: string) => update({ skills: build.skills.includes(id) ? build.skills.filter((s) => s !== id) : [...build.skills, id] });
-  const sheetListing = sheet ? (catalog.listings?.find((l) => l.id === sheet) ?? null) : null;
-  // Closing the sheet puts focus back on the line it was opened from.
-  const closeSheet = () => {
-    const from = sheet;
-    setSheet(null);
-    if (from) requestAnimationFrame(() => document.getElementById(`c-skill-${from}`)?.focus());
-  };
 
   const summary: Record<StepKey, string> = {
     engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? PRODUCT_WORD[build.product] : "Not chosen yet",
@@ -225,6 +230,18 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     wallet: walletSummary(capsOf(config)),
     review: !hire ? "Not quoted yet" : seatActive ? `Seat ${build.seat?.agentId ?? ""} is active` : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
   };
+
+  const figure = figureOf({
+    build,
+    problems,
+    limit: SKILL_LIMIT,
+    network: chainName(config.chainId),
+    wallet: walletSummary(capsOf(config)),
+    hire: { signed: Boolean(hire?.signature), accepted: Boolean(hire?.taskId), paid: build.product === "job" ? Boolean(hire?.funded) : Boolean(hire?.taskId), active: seatActive, declined },
+    refused: checked && !checked.checked.ok ? checked.checked.name : null,
+    now,
+  });
+  const strip = <FigureStrip figure={figure} />;
 
   const step = (key: StepKey, body: ComponentChildren) => {
     const meta = STEPS.find((s) => s.key === key)!;
@@ -269,13 +286,17 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
         <span class="caps">Build sheet</span>
         <h1 tabIndex={-1}>{title}</h1>
         <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
+        <p class="field-hint copy">
+          <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills and the terms. Your brief stays in this browser.
+        </p>
       </header>
       <EntryNotice build={build} />
+      {!wide && strip}
       <div class="split">
         <ol class="build-sheet" aria-label="Build sheet">
           {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
           {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} />)}
-          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} inlineSheet={!wide} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
+          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
           {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
           {step("wallet", <WalletStep build={build} />)}
           {step(
@@ -283,16 +304,13 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             build.seat ? (
               <AfterSign seat={build.seat} uploads={build.uploads} secrets={needed} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} />
             ) : (
-              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p) => { setHire(h); setPhase(p); }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
+              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} onAsk={askQuote} onGoTo={goTo} onChange={(h, p, e) => { setHire(h); setPhase(p); setDeclined(e !== null && problemOf(e).code === "declined"); }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
             ),
           )}
         </ol>
-        <aside class="aside" aria-label={wide && open === "skills" && sheetListing ? "The skill you are reading" : "The build as drafted"}>
-          {wide && open === "skills" && sheetListing ? (
-            <SkillSheet listing={sheetListing} catalog={catalog} chosen={build.skills.includes(sheetListing.id)} onToggle={() => toggleSkill(sheetListing.id)} onClose={closeSheet} locked={locked} />
-          ) : (
-            <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
-          )}
+        <aside class="aside stack" aria-label="The agent and the build as drafted">
+          {wide && strip}
+          <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
         </aside>
       </div>
       <OrderLine build={build} hire={stale ? null : hire} />
@@ -426,7 +444,7 @@ function BriefStep({ build, update, locked, err }: StepProps) {
   );
 }
 
-function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, inlineSheet, uploads }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; inlineSheet: boolean; uploads: ComponentChildren }) {
+function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, uploads }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; uploads: ComponentChildren }) {
   if (build.product !== "seat") {
     return (
       <div class="stack-sm">
@@ -447,20 +465,22 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
         </p>
       )}
       <Loadout listings={catalog.listings} chosen={build.skills} onRemove={toggle} locked={locked} limit={SKILL_LIMIT} />
-      <SkillPicker catalog={catalog} chosen={build.skills} onToggle={toggle} locked={locked} filters={filters} onFilters={onFilters} sheet={sheet} onSheet={onSheet} conflicts={conflicts} />
-      {inlineSheet && open && (
-        <SkillSheet
-          listing={open}
-          catalog={catalog}
-          chosen={build.skills.includes(open.id)}
-          onToggle={() => toggle(open.id)}
-          onClose={() => {
-            onSheet(null);
-            requestAnimationFrame(() => document.getElementById(`c-skill-${open.id}`)?.focus());
-          }}
-          locked={locked}
-        />
-      )}
+      <div class="skill-browser" data-sheet={open ? "true" : undefined}>
+        <SkillPicker catalog={catalog} chosen={build.skills} onToggle={toggle} locked={locked} filters={filters} onFilters={onFilters} sheet={sheet} onSheet={onSheet} conflicts={conflicts} />
+        {open && (
+          <SkillSheet
+            listing={open}
+            catalog={catalog}
+            chosen={build.skills.includes(open.id)}
+            onToggle={() => toggle(open.id)}
+            onClose={() => {
+              onSheet(null);
+              requestAnimationFrame(() => document.getElementById(`c-skill-${open.id}`)?.focus());
+            }}
+            locked={locked}
+          />
+        )}
+      </div>
       {uploads}
       <ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="skills-reach" />
     </div>
@@ -642,7 +662,7 @@ function ReviewStep({
   quoting: ReturnType<typeof useQuote>;
   onAsk: () => void;
   onGoTo: (key: StepKey, field?: string) => void;
-  onChange: (hire: Hire, phase: Phase) => void;
+  onChange: (hire: Hire, phase: Phase, error: unknown) => void;
   onDone: (result: HireResult) => void;
   reach: ComponentChildren;
 }) {
@@ -685,7 +705,7 @@ function ReviewStep({
   );
 }
 
-function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase) => void; onDone: (result: HireResult) => void }) {
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void }) {
   const flow = useHireFlow(initial, { onChange, onDone });
   const { hire, phase, left } = flow;
   const terms = hire.quote.terms;
@@ -843,3 +863,65 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
   );
 }
 
+
+const STATE_WORD: Record<Figure["state"], string> = { draft: "Not signed", pending: "Pending", active: "Active" };
+const TRACK_STATE = { absent: undefined, hollow: undefined, solid: "done", struck: "stopped" } as const;
+
+/**
+ * The figure as a plain strip of its seven parts, with each one's state in words, the labels pinned to it, and a polite
+ * line that says what changed. The form never waits on it.
+ */
+function FigureStrip({ figure }: { figure: Figure }) {
+  const before = useRef<Figure | null>(null);
+  const [line, setLine] = useState("");
+  useEffect(() => {
+    const said = before.current ? changeLine(before.current, figure) : null;
+    before.current = figure;
+    if (said) setLine(said);
+  }, [JSON.stringify(figure)]);
+  const { skills, wallet, network, deliverable } = figure.labels;
+  return (
+    <section class="figure-slot figure-strip stack-sm" aria-labelledby="figure-title">
+      <h2 id="figure-title" class="caps">
+        The agent so far · {STATE_WORD[figure.state]}
+      </h2>
+      <ol class="track" aria-label="Its seven parts">
+        {PARTS.map((p) => {
+          const part = figure.parts[p.key];
+          return (
+            <li key={p.key} data-state={TRACK_STATE[part.status]} data-status={part.status}>
+              <span class="bar" aria-hidden="true" />
+              <span>{partWords(p.key, part)}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <dl class="figure-labels">
+        <div>
+          <dt>Skills</dt>
+          <dd>
+            {skills.catalog} of {skills.limit}
+            {skills.own ? `, ${skills.own} of your own` : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>Wallet</dt>
+          <dd>{wallet}</dd>
+        </div>
+        <div>
+          <dt>Network</dt>
+          <dd>{network}</dd>
+        </div>
+        {deliverable && (
+          <div>
+            <dt>Delivers</dt>
+            <dd>{deliverable}</dd>
+          </div>
+        )}
+      </dl>
+      <p class="visually-hidden" role="status" aria-live="polite">
+        {line}
+      </p>
+    </section>
+  );
+}

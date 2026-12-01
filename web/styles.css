@@ -352,11 +352,35 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width:
 .chip { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 6px 0 12px; border: 1px solid var(--line-strong); border-radius: 999px; font-size: 13.5px; }
 .chip button { min-height: 26px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--ink-2); font: 500 10.5px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .chip button:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
-.skill-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); max-height: calc(100vh - 120px); overflow: auto; }
+.skill-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); overflow: auto; scrollbar-width: thin; }
 .skill-sheet h3 { font: 300 26px/1.1 var(--display); letter-spacing: -0.02em; }
 .skill-page { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .reach-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); }
 .reach-sheet h3 { font-size: 16px; }
+.figure-strip { align-content: start; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--r); }
+.figure-strip .track { grid-auto-flow: row; gap: 6px; }
+.figure-strip .track li { grid-template-columns: 56px minmax(0, 1fr); align-items: center; font-size: 12.5px; }
+.figure-strip [data-status="hollow"] .bar { border-style: dashed; border-color: var(--ink); }
+.figure-labels { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px 16px; margin: 4px 0 0; }
+.figure-labels dt { font: 500 10px/1.3 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); }
+.figure-labels dd { margin: 0; font: 400 12.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+@media (max-width: 959px) { .console-page > .figure-strip { margin-bottom: 16px; } }
+/* The column beside the build sheet belongs to the figure. The strip holds the figure's place, so the 3D figure can
+   take it without moving the form; the drafted label sits under it. Text inside the build keeps a reading measure
+   however wide the frame grows. */
+@media (min-width: 960px) {
+  .console-page .split { grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 600px); }
+  .console-page .split .aside { max-height: calc(100vh - 112px); overflow: auto; scrollbar-width: thin; }
+  .console-page .figure-slot { min-height: min(56vh, 520px); }
+}
+.build-step-body { container: build / inline-size; }
+.console-page :is(.build-step-body p, .build-step-body .legend li, .build-step-body .field-hint, .order-line dd, .files .finding, .files .meta-line, .label-title p, .lede, .page-head .field-hint) { max-width: 54ch; }
+.console-page :is(.reach-sheet, .drop-zone, .skill-browser:not([data-sheet]) .skill-list) { max-width: 76ch; }
+.skill-browser { display: grid; gap: 24px; align-items: start; }
+@container build (min-width: 760px) {
+  .skill-browser[data-sheet="true"] { grid-template-columns: minmax(0, 1fr) minmax(320px, 0.9fr); }
+  .skill-browser .skill-sheet { position: sticky; top: 104px; max-height: calc(100vh - 280px); }
+}
 .drop-zone { display: grid; gap: 10px; padding: 16px; border: 1px dashed var(--line-strong); border-radius: var(--r); }
 .drop-zone[data-over="true"] { border-style: solid; border-color: var(--ink); background: var(--paper-2); }
 .reach-payee { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: 12px; }

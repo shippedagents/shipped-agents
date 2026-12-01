@@ -58,8 +58,8 @@ export async function fillSeat(page: Page, { brief = "Each week, find new x402 s
   for (const name of skills) await page.getByRole("checkbox", { name }).check();
 }
 
-/** The quote the console keeps for its build, from the draft in this tab. */
-const keptQuote = (page: Page) => page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("sa:draft:console")).map((k) => (JSON.parse(sessionStorage.getItem(k)!) as { quoteId: string | null }).quoteId).find(Boolean) ?? null);
+/** The quote the console keeps for its build, from the build this browser keeps. */
+const keptQuote = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("sa:build:console")).map((k) => (JSON.parse(localStorage.getItem(k)!) as { quoteId: string | null }).quoteId).find(Boolean) ?? null);
 
 /** Asks for the quote from the console's last step, connecting the wallet if the page asks for one. Returns the quote id. */
 export async function getQuote(page: Page) {

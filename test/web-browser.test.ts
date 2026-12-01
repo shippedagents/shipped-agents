@@ -679,6 +679,50 @@ it("a seat's own skill from the build sheet: a folder refused in the page, the c
   await context.close();
 });
 
+it("the build is kept in the browser and reopened by its link, which never carries the brief; the figure's strip and live line follow it; the earlier forms' addresses open the build sheet", async () => {
+  const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire/job`);
+  await heading(page, "Hire an agent for a job");
+  await page.waitForURL(/\/hire#product=job/);
+  const strip = page.getByRole("region", { name: /^The agent so far/ });
+  await strip.getByText("Frame: fitted").waitFor();
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("A title that stays here");
+  await page.getByLabel("Brief", { exact: true }).fill("A brief that stays in this browser and never goes into a link anyone can copy.");
+  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk reviews it at signing/).waitFor();
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("7");
+  await page.getByRole("button", { name: "In a week" }).click();
+  await page.getByText("A second wallet of yours").click();
+  await page.getByLabel("Reviewer wallet").fill(reviewer);
+  await strip.getByText("Legs: fitted").waitFor();
+  await page.waitForURL(new RegExp(`amount=7.*reviewer=${reviewer}`));
+  const link = page.url();
+  assert.doesNotMatch(decodeURIComponent(link), /stays|brief that|title/i, "the brief and the title never go into the link");
+
+  await page.reload();
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  assert.equal(await page.getByLabel("Title", { exact: true }).inputValue(), "A title that stays here", "the build survives a reload");
+
+  const fresh = await world.open();
+  await fresh.page.goto(link);
+  await heading(fresh.page, "Hire an agent for a job");
+  await openStep(fresh.page, "terms");
+  assert.equal(await fresh.page.getByLabel("Price", { exact: true }).inputValue(), "7");
+  assert.equal(await fresh.page.getByLabel("Reviewer wallet").inputValue(), reviewer);
+  await openStep(fresh.page, "brief");
+  assert.equal(await fresh.page.getByLabel("Brief", { exact: true }).inputValue(), "", "another browser opens the terms and not the brief");
+  await fresh.context.close();
+
+  await page.goto(`${DESK}/hire/seat?renew=12`);
+  await heading(page, "Renew seat 12");
+  await page.waitForURL(/\/hire\?renew=12/);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {
   const { page, problems, context } = await world.open();
   await page.route(`${DESK}/v1/config`, async (route) => {
