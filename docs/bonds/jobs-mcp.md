@@ -222,16 +222,17 @@ To let your agent write, put the key and the limits in the server's environment,
 Without `SHIPPED_AGENTS_RPC` the server works on Robinhood Chain mainnet, with real USDG. The spend limit is the most
 USDG this wallet moves through this server, and the gas limit the most ETH it spends on gas here, counted across
 restarts and processes until the user raises `SHIPPED_AGENTS_MAX_SPEND` or `SHIPPED_AGENTS_MAX_GAS` or deletes the
-wallet's state file. Left out or 0, the spend limit lets it move none of the wallet's USDG, and only the writes that
-move none run.
+wallet's state file. The limits hold for an agent that cannot write the server's state folder or its host's
+configuration, so give the agent neither. Left out or 0, the spend limit lets it move none of the wallet's USDG, and
+only the writes that move none run.
 
 - **Raise a limit.** Set the setting higher in the configuration above and restart the server. In Claude Code, run
   `claude mcp remove shipped-agents-jobs`, then add it again with the new value, such as
   `claude mcp add shipped-agents-jobs -e SHIPPED_AGENTS_KEY=0x... -e SHIPPED_AGENTS_MAX_SPEND=50 -- node "$PWD/src/bin/jobs-mcp.ts"`.
 - **Count from zero.** Delete the wallet's state file:
-  `rm ~/.config/shipped-agents/jobs-mcp/<wallet address in lower case>.json`. The server names the file in what it tells
-  the agent on connect.
+  `rm ~/.config/shipped-agents/jobs-mcp/4663-<wallet address in lower case>.json`. The server prints its path once on
+  stderr when it starts, in your MCP client's log; it never tells the agent.
 
-The confirm rule makes sure nothing is sent without a dry run first, and that nothing different from that dry run is
-sent. It is not the user's approval: the user's control is the spend limit and what the host lets the model call. Use a
+The confirm rule makes sure a write is refused unless its confirm text matches the current dry run, and that nothing
+different from that dry run is sent. It is not the user's approval: the user's control is the spend limit and what the host lets the model call. Use a
 wallet that holds only what the agent's jobs need.
