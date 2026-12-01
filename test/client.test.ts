@@ -157,6 +157,19 @@ test("a job's catalog skills are signed at the version and hash its terms name, 
   }
 });
 
+test("a quote whose agent's figure is not the one the build drew, or that adds one, is refused before anything is signed", async () => {
+  const figure = { seed: "3f6c2a1e-8b4d-4c7a-9e2f-0a1b2c3d4e5f", kit: 31 };
+  for (const [what, asked, served] of [["another seed", figure, { ...figure, seed: "3f6c2a1e-8b4d-4c7a-9e2f-0a1b2c3d4e60" }], ["another kit version", figure, { ...figure, kit: 32 }], ["one the build never drew", undefined, figure], ["none for a build that drew one", figure, undefined]] as const) {
+    const desk = fakeDesk();
+    const { client, signer } = setup({}, desk);
+    desk.tamper.view = (v, q) => withTerms(desk, v, q, { figure: served });
+    const error = await client.hireJob({ ...jobOf(signer.address), ...(asked ? { figure: asked } : {}) }).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, /^The agent's figure in the quote is not the one your build drew\. Nothing was signed\.$/);
+    assert.equal(signer.signed.length, 0, what);
+  }
+});
+
 test("a seat quote whose own skills are not the ones asked for is refused before anything is signed", async () => {
   const hash = `0x${"ab".repeat(32)}`;
   for (const [what, uploads] of [["another hash", [{ name: "price-notes", hash: `0x${"cd".repeat(32)}` }]], ["one more skill", [{ name: "price-notes", hash }, { name: "crm-notes", hash }]], ["none at all", undefined]] as const) {

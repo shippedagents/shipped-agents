@@ -69,6 +69,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (terms.brief !== request.brief) fail("request", "The brief in the quote is not the brief you sent. Nothing was signed.");
   const payees = (request.ownPayees ?? []).map((p) => getAddress(p)).sort();
   if (canonical([...terms.ownPayees].map((p) => getAddress(p)).sort()) !== canonical(payees)) fail("request", "The quote lists payees other than the ones you sent. Nothing was signed.");
+  if (canonical(terms.figure ?? null) !== canonical(request.figure ?? null)) fail("request", "The agent's figure in the quote is not the one your build drew. Nothing was signed.");
   const visibility = request.visibility ?? defaultVisibility(request);
   if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);
 

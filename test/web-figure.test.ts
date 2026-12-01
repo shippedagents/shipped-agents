@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { emptyBuild, linkFor, linkOf, problemsOf, withLink, type Build } from "../web/console.ts";
+import { arrival, buildOf, emptyBuild, linkFor, linkOf, problemsOf, requestOf, restoreBuild, sameRequest, withFigure, withLink, type Build } from "../web/console.ts";
+import { isSeed } from "../src/figure/kit.ts";
+import { KIT_VERSION } from "../src/figure/version.ts";
 import { changeLine, figureOf, FITTINGS, fittingWords, PARTS, partWords, type FigureInput } from "../web/figure.ts";
 
 const client = privateKeyToAccount(generatePrivateKey()).address;
@@ -113,4 +115,25 @@ test("link: product, skills and terms go into the link, and the brief, a job's t
   assert.equal(linkFor(seat), "product=seat&skills=price-history,crm-lookup");
   assert.deepEqual(withLink({ ...emptyBuild(), brief: "kept" }, linkOf(linkFor(seat), NOW)).brief, "kept", "a link never touches what the client wrote");
   assert.deepEqual(linkOf("product=job&amount=1.2345678&due=-3&reviewer=nobody&report=open", NOW).job, {}, "values that are not terms are dropped");
+});
+
+test("the agent's seed: a draft id pinned with its kit version, kept in the browser, carried by the link and the quote request, and back", () => {
+  const b = withFigure(job());
+  assert.ok(isSeed(b.figure!.id));
+  assert.equal(b.figure!.kit, KIT_VERSION);
+  assert.deepEqual(withFigure(b).figure, b.figure, "a build keeps its agent");
+  assert.notEqual(withFigure(job()).figure!.id, b.figure!.id, "a new build draws a new agent");
+  assert.deepEqual(restoreBuild(JSON.parse(JSON.stringify(b)), NOW).figure, b.figure, "the same agent after a reload");
+  for (const bad of [{ id: b.figure!.id.toUpperCase(), kit: KIT_VERSION }, { id: b.figure!.id, kit: 0 }, { id: "order-1", kit: KIT_VERSION }, "x"]) assert.equal(restoreBuild({ ...b, figure: bad }, NOW).figure, null, JSON.stringify(bad));
+
+  const link = linkFor(b);
+  assert.match(link, new RegExp(`figure=${b.figure!.id}&kit=${KIT_VERSION}$`));
+  assert.equal(linkFor(withFigure(emptyBuild())), "", "an empty build's address stays bare");
+  assert.deepEqual(arrival(withFigure(emptyBuild()), link, NOW).build.figure, b.figure, "whoever opens the link sees the same agent");
+  assert.equal(linkOf(link.replace(b.figure!.id, "not-a-uuid"), NOW).figure, undefined, "a seed that is not a draft id is dropped");
+
+  const request = requestOf(b, client);
+  assert.deepEqual(request.figure, { seed: b.figure!.id, kit: KIT_VERSION });
+  assert.ok(sameRequest(request, requestOf({ ...b, figure: withFigure(emptyBuild()).figure }, client)), "the figure is not a term: the same order with another agent is the same request");
+  assert.deepEqual(buildOf(request).figure, b.figure, "Ask again reopens the same agent");
 });

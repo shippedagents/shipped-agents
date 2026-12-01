@@ -65,6 +65,7 @@ export const termsSchema = z.strictObject({
   bill: nullable(billSchema).optional(),
   renews: nullable(text).optional().describe("For a renewal: the engagement of the seat month it continues."),
   uploads: z.array(z.strictObject({ name: text, hash: text })).optional().describe("A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded."),
+  figure: z.strictObject({ seed: text, kit: z.number().int() }).optional().describe("The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record."),
   issuedAt: z.number().int(),
   validUntil: z.number().int(),
 });
