@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { build, version, type Plugin } from "esbuild";
+import type { Kit, KitFile } from "../src/figure/kit.ts";
 import { MARK, SITE } from "../web/chrome.ts";
 import { APP_PATHS } from "../web/routes.ts";
 
@@ -24,6 +25,24 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMPRESS = /\.(js|css|html|svg|ttf|json)$/;
 
 const sha = (bytes: Uint8Array, algorithm = "sha256", encoding: "hex" | "base64" = "hex") => createHash(algorithm).update(bytes).digest(encoding);
+
+/**
+ * The parts kit as the desk serves it: each image under `kit/` with its content hash in its name, and `kit/kit.json`
+ * naming them so. The page and the record pages read that one file; it changes only when the kit does.
+ */
+function kitFiles(files: Map<string, Uint8Array>) {
+  const source = JSON.parse(readFileSync(join(ROOT, "web", "kit", "kit.json"), "utf8")) as Omit<Kit, "parts"> & { parts: (Kit["parts"][number] & { from?: unknown })[] };
+  const served = (f: KitFile): KitFile => {
+    const bytes = new Uint8Array(readFileSync(join(ROOT, "web", "kit", f.file)));
+    if (sha(bytes) !== f.sha256) throw new Error(`web/kit/${f.file} does not match its hash in web/kit/kit.json. Run ops/figure-kit.ts again.`);
+    const name = `kit/${f.file.split("/").pop()!.replace(/\.webp$/, "")}.${f.sha256.slice(0, 8)}.webp`;
+    files.set(name, bytes);
+    return { file: name, bytes: f.bytes, sha256: f.sha256 };
+  };
+  const parts = source.parts.map(({ from: _from, ...p }) => ({ ...p, ...served(p), ...(p.core ? { core: served(p.core) } : {}) }));
+  const kit: Kit = { format: source.format, version: source.version, issued: source.issued, parts };
+  files.set("kit/kit.json", new TextEncoder().encode(`${JSON.stringify(kit)}\n`));
+}
 
 /** zlib writes the build machine's OS into byte 9 of the gzip header; 255 is "unknown", the same on every machine. */
 const gzip = (bytes: Uint8Array) => {
@@ -78,6 +97,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   );
   const iconName = `icon.${sha(icon).slice(0, 8)}.svg`;
   files.set(iconName, icon);
+  kitFiles(files);
   const fonts = [...files.keys()].filter((p) => p.startsWith("fonts/") && /(geist-400|newsreader-300)/.test(p)).sort();
   const integrity = (path: string) => `sha384-${sha(files.get(path)!, "sha384", "base64")}`;
 
