@@ -265,6 +265,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       }),
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
       reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "The reviewer"))),
+      ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
     } as QuoteInput;
   } else if (product === "run") {
     request = {
@@ -672,7 +673,7 @@ const EXAMPLE_KEY = "export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundr
 const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
-    usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
+    usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]...
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -689,6 +690,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
+  --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
+                        more, up to 20. Skills that need a secret come with a seat only.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
   --wait                Follow the task until it is delivered or ends.
 
