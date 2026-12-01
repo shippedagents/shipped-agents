@@ -227,16 +227,19 @@ export function webUrl(value: string): string | null {
 }
 
 /**
- * Headers on every record page. The pages run no script and style themselves with the one inline stylesheet above,
+ * Headers on a page the desk renders itself. Such a page runs no script and styles itself with one inline stylesheet,
  * so the policy allows that stylesheet by its hash and the web app's fonts from this origin, and nothing else: no
  * script, no inline handlers, no frames.
  */
-export const RECORD_HEADERS: Readonly<Record<string, string>> = {
-  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(CSS).digest("base64")}'`, "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
+export const headersFor = (css: string): Readonly<Record<string, string>> => ({
+  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(css).digest("base64")}'`, "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-};
+});
+
+/** Headers on every record page, styled with the stylesheet above. */
+export const RECORD_HEADERS = headersFor(CSS);
 
 export const dateOf = (seconds: number | bigint) =>
   new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(Number(seconds) * 1000));

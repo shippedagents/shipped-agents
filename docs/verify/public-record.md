@@ -269,7 +269,8 @@ These were read from the scripted desk's responses:
   and `x-content-type-options: nosniff`. The HTML pages, their 404 pages and their JSON twins also send
   `Content-Security-Policy: default-src 'none'; style-src 'sha256-…'; font-src 'self'; base-uri 'none';
   form-action 'none'; frame-ancestors 'none'` (the one inline stylesheet by its hash, and the web app's fonts from the
-  desk), `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. HTML is `text/html; charset=utf-8`, JSON
+  desk), `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. A seat's usage statement page
+  (`/seats/<agentId>/usage`) sends the same headers, with its own stylesheet's hash. HTML is `text/html; charset=utf-8`, JSON
   `application/json; charset=utf-8`, and the ledger `application/jsonl; charset=utf-8` with `content-disposition: inline; filename="agent-<agentId>-ledger.jsonl"`.
 - The ledger answers `304 Not Modified` to `If-None-Match` with its current `ETag`, so you can poll it cheaply.
 - Every page and file on this page sends `access-control-allow-origin: *`, so a browser page on any site can read it.

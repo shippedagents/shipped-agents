@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAddress, type Address, type Hex, type PrivateKeyAccount } from "viem";
@@ -247,6 +248,18 @@ test("usage warns at 80% of the month's allowance, refuses new messages at the c
   const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Usage of seat/);
+});
+
+test("the usage statement page carries the policy every record page does, for its own stylesheet", async () => {
+  const { client, agentId } = await buy();
+  const proof = await signSeatRead(client, agentId);
+  const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
+  assert.equal(page.status, 200);
+  const style = (await page.text()).match(/<style>([\s\S]*?)<\/style>/)![1]!;
+  assert.deepEqual(page.headers.get("content-security-policy")?.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "font-src 'self'", "form-action 'none'", "frame-ancestors 'none'", `style-src 'sha256-${createHash("sha256").update(style).digest("base64")}'`]);
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
 });
 
 test("a seat's spending allowance is what can still be paid before the charge for it passes the month's cap", async () => {
