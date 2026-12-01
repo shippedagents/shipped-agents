@@ -516,12 +516,13 @@ test("skills check prints problems, warnings and the hash, and exits 0 only when
   log.mock.resetCalls();
   const warned = write(join(dir(), "lookup"), [file("SKILL.md", `${SKILL}See https://other.example.org.\n`), file("shipped.json", manifest())]);
   assert.equal(await skillsMain(["check", warned]), 0);
-  assert.match(output(), /^SKILL\.md\n  warning  Mentions other\.example\.org/m);
+  // SKILL is eight lines and a newline, so the mention written after it is on line 9.
+  assert.match(output(), /^SKILL\.md:9\n  warning  Mentions other\.example\.org/m, "a finding with a line is addressed as file:line");
 
   log.mock.resetCalls();
   const bad = write(join(dir(), "lookup"), lookup(file("run.sh", "echo hi\n")));
   assert.equal(await skillsMain(["check", bad]), 1);
-  assert.match(output(), /^run\.sh\n  problem  Shipped Agents runs no code from skills/m);
+  assert.match(output(), /^run\.sh\n  problem  Shipped Agents runs no code from skills/m, "a finding with no line is addressed by its file");
   assert.match(output(), /lookup 1\.0\.0 is refused: 1 problem\. Fix the problems and run npm run cli -- skills check again\.$/);
   assert.doesNotMatch(output(), /^hash/m);
 

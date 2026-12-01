@@ -6,6 +6,7 @@ import type { Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
 import type { Product } from "./routes.ts";
+import { uploadConflicts, type Staged } from "./uploads.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -28,6 +29,10 @@ export interface Build {
   skills: string[];
   /** The seat a renewal is for. */
   renew: string | null;
+  /** Skills of the client's own for a seat, checked in the page; they upload once the seat is active. */
+  uploads: Staged[];
+  /** The seat this build became, once signed, while its uploads go up. */
+  seat: { taskId: string; agentId: string } | null;
   /** The quote asked for this build, kept in the browser as every hire is. */
   quoteId: string | null;
   /** Steps the client has confirmed or tried to leave: their problems show from then on. */
@@ -37,7 +42,7 @@ export interface Build {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], renew: null, quoteId: null, confirmed: [] };
+  return { product: null, brief: "", job, run, skills: [], uploads: [], seat: null, renew: null, quoteId: null, confirmed: [] };
 };
 
 /** A saved build from an older draft or another tab, filled out to the current shape. */
@@ -52,6 +57,8 @@ export function restoreBuild(raw: unknown): Build {
     job: { ...empty.job, ...(r.job ?? {}) },
     run: { ...empty.run, ...(r.run ?? {}) },
     skills: Array.isArray(r.skills) ? r.skills.filter((s): s is string => typeof s === "string") : [],
+    uploads: Array.isArray(r.uploads) ? r.uploads.filter((u): u is Staged => !!u && typeof u === "object" && typeof (u as Staged).name === "string" && typeof (u as Staged).hash === "string" && !!(u as Staged).manifest) : [],
+    seat: r.seat && typeof r.seat.taskId === "string" && typeof r.seat.agentId === "string" ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
     renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
     quoteId: typeof r.quoteId === "string" ? r.quoteId : null,
     confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
@@ -91,7 +98,8 @@ export function problemsOf(build: Build, { config, client, now, listed = null }:
         : checkSeat({ brief: build.brief, skills: build.skills });
   const engagement: Errors = build.product === null ? { product: "Choose a job, a run or a seat." } : openFor(config, build.product) ? { product: openFor(config, build.product)! } : {};
   const gone = listed ? build.skills.filter((id) => !listed.includes(id)) : [];
-  const skills: Errors = build.product !== "seat" ? {} : gone.length ? { skills: `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the catalog. Remove ${gone.length === 1 ? "it" : "them"} to ask for a quote.` } : pick(all, FIELDS.skills);
+  const clash = uploadConflicts(build.uploads, build.skills).find((c) => c.kind === "blocking");
+  const skills: Errors = build.product !== "seat" ? {} : gone.length ? { skills: `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the catalog. Remove ${gone.length === 1 ? "it" : "them"} to ask for a quote.` } : clash ? { skills: clash.message } : pick(all, FIELDS.skills);
   return {
     engagement,
     brief: pick(all, FIELDS.brief),

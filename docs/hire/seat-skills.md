@@ -123,8 +123,22 @@ files, 256 KB a file and 2 MB in all, text only. An upload with the name of one 
 
 #### Web app
 
-On the **Skills** tab, under **Upload your own**, choose **Choose a skill folder**. The page checks the folder in the
-browser and lists any problem under its file. When it passes, **Sign and upload** sends it.
+When you take the seat, drop the skill's folder anywhere on **Skills** in the build sheet, or choose it under **Your own
+skills**. Zip files are not read. The page checks the folder with the desk's own checker before anything leaves the
+browser and shows its files, each problem and warning with its line where there is one and its rule code, and the
+skill's hash. Problems keep the skill out; warnings do not. Drop the corrected folder again and only that skill is
+replaced. A folder that passes is listed as **Uploads after you sign** and stays in the browser. Before you sign,
+three lines say what becomes public (the name, version and hash, on the seat's record), what stays sealed (the files,
+for this seat only, wiped when the seat ends) and that the model provider reads a skill's text when the agent does.
+
+After you sign and pay, **Review and sign** follows the seat from Pending to Active, then **Sign and upload** sends each
+skill with its own signature and confirms it from the seat's record (`/v1/seats/<agentId>/skills`). It then asks for
+the secrets the seat's skills name, each stored with one signature. If the files did not survive a reload, the page says
+so: upload the folder from the seat console instead. **Start from a template** downloads the `SKILL.md` and
+`shipped.json` that `skills init` writes.
+
+Once the seat is yours, on the **Skills** tab, under **Upload your own**, choose **Choose a skill folder**. The page
+checks the folder in the browser and lists any problem under its file. When it passes, **Sign and upload** sends it.
 
 #### CLI
 

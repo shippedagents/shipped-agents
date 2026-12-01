@@ -4,9 +4,11 @@ import { join, posix, relative, sep } from "node:path";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import { MANIFEST, parseManifest, RUNTIME_TOOLS, skillNameProblem, type Manifest } from "./manifest.ts";
+import type { Rule } from "./rules.ts";
 import { frontMatter, YamlError, type Value } from "./yaml.ts";
 
 export { MANIFEST, type Manifest } from "./manifest.ts";
+export { RULES, type Rule } from "./rules.ts";
 
 export const MAX_FILE = 256 * 1024;
 export const MAX_TOTAL = 2 * 1024 * 1024;
@@ -48,6 +50,10 @@ const SEAL_ROOM = 1024;
 export interface Problem {
   path: string;
   message: string;
+  /** The check that found it, as listed in `RULES`. The checker always sets it. */
+  rule?: Rule;
+  /** The line it is on, counting from 1, where the checker knows it. */
+  line?: number;
 }
 
 /** The SKILL.md front matter, as the Agent Skills specification defines it. */
@@ -146,32 +152,37 @@ function refusedType(path: string, ext: string): string {
 
 const text = (value: Value | undefined): string | null => (typeof value === "string" ? value : null);
 
-function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: Problem[]): SkillMeta | null {
+/** A finding on `path`, with its rule, and its line when there is one. */
+const finding = (path: string, rule: Rule, message: string, line?: number | null): Problem => ({ path, message, rule, ...(line ? { line } : {}) });
+
+function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: Problem[], lineOf: (field: string) => number | null): SkillMeta | null {
   const at = "SKILL.md";
+  const problem = (rule: Rule, message: string, field?: string) => problems.push(finding(at, rule, message, field ? lineOf(field) : null));
+  const warn = (rule: Rule, message: string, field?: string) => warnings.push(finding(at, rule, message, field ? lineOf(field) : null));
   const name = text(fields.name)?.trim() ?? null;
   const description = text(fields.description)?.trim() ?? null;
   if (!name || !description) {
     const missing = [!name && "name", !description && "description"].filter(Boolean).join(" and ");
-    problems.push({ path: at, message: `SKILL.md starts with front matter that gives a name and a description. ${missing} ${name || description ? "is" : "are"} missing or empty.` });
+    problem("front-matter-required", `SKILL.md starts with front matter that gives a name and a description. ${missing} ${name || description ? "is" : "are"} missing or empty.`);
   }
   if (name) {
-    const problem = skillNameProblem(name);
-    if (problem) problems.push({ path: at, message: problem });
-    if (XML_TAG.test(name)) problems.push({ path: at, message: "The name cannot contain tags such as <b>." });
+    const bad = skillNameProblem(name);
+    if (bad) problem("front-matter-name", bad, "name");
+    if (XML_TAG.test(name)) problem("front-matter-name-markup", "The name cannot contain tags such as <b>.", "name");
   }
   if (description) {
-    if (description.length > 1024) problems.push({ path: at, message: `The description is at most 1024 characters. This one is ${description.length}.` });
-    if (XML_TAG.test(description)) problems.push({ path: at, message: "The description cannot contain tags such as <b> or </skill>. Describe the skill in plain words." });
+    if (description.length > 1024) problem("front-matter-description-length", `The description is at most 1024 characters. This one is ${description.length}.`, "description");
+    if (XML_TAG.test(description)) problem("front-matter-description-markup", "The description cannot contain tags such as <b> or </skill>. Describe the skill in plain words.", "description");
   }
 
   const optional = (field: string, max: number): string | null => {
     const value = fields[field];
     if (value === undefined || value === null) return null;
     if (typeof value !== "string") {
-      problems.push({ path: at, message: `${field} is one line of text.` });
+      problem("front-matter-field-type", `${field} is one line of text.`, field);
       return null;
     }
-    if (value.trim().length === 0 || value.length > max) problems.push({ path: at, message: `${field} is 1 to ${max} characters.` });
+    if (value.trim().length === 0 || value.length > max) problem("front-matter-field-length", `${field} is 1 to ${max} characters.`, field);
     return value.trim();
   };
   const license = optional("license", 500);
@@ -180,13 +191,13 @@ function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: 
   const metadata: Record<string, string> = {};
   const rawMeta = fields.metadata;
   if (rawMeta !== undefined && rawMeta !== null) {
-    if (typeof rawMeta !== "object" || Array.isArray(rawMeta)) problems.push({ path: at, message: "metadata is a set of key: value lines, indented under metadata:." });
+    if (typeof rawMeta !== "object" || Array.isArray(rawMeta)) problem("front-matter-metadata-shape", "metadata is a set of key: value lines, indented under metadata:.", "metadata");
     else {
       const entries = Object.entries(rawMeta);
-      if (entries.length > MAX_METADATA) problems.push({ path: at, message: `metadata has at most ${MAX_METADATA} entries.` });
+      if (entries.length > MAX_METADATA) problem("front-matter-metadata-count", `metadata has at most ${MAX_METADATA} entries.`, "metadata");
       for (const [key, value] of entries) {
-        if (typeof value !== "string") problems.push({ path: at, message: `metadata ${key} is text. Put it in quotes if it looks like a list or a number.` });
-        else if (key.length > 64 || value.length > 1024) problems.push({ path: at, message: `metadata ${key}: keys are at most 64 characters and values at most 1024.` });
+        if (typeof value !== "string") problem("front-matter-metadata-type", `metadata ${key} is text. Put it in quotes if it looks like a list or a number.`, "metadata");
+        else if (key.length > 64 || value.length > 1024) problem("front-matter-metadata-size", `metadata ${key}: keys are at most 64 characters and values at most 1024.`, "metadata");
         else metadata[key] = value;
       }
     }
@@ -196,26 +207,44 @@ function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: 
   const rawTools = fields["allowed-tools"];
   if (typeof rawTools === "string") allowedTools = rawTools.split(/\s+/).filter(Boolean);
   else if (Array.isArray(rawTools) && rawTools.every((t) => typeof t === "string")) allowedTools = rawTools as string[];
-  else if (rawTools !== undefined && rawTools !== null) problems.push({ path: at, message: "allowed-tools is a list of tool names separated by spaces." });
+  else if (rawTools !== undefined && rawTools !== null) problem("front-matter-allowed-tools", "allowed-tools is a list of tool names separated by spaces.", "allowed-tools");
   const unknown = allowedTools.filter((tool) => !(RUNTIME_TOOLS as readonly string[]).includes(tool.replace(/\(.*\)$/, "")));
-  if (unknown.length > 0) warnings.push({ path: at, message: `allowed-tools names ${unknown.join(", ")}, which Shipped Agents does not have. Agents here use only the built-in tools, so this has no effect.` });
+  if (unknown.length > 0) warn("front-matter-allowed-tools-unknown", `allowed-tools names ${unknown.join(", ")}, which Shipped Agents does not have. Agents here use only the built-in tools, so this has no effect.`, "allowed-tools");
 
   for (const field of Object.keys(fields)) {
-    if (!SPEC_FIELDS.has(field)) warnings.push({ path: at, message: `Shipped Agents ignores the front matter field ${field}.` });
+    if (!SPEC_FIELDS.has(field)) warn("front-matter-ignored", `Shipped Agents ignores the front matter field ${field}.`, field);
   }
   if (!name || !description) return null;
   return { name, description, license, compatibility, metadata, allowedTools };
 }
 
-/** Relative links in Markdown: `[text](path)`. Links with a scheme, anchors and absolute paths are left alone. */
-function links(markdown: string): string[] {
-  const out: string[] = [];
+/** The line, counting from 1, of a character offset in a text. */
+const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n").length;
+
+/** Relative links in Markdown: `[text](path)`, with the line each is on. Links with a scheme, anchors and absolute paths are left alone. */
+function links(markdown: string): { target: string; line: number }[] {
+  const out: { target: string; line: number }[] = [];
   for (const match of markdown.matchAll(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
     const target = match[1]!;
     if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("/")) continue;
-    out.push(target.replace(/[#?].*$/, ""));
+    out.push({ target: target.replace(/[#?].*$/, ""), line: lineAt(markdown, match.index) });
   }
   return out;
+}
+
+/** The line a JSON.parse error points at: engines name a line, or a character position. */
+function jsonLine(text: string, error: Error): number | null {
+  const line = /\bline (\d+)/.exec(error.message);
+  if (line) return Number(line[1]);
+  const position = /\bposition (\d+)/.exec(error.message);
+  return position ? lineAt(text, Number(position[1])) : null;
+}
+
+/** The line of a top-level manifest field, found as its quoted key; null for a field the file does not have. */
+function keyLine(json: string, key: string | null): number | null {
+  if (!key) return null;
+  const match = new RegExp(`"${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:`).exec(json);
+  return match ? lineAt(json, match.index) : null;
 }
 
 /** A link's path as written with its percent-escapes decoded, or null when they do not decode. */
@@ -268,113 +297,124 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
   const texts = new Map<string, string>();
   let total = 0;
 
-  if (entries.filter((entry) => entry.kind !== "dir").length > MAX_FILES) problems.push({ path: ".", message: `A skill has at most ${MAX_FILES} files.` });
+  const problem = (path: string, rule: Rule, message: string, line?: number | null) => problems.push(finding(path, rule, message, line));
+  const warn = (path: string, rule: Rule, message: string, line?: number | null) => warnings.push(finding(path, rule, message, line));
+
+  if (entries.filter((entry) => entry.kind !== "dir").length > MAX_FILES) problem(".", "skill-file-count", `A skill has at most ${MAX_FILES} files.`);
 
   for (const entry of entries) {
     const path = posix.normalize(entry.path);
     if (entry.path.includes("\\") || entry.path.includes("\0") || path.startsWith("/") || path === ".." || path.startsWith("../") || path.endsWith("/") || path !== entry.path) {
-      problems.push({ path: entry.path, message: "The path leaves the skill's folder or is not in normal form." });
+      problem(entry.path, "path-not-normal", "The path leaves the skill's folder or is not in normal form.");
       continue;
     }
     if (path.split("/").some((part) => part.startsWith("."))) {
-      problems.push({ path, message: "Hidden files and folders are not allowed. Remove files whose names start with a dot." });
+      problem(path, "path-hidden", "Hidden files and folders are not allowed. Remove files whose names start with a dot.");
       continue;
     }
     if (seen.has(path.toLowerCase())) {
-      problems.push({ path, message: "Two files have this path. Paths are compared without regard to capitals." });
+      problem(path, "path-duplicate", "Two files have this path. Paths are compared without regard to capitals.");
       continue;
     }
     seen.add(path.toLowerCase());
     if (entry.problem) {
-      problems.push({ path, message: entry.problem });
+      problem(path, "file-sealed", entry.problem);
       continue;
     }
     if (entry.kind === "dir") continue;
     if (entry.kind === "symlink") {
-      problems.push({ path, message: "Symbolic links are not allowed. Copy the file into the skill instead." });
+      problem(path, "file-symlink", "Symbolic links are not allowed. Copy the file into the skill instead.");
       continue;
     }
     if (entry.kind !== "file" || !entry.bytes) {
-      problems.push({ path, message: "Only plain files are allowed." });
+      problem(path, "file-not-plain", "Only plain files are allowed.");
       continue;
     }
     const bytes = entry.bytes;
     total += bytes.length;
     if (bytes.length > MAX_FILE) {
-      problems.push({ path, message: `Files are at most ${MAX_FILE / 1024} KB. Split it into smaller files.` });
+      problem(path, "file-too-large", `Files are at most ${MAX_FILE / 1024} KB. Split it into smaller files.`);
       continue;
     }
-    if (entry.executable) problems.push({ path, message: "Executable files are not allowed: skills are instructions only. Clear the file's executable bit." });
+    if (entry.executable) problem(path, "file-executable", "Executable files are not allowed: skills are instructions only. Clear the file's executable bit.");
     const ext = posix.extname(path).toLowerCase();
-    if (!TEXT.has(ext)) problems.push({ path, message: refusedType(path, ext) });
+    if (!TEXT.has(ext)) problem(path, "file-type", refusedType(path, ext));
     const magic = MAGIC.find(([, sig]) => sig.every((byte, i) => bytes[i] === byte));
-    if (magic) problems.push({ path, message: `This file is ${magic[0]}. Skills hold text only.` });
+    if (magic) problem(path, "file-binary", `This file is ${magic[0]}. Skills hold text only.`);
     const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    if (bytes.includes(0) || decoded.includes("�")) problems.push({ path, message: "Files have to be UTF-8 text. Save it as UTF-8." });
+    if (bytes.includes(0) || decoded.includes("�")) problem(path, "file-not-utf8", "Files have to be UTF-8 text. Save it as UTF-8.");
     else texts.set(path, decoded);
     files.push({ path, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length });
   }
-  if (total > MAX_TOTAL) problems.push({ path: ".", message: `A skill is at most ${MAX_TOTAL / 1024 / 1024} MB in all.` });
+  if (total > MAX_TOTAL) problem(".", "skill-too-large", `A skill is at most ${MAX_TOTAL / 1024 / 1024} MB in all.`);
 
   let skill: SkillMeta | null = null;
   let body: string | null = null;
   // Kept even when the rest of the front matter fails, so a refusal can say which skill it is about.
   let declaredName: string | null = null;
   const skillText = texts.get("SKILL.md");
-  if (!skillText) problems.push({ path: "SKILL.md", message: "Every skill has a SKILL.md at its top level. The name is in capitals." });
+  if (!skillText) problem("SKILL.md", "skill-md-missing", "Every skill has a SKILL.md at its top level. The name is in capitals.");
   else {
     try {
       const parsed = frontMatter(skillText);
-      if (!parsed) problems.push({ path: "SKILL.md", message: "SKILL.md starts with front matter that gives a name and a description: a --- line, name: and description:, then a closing --- line." });
+      if (!parsed) problem("SKILL.md", "front-matter-missing", "SKILL.md starts with front matter that gives a name and a description: a --- line, name: and description:, then a closing --- line.");
       else {
         declaredName = text(parsed.fields.name)?.trim() || null;
-        skill = readMeta(parsed.fields, problems, warnings);
+        // A field's line is the first front matter line that starts with its name and a colon.
+        const head = skillText.split("\n").slice(0, parsed.lines);
+        const fieldLine = (field: string) => {
+          const at = head.findIndex((l) => l.startsWith(`${field}:`));
+          return at === -1 ? null : at + 1;
+        };
+        skill = readMeta(parsed.fields, problems, warnings, fieldLine);
         body = parsed.body.trim();
-        if (body === "") problems.push({ path: "SKILL.md", message: "SKILL.md has no instructions after the front matter. Write what the agent should do." });
+        if (body === "") problem("SKILL.md", "body-empty", "SKILL.md has no instructions after the front matter. Write what the agent should do.");
         const lineCount = body.split("\n").length;
-        if (lineCount > MAX_BODY_LINES) warnings.push({ path: "SKILL.md", message: `SKILL.md is ${lineCount} lines. Keep it under ${MAX_BODY_LINES} and move detail into files it links to; the agent reads those only when it needs them.` });
-        else if (tokens(body) > MAX_BODY_TOKENS) warnings.push({ path: "SKILL.md", message: `SKILL.md is about ${tokens(body)} tokens. Keep it under ${MAX_BODY_TOKENS} and move detail into files it links to.` });
+        if (lineCount > MAX_BODY_LINES) warn("SKILL.md", "body-lines", `SKILL.md is ${lineCount} lines. Keep it under ${MAX_BODY_LINES} and move detail into files it links to; the agent reads those only when it needs them.`);
+        else if (tokens(body) > MAX_BODY_TOKENS) warn("SKILL.md", "body-tokens", `SKILL.md is about ${tokens(body)} tokens. Keep it under ${MAX_BODY_TOKENS} and move detail into files it links to.`);
       }
     } catch (error) {
       if (!(error instanceof YamlError)) throw error;
-      problems.push({ path: "SKILL.md", message: error.message });
+      problem("SKILL.md", "front-matter-yaml", error.message, error.line);
     }
   }
   if (skill && options.folder !== undefined && options.folder !== skill.name) {
-    warnings.push({ path: ".", message: `The folder is named ${options.folder}, and the skill is named ${skill.name}. The folder name should match; Shipped Agents installs the skill as ${skill.name}.` });
+    warn(".", "folder-name", `The folder is named ${options.folder}, and the skill is named ${skill.name}. The folder name should match; Shipped Agents installs the skill as ${skill.name}.`);
   }
 
   let manifest: Manifest | null = null;
   const manifestText = texts.get(MANIFEST);
-  if (!manifestText) problems.push({ path: MANIFEST, message: `Every skill declares its hosts, spend and payees in ${MANIFEST}. Run skills init to write one.` });
+  let json = "";
+  if (!manifestText) problem(MANIFEST, "manifest-missing", `Every skill declares its hosts, spend and payees in ${MANIFEST}. Run skills init to write one.`);
   else {
     let raw: unknown;
+    json = stripComments(manifestText);
     try {
-      raw = JSON.parse(stripComments(manifestText));
+      raw = JSON.parse(json);
     } catch (error) {
-      problems.push({ path: MANIFEST, message: `The manifest is not valid JSON: ${(error as Error).message}.` });
+      problem(MANIFEST, "manifest-json", `The manifest is not valid JSON: ${(error as Error).message}.`, jsonLine(json, error as Error));
     }
     if (raw !== undefined) {
       const parsed = parseManifest(raw);
-      for (const message of parsed.problems) problems.push({ path: MANIFEST, message });
-      for (const message of parsed.warnings) warnings.push({ path: MANIFEST, message });
+      for (const f of parsed.found.problems) problem(MANIFEST, f.rule, f.message, keyLine(json, f.key));
+      for (const f of parsed.found.warnings) warn(MANIFEST, f.rule, f.message, keyLine(json, f.key));
       manifest = parsed.manifest;
     }
   }
-  if (manifest && skill && manifest.name !== skill.name) problems.push({ path: MANIFEST, message: `The manifest names ${manifest.name}; SKILL.md names ${skill.name}. Use the same name in both.` });
+  if (manifest && skill && manifest.name !== skill.name) problem(MANIFEST, "manifest-name-mismatch", `The manifest names ${manifest.name}; SKILL.md names ${skill.name}. Use the same name in both.`, keyLine(json, "name"));
 
   const paths = new Set(files.map((f) => f.path));
   for (const [path, markdown] of texts) {
     if (!path.endsWith(".md")) continue;
-    for (const link of links(markdown)) {
+    for (const { target: link, line } of links(markdown)) {
       const target = decoded(link);
       if (target === null) {
-        problems.push({ path, message: `Links to ${link}, whose percent-escapes do not decode. Write the path as it is, or escape it correctly.` });
+        problem(path, "link-escape", `Links to ${link}, whose percent-escapes do not decode. Write the path as it is, or escape it correctly.`, line);
         continue;
       }
       const resolved = posix.normalize(posix.join(posix.dirname(path), target));
-      if (resolved.startsWith("../") || resolved === "..") warnings.push({ path, message: `Links to ${target}, which is outside the skill. The agent cannot read it.` });
-      else if (!paths.has(resolved) && !files.some((f) => f.path.startsWith(`${resolved}/`))) warnings.push({ path, message: `Links to ${target}, which is not in the skill.` });
+      if (resolved.startsWith("../") || resolved === "..") warn(path, "link-outside", `Links to ${target}, which is outside the skill. The agent cannot read it.`, line);
+      else if (!paths.has(resolved) && !files.some((f) => f.path.startsWith(`${resolved}/`))) warn(path, "link-missing", `Links to ${target}, which is not in the skill.`, line);
     }
   }
 
@@ -385,10 +425,10 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
       if (path === MANIFEST) continue;
       for (const match of content.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) {
         const host = match[1]!.toLowerCase().replace(/\.+$/, "");
-        if (!declared.has(host)) warnings.push({ path, message: `Mentions ${host}, which the manifest does not declare. Calls to it will be refused.` });
+        if (!declared.has(host)) warn(path, "host-undeclared", `Mentions ${host}, which the manifest does not declare. Calls to it will be refused.`, lineAt(content, match.index));
       }
       for (const match of content.matchAll(/\{\{\s*secret:([^}\s]*)\s*\}\}/g)) {
-        if (!secrets.has(match[1]!)) warnings.push({ path, message: `Uses the secret ${match[1]}, which the manifest does not list under secrets. It will be refused.` });
+        if (!secrets.has(match[1]!)) warn(path, "secret-undeclared", `Uses the secret ${match[1]}, which the manifest does not list under secrets. It will be refused.`, lineAt(content, match.index));
       }
     }
   }
