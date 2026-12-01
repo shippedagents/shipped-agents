@@ -33,6 +33,12 @@ test("the public view says mail is on only when the provider, its key, its webho
   }
 });
 
+test("the public view says agents can buy cards exactly when a card seller is set", () => {
+  assert.equal(publicView(loadConfig({ ...DEV_PRICES })).buy, false);
+  assert.equal(publicView(loadConfig({ ...DEV_PRICES, SA_CARD_SELLER: "laso" })).buy, true);
+  assert.equal(publicView(loadConfig({ ...DEV_PRICES, SA_BUY_SELLER_URL: "https://cards.example" })).buy, false, "a setting nothing reads turns nothing on");
+});
+
 test("the blocked payees never appear in any public or operator output", async () => {
   const outputs: string[] = [];
   for (const path of ["/v1/config", "/openapi.json", "/health", "/ready", "/v1/catalog"]) outputs.push(await (await d.request(path)).text());

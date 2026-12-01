@@ -29,7 +29,8 @@ export interface Config {
   idleSeats: number;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null; perDay: number };
-  buy: { sellerUrl: string | null };
+  /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
+  buy: boolean;
   pccsUrl: string | undefined;
   /** Wallets whose signatures open /v1/ops and /metrics. */
   operators: Address[];
@@ -244,7 +245,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     idleSeats: int(env, "SA_IDLE_SEATS", 1),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null, perDay: int(env, "SA_EMAIL_PER_DAY", 20) },
-    buy: { sellerUrl: env.SA_BUY_SELLER_URL ?? null },
+    buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
     operators: list(env.SA_OPERATORS),
     metricsToken: metricsToken === null ? null : Buffer.from(metricsToken, "hex"),
@@ -300,7 +301,7 @@ export function publicView(config: Config) {
     takesWork: config.model.apiKey !== null,
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),
-    buy: config.buy.sellerUrl !== null,
+    buy: config.buy,
     seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString() },
   };
 }

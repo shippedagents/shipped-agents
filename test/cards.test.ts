@@ -116,8 +116,11 @@ test("llms.txt and skill.md give the real steps", () => {
       "Read seat {agentId}",
       "/v1/config` names as `till`",
       "a wallet of yours other than the client",
+      "A seat's fee for the month moves to the desk in steps as the month passes",
+      "if a seat ends early, the unused part of its fee does",
     ])
       assert.ok(text.includes(needle), needle);
+    assert.doesNotMatch(text, /seat starts/, "a seat's payment is released through its month, not when it starts");
     assert.doesNotMatch(text, /keeps the operator out|us included/, "no claim the enclave keeps the operator out");
     assert.doesNotMatch(text, /Related|ecosystem|unrelated|no ties|standalone/i, "two labels, and no claim about ownership");
   }

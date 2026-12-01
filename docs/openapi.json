@@ -465,7 +465,8 @@
                       "description": "Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."
                     },
                     "buy": {
-                      "type": "boolean"
+                      "type": "boolean",
+                      "description": "Whether this desk's agents can buy prepaid cards while they work: a card seller is set."
                     },
                     "seats": {
                       "type": "object",

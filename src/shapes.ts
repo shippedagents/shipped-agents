@@ -214,7 +214,7 @@ export const configSchema = z.strictObject({
   takesWork: z.boolean().describe("False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."),
   work: z.enum(["model", "scripted"]).describe("Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."),
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
-  buy: z.boolean(),
+  buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),
   till: text.describe("The wallet x402 payments are made to. It holds them until the work is delivered, used or refunded."),
 });

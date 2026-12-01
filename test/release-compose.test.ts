@@ -47,7 +47,7 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_TREASURY: "" } }), /SA_TREASURY is required/);
   assert.throws(with_({ settings: { SA_OPERATORS: "" } }), /SA_OPERATORS is required/, "the desk would refuse to start without an operator");
   assert.throws(with_({ gatewayDomain: "gateway domain" }), /not a domain/);
-  assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_BUY_SELLER_URL: "" } }), /SA_BUY_SELLER_URL/, "an empty setting is left out");
+  assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_CARD_SELLER: "" } }), /SA_CARD_SELLER/, "an empty setting is left out");
 });
 
 test("a release sets JSON settings, and the desk boots with exactly the values it wrote", () => {
