@@ -465,7 +465,8 @@
                       "description": "Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."
                     },
                     "buy": {
-                      "type": "boolean"
+                      "type": "boolean",
+                      "description": "Whether this desk's agents can buy prepaid cards while they work: a card seller is set."
                     },
                     "seats": {
                       "type": "object",
@@ -15794,7 +15795,7 @@
     },
     "/v1/ops/alerts": {
       "get": {
-        "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.",
+        "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.",
         "tags": [
           "operator"
         ],

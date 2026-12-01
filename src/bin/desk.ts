@@ -56,10 +56,10 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
   const booted = await boot(config, {
     logger,
     ...(scripted ? { ...scripted, scripted: true } : {}),
-    views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, logger: log }) => {
+    views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, alerts, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });
       index = registry;
-      record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity(), log: (message, fields) => log.error(message, fields) });
+      record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity(), log: (message, fields) => log.error(message, fields), outcome: (agentId, error) => alerts.checkpoint(agentId, error) });
       site = pages({ config, reads: chains.reads, store, index: registry, recordOf: shippedRecords(), books, record, excluded: () => excluded(), products: () => catalog.products(), listing: (id) => catalog.get(id), skills: skillRecord(seatSkills), desk: deskAccount.address });
       // The agent, product and export routes come from `mountRecord` below, so the API's plain agent routes stay off.
       return createCards({ config, store });
@@ -80,17 +80,25 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
   mountRecord(app, { site: site!, record: publicRecord });
   mountNumbers(app, numbers({ config, hires: storeHires({ config, store, till, index: registry, desk: deskAccount.address }), record: publicRecord, excluded, jobOf: deedJobs(chains.reads), agents: agentIds, desk: deskAccount.address, till: till.address, display: displayFor(config) }));
   booted.probes.set("indexer", registry.probe(MAX_INDEXER_LAG));
+  // One pass of the indexer. A pass that keeps failing raises loop_failing, as the desk's own loops do.
+  const syncIndex = () =>
+    registry.sync().then(
+      () => booted.alerts.loop("indexer"),
+      (error: Error) => {
+        booted.log.warn("indexer sync failed", { error });
+        booted.alerts.loop("indexer", error);
+      },
+    );
 
   return {
     booted,
     index: registry,
     record: publicRecord,
     web: web ? webTree(webDir) : null,
+    syncIndex,
     start() {
       publicRecord.start();
-      const syncing = setInterval(() => {
-        registry.sync().catch((error: Error) => booted.log.warn("indexer sync failed", { error }));
-      }, 30_000);
+      const syncing = setInterval(() => void syncIndex(), 30_000);
       return [{ stop: () => clearInterval(syncing) }, { stop: () => publicRecord.stop() }];
     },
   };

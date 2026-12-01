@@ -5,6 +5,7 @@ import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, 
 import type { ProductDetail } from "./catalog.ts";
 import { openRecord, type CheckpointRow, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
 import { chainRegistry, type Registry } from "./chains.ts";
+import { undirected } from "./client/text.ts";
 import type { Config } from "./config.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
@@ -20,6 +21,8 @@ import type { AgentRow, Store } from "./store.ts";
 
 const INSPECT_TTL = 60_000;
 const QUOTE_RETRY = 600_000;
+/** How long Intel's verdict on a quote stands, in seconds: its TCB data changes when Intel publishes new collateral. */
+export const VERDICT_TTL = 86_400;
 const FETCH_RETRY = 600_000;
 const PRODUCT_ROWS = 25;
 /** Evidence older than this fails its age check, as `verify` does by default. */
@@ -225,16 +228,19 @@ export function webUrl(value: string): string | null {
 }
 
 /**
- * Headers on every record page. The pages run no script and style themselves with the one inline stylesheet above,
+ * Headers on a page the desk renders itself. Such a page runs no script and styles itself with one inline stylesheet,
  * so the policy allows that stylesheet by its hash and the web app's fonts from this origin, and nothing else: no
  * script, no inline handlers, no frames.
  */
-export const RECORD_HEADERS: Readonly<Record<string, string>> = {
-  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(CSS).digest("base64")}'`, "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
+export const headersFor = (css: string): Readonly<Record<string, string>> => ({
+  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(css).digest("base64")}'`, "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-};
+});
+
+/** Headers on every record page, styled with the stylesheet above. */
+export const RECORD_HEADERS = headersFor(CSS);
 
 export const dateOf = (seconds: number | bigint) =>
   new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(Number(seconds) * 1000));
@@ -343,7 +349,7 @@ export function pages(options: PagesOptions) {
     options.record ??
     openRecord({ db: new DatabaseSync(":memory:"), books, key: randomBytes(32), agents: () => store.agents.list().map((a) => a.agent_id), enclave: { attest: async () => ({ type: "dev", quote: null, attestation: null }) }, chainId: config.chainId, identity: () => index.identity() });
   const reader = readRegistry(reads, config.engagementRegistry);
-  const verdicts = quoteVerdicts(store.db, verifyQuote, config.pccsUrl);
+  const verdicts = quoteVerdicts(store.db, verifyQuote, config.pccsUrl, now);
   const inspections = new Map<string, { value: Promise<Inspection>; until: number; state?: RuntimeState }>();
   const documents = new Map<Hash, { value: Promise<string | null>; failedAt?: number }>();
 
@@ -877,9 +883,10 @@ export function productDocument(
   txCell: (p: PaymentView) => string = (p) => (p.status === "paid" ? "Paid" : "Pending"),
 ) {
   const listing = d.listing;
+  const name = undirected(d.name);
   const site = listing ? webUrl(listing.site) : null;
   const notes: Record<Mark, string> = { earned: "This is the figure that counts as demand.", commissioned: "Paid for by the product's own team; never counted as demand." };
-  let totals = `<p>What Shipped agents have paid ${escape(d.name)}, by label, is on <a href="/products/${escape(d.id)}">its record page</a>.</p>`;
+  let totals = `<p>What Shipped agents have paid ${escape(name)}, by label, is on <a href="/products/${escape(d.id)}">its record page</a>.</p>`;
   let sections = "";
   if (d.totals && d.payments) {
     const t = d.totals;
@@ -918,25 +925,27 @@ export function productDocument(
           : ""
       }`
     : `<h2>Listing</h2><p>This product is not listed in the catalog. Payments to its declared wallets are labelled all the same.</p>`;
-  const lede = listing ? escape(listing.description) : `What Shipped agents paid ${escape(d.name)}, by the reason for each payment.`;
+  const lede = listing ? escape(undirected(listing.description)) : `What Shipped agents paid ${escape(name)}, by the reason for each payment.`;
   return layout(
-    `${d.name} · Shipped Agents`,
-    `<h1>${escape(d.name)}</h1><p class="lede">${lede}</p>${totals}<h2>How payments to it are labelled</h2>${legendOf(MARKS)}${sections}${listed}
+    `${name} · Shipped Agents`,
+    `<h1>${escape(name)}</h1><p class="lede">${lede}</p>${totals}<h2>How payments to it are labelled</h2>${legendOf(MARKS)}${sections}${listed}
 <footer class="muted"><a href="/products/${escape(d.id)}/data.json">This page as JSON</a> · <a href="/catalog">Catalog</a></footer>`,
   );
 }
 
 /**
- * Quote verdicts by evidence hash, kept in sqlite so a quote is checked against Intel's collateral once. When the
- * collateral cannot be reached, nothing is stored and the check is tried again after QUOTE_RETRY.
+ * Quote verdicts by evidence hash, kept in sqlite for VERDICT_TTL, so a quote is checked against Intel's collateral
+ * once a day and a later change in Intel's TCB data reaches the page. A verdict past that is not used: the quote is
+ * checked again, and when the collateral cannot be reached nothing is stored and the check is tried again after
+ * QUOTE_RETRY.
  */
-function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>, pccsUrl: string | undefined) {
+function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>, pccsUrl: string | undefined, now: () => number) {
   db.exec("create table if not exists quote_verdicts (evidence_hash text primary key, ok integer not null, status text not null, advisories text not null, checked_at integer not null)");
   const pending = new Map<Hash, Promise<QuoteVerdict | null>>();
   const failedAt = new Map<Hash, number>();
 
   return (quote: Hex, evidenceHash: Hash): Promise<QuoteVerdict | null> => {
-    const row = db.prepare("select ok, status, advisories from quote_verdicts where evidence_hash = ?").get(evidenceHash) as { ok: number; status: string; advisories: string } | undefined;
+    const row = db.prepare("select ok, status, advisories from quote_verdicts where evidence_hash = ? and checked_at > ?").get(evidenceHash, now() - VERDICT_TTL) as { ok: number; status: string; advisories: string } | undefined;
     if (row) return Promise.resolve({ ok: row.ok === 1, status: row.status, advisories: JSON.parse(row.advisories) as string[] });
     const inFlight = pending.get(evidenceHash);
     if (inFlight) return inFlight;
@@ -944,7 +953,7 @@ function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) 
 
     const run = verify(quote, pccsUrl)
       .then((verdict) => {
-        db.prepare("insert or replace into quote_verdicts (evidence_hash, ok, status, advisories, checked_at) values (?, ?, ?, ?, ?)").run(evidenceHash, verdict.ok ? 1 : 0, verdict.status, JSON.stringify(verdict.advisories), Math.floor(Date.now() / 1000));
+        db.prepare("insert or replace into quote_verdicts (evidence_hash, ok, status, advisories, checked_at) values (?, ?, ?, ?, ?)").run(evidenceHash, verdict.ok ? 1 : 0, verdict.status, JSON.stringify(verdict.advisories), now());
         return verdict;
       })
       .catch(() => {

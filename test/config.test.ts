@@ -1,0 +1,55 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { USDG } from "../src/chain.ts";
+
+const load = (env: Record<string, string>) => () => loadConfig({ ...DEV_PRICES, ...env });
+const dev = (env: Record<string, string>) => load({ SA_DEV: "1", ...env });
+const rule = { chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" };
+const caps = (rules: unknown) => load({ SA_CAPS: typeof rules === "string" ? rules : JSON.stringify(rules) });
+
+test("SA_PUBLIC_URL is an https URL, and plain http only in development mode", () => {
+  assert.equal(load({ SA_PUBLIC_URL: "https://desk.example.com/" })().publicUrl, "https://desk.example.com");
+  assert.equal(dev({ SA_PUBLIC_URL: "http://127.0.0.1:8642" })().publicUrl, "http://127.0.0.1:8642");
+  for (const value of ["http://desk.example.com", "desk.example.com", "https://", "ftp://desk.example.com"]) {
+    assert.throws(load({ SA_PUBLIC_URL: value }), /^Error: SA_PUBLIC_URL is the desk's https address, such as https:\/\/desk\.shippedagents\.com\. Plain http is for development mode only\.$/, value);
+  }
+  assert.throws(dev({ SA_PUBLIC_URL: "localhost:8642" }), /^Error: SA_PUBLIC_URL is the desk's address, an http or https URL/);
+});
+
+test("SA_TOPUP_MIN may not be above SA_TOPUP_MAX", () => {
+  assert.equal(load({ SA_TOPUP_MIN: "5", SA_TOPUP_MAX: "5" })().seats.topupMin, 5_000_000n);
+  assert.throws(load({ SA_TOPUP_MIN: "600" }), /^Error: SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered\.$/, "against the default maximum of 500");
+  assert.throws(load({ SA_TOPUP_MIN: "10", SA_TOPUP_MAX: "5" }), /SA_TOPUP_MIN is above SA_TOPUP_MAX/);
+});
+
+test("SA_CAPS is a JSON array of rules of the documented shape, and says what is wrong with one that is not", () => {
+  assert.deepEqual(caps([rule, { ...rule, perPayment: 1, perJob: 2, perDay: 3 }])().caps.map((c) => c.perPayment), [5_000_000n, 1n]);
+  const shape = "a JSON array of spending rules, each with chainId, asset, symbol, decimals, perPayment, perJob, perDay";
+  assert.throws(caps("[{chainId: 4663}]"), new RegExp(`^Error: SA_CAPS is not JSON\\. It is ${shape}\\.$`));
+  assert.throws(caps(rule), new RegExp(`^Error: SA_CAPS is ${shape}\\.$`), "one rule, not in an array");
+  assert.throws(caps([rule, "USDG"]), /^Error: SA_CAPS rule 2 is not an object\./);
+  assert.throws(caps([{ ...rule, perpayment: "1" }]), /^Error: SA_CAPS rule 1 has no field "perpayment": its fields are chainId, asset, symbol, decimals, perPayment, perJob, perDay\.$/);
+  const { perDay: _perDay, ...noDay } = rule;
+  assert.throws(caps([noDay]), /^Error: SA_CAPS rule 1 has no perDay\.$/);
+  assert.throws(caps([{ ...rule, chainId: "4663" }]), /^Error: SA_CAPS rule 1: chainId is a chain id, a whole number\.$/);
+  assert.throws(caps([{ ...rule, asset: "0x1234" }]), /^Error: SA_CAPS rule 1: asset is not an address\.$/);
+  assert.throws(caps([{ ...rule, symbol: "" }]), /^Error: SA_CAPS rule 1: symbol is the token's symbol/);
+  assert.throws(caps([{ ...rule, decimals: 6.5 }]), /^Error: SA_CAPS rule 1: decimals is a whole number\.$/);
+  for (const perJob of ["5 USDG", "-1", 1.5, null]) assert.throws(caps([{ ...rule, perJob }]), /^Error: SA_CAPS rule 1: perJob is a whole number of the asset's smallest unit, such as "5000000"\.$/, String(perJob));
+});
+
+test("SA_LIMITS is a JSON object of the limits it replaces, and a misspelt field is refused rather than left at its default", () => {
+  assert.equal(load({ SA_LIMITS: '{"openQuotes": 3, "quoteIp": {"burst": 5}}' })().limits.quoteIp.burst, 5);
+  assert.throws(load({ SA_LIMITS: "{openQuotes: 3}" }), /^Error: SA_LIMITS is not JSON\. It is an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient and briefAll as \{ burst, perMinute \}, openQuotes and silences\.$/);
+  assert.throws(load({ SA_LIMITS: "[3]" }), /^Error: SA_LIMITS is an object whose fields replace the defaults/);
+  assert.throws(load({ SA_LIMITS: '{"openquotes": 3}' }), /^Error: SA_LIMITS has no field "openquotes": its fields are ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, openQuotes, silences\.$/);
+  assert.throws(load({ SA_LIMITS: '{"ip": {"burst": 5, "perminute": 1}}' }), /^Error: SA_LIMITS\.ip has no field "perminute": its fields are burst, perMinute\.$/);
+  assert.throws(load({ SA_LIMITS: '{"ip": 5}' }), /^Error: SA_LIMITS\.ip is \{ burst, perMinute \}\.$/);
+});
+
+test("SA_IDLE_SEATS keeps at most 20 seat agents ready", () => {
+  assert.equal(load({ SA_IDLE_SEATS: "20" })().idleSeats, 20);
+  assert.equal(load({ SA_IDLE_SEATS: "0" })().idleSeats, 0);
+  assert.throws(load({ SA_IDLE_SEATS: "200" }), /^Error: SA_IDLE_SEATS is a whole number from 0 to 20\.$/);
+});

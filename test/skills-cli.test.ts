@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,6 +89,19 @@ test("skills pack writes the bundle, which installs to the same hash, and prints
   assert.equal(await skillsMain(["pack", bad, "--out", join(dir(), "x.json")]), 1);
   assert.match(io.out(), /is refused/);
   assert.equal(await skillsMain(["pack", source, "--out"]), 2);
+
+  writeFileSync(out, "an older, longer bundle ".repeat(4_000));
+  assert.equal(await skillsMain(["pack", source, "--out", out]), 0, "a file already there is replaced");
+  assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), bundle);
+  const kept = join(dir(), "kept.txt");
+  writeFileSync(kept, "not a bundle\n");
+  const link = join(dir(), "link.json");
+  symlinkSync(kept, link);
+  for (const target of [link, dir()]) {
+    assert.equal(await skillsMain(["pack", source, "--out", target]), 1);
+    assert.match(io.err(), /is not a file\./);
+  }
+  assert.equal(readFileSync(kept, "utf8"), "not a bundle\n", "the write never follows a link");
 });
 
 test("skills hash prints the hash alone, and skills check --json prints the result", async (t) => {

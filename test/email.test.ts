@@ -219,7 +219,7 @@ test("the seat writes only to contacts; a client's list and a signed message's a
   assert.match(String(body.text), /Thanks<\/b> https:\/\/acme\.test\/doc\n\n--\nThis message was written by an AI agent working for a client of Shipped Agents\./);
   assert.match(String(body.html), /&lt;b&gt;Thanks&lt;\/b&gt; <a href="https:\/\/acme\.test\/doc">/);
   const sentHeaders = body.headers as Record<string, string>;
-  assert.match(sentHeaders["Message-ID"]!, new RegExp(`^<[0-9a-f-]{36}@${DOMAIN.replace(/\./g, "\\.")}>$`));
+  assert.match(sentHeaders["Message-ID"]!, new RegExp(`^<[0-9a-f-]{36}@${DOMAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>$`));
   assert.match(sentHeaders["List-Unsubscribe"]!, new RegExp(`^<mailto:${t.address}\\?subject=unsubscribe>, <https://desk\\.test/v1/mail/unsubscribe/[A-Za-z0-9_-]+>$`));
   assert.equal(sentHeaders["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
   assert.equal(headers.get("authorization"), "Bearer re_test_key_123");

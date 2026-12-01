@@ -1922,7 +1922,7 @@ Answers:
 
 ### `GET /v1/ops/alerts`
 
-What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.
+What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.
 
 Signed: **operator**.
 

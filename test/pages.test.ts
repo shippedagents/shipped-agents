@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { getAddress, type Address, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
-import type { ProductDetail } from "../src/catalog.ts";
+import { catalogPage, productPage, type ProductDetail } from "../src/catalog.ts";
 import { openRecord, type PublicRecord } from "../src/checkpoints.ts";
 import { USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
@@ -15,7 +15,7 @@ import type { QuoteVerdict } from "../src/evidence.ts";
 import { indexer, shippedRecords, type Indexer, type RecordOf } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { LEGEND, type Product } from "../src/marks.ts";
-import { mountRecord, pages, type PagesOptions } from "../src/pages.ts";
+import { mountRecord, pages, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
 import { policyOf } from "../src/policy.ts";
 import type { SkillRecord } from "../src/skills/seat.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -62,7 +62,7 @@ const verifyQuote = async (): Promise<QuoteVerdict> => {
 
 const build = (extra: Partial<PagesOptions> = {}) =>
   pages({ config, reads: w.reads, store, index, recordOf, books: ledgers, record, products: () => products, listing: (id) => (id === "shop" ? listing : null), skills: (id) => (id === ids.tdx ? skills : { current: [], history: [] }), desk: w.accounts.desk.address, excluded: () => [{ address: shippedClient, role: "operator" }], verifyQuote, fetchEvidence: async (url) => otherDocs.get(url) ?? Promise.reject(new Error("down")), ...extra });
-const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ");
+const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
 const fixturePins = () => pinsFor(store.agents.get(ids.tdx)!.evidence!);
 
@@ -212,6 +212,29 @@ test("while Intel's collateral cannot be fetched, the quote is shown as not chec
   store.db.exec("delete from quote_verdicts");
 });
 
+test("the catalog and product pages show a product's name and description without direction controls", async () => {
+  const reordered = { ...listing, name: "Shop\u202E 0x1234\u202C", description: "Sells\u2066 data\u2069 for\u200F research.\u061C" };
+  for (const html of [catalogPage([reordered]), productPage(reordered), (await build({ products: () => products.map((p) => (p.id === "shop" ? { ...p, name: reordered.name } : p)), listing: (id) => (id === "shop" ? reordered : null) }).productPage("shop"))!]) {
+    assert.doesNotMatch(html, /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u);
+    assert.ok(html.includes("Shop 0x1234") && html.includes("Sells data for research."));
+  }
+});
+
+test("Intel's verdict stands for a day: after that the quote is checked again, so a change in Intel's TCB data reaches the page", async () => {
+  const first = build();
+  store.db.exec("delete from quote_verdicts");
+  const outOfDate = async (): Promise<QuoteVerdict> => ({ ok: false, status: "OutOfDate", advisories: ["INTEL-SA-01404"] });
+  const at = (seconds: number) => () => Math.floor(Date.now() / 1000) + seconds;
+  const runtime = async (site: ReturnType<typeof build>) => (JSON.parse(JSON.stringify(await site.agentData(ids.tdx))) as { runtime: { state: string; quote: QuoteVerdict | null } }).runtime;
+  assert.equal((await runtime(first)).quote?.status, "UpToDate");
+  assert.equal((await runtime(build({ now: at(VERDICT_TTL - 3_600), verifyQuote: outOfDate }))).quote?.status, "UpToDate", "within the day the stored verdict stands");
+  const unreachable = await runtime(build({ now: at(VERDICT_TTL + 3_600), verifyQuote: async () => Promise.reject(new Error("PCCS unreachable")) }));
+  assert.deepEqual([unreachable.state, unreachable.quote], ["unchecked", null], "a verdict past its day is not shown while the collateral cannot be fetched");
+  const later = await runtime(build({ now: at(VERDICT_TTL + 3_600), verifyQuote: outOfDate }));
+  assert.deepEqual([later.state, later.quote?.status], ["failed", "OutOfDate"]);
+  store.db.exec("delete from quote_verdicts");
+});
+
 test("with every published value supplied and matching, the page says every check passed; a wrong one fails", async () => {
   const page = text((await build({ pins: fixturePins() }).agentPage(ids.tdx))!);
   assert.ok(page.includes("Every check passed."), page.slice(0, 400));
@@ -258,7 +281,7 @@ test("a product page shows earned first, commissioned apart, and the listing", (
   assert.ok(earned >= 0 && commissioned > earned);
   assert.doesNotMatch(page, /(^|[^.\d])(5|3\.5|6\.5) USDG/, "totals are never added together");
   assert.ok(page.includes("1 earned payment made on jobs for wallets Shipped Agents runs is left out of it."));
-  assert.ok(page.includes("Sells <data> for research.") && page.includes("shop.example.com") && page.includes("Approved versions"));
+  assert.ok(page.includes("Sells <data> for research.") && page.includes("Site shop.example.com") && page.includes("Hosts shop.example.com") && page.includes("Approved versions"));
   assert.ok(!page.includes("Related"), "two labels only");
   assert.ok(page.includes("Earned payments") && page.includes("Commissioned payments"));
 

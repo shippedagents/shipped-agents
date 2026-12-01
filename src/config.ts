@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { join } from "node:path";
 import { getAddress, isAddress, type Address } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
@@ -29,7 +30,8 @@ export interface Config {
   idleSeats: number;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null; perDay: number };
-  buy: { sellerUrl: string | null };
+  /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
+  buy: boolean;
   pccsUrl: string | undefined;
   /** Wallets whose signatures open /v1/ops and /metrics. */
   operators: Address[];
@@ -46,6 +48,8 @@ export interface Config {
   shutdownGrace: number;
   /** With an empty data directory, wait for an operator to send a backup before making any key. */
   restore: boolean;
+  /** Seconds between scheduled backups, 0 for none, and the folder they are kept in. */
+  backups: { every: number; dir: string };
   /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
   alerts: { webhook: string | null; secret: string | null };
   seats: SeatSettings;
@@ -114,6 +118,7 @@ export const DEFAULT_LIMITS: Limits = {
 
 const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUnits(env[key] ?? fallback, key);
 const DAY = 86_400;
+const MAX_IDLE_SEATS = 20;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -128,10 +133,10 @@ function prices(env: NodeJS.ProcessEnv, dev: boolean): Config["prices"] {
   return out;
 }
 
-function int(env: NodeJS.ProcessEnv, key: string, fallback: number, min = 0): number {
+function int(env: NodeJS.ProcessEnv, key: string, fallback: number, min = 0, max?: number): number {
   const raw = env[key];
   if (raw === undefined || raw === "") return fallback;
-  if (!/^\d+$/.test(raw) || Number(raw) < min) throw new Error(`${key} is a whole number of at least ${min}.`);
+  if (!/^\d+$/.test(raw) || Number(raw) < min || (max !== undefined && Number(raw) > max)) throw new Error(max === undefined ? `${key} is a whole number of at least ${min}.` : `${key} is a whole number from ${min} to ${max}.`);
   return Number(raw);
 }
 
@@ -146,11 +151,34 @@ function proxies(value: string | undefined): string[] {
   return entries;
 }
 
+/** Parses a JSON setting, or says which setting is not JSON and what it should hold. */
+function json(value: string, key: string, shape: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error(`${key} is not JSON. It is ${shape}.`);
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Throws for a field a JSON setting does not have, so a misspelt one is not left at its default. */
+function only(value: Record<string, unknown>, fields: readonly string[], where: string) {
+  const extra = Object.keys(value).find((k) => !fields.includes(k));
+  if (extra !== undefined) throw new Error(`${where} has no field ${JSON.stringify(extra)}: its fields are ${fields.join(", ")}.`);
+}
+
 function limits(value: string | undefined): Limits {
   if (!value) return DEFAULT_LIMITS;
-  const raw = JSON.parse(value) as Partial<Record<keyof Limits, unknown>>;
+  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient and briefAll as { burst, perMinute }, openQuotes and silences";
+  const raw = json(value, "SA_LIMITS", shape);
+  if (!isObject(raw)) throw new Error(`SA_LIMITS is ${shape}.`);
+  only(raw, Object.keys(DEFAULT_LIMITS), "SA_LIMITS");
   const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll"): Bucket => {
-    const b = { ...DEFAULT_LIMITS[key], ...(raw[key] as Partial<Bucket> | undefined) };
+    const given = raw[key];
+    if (given !== undefined && !isObject(given)) throw new Error(`SA_LIMITS.${key} is { burst, perMinute }.`);
+    if (given) only(given, ["burst", "perMinute"], `SA_LIMITS.${key}`);
+    const b = { ...DEFAULT_LIMITS[key], ...(given as Partial<Bucket> | undefined) };
     if (!(b.burst >= 1) || !(b.perMinute > 0)) throw new Error(`SA_LIMITS.${key} needs burst of at least 1 and perMinute above 0.`);
     return { burst: Number(b.burst), perMinute: Number(b.perMinute) };
   };
@@ -167,6 +195,33 @@ function address(env: NodeJS.ProcessEnv, key: string): Address | null {
   if (!value) return null;
   if (!isAddress(value, { strict: false })) throw new Error(`${key} is not an address.`);
   return getAddress(value);
+}
+
+const CAP_FIELDS = ["chainId", "asset", "symbol", "decimals", "perPayment", "perJob", "perDay"] as const;
+
+/** SA_CAPS: a JSON array of spending rules, each with exactly the fields of a rule, amounts in the asset's smallest unit. */
+function capsOf(value: string): AssetRule[] {
+  const shape = `a JSON array of spending rules, each with ${CAP_FIELDS.join(", ")}`;
+  const raw = json(value, "SA_CAPS", shape);
+  if (!Array.isArray(raw)) throw new Error(`SA_CAPS is ${shape}.`);
+  return raw.map((rule: unknown, i) => {
+    const at = `SA_CAPS rule ${i + 1}`;
+    if (!isObject(rule)) throw new Error(`${at} is not an object. SA_CAPS is ${shape}.`);
+    only(rule, CAP_FIELDS, at);
+    const missing = CAP_FIELDS.filter((k) => rule[k] === undefined);
+    if (missing.length) throw new Error(`${at} has no ${missing.join(", ")}.`);
+    const { chainId, asset, symbol, decimals } = rule;
+    if (!Number.isSafeInteger(chainId) || (chainId as number) < 1) throw new Error(`${at}: chainId is a chain id, a whole number.`);
+    if (typeof asset !== "string" || !isAddress(asset, { strict: false })) throw new Error(`${at}: asset is not an address.`);
+    if (typeof symbol !== "string" || !symbol) throw new Error(`${at}: symbol is the token's symbol, such as USDG.`);
+    if (!Number.isSafeInteger(decimals)) throw new Error(`${at}: decimals is a whole number.`);
+    const amount = (key: "perPayment" | "perJob" | "perDay") => {
+      const v = rule[key];
+      if ((typeof v === "string" && /^\d+$/.test(v)) || (Number.isSafeInteger(v) && (v as number) >= 0)) return BigInt(v as string | number);
+      throw new Error(`${at}: ${key} is a whole number of the asset's smallest unit, such as "5000000".`);
+    };
+    return { chainId: chainId as number, asset: getAddress(asset), symbol, decimals: decimals as number, perPayment: amount("perPayment"), perJob: amount("perJob"), perDay: amount("perDay") };
+  });
 }
 
 const list = (value: string | undefined): Address[] =>
@@ -186,15 +241,7 @@ const list = (value: string | undefined): Address[] =>
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const caps: AssetRule[] = env.SA_CAPS
-    ? (JSON.parse(env.SA_CAPS) as Record<string, string | number>[]).map((rule) => ({
-        chainId: Number(rule.chainId),
-        asset: getAddress(String(rule.asset)),
-        symbol: String(rule.symbol),
-        decimals: Number(rule.decimals),
-        perPayment: BigInt(rule.perPayment!),
-        perJob: BigInt(rule.perJob!),
-        perDay: BigInt(rule.perDay!),
-      }))
+    ? capsOf(env.SA_CAPS)
     : [
         { chainId: CHAIN_ID, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5_000_000n, perJob: 20_000_000n, perDay: 50_000_000n },
         // The dollar total across chains (SA_CAPS_TOTAL) defaults to the largest of each cap, so Base adds no exposure.
@@ -224,12 +271,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
+  const publicUrl = (env.SA_PUBLIC_URL ?? "http://localhost:8080").replace(/\/$/, "");
+  if (env.SA_PUBLIC_URL !== undefined && !(URL.canParse(publicUrl) && (publicUrl.startsWith("https://") || (dev && publicUrl.startsWith("http://"))))) throw new Error(dev ? "SA_PUBLIC_URL is the desk's address, an http or https URL such as http://127.0.0.1:8642." : "SA_PUBLIC_URL is the desk's https address, such as https://desk.shippedagents.com. Plain http is for development mode only.");
+  const dataDir = env.SA_DATA_DIR ?? "./data";
+  const backupEvery = int(env, "SA_BACKUP_EVERY", 0);
+  if (backupEvery > 0 && backupEvery < 3_600) throw new Error("SA_BACKUP_EVERY is a number of seconds of at least 3600, or 0 for no scheduled backups.");
+  const topupMin = usdg(env, "SA_TOPUP_MIN", "1");
+  const topupMax = usdg(env, "SA_TOPUP_MAX", "500");
+  if (topupMin > topupMax) throw new Error("SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered.");
   return {
-    dataDir: env.SA_DATA_DIR ?? "./data",
+    dataDir,
     dev,
     host,
     port: int(env, "SA_PORT", 8080, 1),
-    publicUrl: (env.SA_PUBLIC_URL ?? "http://localhost:8080").replace(/\/$/, ""),
+    publicUrl,
     chainId: int(env, "SA_CHAIN_ID", CHAIN_ID, 1),
     rpc: env.SA_RPC_URL || undefined,
     engagementRegistry: address(env, "SA_ENGAGEMENT_REGISTRY"),
@@ -241,10 +296,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
-    idleSeats: int(env, "SA_IDLE_SEATS", 1),
+    // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
+    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null, perDay: int(env, "SA_EMAIL_PER_DAY", 20) },
-    buy: { sellerUrl: env.SA_BUY_SELLER_URL ?? null },
+    buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
     operators: list(env.SA_OPERATORS),
     metricsToken: metricsToken === null ? null : Buffer.from(metricsToken, "hex"),
@@ -255,6 +311,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     limits: limits(env.SA_LIMITS),
     shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),
     restore: restore === "1",
+    backups: { every: backupEvery, dir: env.SA_BACKUP_DIR || join(dataDir, "backups") },
     alerts: { webhook, secret: webhookSecret },
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600),
@@ -264,8 +321,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       modelCap: usdg(env, "SA_SEAT_MODEL_CAP", "50"),
       spendCap: usdg(env, "SA_SEAT_SPEND_CAP", "50"),
       warnAt: percent(env, "SA_SEAT_WARN_PERCENT", 80),
-      topupMin: usdg(env, "SA_TOPUP_MIN", "1"),
-      topupMax: usdg(env, "SA_TOPUP_MAX", "500"),
+      topupMin,
+      topupMax,
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
   };
@@ -300,7 +357,7 @@ export function publicView(config: Config) {
     takesWork: config.model.apiKey !== null,
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),
-    buy: config.buy.sellerUrl !== null,
+    buy: config.buy,
     seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString() },
   };
 }

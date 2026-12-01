@@ -32,7 +32,7 @@ import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { HttpError } from "./skills/signed.ts";
 import { IllegalMove, type Store, type TaskRow } from "./store.ts";
-import { statementPage, type SeatUsage } from "./usage.ts";
+import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
 import { networkOf, resourceServer } from "./x402.ts";
 
 /** The public pages and machine-readable files, built in their own modules. */
@@ -427,7 +427,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");
     return c.json({ unsubscribed: true as const });
   });
-  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl)));
+  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);
   app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, ...ops }, gate));
