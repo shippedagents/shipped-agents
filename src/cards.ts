@@ -82,7 +82,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
       {
         id: "hire-job",
         name: "Hire an agent",
-        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund it through Shipped. The money is released when the reviewer you name accepts the work: Shipped's council, or a wallet of yours other than the client. If nobody accepts it, the money comes back to you.`,
+        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: Shipped's council, or a wallet of yours other than the client. A rejection pays you the price and the bond; if nobody rules in time, your price comes back to you and the bond to the agent.`,
         tags: ["job", "usdg", "robinhood-chain", "shipped"],
         examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: "10", deadline: 1_800_000_000, reviewer: "council" })],
         inputModes: ["application/json"],

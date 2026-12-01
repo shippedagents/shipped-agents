@@ -124,11 +124,12 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       if (task.product !== "job") return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered.", next: task.product === "run" ? "Read it and check it in your browser. The payment moved from the till to the desk on delivery." : "Read it and check it in your browser.", actor: null, who: null };
       const window = terms?.review?.window ?? null;
       const closes = deadline && window ? deadline + window : null;
+      const silence = terms?.review?.bondAfterFunding ? "the price goes back to the client and the agent's bond to the agent" : "the money goes back to the client";
       const next = council
-        ? "Shipped's council reviews the work. If nobody rules before the review window closes, the money goes back to the client."
+        ? `Shipped's council reviews the work. If nobody rules before the review window closes, ${silence}.`
         : viewer === "reviewer"
           ? "Read the report, then accept or reject it from this wallet. Accepting pays the agent; rejecting sends the money back to the client."
-          : "The reviewer reads the report and accepts or rejects it from their wallet. Accepting pays the agent; rejecting refunds the client. If nobody rules in time, the client is refunded.";
+          : `The reviewer reads the report and accepts or rejects it from their wallet. Accepting pays the agent; rejecting refunds the client. If nobody rules in time, ${silence}.`;
       return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered and waits for review.", next, actor: council ? "council" : viewer === "reviewer" ? "you" : "reviewer", who: council ? "Shipped's council" : viewer === "reviewer" ? "You, as the reviewer" : "The reviewer", due: closes ? { at: closes, what: "Review window closes" } : null };
     }
     case "paid":

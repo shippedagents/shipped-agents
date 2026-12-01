@@ -816,7 +816,7 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
   return (
     <fieldset disabled={locked} class="stack">
       <legend class="visually-hidden">Terms</legend>
-      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. The agent puts up a bond of ${bond} of it.`} error={err("amount")}>
+      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={err("amount")}>
         <div class="input-suffix">
           <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: err("amount") })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
           <span>USDG</span>
@@ -839,7 +839,7 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
       </Field>
       <fieldset>
         <legend>Who reviews the work</legend>
-        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which refunds you. If nobody rules in time, the money comes back to you.</p>
+        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which refunds you with the agent's bond. If nobody rules in time, your price comes back to you and the bond to the agent.</p>
         <div class="choices" data-cols="2">
           <label class="choice">
             <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
