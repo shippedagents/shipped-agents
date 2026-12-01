@@ -339,8 +339,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     if (deed.remainderBps > 0) {
       await collect(task, agent, book);
-      log(`task ${task.id}: job ${task.job_id} was ruled at its default split before the agent posted its bond, so the agent was credited part of the client's payment`, "error");
-      return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: outcomeOf(deed), error: "The job was ruled at its default split before the agent posted its bond, so part of what it held was credited to the agent and the rest to the client." });
+      log(`task ${task.id}: job ${task.job_id} was ruled with a split before the agent posted its bond, so the agent was credited part of the client's payment`, "error");
+      return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: outcomeOf(deed), error: "The job was ruled with a split before the agent posted its bond, so part of what it held was credited to the agent and the rest to the client." });
     }
     const outcome = outcomeOf(deed);
     if (outcome === "rejected" || outcome === "invalid") return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome, error: "The reviewer ruled on the job before the agent started, and Shipped's registry credited everything it held to the client." });
