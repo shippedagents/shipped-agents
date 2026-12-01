@@ -141,6 +141,9 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
   assert.deepEqual([closed.stamp.word, closed.actor], ["Closed", null]);
   const givenUp = phaseOf(task({ state: "refunded", outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." }), { terms: timed, viewer: "client" });
   assert.deepEqual([givenUp.stamp.word, givenUp.actor], ["Given up", "you"]);
+  assert.deepEqual(givenUp.steps.map((s) => s.state), ["done", "done", "stopped", "todo", "todo"], "given up before the payment was seen: the strip stops at the funding");
+  assert.deepEqual(phaseOf(task({ state: "refunded", outcome: "conceded", fundedAt: NOW - 600 }), { terms: timed, viewer: "client" }).steps.map((s) => s.state), ["done", "done", "done", "stopped", "todo"]);
+  assert.deepEqual(closed.steps.map((s) => s.state), ["done", "done", "stopped", "todo", "todo"]);
   assert.match(givenUp.line, /^The job was funded after the time by which the agent takes it/);
   assert.equal(givenUp.next, "The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet.");
   assert.equal(phaseOf(task({ state: "refunded", outcome: "rejected" }), { terms: timed, viewer: "other" }).stamp.word, "Refunded", "a job refunded by its ruling is not called given up");

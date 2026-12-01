@@ -57,8 +57,13 @@ const TRACKS: Record<TaskView["product"], { label: string; during: string[] }[]>
  * A stopped task does not say where it stopped, so its strip shows only what must have happened: the engagement of
  * a job, the payment of a run or seat once it settled.
  */
-function stepsOf(task: Pick<TaskView, "product" | "state" | "payment" | "fundedAt">): Step[] {
+function stepsOf(task: Pick<TaskView, "product" | "state" | "payment" | "fundedAt" | "outcome">): Step[] {
   const track = TRACKS[task.product];
+  // A job given up or closed unfunded stopped before its report: the strip stops after the funding it got.
+  if (task.product === "job" && task.state === "refunded" && (task.outcome === "conceded" || task.outcome === "unfunded")) {
+    const done = task.fundedAt ? 3 : 2;
+    return track.map((t, i) => ({ label: t.label, state: i < done ? "done" : i === done ? "stopped" : "todo" }));
+  }
   if (task.state === "failed") {
     const done = task.product === "job" ? 1 : task.payment?.settledTx ? 1 : 0;
     return track.map((t, i) => ({ label: t.label, state: i < done ? "done" : i === done ? "stopped" : "todo" }));
