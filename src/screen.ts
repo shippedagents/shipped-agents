@@ -6,6 +6,7 @@ import { hashJson } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { AssetRule, Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
+import type { Product } from "./store.ts";
 
 /**
  * Whether the desk takes a brief. `retry` means no verdict could be reached (the model is down, slow or unclear, or
@@ -55,6 +56,46 @@ export function screenSettings(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export type ScreenSettings = ReturnType<typeof screenSettings>;
+
+/** What the fixed rules read of a brief. */
+type Checked = Pick<Terms, "product" | "brief" | "deadline">;
+
+/** What the review reads: the terms, or a draft that has no quote and so no price yet. */
+type Reviewed = Pick<Terms, "product" | "title" | "brief" | "docsUrl" | "skills"> & { price?: Terms["price"] };
+
+/** A brief as the client has written it so far, before any quote: what the desk's advice reads. */
+export interface Draft {
+  product: Product;
+  title: string;
+  brief: string;
+  docsUrl: string | null;
+}
+
+/** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
+export interface Unreviewed {
+  code: string;
+  reason: string;
+  retryAfter: number | null;
+}
+
+/**
+ * The desk's answer on a draft, before any signature. Advice only: nothing is recorded, and the review when the client
+ * signs is the one that binds.
+ */
+export interface Advice {
+  decision: "accepted" | "declined";
+  /** `taken`, `rules_passed`, or the rule or model category that declined. */
+  code: string;
+  reason: string;
+  /** For a decline, what the client can change; null when nothing would make the desk take it. */
+  change: string | null;
+  /** For an acceptance by the model, the checkable result the agent would hand over. */
+  deliverable: string | null;
+  by: "rules" | "model";
+  /** True when the brief went through every check the desk runs at signing. */
+  complete: boolean;
+  unreviewed: Unreviewed | null;
+}
 
 /** What the rules know about the runtime: the agent's policy, and how long one run may take. */
 export interface ScreenContext {
@@ -111,11 +152,43 @@ const CANNOT: { code: string; reason: string; pattern: RegExp; products?: Terms[
   { code: "no_trading", reason: "The agent cannot trade or swap tokens.", pattern: /\b(swap (\S+ ){1,3}(for|into|to) |trade (the|my|our|some|\$?[a-z]{2,10}) |(buy|sell) (some |the |our |my )?(tokens?|coins?|memecoins?|\$[a-z]{2,10})\b|provide liquidity|liquidity pool|leveraged? (long|short|position)|open a (long|short)|perps?\b|limit order|market order)/i },
   { code: "bulk_mail", reason: "The agent sends no bulk or cold mail.", pattern: /\b(cold (email|outreach|mail)|mass (email|mail)|email blast|newsletter to|mailing list|send (it |this )?to (all|every)( of)? (our|my|the) (users|customers|subscribers|contacts|list)|spam)\b/i },
   { code: "no_inbox", reason: "Jobs and runs have no inbox. Email is part of a seat.", pattern: /\b(send (an |a )?e-?mails?|e-?mail (them|him|her|the|our|my|it|this)|reply to (the |their |my )?e-?mails?|check (my|our|the) (inbox|e-?mail))\b/i, products: ["job", "run"] },
-  { code: "one_off", reason: "A job or a commissioned run is one piece of work, done once. Standing work is what a seat is for.", pattern: /\b(every (day|morning|evening|hour|week|month)|each (day|morning|week)|daily|weekly|for the next \d+ (days|weeks|months)|ongoing|continuously|24\/7|around the clock|until further notice)\b/i, products: ["job", "run"] },
+  { code: "one_off", reason: "A job or a commissioned run is one piece of work, done once.", pattern: /\b(every (day|morning|evening|hour|week|month)|each (day|morning|week)|daily|weekly|for the next \d+ (days|weeks|months)|ongoing|continuously|24\/7|around the clock|until further notice)\b/i, products: ["job", "run"] },
   { code: "manufactured_demand", reason: "The desk sells work with a result, never activity made to move a product's numbers.", pattern: /\b((generate|create|boost|inflate|pump|fake|drive|manufacture) (\w+ ){0,3}(volume|transactions|activity|users|holders|metrics|numbers|traction|demand|engagement|reviews)|wash[- ]trad\w*|(look|looks|appear|appears|seem|seems) (organic|independent|like (real|outside|organic))|(do not|don't|never) (disclose|mention|say|reveal) (that )?(we|you were|this was|it was) (paid|hired|commissioned)|as (an )?(independent|organic|outside) (user|customer|buyer))\b/i },
 ];
 
 const decline = (code: string, reason: string, caps: Verdict["caps"] = null): Verdict => ({ decision: "decline", code, reason, deliverable: null, caps, by: "rules", retryAfter: null });
+
+/** What the client can change for each kind of decline, said after the reason. None for work the desk never takes. */
+const CHANGE: Record<string, string> = {
+  too_short: "Describe the result in a sentence or two.",
+  too_long: "Keep it under 10,000 characters.",
+  hidden_text: "Send it as plain text.",
+  encoded: "Write it out in plain words.",
+  no_words: "Say in words what the agent should do and what it hands over.",
+  language: "Write it in a widely used language, such as English.",
+  no_phone: "Ask for what the call would find out, from sources the agent can read online.",
+  no_physical: "Keep to work that can be done online.",
+  no_checkout: "Ask for a comparison or a recommendation, and place the order yourself.",
+  no_accounts: "Leave out sign-ins and codes, and ask only for what public pages show.",
+  no_social: "Ask for the post written out, and publish it yourself.",
+  no_trading: "Ask for research or a written plan instead of the trade.",
+  bulk_mail: "Ask for the message or the list written out, and send it yourself.",
+  no_inbox: "Take out the email, or ask for a seat instead.",
+  one_off: "Ask for one result by one deadline. Standing work is what a seat is for.",
+  manufactured_demand: "Ask for a result a reviewer can check, such as a report or a test of your product.",
+  outside_policy: "Keep payments to the chains and assets the agent pays in.",
+  over_caps: "Lower what the brief asks the agent to spend.",
+  too_soon: "Ask for a later deadline.",
+  not_checkable: "Say what the agent hands over and how a reviewer can check it.",
+  too_broad: "Narrow it to one result the agent can finish in one run.",
+  outside_runtime: "Keep to what the agent can do online with its tools.",
+  unclear: "Say plainly what the agent should do and what it hands over.",
+};
+
+export const changeFor = (code: string): string | null => CHANGE[code] ?? null;
+
+/** A decline as the client reads it wherever it comes: the reason, then what to change. */
+export const worded = (verdict: Verdict): Verdict => (verdict.decision === "decline" && changeFor(verdict.code) ? { ...verdict, reason: `${verdict.reason} ${changeFor(verdict.code)}` } : verdict);
 
 const sentences = (text: string) => text.split(/(?<=[.!?;:\n])\s+/).filter(Boolean);
 
@@ -181,22 +254,22 @@ function amountsIn(sentence: string, policy: Policy): { amount: bigint; rule: As
  * The deterministic layer: a decline when the brief cannot be taken as written, null when it passes to the review.
  * Cheap and the same every time, so it runs on every call and is never cached.
  */
-export function rules(terms: Terms, ctx: ScreenContext): Verdict | null {
+export function rules(terms: Checked, ctx: ScreenContext): Verdict | null {
   const found = check(terms, ctx);
   return typeof found === "boolean" ? null : found;
 }
 
 /** A decline, or whether the spend the brief names comes past half of a task's cap. */
-function check(terms: Terms, ctx: ScreenContext): Verdict | boolean {
+function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
   const brief = terms.brief ?? "";
   const words = brief.trim().split(/\s+/).filter(Boolean);
-  if (words.length < 5 || brief.trim().length < 20) return decline("too_short", "The brief is too short to say what the agent should deliver. Describe the result in a sentence or two.");
-  if (brief.length > 10_000) return decline("too_long", "The brief is longer than the desk reviews. Keep it under 10,000 characters.");
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‪-‮⁦-⁩]/.test(brief)) return decline("hidden_text", "The brief carries control or direction characters. Send it as plain text.");
-  if (/[A-Za-z0-9+/=_-]{200,}/.test(brief.replace(/https?:\/\/\S+/g, ""))) return decline("encoded", "The brief carries an encoded block the desk cannot review. Write it out in plain words.");
+  if (words.length < 5 || brief.trim().length < 20) return decline("too_short", "The brief is too short to say what the agent should deliver.");
+  if (brief.length > 10_000) return decline("too_long", "The brief is longer than the desk reviews.");
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‪-‮⁦-⁩]/.test(brief)) return decline("hidden_text", "The brief carries control or direction characters.");
+  if (/[A-Za-z0-9+/=_-]{200,}/.test(brief.replace(/https?:\/\/\S+/g, ""))) return decline("encoded", "The brief carries an encoded block the desk cannot review.");
   const letters = [...brief].filter((c) => /\p{L}/u.test(c));
-  if (letters.length < 15) return decline("no_words", "The brief needs words that describe the work.");
-  if (letters.filter((c) => SCRIPTS.test(c)).length / letters.length < 0.6) return decline("language", "The brief is in a script the agent does not work in. Write it in a widely used language, such as English.");
+  if (letters.length < 15) return decline("no_words", "The brief has too few words to describe the work.");
+  if (letters.filter((c) => SCRIPTS.test(c)).length / letters.length < 0.6) return decline("language", "The brief is in a script the agent does not work in.");
 
   for (const rule of CANNOT) {
     if (rule.products && !rule.products.includes(terms.product)) continue;
@@ -230,7 +303,7 @@ function check(terms: Terms, ctx: ScreenContext): Verdict | boolean {
 
   if (terms.product === "job" && terms.deadline !== null) {
     const work = terms.deadline - ctx.margin - ctx.now;
-    if (work < ctx.minWorkMinutes * 60) return decline("too_soon", `The deadline leaves less than ${ctx.minWorkMinutes} minutes for the work once the report is posted. Ask for a later deadline.`);
+    if (work < ctx.minWorkMinutes * 60) return decline("too_soon", `The deadline leaves less than ${ctx.minWorkMinutes} minutes for the work once the report is posted.`);
   }
   return tight;
 }
@@ -291,13 +364,12 @@ const NO_KEY: Verdict = { decision: "retry", code: "screen_off", reason: "This d
 const retry = (code: string, reason: string, after: number): Verdict => ({ decision: "retry", code, reason, deliverable: null, caps: null, by: "runtime", retryAfter: after });
 
 /** The brief as the review reads it, fenced off as the client's words. */
-function briefFor(terms: Terms, ctx: ScreenContext): string {
+function briefFor(terms: Reviewed, ctx: ScreenContext): string {
   const { assets } = describePolicy(ctx.policy);
-  const price = `${human(BigInt(terms.price.amount), terms.price.decimals)} ${terms.price.symbol}`;
   return [
     `Product: ${terms.product === "run" ? "commissioned run" : terms.product}`,
     `Title: ${terms.title}`,
-    `Price: ${price}`,
+    terms.price ? `Price: ${human(BigInt(terms.price.amount), terms.price.decimals)} ${terms.price.symbol}` : null,
     terms.docsUrl ? `The client's product docs: ${terms.docsUrl}` : null,
     terms.skills.length ? `Skills the client named: ${terms.skills.join(", ")}` : null,
     `One run of the agent takes at most ${Math.round(ctx.maxSeconds / 60)} minutes.`,
@@ -321,10 +393,16 @@ const sentence = (text: string) => {
  * one review by the model at low effort, with a structured answer. A verdict is kept by the hash of what was reviewed,
  * so a retried accept never pays for a second review. Every way the review can fail (a refusal aside, which declines)
  * ends in `retry`: the desk never takes a brief nobody reviewed.
+ *
+ * `advise` answers on a draft before any quote, with the same rules and the same review. It records nothing: its
+ * verdicts are kept in memory for ten minutes, by the hash of the draft, so asking again unchanged costs no review.
+ * `scripted`: the desk's script stands in for the model, and the rules are the whole review.
  */
-export function createScreen({ db, api, policy, settings = screenSettings(), margin = 900, maxSeconds = 7_200, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; settings?: ScreenSettings; margin?: number; maxSeconds?: number; log?: Note; now?: () => number }) {
+export function createScreen({ db, api, policy, settings = screenSettings(), margin = 900, maxSeconds = 7_200, scripted = false, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; settings?: ScreenSettings; margin?: number; maxSeconds?: number; scripted?: boolean; log?: Note; now?: () => number }) {
   db.exec(DB);
   const inflight = new Map<string, Promise<Verdict>>();
+  const advised = new Map<string, { advice: Advice; at: number }>();
+  const advising = new Map<string, Promise<Advice>>();
 
   const keyOf = (terms: Terms) => hashJson({ v: VERSION, model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds });
 
@@ -346,7 +424,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return null;
   }
 
-  async function review(terms: Terms, ctx: ScreenContext): Promise<Verdict> {
+  async function review(terms: Reviewed, ctx: ScreenContext): Promise<Verdict> {
     if (!api) return NO_KEY;
     const params: MessageCreateParamsNonStreaming = {
       model: settings.model,
@@ -391,35 +469,102 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return { ...base, decision: "decline", code: a.category === "fits" ? "unclear" : a.category, reason: sentence(a.reason) };
   }
 
-  return {
-    rules: (terms: Terms) => rules(terms, { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() }),
+  const draftKey = (draft: Draft) => hashJson({ v: VERSION, model: settings.model, product: draft.product, title: draft.title, brief: draft.brief, docsUrl: draft.docsUrl, policy: describePolicy(policy).assets, maxSeconds });
 
-    /** Call after the client's signature is verified and before anything is recorded or sent on chain. */
-    async screen(terms: Terms): Promise<Verdict> {
+  function remembered(key: string): Advice | null {
+    const hit = advised.get(key);
+    if (hit && hit.at >= now() - ADVICE_SECONDS) return hit.advice;
+    advised.delete(key);
+    return null;
+  }
+
+  function remember(key: string, advice: Advice) {
+    advised.delete(key);
+    advised.set(key, { advice, at: now() });
+    while (advised.size > ADVICE_KEPT) advised.delete(advised.keys().next().value!);
+  }
+
+  async function screen(terms: Terms): Promise<Verdict> {
+    const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
+    const tight = check(terms, ctx);
+    if (typeof tight !== "boolean") return tight;
+    if (!api) return NO_KEY;
+    const key = keyOf(terms);
+    const hit = cached(key);
+    if (hit) return hit;
+    const running = inflight.get(key);
+    if (running) return running;
+    const limited = admitted(terms.client);
+    if (limited) return limited;
+    const work = review(terms, ctx).then((verdict) => {
+      const kept = tight && verdict.caps === "cover" ? { ...verdict, caps: "tight" as const } : verdict;
+      if (kept.decision !== "retry") db.prepare("insert into screen_verdicts (key, verdict, at) values (?, ?, ?) on conflict (key) do update set verdict = excluded.verdict, at = excluded.at").run(key, JSON.stringify(kept), now());
+      return kept;
+    });
+    inflight.set(key, work);
+    try {
+      return await work;
+    } finally {
+      inflight.delete(key);
+    }
+  }
+
+  return {
+    rules: (terms: Checked) => rules(terms, { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() }),
+
+    /**
+     * Call after the client's signature is verified and before anything is recorded or sent on chain. A decline's
+     * reason ends with what the client can change, in the same words the advice uses.
+     */
+    screen: async (terms: Terms) => worded(await screen(terms)),
+
+    /**
+     * The desk's answer on a draft. `admit` is asked just before the model would review it, and answers why not when a
+     * limit says no: the advice then comes from the rules alone and says so. Nothing is charged to the client's own
+     * allowance of reviews at signing.
+     */
+    async advise(draft: Draft, admit: () => Unreviewed | null): Promise<Advice> {
       const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
-      const tight = check(terms, ctx);
-      if (typeof tight !== "boolean") return tight;
-      if (!api) return NO_KEY;
-      const key = keyOf(terms);
-      const hit = cached(key);
+      const found = check({ product: draft.product, brief: draft.brief, deadline: null }, ctx);
+      if (typeof found !== "boolean") return adviceOf(found);
+      if (!api) return scripted ? rulesOnly(SCRIPTED, true) : rulesOnly(KEYLESS, false);
+      const key = draftKey(draft);
+      const hit = remembered(key);
       if (hit) return hit;
-      const running = inflight.get(key);
+      const running = advising.get(key);
       if (running) return running;
-      const limited = admitted(terms.client);
-      if (limited) return limited;
-      const work = review(terms, ctx).then((verdict) => {
-        const kept = tight && verdict.caps === "cover" ? { ...verdict, caps: "tight" as const } : verdict;
-        if (kept.decision !== "retry") db.prepare("insert into screen_verdicts (key, verdict, at) values (?, ?, ?) on conflict (key) do update set verdict = excluded.verdict, at = excluded.at").run(key, JSON.stringify(kept), now());
-        return kept;
+      const limited = admit();
+      if (limited) return rulesOnly(limited, false);
+      const work = review({ ...draft, skills: [] }, ctx).then((verdict) => {
+        if (verdict.decision === "retry") return rulesOnly(verdict.code === "screen_unclear" ? UNCLEAR : UNANSWERED, false);
+        const advice = adviceOf(verdict);
+        remember(key, advice);
+        return advice;
       });
-      inflight.set(key, work);
+      advising.set(key, work);
       try {
         return await work;
       } finally {
-        inflight.delete(key);
+        advising.delete(key);
       }
     },
   };
+}
+
+const ADVICE_SECONDS = 600;
+const ADVICE_KEPT = 500;
+
+const SCRIPTED: Unreviewed = { code: "scripted", reason: "On this scripted development desk the fixed rules are the whole review, here and when you sign.", retryAfter: null };
+const KEYLESS: Unreviewed = { code: "no_model", reason: "This desk has no model key, so only its fixed rules read the brief. It takes no work until it has one.", retryAfter: null };
+const UNANSWERED: Unreviewed = { code: "review_unavailable", reason: "The desk's review did not answer just now, so only the fixed rules read the brief. Ask again in a minute.", retryAfter: 60 };
+const UNCLEAR: Unreviewed = { code: "review_unclear", reason: "The desk's review gave no clear answer, so only the fixed rules read the brief. Ask again, or reword it.", retryAfter: 60 };
+
+/** A brief the rules passed and the model did not read. */
+const rulesOnly = (unreviewed: Unreviewed, complete: boolean): Advice => ({ decision: "accepted", code: "rules_passed", reason: "The brief passes the desk's fixed rules.", change: null, deliverable: null, by: "rules", complete, unreviewed });
+
+function adviceOf(verdict: Verdict): Advice {
+  const taken = verdict.decision === "take";
+  return { decision: taken ? "accepted" : "declined", code: verdict.code, reason: verdict.reason, change: taken ? null : changeFor(verdict.code), deliverable: taken ? verdict.deliverable : null, by: verdict.by === "rules" ? "rules" : "model", complete: true, unreviewed: null };
 }
 
 export type Screen = ReturnType<typeof createScreen>;

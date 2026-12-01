@@ -1,0 +1,64 @@
+import type { Context, Hono } from "hono";
+import { z } from "zod";
+import type { Bucket, Config } from "./config.ts";
+import { DeskError } from "./errors.ts";
+import type { Limiter } from "./limits.ts";
+import { address, quoteRequest } from "./quote.ts";
+import type { Advice, Draft, Unreviewed } from "./screen.ts";
+
+export type Advise = (draft: Draft, admit: () => Unreviewed | null) => Promise<Advice>;
+
+const [job, run, seat] = quoteRequest.options;
+const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
+
+/** A brief as the client has written it before asking for a quote: the same fields, and the same limits, as a quote. */
+export const draftRequest = z.discriminatedUnion(
+  "product",
+  [
+    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, client }),
+    z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
+    z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
+  ],
+  { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) },
+);
+
+export type DraftRequest = z.infer<typeof draftRequest>;
+
+/** The title each product's terms carry, so the review reads a draft as it would read the quote. */
+export function draftOf(request: DraftRequest): Draft {
+  if (request.product === "job") return { product: "job", title: request.title, brief: request.brief, docsUrl: null };
+  if (request.product === "run") return { product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl };
+  return { product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null };
+}
+
+const wait = (s: number) => (s < 120 ? `${s} seconds` : `${Math.ceil(s / 60)} minutes`);
+
+/**
+ * POST /v1/briefs/check: the desk's advice on a brief before any quote or signature. The fixed rules always answer.
+ * The model reviews a brief they pass while the asking address, the wallet it names and the desk as a whole each have
+ * reviews left in their own buckets, kept apart from the reviews a wallet's signatures spend; past any of them the
+ * rules answer alone and say why.
+ */
+export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf }: { advise: Advise; limits: Limiter; buckets: Pick<Config["limits"], "briefIp" | "briefClient" | "briefAll">; callerOf: (c: Context) => string }) {
+  app.post("/v1/briefs/check", async (c) => {
+    const body: unknown = await c.req.json().catch(() => {
+      throw new DeskError(400, "bad_request", "The body is not JSON.");
+    });
+    const parsed = draftRequest.safeParse(body, { error: (issue) => (issue.code === "invalid_type" && issue.input === undefined ? `Send ${String(issue.path?.at(-1) ?? "it")} as well.` : undefined) });
+    if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
+    const request = parsed.data;
+    if (request.product === "run" && request.client && request.ownPayees.includes(request.client)) throw new DeskError(400, "bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
+    const who = request.client?.toLowerCase();
+    const admit = (): Unreviewed | null => {
+      const checks: [string, Bucket, string | null][] = [[`brief-ip:${callerOf(c)}`, buckets.briefIp, "This address"], ...(who ? [[`brief-client:${who}`, buckets.briefClient, "This wallet"] as [string, Bucket, string]] : []), ["brief-all", buckets.briefAll, null]];
+      for (const [key, bucket, asker] of checks) {
+        const take = limits.take(key, bucket);
+        if (take.ok) continue;
+        if (!asker) return { code: "checks_busy", reason: "The desk is reviewing many briefs right now, so only the fixed rules read this one. Ask again in a few minutes.", retryAfter: take.retryAfter };
+        return { code: "check_limit", reason: `${asker} has asked for many reviews in a short time, so only the fixed rules read the brief. Ask again in ${wait(take.retryAfter)}.`, retryAfter: take.retryAfter };
+      }
+      return null;
+    };
+    return c.json(await advise(draftOf(request), admit));
+  });
+}

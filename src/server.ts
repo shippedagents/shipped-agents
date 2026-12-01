@@ -155,7 +155,9 @@ export async function boot(config: Config, options: BootOptions) {
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings, gas };
   const { margin, maxSeconds } = workerSettings();
-  const screen = options.screen?.(early) ?? createScreen({ db: store.db, api: screenApi(config.model.apiKey), policy, margin, maxSeconds, log: (message, level = "info") => log[level](message) }).screen;
+  // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
+  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })) });
   const parts: Parts = { ...early, desk };
@@ -283,6 +285,7 @@ export async function boot(config: Config, options: BootOptions) {
     seatSkills,
     mail,
     facilitator,
+    advise: screening.advise,
     limits,
     auth,
     ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail, alerts },
