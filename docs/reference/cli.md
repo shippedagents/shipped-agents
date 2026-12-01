@@ -156,7 +156,7 @@ Exit codes:
 ### `hire job`
 
 ```text
-Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
+Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]...
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -173,6 +173,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
+  --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
+                        more, up to 20. Skills that need a secret come with a seat only.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
   --wait                Follow the task until it is delivered or ends.
 

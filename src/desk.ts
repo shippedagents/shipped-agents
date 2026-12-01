@@ -201,11 +201,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     store.quotes.expire();
     const pins: CatalogPin[] = [];
     if (request.product !== "run" && request.skills.length > 0) {
-      if (!catalog) throw new DeskError(400, "unknown_skills", "This desk lists no catalog skills.");
-      const { found, missing } = catalog.resolve(request.skills);
+      const { found, missing } = catalog?.resolve(request.skills) ?? { found: [], missing: [...request.skills] };
       if (missing.length) throw new DeskError(400, "unknown_skills", `Nothing is listed in the catalog as ${missing.join(", ")}. Pick skills from ${config.publicUrl}/v1/catalog${request.product === "seat" ? ", or upload your own once the seat is yours" : ""}.`);
       if (request.product === "job") {
-        const keyed = found.filter((l) => catalog.secretsOf(l.id, l.version).length > 0).map((l) => l.id);
+        const keyed = found.filter((l) => catalog!.secretsOf(l.id, l.version).length > 0).map((l) => l.id);
         if (keyed.length) throw new DeskError(400, "skill_needs_secrets", `${keyed.join(", ")} ${keyed.length === 1 ? "needs a secret, such as an API key," : "need secrets, such as API keys,"} which only a monthly seat can hold. Take a seat to use ${keyed.length === 1 ? "it" : "them"}, or pick other skills for the job.`);
       }
       for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
@@ -256,13 +255,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const at = catalog?.skillAt(pin.id, pin.version);
       if (at && at.hash.toLowerCase() === pin.hash.toLowerCase()) continue;
       const now = catalog?.resolve([pin.id]).found[0];
-      throw new DeskError(
-        409,
-        "skill_changed",
-        now
-          ? `This quote names the catalog skill ${pin.id} at version ${pin.version}, which is no longer offered. Version ${now.version} is listed now. Nothing was recorded or charged. Read version ${now.version} in the catalog, then ask for a new quote.`
-          : `This quote names the catalog skill ${pin.id}, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it.`,
-      );
+      if (!now) throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id}, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it.`);
+      throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id} at version ${pin.version}, which is no longer offered. Version ${now.version} is listed now. Nothing was recorded or charged. Read version ${now.version} in the catalog, then ask for a new quote.`);
     }
   }
 

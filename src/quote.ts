@@ -202,11 +202,11 @@ export function priceOf(request: QuoteRequest, config: Config): bigint {
   return amount;
 }
 
-/** The pins for `skills`, in their order. A skill the desk did not pin is not listed, and the quote is refused. */
+/** The pins for `skills`, in their order. The desk pins every skill it resolved before it builds the quote. */
 function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): CatalogPin[] {
   return skills.map((id) => {
     const pin = pins.find((p) => p.id === id);
-    if (!pin) throw new QuoteError("unknown_skills", `Nothing is listed in the catalog as ${id}.`);
+    if (!pin) throw new Error(`The desk named no catalog version for ${id}.`);
     return { id, version: pin.version, skillVersion: pin.skillVersion, hash: pin.hash.toLowerCase() };
   });
 }

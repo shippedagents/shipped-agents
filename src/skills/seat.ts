@@ -241,7 +241,8 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     /** Picks a listed catalog skill, or moves a picked one to the version listed now, or to the version `pin` names. */
     select(agentId: string, product: string, pin?: CatalogPin) {
       const live = pin ? pinned(pin) : liveOf(product);
-      if (!live) throw new SeatSkillError(404, "not_listed", pin ? `The catalog no longer offers ${product} at version ${pin.version}.` : `Nothing is listed in the catalog as ${product}.`);
+      if (!live && !pin) throw new SeatSkillError(404, "not_listed", `Nothing is listed in the catalog as ${product}.`);
+      if (!live) throw new SeatSkillError(404, "not_listed", `The catalog no longer offers ${product} at version ${pin!.version}.`);
       if (uploads(dataDir, agentId).includes(product)) throw new SeatSkillError(409, "name_taken", `This seat has its own skill named ${product}. Remove it first.`);
       if (builtinNames().includes(product)) throw new SeatSkillError(409, "name_taken", `${product} is a built-in skill.`);
       const prev = one<{ version: number }>("select version from seat_catalog where agent_id = ? and product = ?", agentId, product);
