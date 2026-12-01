@@ -80,8 +80,17 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
 /** The rulings a reviewer is paid for when its ruling stands: accepted, rejected, partial and invalid. */
 const REVIEWED = new Set([1, 2, 3, 4]);
+/** The reviewer ruled that the job cannot be judged, and it settled at its default split. */
+const INVALID_RULING = 4;
 /** Nobody ruled in time, and the job settled at its default split. */
 const DEFAULT_RULING = 6;
+/**
+ * How long after its fund-by time a payment that landed by then is still taken: the desk looks at a waiting job every
+ * 20 s, so it can see such a payment a little after the time has passed.
+ */
+const SEEN_LATE = 60;
+/** What a client is told while its funded job waits for the agent. */
+const WAITING = "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you.";
 /** Why a bond's ledger entry failed when its transaction never landed: the bond may be posted again. */
 const DID_NOT_LAND = "The bond did not land.";
 /** How long the operator's alerts show a client the agent paid back. */
@@ -98,16 +107,38 @@ type Deed = { ruling: number; remainderBps: number; feeBps: number; overturned: 
  * returns no more than the bond, so it is no revenue, and its fee comes out of the bond.
  */
 export function payoutOf(deed: Deed, bond: bigint) {
-  const bps = (units: bigint, share: number | bigint) => (units * BigInt(share)) / 10_000n;
-  const min = (a: bigint, b: bigint) => (a < b ? a : b);
-  const reviewed = !deed.overturned && deed.terms.verifierFee > 0n && REVIEWED.has(deed.ruling) && [deed.terms.verifier, deed.terms.backupVerifier].some((a) => isAddressEqual(a, deed.ruledBy));
-  const reviewer = reviewed ? min(deed.terms.verifierFee, bps(deed.balance, 1_000)) : 0n;
+  const reviewer = reviewerFeeOf(deed);
   const share = bps(deed.balance - reviewer, deed.remainderBps);
   const fee = bps(share, deed.feeBps);
   const credit = share - fee;
   const bondBack = min(bond, credit);
   const bondFee = min(bps(min(share, bond), deed.feeBps), fee);
   return { credit, bondBack, revenue: credit - bondBack, reviewerFee: bps(deed.balance, deed.remainderBps) - share, registryFee: fee - bondFee, bondFee };
+}
+
+const bps = (units: bigint, share: number | bigint) => (units * BigInt(share)) / 10_000n;
+const min = (a: bigint, b: bigint) => (a < b ? a : b);
+
+/** The reviewer's fee taken off the whole job before its split: at most a tenth of it, for a ruling of its own that stands. */
+function reviewerFeeOf(deed: Deed) {
+  const reviewed = !deed.overturned && deed.terms.verifierFee > 0n && REVIEWED.has(deed.ruling) && [deed.terms.verifier, deed.terms.backupVerifier].some((a) => isAddressEqual(a, deed.ruledBy));
+  return reviewed ? min(deed.terms.verifierFee, bps(deed.balance, 1_000)) : 0n;
+}
+
+/**
+ * What the agent pays back when a job settled at its default split, after nobody ruled or a ruling that it cannot be
+ * judged, and the split credited the agent a share of what the job held. The agent keeps its own posted bond, less
+ * Shipped's fee on it, and nothing else. Its share of the price and that bond beyond the bond (all of it, when it posted
+ * none) goes back whole, Shipped's fee on it included. Its share of anything paid in beyond the price and the bond goes
+ * back less Shipped's fee on that part: the agent never pays the fee on money it was not owed.
+ */
+export function paybackOf(deed: Deed, price: bigint, posted: bigint) {
+  const reviewer = reviewerFeeOf(deed);
+  const share = bps(deed.balance - reviewer, deed.remainderBps);
+  const core = bps(min(deed.balance, price + posted) - reviewer, deed.remainderBps);
+  const fee = bps(share, deed.feeBps);
+  const coreFee = bps(core, deed.feeBps);
+  return { owe: (core > posted ? core - posted : 0n) + (share - core) - (fee - coreFee), share, fee, coreFee };
 }
 const funded = getAbiItem({ abi: deedsAbi, name: "Funded" });
 const identity = (value: unknown) => value;
@@ -169,7 +200,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const polled = new Map<string, number>();
   const collecting = new Map<string, Promise<void>>();
   /** Clients an agent owes for a job that settled at its default split, while the agent holds too little to pay them. */
-  const owing = new Map<string, { amount: bigint; since: number; bonded: boolean }>();
+  const owing = new Map<string, { amount: bigint; since: number }>();
   /** Agents holding too little ETH for the next step of a job, by agent. */
   const starved = new Map<string, { address: Address; need: bigint; since: number; what: string }>();
   const bonding = new Map<string, Promise<unknown>>();
@@ -179,8 +210,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** The bond the agent posted on the task's job, as its ledger records it: nothing when it posted none. */
   const bondPosted = (book: Ledger, task: TaskRow) => book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").filter((e) => e.status === "settled").reduce((sum, e) => sum + BigInt(e.amount), 0n);
-  /** The last moment the agent takes the job: the time in the terms the client signed, or the desk's rule for older terms. */
-  const takeByOf = (terms: Terms) => terms.review?.fundBy ?? terms.deadline! - config.minWorkSeconds;
+  /** The last moment the agent takes the job: the fund-by time the client signed, or for older terms the run's cut-off. */
+  const takeByOf = (terms: Terms) => terms.review?.fundBy ?? terms.deadline! - settings.margin;
+  /** Whether another task holds the agent: one at work or waiting its turn, or a bond on its way into another job. */
+  const busyWith = (task: TaskRow) => running.has(task.agent_id) || store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && (t.state === "working" || (t.state === "awaiting_funds" && t.bond_seq !== null)));
 
   /**
    * Whether the agent holds the ETH for `units` of gas at what gas costs now. When it does not, nothing is sent, the
@@ -199,9 +232,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /**
-   * A job opens with nothing locked. Once it holds the client's price, and early enough to leave the run the time it
-   * needs (`fundBy` in the terms), the agent posts its bond and the work starts. Later, it posts nothing and gives the
-   * job up, so the client is credited its whole payment; a job never funded by then is closed, and nothing moves.
+   * A job opens with nothing locked. Once it holds the client's price, paid by the fund-by time in the terms (judged by
+   * the block it landed in), the agent posts its bond and the work starts, as soon as no other task holds the agent.
+   * Paid later, or still waiting for the agent when the time has passed, it posts nothing and gives the job up, so the
+   * client is credited its whole payment; a job never funded by then is closed, and nothing moves.
    */
   async function watchFunding(task: TaskRow, agent: Agent) {
     const job = await agent.shipped.jobs.get(task.job_id!);
@@ -220,24 +254,49 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       store.tasks.move(task.id, "awaiting_funds", "working", { intent_block: null });
       return;
     }
-    if (now() > takeByOf(terms)) {
+    const takeBy = takeByOf(terms);
+    if (now() > takeBy) {
       if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." });
       if (!priceIn) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the agent to take it, so the agent closed it and what it held was credited to the client." });
       if (bonded) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
-      return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
+      if (now() > takeBy + SEEN_LATE) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
+      if (!(await fundedBy(task.job_id!, price, escrow, takeBy))) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
     }
     if (!priceIn) return;
     if (escrow >= price + bond) return startUnseen(task, agent, book);
     // A bond the chain refused, or the agent could not cover, is not tried again: the job is given up.
     if (book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "failed" && book.status(e.seq).reason !== DID_NOT_LAND)) return cannotBond(task, agent);
-    await postBond(task, agent, book, bond);
+    await inTurn(agent, () => postBond(store.tasks.get(task.id)!, agent, book, bond));
+  }
+
+  /**
+   * Whether the job held `price` at the end of the last block stamped at or before `at`. While a job is open money only
+   * comes in, so what it holds now less what came in after that block is what it held then.
+   */
+  async function fundedBy(jobId: string, price: bigint, escrow: bigint, at: number) {
+    const head = await chains.reads.getBlock({ blockTag: "latest" });
+    if (Number(head.timestamp) <= at) return escrow >= price;
+    const stamp = async (n: bigint) => Number((await chains.reads.getBlock({ blockNumber: n })).timestamp);
+    let [lo, hi, step] = [head.number, head.number, 64n];
+    while (lo > 0n && (await stamp(lo)) > at) {
+      hi = lo;
+      lo = lo > step ? lo - step : 0n;
+      step *= 2n;
+    }
+    while (hi - lo > 1n) {
+      const mid = (lo + hi) / 2n;
+      if ((await stamp(mid)) > at) hi = mid;
+      else lo = mid;
+    }
+    const later = await chains.reads.getLogs({ address: DEEDS, event: funded, args: { deedId: BigInt(jobId) }, fromBlock: lo + 1n, toBlock: head.number });
+    return escrow - later.reduce((sum, l) => sum + (l.args.amount ?? 0n), 0n) >= price;
   }
 
   /** The agent concedes the job, which credits the client everything it holds, and the task ends as `record` says. */
   async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }) {
     if (!(await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
     await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
-    store.tasks.move(task.id, "awaiting_funds", "refunded", { ...record, intent_block: null, bond_seq: null });
+    store.tasks.move(task.id, "awaiting_funds", "refunded", { ...record, notice: null, intent_block: null, bond_seq: null });
   }
 
   const cannotBond = (task: TaskRow, agent: Agent) => giveUp(task, agent, "The agent could not post its bond.", { outcome: "conceded", error: "The agent could not post its bond, so it gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
@@ -257,24 +316,26 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         log(`task ${task.id}: the bond in ${tx} could not be booked: ${(error as Error).message.slice(0, 200)}`, "error");
       }
     } else log(`task ${task.id}: job ${task.job_id} holds its price and the bond's amount without the agent's bond, and the work starts`, "warn");
-    store.tasks.move(task.id, "awaiting_funds", "working", { intent_block: null, bond_seq: null });
+    store.tasks.move(task.id, "awaiting_funds", "working", { intent_block: null, bond_seq: null, notice: null });
   }
 
   /**
    * How a job that ended while it waited on its funding is recorded: settled by its reviewer, conceded by the agent, or
-   * settled by anyone at its default split, in which case the agent keeps its own bond and nothing else.
+   * settled at its default split, by anyone after the review window or by a ruling that it cannot be judged, in which
+   * case the agent keeps its own bond and nothing else.
    */
   async function endedWaiting(task: TaskRow, agent: Agent, book: Ledger, { escrow, priceIn, posted }: { escrow: bigint; priceIn: boolean; posted: bigint }) {
     if (escrow === 0n) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." });
     const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] });
-    if (deed.ruling === DEFAULT_RULING) {
+    if (deed.ruling === DEFAULT_RULING || deed.ruling === INVALID_RULING) {
       const kept = await keepBond(task, agent, book, deed, posted);
       if (!kept) return;
       silenceBooked(task, deed, posted, kept.owe);
+      const how = deed.ruling === INVALID_RULING ? "The reviewer ruled that the job cannot be judged" : "The job settled at its default split";
       const error = kept.owe > 0n
-        ? `The job settled at its default split before the agent ${posted > 0n ? "started" : "posted its bond"}, so Shipped's registry credited part of your payment to the agent. The agent paid that part back to you, ${usdg(kept.owe)}, in ${kept.tx}: with what the registry credited you, you have your whole payment back.`
-        : "The job settled at its default split before the work started: the client's whole price was credited back to it, and the agent's bond to the agent.";
-      return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded", notice: null, error, intent_block: null, bond_seq: null });
+        ? `${how} before the agent ${posted > 0n ? "started" : "posted its bond"}, so Shipped's registry credited part of your payment to the agent. The agent paid that part back to you, ${usdg(kept.owe)}, in ${kept.tx}: with what the registry credited you, you have your whole payment back.`
+        : `${how} before the work started: the client's whole price was credited back to it, and the agent's bond to the agent.`;
+      return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: deed.ruling === INVALID_RULING ? "invalid" : "conceded", notice: null, error, intent_block: null, bond_seq: null });
     }
     if (deed.remainderBps > 0) {
       await collect(task, agent, book);
@@ -288,17 +349,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /**
-   * On silence the agent keeps its own bond and nothing else. The default split credits the agent a share of whatever
-   * the job held; what that share is beyond the bond the agent posted (all of it, when it posted none) the agent pays
-   * back to the client, Shipped's fee on it included, so the client ends with everything it paid. The payback is in the
-   * ledger before it is signed, so a stop mid-way is resolved from the chain and never paid twice. Returns what was owed
-   * and the payback's transaction, or null while the payback is still to come.
+   * On a default split the agent keeps its own bond and nothing else, and pays the client back the rest of its share as
+   * `paybackOf` reckons it. The payback is in the ledger before it is signed, so a stop mid-way is resolved from the
+   * chain and never paid twice. Returns what was owed and the payback's transaction, or null while it is still to come.
    */
   async function keepBond(task: TaskRow, agent: Agent, book: Ledger, deed: Deed, posted: bigint): Promise<{ owe: bigint; tx: Hash | null } | null> {
     const scope = `task:${task.id}`;
     const client = getAddress(task.client);
-    const share = (deed.balance * BigInt(deed.remainderBps)) / 10_000n;
-    const owe = share > posted ? share - posted : 0n;
+    const { owe } = paybackOf(deed, BigInt(termsOf(task).price.amount), posted);
     await collect(task, agent, book);
     if (owe === 0n) return { owe, tx: null };
     let paid = book.payments((e) => e.scope === scope && e.kind === "refund").filter((e) => e.status !== "failed").at(-1) ?? null;
@@ -310,7 +368,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!paid) {
       const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
       if (held < owe || !(await hasGas(agent, PAYBACK_GAS, task, `pay client ${client} back`))) {
-        owing.set(task.id, { amount: owe, since: owing.get(task.id)?.since ?? now(), bonded: posted > 0n });
+        owing.set(task.id, { amount: owe, since: owing.get(task.id)?.since ?? now() });
         store.tasks.update(task.id, { notice: `This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back ${usdg(owe)} as soon as it can.` });
         log(`task ${task.id}: owes the client ${usdg(owe)} for job ${task.job_id} and holds ${usdg(held)}`, "warn");
         return null;
@@ -333,12 +391,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return { owe, tx: book.status(paid.seq).tx };
   }
 
-  /** The silence settlement as the accounts book it: the agent keeps what it was credited less what it paid back. */
+  /**
+   * A default split as the accounts book it: the agent keeps what it was credited less what it paid back. Shipped's fee
+   * on the share of the price and the bond is the agent's; the fee on the share of anything paid in beyond them is the
+   * client's, and booked as the registry's fee.
+   */
   function silenceBooked(task: TaskRow, deed: Deed, posted: bigint, owe: bigint) {
-    const share = (deed.balance * BigInt(deed.remainderBps)) / 10_000n;
-    const fee = (share * BigInt(deed.feeBps)) / 10_000n;
+    const price = BigInt(termsOf(task).price.amount);
+    const { share, fee, coreFee } = paybackOf(deed, price, posted);
     const credit = share - fee;
-    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(termsOf(task).price.amount), bond: posted, credit, bondBack: credit > owe ? credit - owe : 0n, revenue: 0n, reviewerFee: 0n, registryFee: 0n, bondFee: fee });
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, price, bond: posted, credit, bondBack: credit > owe ? credit - owe : 0n, revenue: 0n, reviewerFee: bps(deed.balance, deed.remainderBps) - share, registryFee: fee - coreFee, bondFee: coreFee });
   }
 
   /** The transaction in which the agent funded this job since `fromBlock`, if it did. */
@@ -379,6 +441,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * A bond that cannot be posted gives the job up, and the client is credited its whole payment.
    */
   async function postBond(task: TaskRow, agent: Agent, book: Ledger, bond: bigint) {
+    if (task.state !== "awaiting_funds" || task.bond_seq !== null) return;
+    // A bond goes in only when the work can start at once, so a job never waits for its turn with the bond at stake.
+    if (busyWith(task)) {
+      if (task.notice !== WAITING) store.tasks.update(task.id, { notice: WAITING });
+      return;
+    }
     if (!(await hasGas(agent, JOB_GAS, task, `post the bond of job ${task.job_id} and see it through`))) return;
     const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
     const auth = { kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS };
@@ -393,7 +461,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const block = await chains.reads.getBlockNumber();
     store.tasks.update(task.id, { intent_block: task.intent_block ?? Number(block), bond_seq: seq });
     try {
-      const { tx } = await inTurn(agent, () => sends("job", task, () => agent.shipped.jobs.postBond(task.job_id!)));
+      const { tx } = await sends("job", task, () => agent.shipped.jobs.postBond(task.job_id!));
       book.settle(seq, tx.hash as Hash);
     } catch (error) {
       // Refused before anything landed: the bond is not in.
@@ -404,12 +472,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       log(`task ${task.id}: the bond was not posted: ${error.code}: ${error.message.slice(0, 200)}`, "error");
       return cannotBond(task, agent);
     }
-    store.tasks.move(task.id, "awaiting_funds", "working", { bond_seq: null, intent_block: null });
+    store.tasks.move(task.id, "awaiting_funds", "working", { bond_seq: null, intent_block: null, notice: null });
   }
 
   /**
    * One agent's bond posts, one after another: two in the same pass would both read the same USDG allowance, approve the
-   * same amount, and the second `fund` would find too little of it left.
+   * same amount, and the second `fund` would find too little of it left; and each sees the task the one before started.
    */
   function inTurn<T>(agent: Agent, work: () => Promise<T>): Promise<T> {
     const key = agent.row.agent_id;
@@ -681,11 +749,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const scope = `task:${task.id}`;
     const terms = termsOf(task);
     const bond = bondPosted(book, task);
-    if (job.state === "partly_paid" && deed.ruling === DEFAULT_RULING) {
+    if (job.state === "partly_paid" && (deed.ruling === DEFAULT_RULING || deed.ruling === INVALID_RULING)) {
       const kept = await keepBond(task, agent, book, deed, bond);
       if (!kept) return;
       silenceBooked(task, deed, bond, kept.owe);
-      store.tasks.move(task.id, from, "refunded", { outcome: "silence", notice: null, error: kept.owe > 0n ? `Nobody ruled in time, and the job held more than its price and the agent's bond, so its default split credited the agent more than its bond. The agent paid you back the difference, ${usdg(kept.owe)}, in ${kept.tx}.` : null });
+      const how = deed.ruling === INVALID_RULING ? "The reviewer ruled that the job cannot be judged" : "Nobody ruled in time";
+      store.tasks.move(task.id, from, "refunded", { outcome: deed.ruling === INVALID_RULING ? "invalid" : "silence", notice: null, error: kept.owe > 0n ? `${how}, and the job held more than its price and the agent's bond, so its default split credited the agent more than its bond. The agent paid you back the difference, less Shipped's fee on what you paid beyond the price, ${usdg(kept.owe)}, in ${kept.tx}.` : null });
       return;
     }
     await collect(task, agent, book);
@@ -805,9 +874,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const pollDue = (task: TaskRow, eager: boolean) => due(task) && (eager || (polled.get(task.id) ?? 0) <= Date.now());
 
   /**
-   * One scheduling pass. Funding watches go first, then reports, settlements and model runs start side by side:
-   * oldest task first, one run per agent (its wallet, ledger and notebook have one writer), at most `workers` runs in
-   * all. A task already in flight is skipped, so passes may overlap. Returns the steps it started. An `eager` pass
+   * One scheduling pass. Funding watches go first, then reports, settlements and model runs start side by side: jobs
+   * first, then oldest first, one run per agent (its wallet, ledger and notebook have one writer), at most `workers`
+   * runs in all. A task already in flight is skipped, so passes may overlap. Returns the steps it started. An `eager` pass
    * (an explicit tick) looks at every waiting job now; the background loop polls each one every 20 s.
    */
   async function pass(eager = false): Promise<Promise<void>[]> {
@@ -822,7 +891,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const step = launch(task, "after", afterDelivery);
       if (step) started.push(step);
     }
-    for (const task of store.tasks.inState("working")) {
+    // A job's bond is at stake if its run starts late, so jobs start before runs; otherwise the oldest goes first.
+    const working = store.tasks.inState("working").sort((a, b) => Number(b.product === "job") - Number(a.product === "job"));
+    for (const task of working) {
       if (running.size >= settings.workers) break;
       if (task.product === "seat" && task.parent === null) continue;
       if (running.has(task.agent_id) || inflight.has(task.id) || !due(task)) continue;
@@ -859,12 +930,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     work: (task: TaskRow) => launch(task, "work", work) ?? Promise.resolve(),
     settle: (task: TaskRow) => launch(task, "after", settle) ?? Promise.resolve(),
     /**
-     * What the operator is told about jobs: agents short of the ETH for a job's next step, and clients an agent paid
-     * back in the last day, or still owes, for a job that settled at its default split before its bond was posted.
+     * What the operator is told about jobs: agents short of the ETH for a job's next step, clients an agent still owes a
+     * payback after a default split, and clients it paid back in the last day for a job settled before its bond.
      */
     jobAlerts(at = now()): { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[] {
       const shown: { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
-      for (const [taskId, o] of [...owing].filter(([, o]) => !o.bonded)) shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split before its agent posted its bond. The agent owes the client ${usdg(o.amount)} and cannot pay it yet.`, since: o.since });
+      for (const [taskId, o] of owing) shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split, crediting its agent more than its own bond. The agent owes the client ${usdg(o.amount)} and cannot pay it yet.`, since: o.since });
       for (const agent of pool.all()) {
         const book = books(agent.id);
         for (const e of book.payments((p) => p.kind === "refund" && p.at >= at - MADE_GOOD_SHOWN)) {

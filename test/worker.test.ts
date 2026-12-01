@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, http, pad, parseAbi, toEventSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, toEventSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import type { Agent } from "../src/agents.ts";
@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { createWorker, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
+import { createWorker, paybackOf, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
 import { shownOn } from "./tool-world.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -47,6 +47,11 @@ let ethHeld = 10n ** 18n;
 const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 /** Bond transactions the fake chain shows as `Funded` logs, by job id. */
 const bonds = new Map<string, { from: Address; tx: Hash }>();
+/** Payments into a job the fake chain shows as `Funded` logs when asked for every payer, by job id. */
+const fundings = new Map<string, { block: bigint; amount: bigint }[]>();
+/** The fake chain's head, and the time it stamps each block with: now, unless a test says otherwise. */
+const HEAD = 0x10n;
+let stampOf = (_block: bigint) => Math.floor(Date.now() / 1000);
 
 /** A chain that knows EIP-3009 authorizations in `used` and answers `getDeed` as paid; nothing else is mined. */
 function fakeChain(used: Set<string>): Chains {
@@ -55,14 +60,20 @@ function fakeChain(used: Set<string>): Chains {
   const transport = custom({
     async request({ method, params }: { method: string; params?: unknown }) {
       if (method === "eth_chainId") return "0x1237";
-      if (method === "eth_blockNumber") return "0x10";
+      if (method === "eth_blockNumber") return numberToHex(HEAD);
       if (method === "eth_getBlockByNumber") {
         const [tag] = params as [string];
-        return shown.block(tag === "latest" ? "0x10" : (tag as Hex));
+        const n = tag === "latest" ? HEAD : hexToBigInt(tag as Hex);
+        return { number: numberToHex(n), hash: keccak256(numberToHex(n)), timestamp: numberToHex(stampOf(n)), transactions: [] };
       }
       if (method === "eth_getLogs") {
-        const [filter] = params as [{ address: Address; topics?: (Hex | null)[] }];
-        const [topic, deedId] = filter.topics ?? [];
+        const [filter] = params as [{ address: Address; topics?: (Hex | null)[]; fromBlock?: Hex; toBlock?: Hex }];
+        const [topic, deedId, from] = filter.topics ?? [];
+        const paid = topic === FUNDED && deedId && !from ? fundings.get(BigInt(deedId).toString()) : undefined;
+        if (paid) {
+          const [lo, hi] = [hexToBigInt(filter.fromBlock ?? "0x0"), hexToBigInt(filter.toBlock ?? numberToHex(HEAD))];
+          return paid.filter((f) => f.block >= lo && f.block <= hi).map((f, i) => ({ address: DEEDS, topics: [FUNDED, deedId, pad(client)], data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [f.amount, f.amount]), blockNumber: numberToHex(f.block), blockHash: `0x${"00".repeat(32)}`, transactionHash: `0x${(i + 1).toString(16).padStart(64, "0")}`, transactionIndex: "0x0", logIndex: numberToHex(i), removed: false }));
+        }
         const bond = topic === FUNDED && deedId ? bonds.get(BigInt(deedId).toString()) : undefined;
         if (bond) return [{ address: DEEDS, topics: [FUNDED, deedId, pad(bond.from)], data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [1_000_000n, 11_000_000n]), blockNumber: "0x2", blockHash: `0x${"00".repeat(32)}`, transactionHash: bond.tx, transactionIndex: "0x0", logIndex: "0x0", removed: false }];
         if (topic === FUNDED) return [];
@@ -128,7 +139,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
   const logs: string[] = [];
   const worker = createWorker({
@@ -148,6 +159,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: 
     net: extra.net,
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
+    gas: extra.gas,
   });
   return { worker, logs };
 }
@@ -460,27 +472,128 @@ function bondIn(w: World, agent: Agent, taskId: string, amount = 1_000_000n) {
   return entry.seq;
 }
 
-test("a job funded after the time its terms give for funding is given up with nothing posted, and the client's whole payment is credited back", async () => {
+test("the fund-by time is judged by the block the payment landed in: one that landed after it is given up with nothing posted, one that landed by it is taken", async () => {
   const w = await world();
   const now = Math.floor(Date.now() / 1000);
   const conceded: string[] = [];
+  const posted: string[] = [];
   usdgHeld = 5_000_000n;
-  const jobsOf = (deadline: number) => ({ get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline }), postBond: async () => assert.fail("no bond is posted with too little time left"), concede: async (id: string, reason: string) => void conceded.push(`${id}: ${reason}`) });
-  const agent = agentIn(w, "1", jobsOf(now + 86_400));
-  agentIn(w, "2", jobsOf(now + 2_000));
-  const signed = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "71", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 10 });
-  const ruled = taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "72", deadline: now + 2_000, bond: 1_000_000n });
-  await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
-  assert.deepEqual(conceded.sort(), ["71: Funded too late for the work.", "72: Funded too late for the work."], "the signed time binds, and so does the desk's rule for terms without one");
-  for (const id of [signed, ruled]) {
-    const task = w.store.tasks.get(id)!;
-    assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"]);
-    assert.equal(task.error, "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there.");
+  // Blocks up to 0x0c were stamped before the fund-by time, the later ones after it.
+  stampOf = (n) => (n <= 0x0cn ? now - 100 : now);
+  try {
+    const jobsOf = () => ({ get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"72".repeat(32)}` } }), concede: async (id: string, reason: string) => void conceded.push(`${id}: ${reason}`) });
+    const agent = agentIn(w, "1", jobsOf());
+    agentIn(w, "2", jobsOf());
+    fundings.set("71", [{ block: 0x0en, amount: 10_000_000n }]);
+    fundings.set("72", [{ block: 0x08n, amount: 10_000_000n }]);
+    const late = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "71", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 10 });
+    const onTime = taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "72", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 10 });
+    const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
+    await worker.tick();
+    await worker.stop();
+    assert.deepEqual(conceded, ["71: Funded too late for the work."]);
+    assert.deepEqual([w.store.tasks.get(late)!.state, w.store.tasks.get(late)!.outcome], ["refunded", "conceded"]);
+    assert.equal(w.store.tasks.get(late)!.error, "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there.");
+    assert.deepEqual(w.books(agent.id).payments(), [], "nothing was locked");
+    assert.deepEqual(posted, ["72"], "a payment that landed in time and was seen a little after it is taken");
+    assert.notEqual(w.store.tasks.get(onTime)!.state, "awaiting_funds");
+  } finally {
+    stampOf = () => Math.floor(Date.now() / 1000);
   }
-  assert.deepEqual(w.books(agent.id).payments(), [], "nothing was locked");
 });
 
-test("on silence the agent keeps its own bond and pays back what the split credits it beyond that, and no operator alert is raised for a job it bonded", async () => {
+test("terms signed without a fund-by time keep the run's cut-off: a job bonded at opening is not given up before it", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_funds", escrow: "1000000", deadline: now + 2_000 }), concede: async () => assert.fail("not before the cut-off it was signed under") });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "70", deadline: now + 2_000, bond: 1_000_000n });
+  bondIn(w, agent, id);
+  await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "awaiting_funds", "deadline less 2,000 s is past deadline less 2,700 but not past the 900 s cut-off");
+});
+
+test("a funded job waits unbonded while its agent works on something else, and is bonded and started once the agent is free", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const posted: string[] = [];
+  const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"81".repeat(32)}` } }) });
+  const other = taskIn(w, "1", { product: "run" });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "81", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  const idle = { run: async () => ({ text: "", stop: "aborted" as const, refusal: null }) };
+  const first = workerIn(w, idle).worker;
+  await first.tick();
+  await first.stop();
+  assert.deepEqual(posted, [], "no bond while another task holds the agent");
+  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.notice], ["awaiting_funds", "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you."]);
+  assert.deepEqual(w.books(agent.id).payments(), []);
+  w.store.tasks.move(other, "working", "delivered", { report: "{}" });
+  const second = workerIn(w, idle).worker;
+  await second.tick();
+  await second.stop();
+  assert.deepEqual(posted, ["81"], "bonded once the agent is free");
+  assert.notEqual(w.store.tasks.get(id)!.state, "awaiting_funds");
+  assert.equal(w.store.tasks.get(id)!.notice, null);
+});
+
+test("of two funded jobs, the agent bonds one and the other waits; one still waiting past its fund-by time is given up with nothing posted", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const posted: string[] = [];
+  const conceded: string[] = [];
+  const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"82".repeat(32)}` } }), concede: async (id: string, reason: string) => void conceded.push(`${id}: ${reason}`) });
+  const first = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "82", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  const second = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "83", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 61 });
+  w.store.tasks.update(second, { notice: "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you." });
+  const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(posted, ["82"], "one bond, for the job that can start at once");
+  assert.deepEqual(conceded, ["83: The agent could not start the work in time."]);
+  const given = w.store.tasks.get(second)!;
+  assert.deepEqual([given.state, given.outcome, given.notice], ["refunded", "conceded", null]);
+  assert.equal(given.error, "The agent was still finishing other work by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.");
+  assert.deepEqual(w.books(agent.id).payments((e) => e.scope === `task:${second}`), [], "nothing was locked in the job given up");
+  assert.notEqual(w.store.tasks.get(first)!.state, "awaiting_funds");
+});
+
+test("the payback keeps the agent's own bond less Shipped's fee, returns the price whole and money paid in beyond it less the fee on that part", () => {
+  const deed = (balance: bigint, ruling = 6, verifierFee = 0n, ruledBy: Address = zeroAddress) => ({ ruling, remainderBps: 909, feeBps: 100, overturned: false, ruledBy, balance, terms: { verifier: seller, backupVerifier: zeroAddress, verifierFee } });
+  assert.equal(paybackOf(deed(10_000_000n), 10_000_000n, 0n).owe, 909_000n, "no bond: the whole share, Shipped's fee included");
+  assert.equal(paybackOf(deed(11_000_000n), 10_000_000n, 1_000_000n).owe, 0n, "price and bond: nothing");
+  assert.equal(paybackOf(deed(11_500_000n), 10_000_000n, 1_000_000n).owe, 44_996n, "0.5 over price and bond: its share 45,450 less Shipped's 454 on it");
+  const far = paybackOf(deed(1_010_000_000n), 10_000_000n, 0n);
+  assert.deepEqual([far.owe, far.share - far.fee - far.owe], [90_900_000n, -9_090n], "1,000 over a 10 price: the agent is down only Shipped's fee on the price's share");
+  assert.equal(paybackOf(deed(10_000_000n, 4, 250_000n, seller), 10_000_000n, 0n).owe, 886_275n, "ruled unjudgeable by the council before the bond: the share after its fee");
+});
+
+test("a job ruled one that cannot be judged before the bond is paid back like a default settlement, and booked among the settlements", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  deeds.set("84", { status: 4, ruling: 4, remainderBps: 909, balance: 10_000_000n });
+  usdgHeld = 0n;
+  const agent = agentIn(w, "1", { get: async () => ({ state: "partly_paid", escrow: "10000000", deadline: now - 60 }), owed: async () => "0" });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "84", deadline: now - 60, bond: 1_000_000n });
+  const settled: unknown[] = [];
+  const first = workerIn(w, { run: async () => assert.fail("no run starts") }, { gas: { settled: (s) => void settled.push(s) } }).worker;
+  await first.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "awaiting_funds", "the task waits until the client is paid back");
+  assert.match(w.store.tasks.get(id)!.notice!, /The agent pays you back 0\.909 USDG as soon as it can\./);
+  assert.deepEqual(first.jobAlerts().map((a) => a.key), [`made_good:${id}`]);
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+  const book = w.books(agent.id);
+  const paid = book.authorize(policyOf(config.caps), agent.account.address, { kind: "refund", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Paid back to the client", chainId: 4663, asset: USDG, amount: 909_000n, to: client });
+  book.sent(paid.seq, { tx: `0x${"84".repeat(32)}`, nonce: 0 });
+  book.settle(paid.seq, `0x${"84".repeat(32)}`);
+  await workerIn(w, { run: async () => assert.fail("no run starts") }, { gas: { settled: (s) => void settled.push(s) } }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome], ["refunded", "invalid"]);
+  assert.match(task.error!, /^The reviewer ruled that the job cannot be judged before the agent posted its bond, .* The agent paid that part back to you, 0\.909 USDG, in 0x(84){32}/);
+  assert.deepEqual(settled, [{ taskId: id, jobId: "84", price: 10_000_000n, bond: 0n, credit: 899_910n, bondBack: 0n, revenue: 0n, reviewerFee: 0n, registryFee: 0n, bondFee: 9_090n }]);
+});
+
+test("on silence the agent keeps its own bond and pays back what the split credits it beyond that, and the operator is alerted while it owes, bonded or not", async () => {
   const w = await world();
   const now = Math.floor(Date.now() / 1000);
   deeds.set("73", { status: 4, ruling: 6, remainderBps: 909, balance: 11_500_000n });
@@ -492,8 +605,8 @@ test("on silence the agent keeps its own bond and pays back what the split credi
   const { worker } = workerIn(w, stub([]).driver);
   await worker.tick();
   assert.equal(w.store.tasks.get(id)!.state, "delivered", "the task waits until the client is paid back");
-  assert.match(w.store.tasks.get(id)!.notice!, /The agent pays you back 0\.04535 USDG as soon as it can\./, "the client paid 10.5 and the registry credited the agent 1.04535 of an 11.5 job: 0.04535 over its bond");
-  assert.deepEqual(worker.jobAlerts(), [], "a job the agent bonded raises no operator alert");
+  assert.match(w.store.tasks.get(id)!.notice!, /The agent pays you back 0\.044996 USDG as soon as it can\./, "the client paid 10.5: the agent's share of the 0.5 beyond price and bond, less Shipped's fee on it");
+  assert.deepEqual(worker.jobAlerts().map((a) => a.key), [`made_good:${id}`], "a job the agent bonded raises the alert too");
 });
 
 test("on silence a job holding the price and the agent's bond pays nothing back", async () => {
