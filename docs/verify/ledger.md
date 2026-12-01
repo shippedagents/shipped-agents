@@ -108,6 +108,11 @@ entry's asset, for exactly the amount, to the payee, from an allowed sender; for
 recipient. The allowed sender is the agent's current or an earlier wallet, the card wallet the entry names in `via`,
 or anyone for a `float` entry, which records money the agent received. Each transfer log counts for one entry only.
 
+An RPC that does not answer while a transaction is read (a timeout, a 429, a 503) says nothing about the ledger, so it
+fails no entry: the command stops with exit 4 and names the RPC's origin and how to name another, `--rpc` for
+Robinhood Chain or `--chain-rpc <chainId>=<url>` for an entry on another chain. A transaction the chain does not have
+fails `transactions`.
+
 These items are listed as not checked, and never count as passed:
 
 | Item | Meaning |

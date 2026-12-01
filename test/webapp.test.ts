@@ -47,7 +47,7 @@ test("the build is byte for byte reproducible, with nothing from the machine tha
 
 test("index.html runs no inline code and loads only its own hashed files, each pinned by integrity", () => {
   const html = readFileSync(join(first.out, "index.html"), "utf8");
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)];
   assert.equal(scripts.length, 1);
   assert.equal(scripts[0]![2], "", "no inline script");
   assert.doesNotMatch(html, /\son[a-z]+=|style=|javascript:/i, "no inline handlers or styles");

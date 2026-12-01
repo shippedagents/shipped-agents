@@ -642,6 +642,30 @@ async function quote(argv: string[], ctx: Context): Promise<number> {
   return EXIT.ok;
 }
 
+const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
+const PRODUCT_NAME = { job: "job", run: "run", seat: "seat month" } as const;
+
+async function listHires(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { before: { type: "string" } });
+  if (values.help || positionals.length) return help(io, "list", values.help ? EXIT.ok : EXIT.usage);
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const found = await client.hires(values.before ? { before: values.before } : {});
+  if (values.json) {
+    json(io, found);
+    return EXIT.ok;
+  }
+  if (!found.hires.length && !found.seats.length) {
+    io.out(values.before ? "No more hires." : `${found.wallet} holds no hires on this desk.`);
+    return EXIT.ok;
+  }
+  for (const seat of found.seats) io.out(`seat ${seat.agentId}  ${seat.state}  opened ${day(seat.openedAt)}, paid to ${day(seat.endsAt)}  ${seat.links.page}`);
+  if (found.seats.length && found.hires.length) io.out("");
+  for (const hire of found.hires) io.out(`${day(hire.createdAt)}  ${PRODUCT_NAME[hire.product]}  ${hire.state}  ${hire.title}  task ${hire.taskId}`);
+  if (found.next) io.out(`\nMore: ${CLI} list --before ${found.next}`);
+  return EXIT.ok;
+}
+
 const EXAMPLE_KEY = "export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundry/keystores/client";
 
 const COMMANDS: Record<string, Command> = {
@@ -840,6 +864,19 @@ Example:
   ${CLI} agents 12`,
     run: agents,
   },
+  list: {
+    summary: "List your hires on this desk: jobs, runs and seats.",
+    usage: `Usage: ${CLI} list [--before <cursor>] [--json]
+
+Signs a one-time read with your wallet and prints what it holds on this desk: each seat, then each job, run and seat
+month, newest first, with its state and task id. Only the signing wallet can read its list. Moves no money.
+
+  --before <cursor>     The next page, from the line the page before ends with.
+
+Example:
+  ${CLI} list`,
+    run: listHires,
+  },
   quote: {
     summary: "Ask for a quote from a request file, without hiring.",
     usage: `Usage: ${CLI} quote <request.json | ->
@@ -869,7 +906,7 @@ const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promi
 const OVERVIEW = () => `Usage: ${CLI} <command> [options]
 
 Hire
-${["hire job", "hire run", "hire seat", "status", "report", "accept", "reject", "withdraw"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+${["hire job", "hire run", "hire seat", "status", "list", "report", "accept", "reject", "withdraw"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
 
 Run a seat
   ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}

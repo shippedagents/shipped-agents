@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAddress, type Address, type Hex, type PrivateKeyAccount } from "viem";
@@ -247,6 +248,18 @@ test("usage warns at 80% of the month's allowance, refuses new messages at the c
   const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Usage of seat/);
+});
+
+test("the usage statement page carries the policy every record page does, for its own stylesheet", async () => {
+  const { client, agentId } = await buy();
+  const proof = await signSeatRead(client, agentId);
+  const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
+  assert.equal(page.status, 200);
+  const style = (await page.text()).match(/<style>([\s\S]*?)<\/style>/)![1]!;
+  assert.deepEqual(page.headers.get("content-security-policy")?.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "font-src 'self'", "form-action 'none'", "frame-ancestors 'none'", `style-src 'sha256-${createHash("sha256").update(style).digest("base64")}'`]);
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
 });
 
 test("a seat's spending allowance is what can still be paid before the charge for it passes the month's cap", async () => {
@@ -499,6 +512,41 @@ test("an operator ends a seat early: the fee for the time used moves to revenue 
   const refused = (await message.json()) as { error: string; detail: string };
   assert.equal(refused.error, "seat_ended");
   assert.match(refused.detail, /^This seat was ended early on \d{4}-\d\d-\d\d and cannot be renewed\. Its data is kept until \d{4}-\d\d-\d\d, then wiped\. To continue, take a new seat\.$/);
+});
+
+test("an operator ends or retires a seat already in grace: it takes no renewal and keeps the day its data is wiped", async () => {
+  const ops = async (path: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    return d.request(path, { method: "POST", headers: { "content-type": "application/json", ...(await d.opsHeaders("POST", path, text)) }, body: text });
+  };
+  const inGrace = async () => {
+    const seat = await buy();
+    await d.travel(seat.holding().ends_at - now() + 3_600);
+    await d.holdings.tick();
+    assert.equal(seat.holding().state, "grace");
+    return { ...seat, wipedAfter: seat.holding().grace_until };
+  };
+
+  const ended = await inGrace();
+  const res = await ops(`/v1/ops/seats/${ended.agentId}/end`, { reason: "The client asked us to stop.", grace: true });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(ended.holding().state, "grace");
+  assert.equal(ended.holding().ended_by, "operator");
+  assert.equal(ended.holding().grace_until, ended.wipedAfter, "ending it does not move the day its data is wiped");
+  const renewal = await d.post("/v1/quotes", { product: "seat", client: ended.client.address, brief, agentId: ended.agentId });
+  assert.equal(((await renewal.json()) as { error: string }).error, "seat_closed");
+  assert.match(seatViewSchema.parse(await (await read(ended.client, ended.agentId, `/v1/seats/${ended.agentId}`)).json()).next!, /^This seat was ended early and cannot be renewed\./);
+  const wipe = await ops(`/v1/ops/seats/${ended.agentId}/end`, { reason: "The client asked for the data to go now.", grace: false });
+  assert.equal(wipe.status, 200, await wipe.clone().text());
+  assert.equal(ended.holding().state, "releasing");
+
+  const retired = await inGrace();
+  const retiring = await ops(`/v1/ops/agents/${retired.agentId}/retire`, { reason: "The agent is being replaced." });
+  assert.equal(retiring.status, 200, await retiring.clone().text());
+  assert.equal(d.store.agents.get(retired.agentId)!.status, "retired");
+  assert.equal(retired.holding().state, "grace");
+  assert.equal(retired.holding().retire, 1);
+  assert.equal(retired.holding().grace_until, retired.wipedAfter);
 });
 
 test("an operator ending a seat early stops the messages it is running", async () => {

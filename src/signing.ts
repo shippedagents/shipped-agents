@@ -4,6 +4,18 @@
  */
 export const readMessage = (taskId: string, at: number) => `Shipped Agents\nRead task ${taskId}\nAt ${at}`;
 export const seatReadMessage = (agentId: string, at: number) => `Shipped Agents\nRead seat ${agentId}\nAt ${at}`;
+/** A wallet's list of its own hires on one desk, named by its public address: each nonce is taken once. */
+export const hiresMessage = (wallet: string, desk: string, at: number, nonce: string) => `Shipped Agents\nRead the hires of ${wallet}\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
+/**
+ * How long a read session on a seat lasts, in hours: a working day in the seat console without a wallet prompt for
+ * every list, and over the same day when a tab is left open on a shared or lost machine.
+ */
+export const SESSION_HOURS = 8;
+/**
+ * Opens a read session on a seat: the seat's lists, without a signature each, for `hours` hours from the signed time.
+ * The nonce makes every opening its own message, so each is taken once.
+ */
+export const sessionMessage = (agentId: string, desk: string, hours: number, at: number, nonce: string) => `Shipped Agents\nRead seat ${agentId} for ${hours} hours\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
 /** An action on a seat: the seat, the unix time, and a hash of what the action asks for. */
 export const seatMessage = (agentId: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\n${at}\n${contentHash}`;
 /** A product owner's submission, update or withdrawal. */

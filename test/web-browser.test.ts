@@ -6,7 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, openStep, pickWallet, reaches, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
@@ -156,7 +156,7 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
   world.store.tasks.update(world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id, { notice });
   await page.reload();
-  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await reopenConsole(page);
   await page.locator(".thread [role=status]").getByText(notice).waitFor({ timeout: 20_000 });
 
   await page.getByRole("link", { name: "Skills" }).click();
@@ -192,7 +192,7 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
     await route.fulfill({ json: { ...seat, state: "releasing" } });
   });
   await page.reload();
-  await page.getByRole("button", { name: "Sign and open the console" }).click();
+  await reopenConsole(page);
   await page.getByText("The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else.").waitFor({ timeout: 20_000 });
   assert.deepEqual(problems, []);
   await context.close();
@@ -227,7 +227,7 @@ it("seat console states: renew while the seat can continue, take back only a pai
   const show = async (next: Record<string, unknown>) => {
     patch = next;
     await page.goto(`${DESK}/seats/${seatId}/billing`);
-    await page.getByRole("button", { name: "Sign and open the console" }).click();
+    await reopenConsole(page);
     await page.getByRole("heading", { name: "Renewal" }).waitFor({ timeout: 20_000 });
   };
 
@@ -862,6 +862,67 @@ it("two tabs never sign or pay for the same build twice, and a signed hire is re
   assert.equal(quotes(), 2, "a second hire only when the client asks for one");
   assert.deepEqual([...a.problems, ...b.problems], []);
   await a.context.close();
+});
+
+it("Your work lists what the wallet holds on the desk once it signs, from a browser that never saw the hire, and the browser remembers it after", async () => {
+  const client = await world.wallet({ usdgUnits: 20_000_000n });
+  const first = await world.open({ wallet: client });
+  await fillRun(first.page);
+  await getQuote(first.page);
+  await reviewAndSign(first.page);
+  const id = await taskId(first.page);
+  await reaches(world, id, "working");
+  await first.context.close();
+
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/work`);
+  await heading(page, "Your work");
+  await page.getByText("No hires in this browser yet.").waitFor();
+  await page.getByRole("button", { name: "Connect a wallet" }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign and list your hires" }).click();
+  const listed = page.getByRole("list", { name: "Hires on this desk" });
+  await listed.getByRole("link", { name: "Commissioned run of docs.example.com" }).waitFor();
+  assert.match((await listed.textContent()) ?? "", new RegExp(`Commissioned run · task ${id.slice(0, 6)}.*Working`));
+  assert.equal(client.calls.filter((c) => c === "personal_sign").length, 1, "one signature for the list");
+  await page.getByText("Nothing else is kept in this browser.").waitFor();
+
+  await page.reload();
+  await heading(page, "Your work");
+  await page.locator("section[aria-labelledby=work-tasks]").getByRole("link", { name: "Commissioned run of docs.example.com" }).waitFor();
+
+  const stranger = await world.wallet();
+  const other = await world.open({ wallet: stranger, tab: context });
+  await other.page.goto(`${DESK}/work`);
+  // This browser remembers the wallet chosen in the first tab, so the second may connect by itself, without the picker.
+  const none = other.page.getByText(/holds no hires on this desk\.$/);
+  await other.page.getByRole("button", { name: /^(Connect a wallet|Sign and list your hires)$/ }).click();
+  await other.page.getByRole("button", { name: "Test Wallet" }).click({ timeout: 3_000 }).catch(() => undefined);
+  if (!(await none.isVisible())) await other.page.getByRole("button", { name: "Sign and list your hires" }).click();
+  await none.waitFor();
+  assert.deepEqual([...problems, ...other.problems], []);
+  await context.close();
+});
+
+it("the seat console reads its lists on one signature, says until when, keeps the session in the tab only, and asks again once the client ends it", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  const { seatId } = await openSeat(world, page);
+  const signatures = () => client.calls.filter((c) => c === "personal_sign").length;
+  const opened = signatures();
+  for (const tab of ["Mail contacts", "Schedules", "Usage and billing", "Notes", "Messages"]) await seatTab(page, tab);
+  assert.equal(signatures(), opened, "no signature for any list after the first");
+  await page.getByText(/^This tab reads the seat's lists without asking your wallet until \d{1,2} \w{3} \d{4}, \d{2}:\d{2} UTC, when reading ends by itself\./).waitFor();
+  const kept = () => page.evaluate(() => [Object.keys(sessionStorage).filter((k) => k.startsWith("sa:seat-session:")), Object.keys(localStorage).filter((k) => k.includes("session"))]);
+  assert.deepEqual(await kept(), [[`sa:seat-session:${seatId}:${client.account.address}`], []], "kept in the tab only");
+
+  await page.getByRole("button", { name: "End reading on this seat" }).click();
+  await page.getByText("Reading on this seat is ended in this tab. The next read asks your wallet again.").waitFor();
+  assert.deepEqual(await kept(), [[], []]);
+  await seatTab(page, "Mail contacts");
+  await until(async () => signatures() === opened + 1, "the next read to ask the wallet again");
+  assert.deepEqual(problems, []);
+  await context.close();
 });
 
 it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {

@@ -1,16 +1,18 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Hex } from "viem";
 import { CallsError } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
+import { backupSchedule } from "../src/backup.ts";
 import { USDG } from "../src/chain.ts";
+import { logger } from "../src/log.ts";
 import { opsMain } from "../src/operator.ts";
 import { policyOf } from "../src/policy.ts";
 import { restore } from "../src/seal.ts";
@@ -290,6 +292,35 @@ test("the desk keeps working while a backup is taken, and the archive holds the 
   } finally {
     rmSync(join(dir, ".."), { recursive: true, force: true });
     d.store.db.exec("drop table ballast");
+  }
+});
+
+test("scheduled backups are whole sealed archives kept in their folder, the newest three, and never inside the next one", async () => {
+  let clock = Math.floor(Date.now() / 1000);
+  const dir = join(d.dataDir, "backups");
+  const kept: string[] = [];
+  const schedule = backupSchedule({ dataDir: d.dataDir, dir, every: 3_600, sealer: d.enclave.sealer, log: logger({ write: (line) => void kept.push(JSON.parse(line).msg) }), now: () => clock });
+  const first = await schedule.due();
+  assert.ok(first && existsSync(first), "the first is taken at once");
+  assert.equal(await schedule.due(), null, "the next is not due within the hour");
+  for (let i = 0; i < 3; i++) {
+    clock += 3_601;
+    assert.ok(await schedule.due());
+  }
+  const names = readdirSync(dir).sort();
+  assert.equal(names.length, 3, "the newest three are kept");
+  assert.ok(!names.includes(basename(first)), "the oldest is removed");
+  assert.equal(kept.filter((m) => m === "backup: scheduled backup kept").length, 4);
+  assert.equal(schedule.newest(), Math.floor(statSync(join(dir, names.at(-1)!)).mtimeMs / 1000));
+
+  const target = join(mkdtempSync(join(tmpdir(), "sa-scheduled-")), "data");
+  try {
+    const { files } = await restore([readFileSync(join(dir, names.at(-1)!))], target, d.enclave.sealer);
+    assert.ok(files.includes("desk.sqlite"));
+    assert.deepEqual(files.filter((f) => f.startsWith("backups/")), [], "a backup never holds the ones before it");
+  } finally {
+    rmSync(join(target, ".."), { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

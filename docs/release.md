@@ -184,8 +184,8 @@ It prints the path of the compose file it wrote and the file's sha256.
 
 The release file names the release, the image by digest, the desk's domain, the gateway's domain and the settings:
 `SA_PUBLIC_URL`, `SA_CHAIN_ID`, `SA_ENGAGEMENT_REGISTRY`, `SA_REGISTRY_FROM_BLOCK`, `SA_REVENUE_WALLET`,
-`SA_TREASURY` and `SA_DATA_DIR` are required, and so are the four prices, because a release never runs in development
-mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
+`SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` are required, and so are the four prices, because a release never runs
+in development mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
 each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), and refuses:
 
 - an image not pinned by digest, in the release file or anywhere in the template;
@@ -327,6 +327,12 @@ files go in as they are; the store and the ledgers are encrypted by the archive 
 `<file>.part` with mode 0600 and keeps the file only once the end frame has arrived. The archive opens in any CVM of
 the same app whose compose hash the KMS allows at the archive's epochs, so it can be kept anywhere, including off
 Phala. [Backups](operate/operations.md#backups) has the details and the log lines.
+
+A release can also set `SA_BACKUP_EVERY` (seconds, at least 3600) to have the desk keep the newest three such archives
+in `SA_BACKUP_DIR`, which defaults to `backups` in the data directory and has to be on the `/data` volume. The alerts
+loop raises `backup_stale` when the newest is older than twice the interval
+([Scheduled backups](operate/operations.md#scheduled-backups)). Those copies live on the same volume, so the backups
+taken with `ops backup` and kept off the machine are still the ones a lost volume is restored from.
 
 ### Restore onto a replacement CVM
 

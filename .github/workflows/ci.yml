@@ -13,8 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The Foundry release the unit, contract and image jobs install, and the SHA-256 of its linux_amd64 archive.
 env:
   FOUNDRY_VERSION: v1.8.1
+  FOUNDRY_SHA256: 37b45855232e57624d90113b049ca54f0c92055bb5c1997fcbdc3076c7b89c10
 
 jobs:
   typecheck:
@@ -45,9 +47,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - uses: ./.github/actions/foundry
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+          sha256: ${{ env.FOUNDRY_SHA256 }}
       - run: npm ci --ignore-scripts
       - name: Install the Chromium that playwright-core expects
         run: npx playwright-core install --with-deps chromium
@@ -86,9 +89,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - uses: ./.github/actions/foundry
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+          sha256: ${{ env.FOUNDRY_SHA256 }}
       - run: forge build --sizes
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -129,9 +133,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - uses: ./.github/actions/foundry
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+          sha256: ${{ env.FOUNDRY_SHA256 }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -209,7 +214,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Install anvil ${{ env.ANVIL_RELEASE }}
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/foundry.tar.gz" "https://github.com/foundry-rs/foundry/releases/download/$ANVIL_RELEASE/foundry_${ANVIL_RELEASE}_linux_amd64.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/foundry.tar.gz" "https://github.com/foundry-rs/foundry/releases/download/$ANVIL_RELEASE/foundry_${ANVIL_RELEASE}_linux_amd64.tar.gz"
           echo "$ANVIL_SHA256  $RUNNER_TEMP/foundry.tar.gz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/anvil"
           tar -xzf "$RUNNER_TEMP/foundry.tar.gz" -C "$RUNNER_TEMP/anvil" anvil

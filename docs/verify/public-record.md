@@ -58,9 +58,10 @@ does not say the code is a published release. To check that, run [verify agent](
 Only in the Attested and Every check passed states does the page add "What this evidence shows" and "What it does not
 show", in the terms of [The enclave](../enclave.md#who-can-run-other-code-against-the-keys).
 
-The page keeps each inspection for a minute, and Intel's verdict for as long as the evidence stays the same, so a
-change in Intel's TCB data after the first check does not reach the page. `verify agent` asks Intel's collateral afresh
-on every run.
+The page keeps each inspection for a minute, and Intel's verdict on the quote for a day. The first read after that
+asks Intel's collateral again, so a change in Intel's TCB data reaches the page within a day; if the collateral cannot
+be fetched then, the page shows Intel check pending until it can. `verify agent` asks Intel's collateral afresh on
+every run.
 
 ### The agent's JSON
 
@@ -225,6 +226,8 @@ placement is never sold, so products appear in order of name." `/catalog/<produc
 desk's API serves the same data at `/v1/catalog` and `/v1/catalog/<productId>`. Each listing links **Hire an agent with
 this skill**, which opens the web app's build sheet on a monthly seat with that product already chosen
 (`/hire#product=seat&skills=<productId>`). How a product gets there is in [List your product](../products/list.md).
+These pages and `/products/<productId>` show a product's name and description without Unicode direction controls,
+so a submitted name cannot reorder the text around it; the API serves them as submitted.
 
 ## The numbers page
 
@@ -268,7 +271,8 @@ These were read from the scripted desk's responses:
   and `x-content-type-options: nosniff`. The HTML pages, their 404 pages and their JSON twins also send
   `Content-Security-Policy: default-src 'none'; style-src 'sha256-…'; font-src 'self'; base-uri 'none';
   form-action 'none'; frame-ancestors 'none'` (the one inline stylesheet by its hash, and the web app's fonts from the
-  desk), `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. HTML is `text/html; charset=utf-8`, JSON
+  desk), `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. A seat's usage statement page
+  (`/seats/<agentId>/usage`) sends the same headers, with its own stylesheet's hash. HTML is `text/html; charset=utf-8`, JSON
   `application/json; charset=utf-8`, and the ledger `application/jsonl; charset=utf-8` with `content-disposition: inline; filename="agent-<agentId>-ledger.jsonl"`.
 - The ledger answers `304 Not Modified` to `If-None-Match` with its current `ETag`, so you can poll it cheaply.
 - Every page and file on this page sends `access-control-allow-origin: *`, so a browser page on any site can read it.

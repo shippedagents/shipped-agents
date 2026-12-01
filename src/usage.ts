@@ -6,7 +6,7 @@ import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
-import { BRAND_CSS, LOCKUP } from "./pages.ts";
+import { BRAND_CSS, headersFor, LOCKUP } from "./pages.ts";
 import { plural } from "./plural.ts";
 import type { Usage as RunUsage } from "./runs.ts";
 import type { Till } from "./settlement.ts";
@@ -379,6 +379,9 @@ td.n{text-align:right;font-family:var(--mono);font-size:13.5px;font-variant-nume
 th:not(:first-child){text-align:right}
 @media (max-width:560px){th,td{padding:9px 10px}th,td.n{white-space:normal}}
 `;
+
+/** The statement page's headers: the record pages' policy, for its own stylesheet. */
+export const STATEMENT_HEADERS = headersFor(PAGE_CSS);
 
 /** The usage statement as a page the seat's holder reads in a browser. */
 export function statementPage(s: Statement, publicUrl: string): string {

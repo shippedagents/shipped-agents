@@ -465,7 +465,8 @@
                       "description": "Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."
                     },
                     "buy": {
-                      "type": "boolean"
+                      "type": "boolean",
+                      "description": "Whether this desk's agents can buy prepaid cards while they work: a card seller is set."
                     },
                     "seats": {
                       "type": "object",
@@ -1454,6 +1455,349 @@
           },
           "503": {
             "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/hires": {
+      "get": {
+        "summary": "The jobs, runs and seats the signing wallet holds on this desk, to that wallet alone. Sign the five lines of the hires message, with a nonce, in X-Wallet headers; the signed time must be within two minutes, and each nonce is taken once.",
+        "tags": [
+          "hire"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,12}\\.[0-9a-f-]{36}$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The wallet's hires, newest first, and its seats. Empty lists for a wallet with none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "type": "string"
+                    },
+                    "hires": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "taskId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "product": {
+                            "type": "string",
+                            "enum": [
+                              "job",
+                              "run",
+                              "seat"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "paying",
+                              "opening",
+                              "awaiting_funds",
+                              "working",
+                              "delivered",
+                              "paid",
+                              "refunded",
+                              "ended",
+                              "failed"
+                            ]
+                          },
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "quoteId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "createdAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "updatedAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "links": {
+                            "type": "object",
+                            "properties": {
+                              "api": {
+                                "type": "string",
+                                "description": "The resource in the API."
+                              },
+                              "page": {
+                                "type": "string",
+                                "description": "Its page in the desk's web app."
+                              }
+                            },
+                            "required": [
+                              "api",
+                              "page"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "taskId",
+                          "product",
+                          "title",
+                          "state",
+                          "agentId",
+                          "quoteId",
+                          "createdAt",
+                          "updatedAt",
+                          "links"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Jobs, commissioned runs and seat months, newest first. A seat's messages are on the seat."
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "active",
+                              "grace",
+                              "releasing",
+                              "released"
+                            ]
+                          },
+                          "openedAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "endsAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991,
+                            "description": "The end of the last month paid for."
+                          },
+                          "graceUntil": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "releasedAt": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "months": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "taskId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "startAt": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "endAt": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "endedAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "taskId",
+                                "startAt",
+                                "endAt",
+                                "endedAt"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "links": {
+                            "type": "object",
+                            "properties": {
+                              "api": {
+                                "type": "string",
+                                "description": "The resource in the API."
+                              },
+                              "page": {
+                                "type": "string",
+                                "description": "Its page in the desk's web app."
+                              }
+                            },
+                            "required": [
+                              "api",
+                              "page"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "agentId",
+                          "state",
+                          "openedAt",
+                          "endsAt",
+                          "graceUntil",
+                          "releasedAt",
+                          "months",
+                          "links"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Every seat this wallet holds or held on this desk, newest first."
+                    },
+                    "next": {
+                      "description": "Pass as `before` for the next page of hires, or null when there is none.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "wallet",
+                    "hires",
+                    "seats",
+                    "next"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor or the read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed, signed at a time more than two minutes off, not the wallet's signature over this list, or a nonce already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4653,6 +4997,426 @@
         }
       }
     },
+    "/v1/seats/{agentId}/sessions": {
+      "post": {
+        "summary": "Open a read session on your seat: one signature over the lines \"Shipped Agents\", \"Read seat <agentId> for 8 hours\", \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\". For 8 hours, or until it is ended or the seat changes hands, X-Seat-Session reads the seat, its messages and results, contacts, schedules, usage and notes by name. It never acts, never reads a note's text or the notebook export, and never shows a secret.",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{16,64}$"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "nonce",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The session. At most 10 are open on one holding; opening another ends the oldest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "description": "Send it as X-Seat-Session. The desk keeps only its hash."
+                    },
+                    "expiresAt": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "agentId": {
+                      "type": "string"
+                    },
+                    "wallet": {
+                      "type": "string"
+                    },
+                    "hours": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "expiresAt",
+                    "agentId",
+                    "wallet",
+                    "hours"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/sessions/end": {
+      "post": {
+        "summary": "End the read session sent in X-Seat-Session. Anyone holding the token may end it.",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether a session was ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ended"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No X-Seat-Session header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/sessions/end-all": {
+      "post": {
+        "summary": "End every read session open on your seat, wherever it was opened. Sign hashJson({ action: \"sessions.end\" }).",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "How many were ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ended": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ended"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/seats/{agentId}": {
       "get": {
         "summary": "Your seat: its months, what it used against this month's allowance, notices and what to do next.",
@@ -4672,6 +5436,14 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -4992,7 +5764,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5309,6 +6081,14 @@
             }
           },
           {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -5479,7 +6259,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5570,6 +6350,14 @@
               "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -5723,7 +6511,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5807,6 +6595,14 @@
             }
           },
           {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -5883,7 +6679,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6167,6 +6963,14 @@
             }
           },
           {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -6348,7 +7152,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6895,6 +7699,14 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -7451,7 +8263,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8741,6 +9553,14 @@
             }
           },
           {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -8828,7 +9648,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8955,7 +9775,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat. A read session does not open this.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9248,7 +10068,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat.",
+            "description": "Sign the read with the wallet that holds the seat. A read session does not open this.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14975,7 +15795,7 @@
     },
     "/v1/ops/alerts": {
       "get": {
-        "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag and attestations that keep failing.",
+        "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.",
         "tags": [
           "operator"
         ],

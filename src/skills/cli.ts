@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { hashJson } from "@shippedcalls/sdk";
 import { CLI } from "../cli-name.ts";
@@ -86,6 +86,20 @@ function folder(dir: string | undefined): string | null {
 
 const checkDir = (dir: string) => checkSkill(readDir(dir), { folder: basename(resolve(dir)) });
 
+/** The regular file at `path`, made if it is missing, open for writing; null when a link, a folder or another kind of file is there. */
+function openFile(path: string): number | null {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o666);
+  } catch (error) {
+    if (["ELOOP", "EISDIR", "ENXIO"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    throw error;
+  }
+  if (fstatSync(fd).isFile()) return fd;
+  closeSync(fd);
+  return null;
+}
+
 /**
  * `skills init|check|pack|hash <dir>`. Exits 0 when the command did what it says or on help, 1 when the skill is
  * refused or a folder or file it needs is missing, 2 on bad usage.
@@ -134,11 +148,18 @@ export async function skillsMain(argv: string[]): Promise<number> {
 
   const bundle = toBundle(readDir(path));
   const target = out ?? `${result.manifest!.name}-${result.manifest!.version}.skill.json`;
-  if (existsSync(target) && !lstatSync(target).isFile()) {
+  // Opened without following a link, so nothing put in its place can redirect the write.
+  const fd = openFile(target);
+  if (fd === null) {
     console.error(`${target} is not a file.`);
     return 1;
   }
-  writeFileSync(target, `${JSON.stringify(bundle)}\n`);
+  try {
+    ftruncateSync(fd);
+    writeSync(fd, `${JSON.stringify(bundle)}\n`);
+  } finally {
+    closeSync(fd);
+  }
   for (const line of grouped(result.warnings, "warning")) console.log(`${line}\n`);
   console.log(`Wrote ${target}: ${result.manifest!.name} ${result.manifest!.version}, ${plural(bundle.files.length, "file")}.`);
   console.log(`skill hash   ${result.hash}`);

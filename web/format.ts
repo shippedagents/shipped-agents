@@ -46,5 +46,4 @@ export const chainName = (chainId: number) => (chainId === 4663 ? "Robinhood Cha
 
 export const percent = (value: number) => `${Math.round(value)}%`;
 
-/** Text from outside the desk without direction controls, so it cannot reorder an address or a name shown beside it. */
-export const undirected = (text: string) => text.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");
+export { undirected } from "../src/client/text.ts";

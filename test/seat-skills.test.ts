@@ -81,7 +81,7 @@ test("a seat loads its uploads and its picks whole; the pool offers the catalog 
   assert.doesNotMatch(forJob.prompt, /ACME-BODY|ZETA-BODY|MINE-BODY/);
   assert.deepEqual(forJob.active.filter((s) => !s.builtIn).map((s) => [s.name, s.mode]), [["acme", "index"], ["zeta", "index"]]);
   assert.deepEqual(forJob.mcp, []);
-  assert.ok(forJob.hosts.includes("zeta.example.com"));
+  assert.deepEqual(forJob.hosts, ["acme.example.com", "mcp.acme.example.com", "zeta.example.com"], "a job may reach the hosts of every catalog skill it is offered");
   assert.equal(typeof skills.source(), "function");
 });
 

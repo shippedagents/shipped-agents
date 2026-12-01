@@ -301,7 +301,7 @@ export interface ProductFilter {
  *
  * `books` has to be the process's shared instance. `agents` lists the agents whose ledgers this desk keeps.
  */
-export function openRecord({ db, books, key, agents, enclave, chainId, identity, now = () => Math.floor(Date.now() / 1000), log = () => {} }: {
+export function openRecord({ db, books, key, agents, enclave, chainId, identity, now = () => Math.floor(Date.now() / 1000), log = () => {}, outcome = () => {} }: {
   db: DatabaseSync;
   books: Books;
   key: Uint8Array;
@@ -311,6 +311,8 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
   identity: () => Promise<Address>;
   now?: () => number;
   log?: (message: string, fields?: Record<string, unknown>) => void;
+  /** Each checkpoint of an agent that was written, or failed with `error`, so failures in a row can reach a person. */
+  outcome?: (agentId: string, error?: unknown) => void;
 }) {
   db.exec(SCHEMA);
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
@@ -422,7 +424,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
 
   /** One checkpoint at a time per agent: a delivery during a scheduled checkpoint waits for it, then attests again. */
   function checkpoint(agentId: string, reason: Checkpoint["reason"]): Promise<CheckpointRow> {
-    const next = (queues.get(agentId) ?? Promise.resolve()).catch(() => {}).then(() => checkpointNow(agentId, reason));
+    const next = (queues.get(agentId) ?? Promise.resolve()).catch(() => {}).then(() => checkpointNow(agentId, reason)).then((row) => (outcome(agentId), row));
     queues.set(agentId, next);
     void next.finally(() => {
       if (queues.get(agentId) === next) queues.delete(agentId);
@@ -443,6 +445,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
         made.push(agentId);
       } catch (error) {
         log("record: checkpoint failed", { agentId, error });
+        outcome(agentId, error);
       }
     }
     return made;
@@ -452,7 +455,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
   async function firsts() {
     for (const agentId of agents()) {
       if (latestRow(agentId) || queues.has(agentId)) continue;
-      await checkpoint(agentId, "schedule").catch((error: Error) => log("record: first checkpoint failed", { agentId, error }));
+      await checkpoint(agentId, "schedule").catch((error: Error) => (log("record: first checkpoint failed", { agentId, error }), outcome(agentId, error)));
     }
   }
 
@@ -494,7 +497,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
     latest: latestRow,
     /** For `hooks.delivered`: the delivery's payments are attested before the next schedule comes round. */
     afterDelivery(agentId: string) {
-      return checkpoint(agentId, "delivery").catch((error: Error) => log("record: checkpoint after a delivery failed", { agentId, error }));
+      return checkpoint(agentId, "delivery").catch((error: Error) => (log("record: checkpoint after a delivery failed", { agentId, error }), outcome(agentId, error)));
     },
     /**
      * Checkpoints at once (as `boot`), then every `every` milliseconds. An agent with no checkpoint yet, such as one

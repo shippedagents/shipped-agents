@@ -214,6 +214,31 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
 });
 
+test("list prints the wallet's own hires on the desk, signed afresh each time, and says so when there are none", async () => {
+  const none = terminal(generatePrivateKey());
+  assert.equal(await none.run(["list"]), EXIT.ok, none.text());
+  assert.match(none.text(), /^0x[0-9a-fA-F]{40} holds no hires on this desk\.$/);
+
+  const key = generatePrivateKey();
+  await h.mint(privateKeyToAccount(key).address, 10_000_000n);
+  const hire = terminal(key);
+  assert.equal(await hire.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2"]), EXIT.ok, hire.text());
+  const taskId = taskIn(hire.text());
+  await until(() => h.store.tasks.get(taskId)!.state === "working", "the run to start");
+
+  const listed = terminal(key);
+  assert.equal(await listed.run(["list"]), EXIT.ok, listed.text());
+  assert.match(listed.text(), new RegExp(`^\\d{4}-\\d{2}-\\d{2}  run  working  Commissioned run of docs\\.example\\.com  task ${taskId}$`, "m"));
+  const again = terminal(key);
+  assert.equal(await again.run(["list", "--json"]), EXIT.ok, again.text());
+  const found = JSON.parse(again.out.join("\n")) as { wallet: string; hires: { taskId: string }[]; seats: unknown[]; next: string | null };
+  assert.deepEqual([found.wallet, found.hires.map((x) => x.taskId), found.seats, found.next], [privateKeyToAccount(key).address, [taskId], [], null], "a second call signs again and lists the same");
+
+  const nobody = terminal(null);
+  assert.notEqual(await nobody.run(["list"]), EXIT.ok);
+  assert.match(nobody.text(), /SHIPPED_AGENTS_KEY|--keystore/);
+});
+
 test("in a terminal, hire run shows the quoted price to confirm and pays it without --max", async () => {
   const key = generatePrivateKey();
   await h.mint(privateKeyToAccount(key).address, 10_000_000n);

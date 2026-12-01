@@ -303,6 +303,31 @@ x-wallet-signature`. The refusals, in the order the desk checks them:
 A public report and every envelope are served without a signature. The library signs the proof for you in
 `report()` and `readRaw()`; the MCP tool `read_report` takes it as `wallet`, `at` and `signature`.
 
+## Your hires
+
+`GET /v1/hires` lists the jobs, runs and seats one wallet holds on the desk, and only to that wallet. The wallet signs
+five lines (`personal_sign`): its own address as `X-Wallet` sends it, the desk's public address as `/v1/config` gives
+`publicUrl`, the time, and a nonce of 16 to 64 letters, digits, `-` or `_`:
+
+```text
+Shipped Agents
+Read the hires of <wallet>
+Desk <publicUrl>
+At <unix seconds>
+Nonce <nonce>
+```
+
+Send `X-Wallet`, `X-Wallet-At`, `X-Wallet-Nonce` and `X-Wallet-Signature`. The time must be within two minutes of the
+desk's clock, and each nonce is taken once: the same signature sent again is refused with `401 replayed`, so a stolen
+one lists nothing after its first use. Naming the desk keeps a signature made for one desk from listing hires on
+another. A wallet with nothing on the desk gets empty lists.
+
+```sh
+AT=$(date +%s); NONCE=$(openssl rand -hex 16); ME=$(cast wallet address --private-key "$SHIPPED_AGENTS_KEY")
+SIG=$(cast wallet sign --private-key "$SHIPPED_AGENTS_KEY" "$(printf 'Shipped Agents\nRead the hires of %s\nDesk %s\nAt %s\nNonce %s' "$ME" "$SHIPPED_AGENTS_URL" "$AT" "$NONCE")")
+curl -s "$SHIPPED_AGENTS_URL/v1/hires" -H "X-Wallet: $ME" -H "X-Wallet-At: $AT" -H "X-Wallet-Nonce: $NONCE" -H "X-Wallet-Signature: $SIG"
+```
+
 ## Seats
 
 ### Read a seat
@@ -320,6 +345,31 @@ Send them in the `X-Wallet` headers, or, for a page opened in a browser such as 
 as `?wallet=…&at=…&signature=…`. The window is five minutes and a proof can be reused in it. A wallet that does not
 hold the seat gets `403 not_the_holder`, and a seat that is being released, or has been, `404 no_seat`; the other
 refusals are as for a report.
+
+### Read sessions
+
+One signature opens a read session on a seat for the wallet that holds it. `POST /v1/seats/{agentId}/sessions` with
+`{ at, nonce, signature }`, signed over five lines:
+
+```text
+Shipped Agents
+Read seat <agentId> for 8 hours
+Desk <publicUrl>
+At <unix seconds>
+Nonce <16 to 64 letters, digits, - or _>
+```
+
+The answer is `{ token, expiresAt, agentId, wallet, hours }`. Send the token as `X-Seat-Session` in place of a read
+proof on `GET /v1/seats/{agentId}`, `/messages`, `/messages/{taskId}`, `/contacts`, `/schedules`, `/usage` and
+`/notes`. It never opens a note's text, the notebook export or anything that acts. It reads until `expiresAt`, eight
+hours after the signed time, unless it is ended first:
+
+- `POST /v1/seats/{agentId}/sessions/end` with the token in `X-Seat-Session` ends that session.
+- `POST /v1/seats/{agentId}/sessions/end-all`, a seat action over `hashJson({ action: "sessions.end" })`, ends every one.
+- A seat that changes hands ends them all.
+
+A refused session answers `401` with `session_expired`, `session_ended` or `session_unknown`
+([Who can read what](../hire/privacy.md#read-sessions-on-a-seat)).
 
 ### Act on a seat
 
@@ -598,6 +648,8 @@ smart account before it signs a quote. In the `X-Wallet` headers, a signature sh
 | Engagement | Until the quote's `validUntil`, enforced on chain | Once: the registry consumes its nonce, and the desk returns the same task for the same quote |
 | x402 authorization | Until its `validBefore`, at most 300 seconds after signing | Once: USDG consumes its nonce, and a paid quote returns its task |
 | Report or seat read | While `At` is within five minutes of the desk's clock | Any number of times in that window |
+| A wallet's list of its hires | While `At` is within two minutes of the desk's clock | Once per nonce |
+| Opening a read session on a seat | While `At` is within ten minutes of the desk's clock | Once; the session then reads for eight hours, until it is ended, or until the seat changes hands |
 | Seat action, catalog submission or withdrawal | While the time is within ten minutes of the desk's clock | Once |
 | Catalog payee statement | Until its `deadline`, at most seven days ahead | Once |
 | Operator request | While `At` is within a minute of the desk's clock | Once per nonce |

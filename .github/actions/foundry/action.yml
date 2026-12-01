@@ -1,0 +1,26 @@
+name: Foundry
+description: Installs forge, cast and anvil from a Foundry release archive whose SHA-256 is pinned, retrying a download that fails.
+inputs:
+  version:
+    description: The Foundry release, such as v1.8.1.
+    required: true
+  sha256:
+    description: The SHA-256 of that release's foundry_<version>_linux_amd64.tar.gz.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Foundry ${{ inputs.version }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        archive="$RUNNER_TEMP/foundry-$VERSION.tar.gz"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$archive" \
+          "https://github.com/foundry-rs/foundry/releases/download/$VERSION/foundry_${VERSION}_linux_amd64.tar.gz"
+        echo "$SHA256  $archive" | sha256sum -c -
+        mkdir -p "$HOME/.foundry/bin"
+        tar -xzf "$archive" -C "$HOME/.foundry/bin" forge cast anvil
+        echo "$HOME/.foundry/bin" >> "$GITHUB_PATH"
+        "$HOME/.foundry/bin/forge" --version

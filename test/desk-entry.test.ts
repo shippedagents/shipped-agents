@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RPC_URLS } from "@shippedcalls/sdk";
@@ -8,6 +8,7 @@ import { buildWeb } from "../ops/build-web.ts";
 import { openDesk, webRpc } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
+import { ROUTES } from "../src/openapi.ts";
 import { world, type World } from "./anvil.ts";
 
 // The local chain is the only one this desk reaches.
@@ -15,6 +16,7 @@ process.env.SA_PAY_CHAINS = "";
 
 let w: World;
 let dir: string;
+let webDir: string;
 let desk: Awaited<ReturnType<typeof openDesk>>;
 let jobs: { stop: () => unknown }[] = [];
 const lines: { level: string; msg: string; agentId?: string; error?: { message: string } }[] = [];
@@ -25,6 +27,7 @@ before(async () => {
   await w.attest(await w.addAgent(w.accounts.agent), w.accounts.agent.address, "https://example.test/agents/1/evidence.json");
   dir = mkdtempSync(join(tmpdir(), "sa-desk-entry-"));
   const web = await buildWeb({ out: join(dir, "web") });
+  webDir = web.out;
   const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
   desk = await openDesk(config, { webDir: web.out, logger: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
   jobs = desk.start();
@@ -58,6 +61,48 @@ test("the desk entry point mounts the public record, the numbers, MCP, A2A and t
   assert.match(initialized.result.instructions, /This desk runs in development mode, not in an enclave/);
   const a2a = (await (await app.request("/a2a", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: "nope" } }) })).json()) as { jsonrpc: string; error?: { message: string } };
   assert.equal(a2a.error?.message, "No task has that id.");
+});
+
+const RECORD = "The public record, listed in docs/verify/public-record.md.";
+const NUMBERS = "The public numbers, explained in docs/verify/numbers.md.";
+/** Routes the desk serves that docs/api.md leaves out, each with where it is described instead. */
+const OUTSIDE_THE_API: Record<string, string> = {
+  "GET /agents": RECORD,
+  "GET /agents.json": RECORD,
+  "GET /agents/:id": RECORD,
+  "GET /agents/:id/data.json": RECORD,
+  "GET /agents/:id/evidence.json": RECORD,
+  "GET /agents/:id/registration.json": RECORD,
+  "GET /agents/:id/ledger.jsonl": RECORD,
+  "GET /agents/:id/checkpoints.json": RECORD,
+  "GET /agents/:id/checkpoints/:file": RECORD,
+  "GET /products/:id": RECORD,
+  "GET /products/:id/data.json": RECORD,
+  "GET /catalog": RECORD,
+  "GET /catalog/:id": RECORD,
+  "GET /.well-known/agent-registration.json": RECORD,
+  "GET /numbers": NUMBERS,
+  "GET /numbers.json": NUMBERS,
+  "GET /numbers/hires.json": NUMBERS,
+  "GET /seats/:agentId/usage": "The usage statement as a page for the browser; docs/api.md has it as JSON at /v1/seats/{agentId}/usage.",
+  "GET /llms.txt": "Text for language models, described in docs/reference/llms-txt.md.",
+  "GET /skill.md": "Text for language models, described in docs/reference/llms-txt.md.",
+  "GET /.well-known/agent-card.json": "The A2A agent card, described in docs/reference/a2a.md.",
+  "POST /a2a": "A2A JSON-RPC, described in docs/reference/a2a.md.",
+  "ALL /mcp": "MCP over streamable HTTP, described in docs/reference/mcp.md.",
+  "GET /web/settings.json": "The web app's own settings, described in docs/web.md.",
+  "GET /web/*": "The web app's files, described in docs/web.md.",
+};
+
+test("every route the desk serves is in the API document, or listed with where it is described instead", () => {
+  // Middleware is registered as ALL with a handler that takes next; an endpoint for every method takes the context only.
+  const served = new Set(desk.booted.app.routes.filter((r) => r.method !== "ALL" || r.handler.length < 2).map((r) => `${r.method} ${r.path}`));
+  const documented = new Set(ROUTES.map((r) => `${r.method.toUpperCase()} ${r.path}`));
+  const pages = new Set((JSON.parse(readFileSync(join(webDir, "manifest.json"), "utf8")) as { routes: string[] }).routes.map((path) => `GET ${path}`));
+  assert.ok(served.size > documented.size, "the whole router was read");
+  assert.deepEqual([...served].filter((r) => !documented.has(r) && !(r in OUTSIDE_THE_API) && !pages.has(r)), [], "served with no section in docs/api.md and no reason above");
+  assert.deepEqual([...documented].filter((r) => !served.has(r)), [], "in docs/api.md but not served");
+  assert.deepEqual(Object.keys(OUTSIDE_THE_API).filter((r) => !served.has(r) || documented.has(r)), [], "a reason for a route that is not served or is documented");
 });
 
 test("a desk with no model key says in /ready and /v1/config that it takes no work", async () => {
@@ -94,6 +139,28 @@ test("a checkpoint that fails is logged as an error on the desk's own log", asyn
   assert.equal(failed?.level, "error");
   assert.equal(failed?.agentId, "77");
   assert.match(failed!.error!.message, /unreadable entry/);
+  await desk.record.tick();
+  await desk.record.tick();
+  await desk.booted.alerts.pass();
+  assert.match(desk.booted.alerts.list().alerts.find((a) => a.key === "checkpoint:77")?.detail ?? "", /^Agent 77's checkpoint failed 3 times in a row: .*unreadable entry/, "and three in a row need a person");
+});
+
+test("an indexer that keeps failing to sync needs a person, and one pass that works clears it", async () => {
+  const sync = desk.index.sync;
+  desk.index.sync = async () => {
+    throw new Error("The RPC answered HTTP 503.");
+  };
+  try {
+    for (let i = 0; i < 4; i++) await desk.syncIndex();
+    await desk.booted.alerts.pass();
+    assert.equal(desk.booted.alerts.list().alerts.find((a) => a.key === "loop:indexer")?.detail, "The indexer loop failed 4 passes in a row: The RPC answered HTTP 503.");
+    assert.equal(lines.filter((l) => l.msg === "indexer sync failed").length, 4);
+  } finally {
+    desk.index.sync = sync;
+  }
+  await desk.syncIndex();
+  await desk.booted.alerts.pass();
+  assert.equal(desk.booted.alerts.list().alerts.find((a) => a.key === "loop:indexer"), undefined);
 });
 
 test("a development desk hands the web app its own local node, also on a fork of Robinhood Chain, and listens on loopback", () => {

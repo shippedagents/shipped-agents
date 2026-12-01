@@ -25,20 +25,27 @@ The **Kind** column says where a setting comes from in a release:
   `SA_PRICE_RUN` and `SA_PRICE_SEAT`. In development mode they have test values.
 - It never starts without `SA_ENGAGEMENT_REGISTRY`.
 - `ops/release-compose.ts` also requires `SA_PUBLIC_URL` (https), `SA_CHAIN_ID`, `SA_REGISTRY_FROM_BLOCK`,
-  `SA_REVENUE_WALLET`, `SA_TREASURY` and `SA_DATA_DIR` (on the `/data` volume) in the release file, keeps `SA_PORT` at
-  8080, and refuses `SA_DEV`, any secret, and any name the desk does not read.
+  `SA_REVENUE_WALLET`, `SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` (on the `/data` volume) in the release file,
+  keeps `SA_PORT` at 8080, and refuses `SA_DEV`, any secret, and any name the desk does not read.
 - Outside development mode the desk does not start without `SA_BLOCKED_PAYEES` among its encrypted variables: the
   payees agents may never pay, comma-separated, or empty to block none.
-- Outside development mode it logs a warning when no operator wallet (`SA_OPERATORS`) or no trusted proxy
-  (`SA_TRUSTED_PROXIES`) is set; `/ready` reports both.
+- Outside development mode the desk does not start without at least one operator wallet in `SA_OPERATORS`: nobody
+  could refund, back up or rotate otherwise. A development desk starts without one and logs a warning.
+- Outside development mode the desk does not start without `SA_PUBLIC_URL` set to its https address. Plain http is
+  taken in development mode only.
+- Outside development mode it logs a warning when no trusted proxy (`SA_TRUSTED_PROXIES`) is set; `/ready` reports
+  the operators and the proxies.
+- At any time the desk does not start when a setting has a value it does not take, and the message names the setting:
+  `SA_CAPS` and `SA_LIMITS` that are not JSON of their shape, or that have a field they do not know, `SA_TOPUP_MIN`
+  above `SA_TOPUP_MAX`, and `SA_IDLE_SEATS` above 20, among others.
 
 ## What the desk publishes
 
 `GET /v1/config` serves the settings clients rely on: the chain, the public address, the runtime (`dev` or `tdx`), the
 Engagement Registry, the revenue wallet, the treasury, the till, the prices, the bond, the review window, the caps on
 each chain the agents pay on, the model, whether the desk takes work (`takesWork`, false when it has no model key),
-whether seat mail is on, `buy` (true when `SA_BUY_SELLER_URL` is set; agents buy prepaid cards only when
-`SA_CARD_SELLER` is set too), and the seat settings. Mail shows as on only when its provider, key, webhook secret and
+whether seat mail is on, `buy` (true when `SA_CARD_SELLER` names a card seller, so agents can buy prepaid cards), and
+the seat settings. Mail shows as on only when its provider, key, webhook secret and
 domain are all set. The desk logs the same view when it starts. Keys, RPC URLs,
 webhook secrets and the blocked payees are never served or logged.
 
@@ -58,7 +65,7 @@ dollars.
 | `SA_DATA_DIR` | Desk, measured | `./data` | Where the desk keeps its store, its sealed keys and its notes. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_HOST` | Desk, measured | none | The address the desk listens on: 127.0.0.1 in development, every interface otherwise. Set 0.0.0.0 to reach a development desk in a container through a published port. | `src/config.ts` |
 | `SA_PORT` | Desk, measured | `8080` | The port the desk listens on. | `src/config.ts` |
-| `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
+| `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. Outside development mode it is required and https. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts`, `ops/scripted-desk.ts` |
 | `SA_PCCS_URL` | Desk, measured | none | The PCCS (Intel's provisioning certificate caching service) that TDX quote checks read Intel's collateral from. Phala's when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |
@@ -81,7 +88,7 @@ dollars.
 | `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. | `src/config.ts` |
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
-| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat. | `src/config.ts`, `ops/scripted-desk.ts` |
+| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 20. | `src/config.ts`, `ops/scripted-desk.ts` |
 | `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
 
 ### Chains agents pay on
@@ -148,7 +155,7 @@ dollars.
 | `SA_SEAT_MODEL_CAP` | Desk, measured | Set per desk, published in `/v1/config` as `seats.modelCap` | What a seat may spend on model use in a month before new work waits for a top-up, in USDG. | `src/config.ts` |
 | `SA_SEAT_SPEND_CAP` | Desk, measured | Set per desk, published in `/v1/config` as `seats.spendCap` | What a seat's agent may spend in a month before new work waits for a top-up, in USDG. | `src/config.ts` |
 | `SA_SEAT_WARN_PERCENT` | Desk, measured | `80` | The share of an allowance, in percent, at which the seat's client is warned. | `src/config.ts` |
-| `SA_TOPUP_MIN` | Desk, measured | Set per desk | The smallest top-up a seat may order, in USDG. | `src/config.ts` |
+| `SA_TOPUP_MIN` | Desk, measured | Set per desk | The smallest top-up a seat may order, in USDG. No larger than `SA_TOPUP_MAX`. | `src/config.ts` |
 | `SA_TOPUP_MAX` | Desk, measured | Set per desk | The largest top-up a seat may order, in USDG. | `src/config.ts` |
 | `SA_SEAT_SCHEDULES` | Desk, measured | `5` | How many recurring instructions a seat may keep. | `src/config.ts` |
 | `SA_SEAT_RUNS_PER_DAY` | Desk, measured | `12` | How many scheduled runs a seat may have in one day, across its schedules. | `src/config.ts` |
@@ -177,8 +184,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_BUY_SELLER_URL` | Desk, measured | none | When set, /v1/config reports `buy: true`. Agents buy prepaid cards only when SA_CARD_SELLER is set too. | `src/config.ts` |
-| `SA_CARD_SELLER` | Desk, measured | none | The card seller: laso, the only one supported. | `src/buy.ts` |
+| `SA_CARD_SELLER` | Desk, measured | none | The card seller: laso, the only one supported. When it is set, agents can buy prepaid cards and /v1/config reports `buy: true`. | `src/buy.ts`, `src/config.ts` |
 | `SA_CARD_LASO_URL` | Desk, measured | `https://laso.finance` | The card seller's address. | `src/buy.ts` |
 | `SA_CARD_LASO_PAY_TO` | Desk, measured | `0x3291e96b3bff7ed56e3ca8364273c5b4654b2b37` | The card seller's payee, pinned to Laso's by default; `any` takes whatever its 402 names. | `src/buy.ts` |
 | `SA_CARD_MAX` | Desk, measured | Set per desk | The most one prepaid card may hold, in dollars. | `src/buy.ts` |
@@ -191,15 +197,17 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. | `src/config.ts` |
+| `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. Required outside development mode. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_METRICS_TOKEN_SHA256` | Desk, measured | none | The sha256, in hex, of a bearer token that also reads /metrics, for a scraper that cannot sign each request. Keep the token itself with the scraper: it reads the metrics and nothing else. | `src/config.ts` |
 | `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies trusted to name the client, as addresses or CIDR ranges. When it is empty, the socket address is the client. A release sets it, and SA_PROXY_PROTOCOL, for the ingress its compose template puts in front of the desk. | `src/config.ts` |
 | `SA_CLIENT_IP_HEADER` | Desk, measured | `x-forwarded-for` | The forwarded header a trusted proxy names the client in. | `src/config.ts` |
 | `SA_PROXY_PROTOCOL` | Desk, measured | `0` | 1 when the trusted proxies open each connection with a PROXY protocol v2 header naming the client, as haproxy's send-proxy-v2 does: the header is then required from them, and SA_CLIENT_IP_HEADER is not read. | `src/config.ts` |
 | `SA_CORS_ORIGINS` | Desk, measured | `*` | Origins allowed to call the public API from a browser, comma-separated; * allows any. | `src/config.ts` |
-| `SA_LIMITS` | Desk, measured | none | Rate limits as JSON; each field given replaces its default in DEFAULT_LIMITS (src/config.ts). | `src/config.ts` |
+| `SA_LIMITS` | Desk, measured | none | Rate limits as a JSON object; each field given replaces its default in DEFAULT_LIMITS (src/config.ts), and a field it does not have stops the desk. | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
 | `SA_RESTORE` | Desk, measured | `0` | 1 makes a desk with an empty data directory wait for an operator to send a backup (ops restore) before it makes any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
+| `SA_BACKUP_EVERY` | Desk, measured | `0` | Seconds between scheduled backups, at least 3600; 0 takes none. Each is the sealed archive ops backup streams, and the newest three are kept. | `src/config.ts` |
+| `SA_BACKUP_DIR` | Desk, measured | `<SA_DATA_DIR>/backups` | The folder scheduled backups are kept in; one inside the data directory is left out of every backup. In a release it has to be on the volume mounted at /data. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where each alert is also sent, as JSON signed with SA_ALERT_WEBHOOK_SECRET (https outside development). When it is unset, alerts go only to the log, /ready and ops alerts. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_SECRET` | Desk, secret | none | The shared secret, at least 32 characters, that signs each event sent to SA_ALERT_WEBHOOK_URL. | `src/config.ts`, `src/evidence.ts` |
 

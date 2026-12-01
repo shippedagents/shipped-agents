@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { once } from "node:events";
+import { closeSync, createWriteStream, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import type { Server } from "node:http";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { finished } from "node:stream/promises";
 import { backup as copyStore, DatabaseSync } from "node:sqlite";
 import { createAdaptorServer } from "@hono/node-server";
 import { Hono } from "hono";
@@ -12,21 +14,26 @@ import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
-import { BackupError, backupFrames, EpochMismatch, occupied, RESTORING, restore, settleRestore, type BackupFile, type Sealer } from "./seal.ts";
+import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, type BackupFile, type Sealer } from "./seal.ts";
 
 const STAGING = ".backup-";
 const STORE = "desk.sqlite";
 // Files the desk holds only while it runs, or rewrites: write-ahead logs, locks, half-written temporaries.
 const TRANSIENT = /(\.tmp|\.lock|-wal|-shm|-journal)$/;
 
-/** Links every file under `dataDir` into `staging`, with its length now. A link shares the file: nothing is copied. */
-function linkAll(dataDir: string, staging: string): BackupFile[] {
+/**
+ * Links every file under `dataDir` into `staging`, with its length now. A link shares the file: nothing is copied.
+ * `exclude`, the folder scheduled backups are kept in, is left out, so a backup never holds the ones before it.
+ */
+function linkAll(dataDir: string, staging: string, exclude: string | null): BackupFile[] {
   const files: BackupFile[] = [];
+  const kept = exclude && resolve(exclude);
   const walk = (at: string) => {
     for (const entry of readdirSync(join(dataDir, at), { withFileTypes: true })) {
       const name = at ? `${at}/${entry.name}` : entry.name;
       if (TRANSIENT.test(entry.name)) continue;
       if (!at && (entry.name === STORE || entry.name === "dev-seal.key" || entry.name === RESTORING || entry.name.startsWith(STAGING))) continue;
+      if (entry.isDirectory() && resolve(dataDir, name) === kept) continue;
       const to = join(staging, name);
       if (entry.isDirectory()) {
         mkdirSync(to, { mode: 0o700 });
@@ -48,7 +55,7 @@ function linkAll(dataDir: string, staging: string): BackupFile[] {
  * restored desk's public record follows from its ledgers. The store is then copied from the snapshot in steps, so the
  * desk keeps serving while it is.
  */
-export async function archive({ dataDir, sealer, log }: { dataDir: string; sealer: Sealer; log: Logger }): Promise<ReadableStream<Uint8Array>> {
+export async function archive({ dataDir, sealer, log, exclude = null }: { dataDir: string; sealer: Sealer; log: Logger; exclude?: string | null }): Promise<ReadableStream<Uint8Array>> {
   const staging = mkdtempSync(join(dataDir, STAGING));
   // The staging folder links to the live files, so it is removed, never shredded: shredding would overwrite them.
   const remove = () => rmSync(staging, { recursive: true, force: true });
@@ -57,7 +64,7 @@ export async function archive({ dataDir, sealer, log }: { dataDir: string; seale
   try {
     snapshot.exec("begin");
     snapshot.prepare("select count(*) from sqlite_master").get();
-    files = linkAll(dataDir, staging);
+    files = linkAll(dataDir, staging, exclude);
     const store = join(staging, STORE);
     await copyStore(snapshot, store);
     files.push({ name: STORE, path: store, size: statSync(store).size });
@@ -100,6 +107,107 @@ export async function archive({ dataDir, sealer, log }: { dataDir: string; seale
     },
   });
 }
+
+/**
+ * Writes a backup as it arrives to `file`.part, and names it `file` only once its last frame is the archive's end and
+ * it is on disk. Returns its size in bytes.
+ */
+export async function saveBackup(body: ReadableStream<Uint8Array>, file: string): Promise<number> {
+  const part = `${file}.part`;
+  const sink = createWriteStream(part, { mode: 0o600 });
+  let bytes = 0;
+  let last: Buffer | null = null;
+  async function* written() {
+    for await (const chunk of body) {
+      if (!sink.write(chunk)) await once(sink, "drain");
+      bytes += chunk.length;
+      yield chunk;
+    }
+  }
+  try {
+    for await (const blob of backupBlobs(written())) last = blob;
+    if (!last || !isEnd(last)) throw new Error("The archive is cut short: it has no end.");
+    sink.end();
+    await finished(sink);
+    syncPath(part);
+  } catch (error) {
+    sink.destroy();
+    rmSync(part, { force: true });
+    throw error;
+  }
+  renameSync(part, file);
+  syncPath(dirname(file));
+  return bytes;
+}
+
+const syncPath = (path: string) => {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+};
+
+/** Scheduled backups kept at once; an older one is removed when a new one is kept. */
+export const BACKUPS_KEPT = 3;
+const BACKUP_NAME = /^desk-\d{8}T\d{6}Z\.backup$/;
+
+/**
+ * Backups on a schedule: every `every` seconds, a sealed archive of the data directory into `dir`, as `ops backup`
+ * takes one, written whole before it counts. The newest BACKUPS_KEPT are kept. The schedule follows the newest backup
+ * in `dir`, so a restart neither repeats nor skips one. With `every` 0 nothing is scheduled.
+ */
+export function backupSchedule({ dataDir, dir, every, sealer, log, now = () => Math.floor(Date.now() / 1000) }: { dataDir: string; dir: string; every: number; sealer: Sealer; log: Logger; now?: () => number }) {
+  const kept = () => (existsSync(dir) ? readdirSync(dir).filter((name) => BACKUP_NAME.test(name)).sort() : []);
+  /** When the newest backup in `dir` was written, in seconds, or null when there is none. */
+  const newest = () => {
+    const name = kept().at(-1);
+    return name ? Math.floor(statSync(join(dir, name)).mtimeMs / 1000) : null;
+  };
+  let running: Promise<string | null> | null = null;
+
+  async function take(): Promise<string> {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const name of readdirSync(dir)) if (name.endsWith(".backup.part")) rmSync(join(dir, name), { force: true });
+    const file = join(dir, `desk-${new Date(now() * 1000).toISOString().replace(/[-:]|\.\d+/g, "")}.backup`);
+    const bytes = await saveBackup(await archive({ dataDir, sealer, log, exclude: dir }), file);
+    for (const name of kept().slice(0, -BACKUPS_KEPT)) rmSync(join(dir, name), { force: true });
+    log.info("backup: scheduled backup kept", { file, bytes });
+    return file;
+  }
+
+  /** Takes a backup when the newest is `every` seconds old or there is none; at most one at a time. */
+  function due(): Promise<string | null> {
+    if (running) return running;
+    const last = newest();
+    if (last !== null && now() - last < every) return Promise.resolve(null);
+    running = take()
+      .catch((error: Error) => {
+        log.error("backup: scheduled backup failed", { dir, error });
+        return null;
+      })
+      .finally(() => (running = null));
+    return running;
+  }
+
+  return {
+    every,
+    dir,
+    newest,
+    due,
+    /** Checks once a minute whether a backup is due. Nothing runs with `every` 0. */
+    start() {
+      if (!every) return { stop: () => {} };
+      const timer = setInterval(() => void due(), 60_000);
+      timer.unref?.();
+      void due();
+      return { stop: () => clearInterval(timer) };
+    },
+  };
+}
+
+export type BackupSchedule = ReturnType<typeof backupSchedule>;
 
 /**
  * Removes the staging folders an interrupted backup left in the data directory. A restore that unpacked completely is

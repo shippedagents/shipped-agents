@@ -15,6 +15,7 @@ import { publicView, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf } from "./envelope.ts";
+import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, type Terms } from "./quote.ts";
@@ -31,7 +32,7 @@ import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { HttpError } from "./skills/signed.ts";
 import { IllegalMove, type Store, type TaskRow } from "./store.ts";
-import { statementPage, type SeatUsage } from "./usage.ts";
+import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
 import { networkOf, resourceServer } from "./x402.ts";
 
 /** The public pages and machine-readable files, built in their own modules. */
@@ -75,7 +76,7 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -203,7 +204,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const allowed = cors({
     origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
     allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
-    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-wallet", "x-wallet-at", "x-wallet-signature", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
+    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
     exposeHeaders: ["payment-required", "payment-response", "x-payment-response", "x-request-id", "retry-after"],
     maxAge: 600,
   });
@@ -338,6 +339,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
   });
   mountBriefs(app, { advise, limits, buckets: config.limits, callerOf });
+  mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.
   app.get("/v1/quotes/:id", (c) => {
@@ -425,7 +427,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");
     return c.json({ unsubscribed: true as const });
   });
-  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl)));
+  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);
   app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, ...ops }, gate));

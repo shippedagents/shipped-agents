@@ -67,7 +67,8 @@ curl -s http://127.0.0.1:8642/v1/ops/agents
 {"error":"operator_signature_required","detail":"Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature."}
 ```
 
-With `SA_OPERATORS` empty, `/v1/ops/*` answers 404 to everyone, and so does `/metrics` unless a scraper's token is set.
+With `SA_OPERATORS` empty, which only a development desk allows, `/v1/ops/*` answers 404 to everyone, and so does
+`/metrics` unless a scraper's token is set.
 Where a command takes a reason, it is 3 to 300 characters: the rest of the command line after the id.
 
 ## Health, readiness and metrics
@@ -165,13 +166,15 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 
 | Kind | Raised when | Key |
 | --- | --- | --- |
-| `loop_failing` | A background loop failed 4 passes in a row | `loop:<desk, seats, pool, gas, till or alerts>` |
+| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds | `loop:<desk, seats, pool, gas, till, alerts or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
 | `funding` | `ops funding` lists a need, one alert per need | `funding:<chain>:<token>:<address>` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
+| `checkpoint_failing` | An agent's public record failed to checkpoint 3 times in a row | `checkpoint:<agentId>` |
+| `backup_stale` | With backups on a schedule, the newest scheduled backup is older than twice `SA_BACKUP_EVERY`, or none was kept in that time since the desk started ([Scheduled backups](#scheduled-backups)) | `backup` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
 While one is open it checks on every pass, and a met need clears within about 15 seconds. A seat that starts and a
@@ -729,7 +732,7 @@ npm run cli -- ops end-seat 26699 The client asked to stop the seat.
 …
     ],
 …
-    "next": "Renew before 2026-12-07 to keep this seat and its data."
+    "next": "This seat was ended early and cannot be renewed. Take what you need from it before 2026-12-07, when its data is wiped."
   }
 }
 ```
@@ -737,8 +740,12 @@ npm run cli -- ops end-seat 26699 The client asked to stop the seat.
 The seat's months are cut now and the seat's engagements end on chain. The till then releases the fee for the time
 the seat ran and refunds the rest to the wallet that paid, one movement after the other on its next passes, each about
 15 seconds apart; each period's `released` and `refunded` in `ops seat` show them as they land. The client keeps
-reading the seat's data through the grace period (7 days by default), then the desk wipes it. Add `--now` to skip the
-grace period and start the wipe at once.
+reading the seat's data through the grace period (7 days by default), then the desk wipes it, and cannot renew the
+seat. Add `--now` to skip the grace period and start the wipe at once.
+
+A seat already in grace has no month left to cut or refund. Ending it keeps the day its data is wiped and stops it
+from being renewed; with `--now` the wipe starts at once. `ops retire` on an agent whose seat is in grace does the
+same as ending it without `--now`.
 
 ### Retry a release
 
@@ -1162,6 +1169,18 @@ error with the bytes sent so far and the reason. Run `ops backup` again.
 The archive opens only inside a CVM (the confidential VM the desk runs in) of the same app, and only while dstack's key
 service allows that CVM's compose hash (the hash of the compose file it boots) at the archive's key epochs (the root
 and app epochs its sealing key was derived from). So it can be kept anywhere.
+
+### Scheduled backups
+
+With `SA_BACKUP_EVERY` set (in seconds, at least 3600), the desk also takes the same archive on a schedule and keeps it
+in `SA_BACKUP_DIR` (by default `backups` in the data directory). It writes each one to `desk-<UTC time>.backup.part`,
+renames it to `desk-<UTC time>.backup` once the end frame is on disk, and keeps the newest three. A folder inside the
+data directory is left out of every backup, manual or scheduled. The desk checks once a minute whether the newest
+backup in the folder is `SA_BACKUP_EVERY` old, so a restart neither repeats a backup nor skips one. When the newest is
+older than twice `SA_BACKUP_EVERY`, the alerts loop raises `backup_stale`. Unset, or 0, no backup is scheduled.
+
+A scheduled backup on the data volume guards against a damaged store, not a lost volume: keep a copy off the machine
+with `ops backup` as well.
 [Backup and restore](../release.md#backup-and-restore) covers when to take one, where to keep it and how to restore
 onto a replacement CVM.
 
@@ -1295,9 +1314,11 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `task <id>: <error>`, `task <id>: failed: <why>`, `task <id>: could not resolve payment …`, `task <id>: transcript: …`, `task <id>: memory: …`, `reconcile <scope>: …` | warn | A worker step failed and is retried, or a task failed and was refunded. | If one task keeps showing up, `ops task`. |
 | `task <id>: dropped a torn final line of <n> bytes from <path>` | warn | A stop cut a transcript's last line short; the line was removed and the run resumes. | None unless it repeats. |
 | `worker: …`, `reconcile: …` | error | A worker pass failed. | Read the message; the RPC or the disk is the usual cause. |
-| `record: checkpoint failed`, `record: first checkpoint failed`, `record: checkpoint after a delivery failed` | error | An agent's public record could not be checkpointed; the desk tries again within the hour. | Read `error`. A ledger that does not open needs an engineer. |
-| `indexer sync failed` | warn | The indexer could not read the registry's events; falling 600 blocks behind fails `/ready` and raises `indexer_lag`. | Check the RPC. |
+| `record: checkpoint failed`, `record: first checkpoint failed`, `record: checkpoint after a delivery failed` | error | An agent's public record could not be checkpointed; the desk tries again within the hour. Three in a row raise `checkpoint_failing`. | Read `error`. A ledger that does not open needs an engineer. |
+| `indexer sync failed` | warn | The indexer could not read the registry's events; four in a row raise `loop_failing`, and falling 600 blocks behind fails `/ready` and raises `indexer_lag`. | Check the RPC. |
 | `ops: backup failed` | error | A backup was not sent whole; the CLI kept nothing. | Run `ops backup` again. |
+| `backup: scheduled backup kept` | info | A scheduled backup was written whole to `file`, `bytes` long. | None. |
+| `backup: scheduled backup failed` | error | A scheduled backup was not written; nothing was kept, and the next check, a minute later, tries again. | Read `error`; the disk is the usual cause. |
 | `restore: waiting for a backup` | warn | A desk with `SA_RESTORE=1` on an empty data directory waits for a backup. | `ops restore <file>` ([Restore a backup](#restore-a-backup)). |
 | `restore: backup refused` | warn | A sent archive was refused; `error` says why. | Send a whole archive of this app. |
 | `restore: request failed` | error | A request ended in a 500 while the desk waited for a backup. | Read `error`. |
@@ -1305,7 +1326,8 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `alerts: webhook events dropped while it was down` | warn | More than 100 events waited, and the oldest were dropped. | `ops alerts` has the current state. |
 | `alerts: funding needs not read` | warn | The funding check failed; the last known needs stand. | Check the RPC. |
 | `ops: rotating an agent's wallet` | warn | An operator started a rotation, with the reason. | None. |
-| `no operator wallet is set (SA_OPERATORS)…`, `no trusted proxy is set (SA_TRUSTED_PROXIES)…` | warn, at boot | Outside development mode, a release setting is missing: without operators nobody may use `/v1/ops`; without trusted proxies every client counts as the ingress's address. | Set it in the release file, or release from the template, and release again. |
+| `no trusted proxy is set (SA_TRUSTED_PROXIES)…` | warn, at boot | Outside development mode, a release setting is missing: without trusted proxies every client counts as the ingress's address. | Set it in the release file, or release from the template, and release again. |
+| `no operator wallet is set (SA_OPERATORS)…` | warn, at boot | A development desk lists no operator, so nobody may use `/v1/ops`. Outside development mode the desk does not start without one. | Set `SA_OPERATORS` and restart. |
 
 In the release compose, Docker keeps the desk's logs in up to five files of 10 MB each. The release deploys the CVM
 with `--no-public-logs`, so its container logs are not published
@@ -1315,19 +1337,21 @@ container.
 ## When the desk does not start
 
 The desk checks its configuration before it serves anything, and stops with one of these messages when a check
-fails. The measured configuration, the blocked-payee list and the dstack image are checked outside development mode
-only.
+fails. The measured configuration, the blocked-payee list, the operators and the dstack image are checked outside
+development mode only.
 
 | Message | Cause | What to do |
 | --- | --- | --- |
 | `The runtime configuration is not the measured one: …` | A setting differs from the measured compose (`<name> differs from the measured value`), is set outside it (`<name> is set but not in the measured compose`), a secret does not come from an encrypted variable (`<name> must come from an encrypted variable`), or `DSTACK_SIMULATOR_ENDPOINT` is set | Correct the release's settings, write the compose again and release it; pass secrets only as encrypted variables |
 | `SA_BLOCKED_PAYEES is not set. …` | The blocked-payee list is missing | Set it as an encrypted variable, empty to block none |
+| `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
+| `SA_PUBLIC_URL is not set. …`, `SA_PUBLIC_URL is the desk's https address, …` | The release has no public address, or one that is not https | Set `SA_PUBLIC_URL` to the desk's https address |
 | `<token> on <chain> does not sign under the … domain.` | The token the chain registry pins answers with another signing domain | Point the chain's RPC at the right chain, or correct the token's domain in `SA_CHAINS` |
 | `Two spending rules cover …`, `…'s caps have to grow from a payment to a job to a day.`, `A dollar total is set, and no spending rule is for a dollar stablecoin.`, and the other messages about spending rules | `SA_CAPS`, `SA_CAPS_TOTAL`, `SA_DOLLAR_ASSETS` and `SA_CHAINS` do not agree | Correct the settings the message names |
 | `The card limits have to grow from a card to a job to an agent's day to the desk's day.` | `SA_CARD_MAX`, `SA_CARD_PER_JOB`, `SA_CARD_PER_DAY` and `SA_CARD_DESK_PER_DAY` are out of order | Set them in that order, each no larger than the next |
 | `No dstack guest agent with the v1 API answers at <socket>. In a CVM the desk needs a dstack 0.6 OS image; outside one, development runs with SA_DEV=1. …` | The CVM runs an older dstack OS image, or the desk runs outside a CVM without development mode | Deploy on the image [Releasing the enclave](../release.md#one-time-setup) names; on your own machine, set `SA_DEV=1` |
 | `SA_RESTORE is set and SA_OPERATORS is empty, so no operator could send the backup.` | A desk told to wait for a backup lists no operator | Set `SA_OPERATORS` in the release file |
-| `SA_HOST is an IP address to listen on, such as 127.0.0.1 or 0.0.0.0.`, `SA_METRICS_TOKEN_SHA256 is the sha256 of the scraper's token, 64 hex characters.`, `SA_ALERT_WEBHOOK_URL is an https URL.`, `SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.`, `SA_RESTORE is 1 or 0.` | The setting the message names has a value the desk does not take | Correct that setting |
+| `SA_HOST is an IP address to listen on, such as 127.0.0.1 or 0.0.0.0.`, `SA_METRICS_TOKEN_SHA256 is the sha256 of the scraper's token, 64 hex characters.`, `SA_ALERT_WEBHOOK_URL is an https URL.`, `SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.`, `SA_RESTORE is 1 or 0.`, `SA_TOPUP_MIN is above SA_TOPUP_MAX, …`, `SA_IDLE_SEATS is a whole number from 0 to 20.`, `SA_CAPS is not JSON. …`, `SA_CAPS rule <n> …`, `SA_LIMITS has no field …` and the other messages that start with a setting's name | The setting the message names has a value the desk does not take | Correct that setting |
 
 ## What needs a person
 
@@ -1344,6 +1368,7 @@ only.
 | An agent's key may have leaked | `ops rotate`, and rotate the key epoch ([Key epoch rotation](../release.md#key-epoch-rotation)). |
 | An agent should take no more work | `ops retire`. |
 | Before and after every release | `ops backup`, kept off the machine. |
+| `backup_stale` is raised | Read `backup: scheduled backup failed` in the log for why, fix it, and check the next one is kept. |
 
 The blocked-payee list, `SA_BLOCKED_PAYEES`, also needs a person: it changes only when a deployment's encrypted
 variables do. [Releasing the enclave](../release.md#secrets) describes it.

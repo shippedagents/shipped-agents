@@ -6,6 +6,7 @@ import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./briefs.ts";
 import type { Envelope } from "./envelope.ts";
+import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
 import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
@@ -19,7 +20,7 @@ import { contentHash } from "./client/messages.ts";
 import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
+import { catalogMessage, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -28,6 +29,8 @@ export type { DeskConfig, Product, QuoteInput } from "./client/checks.ts";
 export type { AcceptedView, QuoteView, TaskView };
 
 export const DEFAULT_DESK = "https://desk.shippedagents.com";
+/** The header a seat read session travels in. */
+const SESSION_HEADER = "x-seat-session";
 const HOME_CHAIN = 4663;
 
 /** What the confirm callback is shown before anything is signed or paid. */
@@ -72,11 +75,26 @@ export interface AgentCheck {
   [key: string]: unknown;
 }
 
+export interface SeatSession {
+  token: string;
+  expiresAt: number;
+}
+
+export interface SessionStore {
+  get(key: string): SeatSession | null;
+  set(key: string, session: SeatSession | null): void;
+}
+
 export interface ClientOptions {
   /** The desk's URL. https://desk.shippedagents.com by default. */
   desk?: string;
   /** Signs and pays. Without one, the client only quotes and reads. */
   wallet?: Wallet;
+  /**
+   * Keeps the read sessions this client opens on seats, by seat and wallet. With it, a seat's lists are read on one
+   * signature for hours; without it, every read signs a proof of its own.
+   */
+  seatSessions?: SessionStore;
   /** Robinhood Chain RPC, for reading the chain and sending job transactions. Public endpoints by default. */
   rpc?: string | readonly string[];
   /** A viem transport in place of `rpc`. */
@@ -691,7 +709,34 @@ export function createClient(options: ClientOptions = {}) {
     const at = now();
     return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), at)) };
   }
-  const seatGet = async <T>(agentId: string, path: string) => api.get<T>(`/v1/seats/${agent(agentId)}${path}`, { headers: await seatRead(agentId) });
+  /** The read session kept for this seat and wallet, opened with one signature when there is none or it is ending. */
+  async function seatSession(agentId: string, store: SessionStore): Promise<{ key: string; session: SeatSession }> {
+    const s = await wallet();
+    const key = `${agent(agentId)}:${s.address}`;
+    const kept = store.get(key);
+    if (kept && kept.expiresAt > now() + 60) return { key, session: kept };
+    const f = await facts();
+    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const proof = await signed((at) => sessionMessage(agent(agentId), f.publicUrl, SESSION_HOURS, at, nonce));
+    const opened = await api.post<SeatSession>(`/v1/seats/${agent(agentId)}/sessions`, { ...proof, nonce });
+    const session = { token: opened.token, expiresAt: opened.expiresAt };
+    store.set(key, session);
+    return { key, session };
+  }
+  /** A read of the seat's lists, on the kept read session where there is a store for one, else on a read proof. */
+  async function seatGet<T>(agentId: string, path: string): Promise<T> {
+    const url = `/v1/seats/${agent(agentId)}${path}`;
+    const store = options.seatSessions;
+    if (!store || !options.wallet) return api.get<T>(url, { headers: await seatRead(agentId) });
+    const { key, session } = await seatSession(agentId, store);
+    try {
+      return await api.get<T>(url, { headers: { [SESSION_HEADER]: session.token } });
+    } catch (error) {
+      if (!(error instanceof DeskRefusal && error.status === 401 && error.code.startsWith("session_"))) throw error;
+      store.set(key, null);
+      return api.get<T>(url, { headers: { [SESSION_HEADER]: (await seatSession(agentId, store)).session.token } });
+    }
+  }
   const seatText = async (agentId: string, path: string) => (await api.send("GET", `/v1/seats/${agent(agentId)}${path}`, { headers: await seatRead(agentId) })).text;
   const page = (q: { before?: string; limit?: number } = {}) => {
     const params = new URLSearchParams(Object.entries(q).flatMap(([k, v]): [string, string][] => (v === undefined ? [] : [[k, String(v)]])));
@@ -699,6 +744,30 @@ export function createClient(options: ClientOptions = {}) {
   };
 
   const seat = {
+    sessions: {
+      /** Opens a read session on the seat, with one signature, and keeps it in the client's session store. */
+      open: async (agentId: string) => {
+        if (!options.seatSessions) throw new ShippedError("no_session_store", "Create the client with seatSessions to keep a read session.");
+        return (await seatSession(agentId, options.seatSessions)).session;
+      },
+      /** Ends the read session this client keeps for the seat, on the desk and here. */
+      async end(agentId: string) {
+        const store = options.seatSessions;
+        const s = await wallet();
+        const key = `${agent(agentId)}:${s.address}`;
+        const kept = store?.get(key);
+        store?.set(key, null);
+        if (!kept) return { ended: false };
+        return api.post<{ ended: boolean }>(`/v1/seats/${agent(agentId)}/sessions/end`, {}, { headers: { [SESSION_HEADER]: kept.token } });
+      },
+      /** Ends every read session open on the seat, from any browser or machine, with one signature. */
+      async endAll(agentId: string) {
+        const proof = await seatAction(agentId, hashJson({ action: "sessions.end" }), { title: `End every read session on seat ${agentId}`, lines: [`Sign to end every read session open on seat ${agentId}, wherever it was opened. It moves no money and changes nothing on the seat.`] });
+        const s = await wallet();
+        options.seatSessions?.set(`${agent(agentId)}:${s.address}`, null);
+        return api.post<{ ended: number }>(`/v1/seats/${agent(agentId)}/sessions/end-all`, proof);
+      },
+    },
     /** The seat as its holder sees it: its month, renewal, inbox address and limits. */
     status: (agentId: string) => seatGet<Record<string, unknown>>(agentId, ""),
     /** Sends the seat an instruction. The agent works on it as a task of its own. */
@@ -858,6 +927,19 @@ export function createClient(options: ClientOptions = {}) {
    */
   const checkBrief = (draft: DraftInput, signal?: AbortSignal) => api.post<Advice>("/v1/briefs/check", draft, { signal });
 
+  /**
+   * The jobs, runs and seats this wallet holds on the desk, to this wallet alone. Each call signs afresh with a new nonce:
+   * the desk takes each once. `before` is the `next` of the page before.
+   */
+  async function hires(q: { before?: string } = {}) {
+    if (!options.wallet) throw new ShippedError("no_wallet", "A wallet's hires are listed to that wallet only. Create the client with it.");
+    const [s, f] = await Promise.all([wallet(), facts()]);
+    const at = now();
+    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-nonce": nonce, "x-wallet-signature": await s.signMessage(hiresMessage(s.address, f.publicUrl, at, nonce)) };
+    return api.get<Hires>(`/v1/hires${page(q)}`, { headers });
+  }
+
   /** The desk's agents and each one's public record: who runs it, its runtime state, who hired it, what it paid. */
   async function agents() {
     const listed = await api.get<{ registrations?: { agentId: number }[] }>("/.well-known/agent-registration.json");
@@ -878,6 +960,7 @@ export function createClient(options: ClientOptions = {}) {
     /** USDG, in base units, this client has signed to pay or fund so far. */
     spent: () => spent,
     checkBrief,
+    hires,
     quote,
     hireJob,
     commissionRun,

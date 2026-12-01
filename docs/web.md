@@ -18,7 +18,7 @@ the reader's own wallet.
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
-| `/work` | The hires, seats and listings this browser started or opened |
+| `/work` | What the connected wallet holds on the desk, read with one signature when you ask (`GET /v1/hires`), then the hires, seats and listings this browser remembers that the desk did not list. Every item the desk lists is added to the browser's list, so the next visit shows it without signing |
 
 ## The build sheet
 
@@ -224,9 +224,11 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
 - `sessionStorage` `sa:upload:<hash>`: a checked skill folder's files until they are uploaded, while they fit in the
   tab's storage. Never sent anywhere before the seat is signed.
 
-Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
-reused for 270 seconds of its five, so moving between the console's lists asks the wallet at most once every few
-minutes; background refreshes never open the wallet and wait for the reader instead.
+Reports and seat data are held in memory only. The seat console opens a read session with one signature and keeps
+its token in the tab (`sessionStorage` `sa:seat-session:<agentId>:<wallet>`): for eight hours the seat's lists are
+read without a wallet prompt, and the head of the console says until when, with **End reading on this seat** and **End
+every read session on this seat**. A note's text and the notebook export still sign a read proof each, reused for 270
+seconds of its five. Background refreshes never open the wallet: they wait for a session or a fresh proof.
 
 ## Run it against a development desk
 
@@ -272,6 +274,8 @@ of the build it serves.
 - `test/web-figure.test.ts`: the figure's parts, plates, labels, dial and state for each kind of build and hire, a
   blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
   brief, a job's title and a run's docs address never do.
+- `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
+  starting again clears the kept builds and keeps every saved hire.
 - `test/web-drafts.test.ts`: links read per product and held to range, an empty build told what a link set and a
   full one asked, a stored build held to what the page can show, each tab's own build and the copy kept for later,
   a signed or hired build never quoted twice, and starting again keeping every saved hire.

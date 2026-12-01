@@ -167,7 +167,7 @@ export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
   useEffect(() => {
     setSeat(null);
     setError(null);
-    if (session?.readsFresh()) void open();
+    if (session?.readsFresh(agentId)) void open();
   }, [session?.account, agentId]);
 
   if (!seat) {
@@ -183,7 +183,7 @@ export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
         </nav>
         <header class="page-head">
           <h1 tabIndex={-1}>Seat {agentId}</h1>
-          <p class="lede">The console opens for the wallet that holds this seat. To open it, your wallet signs a message that proves which wallet you are; the proof lasts five minutes. It grants nothing else and moves no money.</p>
+          <p class="lede">The console opens for the wallet that holds this seat. To open it, your wallet signs once to read the seat's lists for 8 hours in this tab: its messages and results, notes by name, usage, schedules and contacts. Every change still asks for its own signature, and reading moves no money.</p>
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>
           {notHolder ? (
@@ -248,6 +248,55 @@ const STATE_WORD: Record<SeatView["state"], string> = { active: "Active", grace:
 /** An operator ended the seat before its month was over: it cannot be renewed. */
 const endedEarly = (seat: SeatView) => seat.endedBy === "operator";
 
+/** The read session this tab holds on the seat: until when it reads without a signature, and two ways to end it. */
+function ReadSession() {
+  const { agentId } = useSeat();
+  const { session } = useApp();
+  const [, redraw] = useState(0);
+  const [busy, setBusy] = useState<"one" | "all" | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [ended, setEnded] = useState<string | null>(null);
+  const kept = session?.sessionFor(agentId) ?? null;
+  const end = async (all: boolean) => {
+    if (!session) return;
+    setBusy(all ? "all" : "one");
+    setError(null);
+    try {
+      if (all) {
+        const { ended: n } = await session.client.seat.sessions.endAll(agentId);
+        await session.reader.seat.sessions.end(agentId).catch(() => undefined);
+        setEnded(`${plural(n, "read session")} ended on this seat. The next read asks your wallet again.`);
+      } else {
+        await session.reader.seat.sessions.end(agentId);
+        setEnded("Reading on this seat is ended in this tab. The next read asks your wallet again.");
+      }
+      redraw((n) => n + 1);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div class="stack-sm">
+      <p class="field-hint" role="status">
+        {kept ? `This tab reads the seat's lists without asking your wallet until ${dateTime(kept.expiresAt)}, when reading ends by itself. Every change still asks for its own signature.` : (ended ?? "Each read asks your wallet until a read session is open in this tab.")}
+      </p>
+      {error !== null && <ProblemNotice error={error} />}
+      <div class="btn-row">
+        {kept && (
+          <Button size="sm" busy={busy === "one"} onClick={() => void end(false)}>
+            End reading on this seat
+          </Button>
+        )}
+        <Button size="sm" kind="quiet" busy={busy === "all"} onClick={() => void end(true)}>
+          End every read session on this seat
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function SeatHead() {
   const { seat, agentId } = useSeat();
   const now = useNow(30_000);
@@ -269,6 +318,7 @@ function SeatHead() {
               ? `The month ended. The seat takes no new messages, and your data is kept until ${dateTime(until)}, ${relative(until, now)}. Renew before then to continue.`
               : "The seat is being released. Its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages are wiped before the agent works for anyone else."}
       </p>
+      <ReadSession />
       {seat.next && (
         <Notice tone="gold" title="Next">
           <p>{seat.next}</p>
@@ -329,7 +379,7 @@ function MessagesTab() {
   const pause = useRef(6000);
 
   const load = async (manual = false) => {
-    if (!manual && !session?.readsFresh()) {
+    if (!manual && !session?.readsFresh(agentId)) {
       setPaused(true);
       return;
     }

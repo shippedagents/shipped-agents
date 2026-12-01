@@ -39,9 +39,9 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_NET_MAX_BYTES SA_NET_TIMEOUT_MS SA_NET_IDLE_MS SA_NET_REQUESTS
    SA_EMAIL_PROVIDER SA_EMAIL_DOMAIN SA_EMAIL_API_BASE SA_EMAIL_PER_DAY SA_EMAIL_PER_HOUR SA_EMAIL_PER_RECIPIENT_DAY
    SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS
-   SA_BUY_SELLER_URL SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
+   SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
    SA_CARD_DESK_PER_DAY SA_CARD_WAIT_SECONDS
-   SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE`.split(/\s+/),
+   SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE SA_BACKUP_EVERY SA_BACKUP_DIR`.split(/\s+/),
 );
 
 export interface Release {
@@ -72,12 +72,14 @@ export function renderCompose(template: string, release: Release): string {
   const config = loadConfig({ ...values, ...fixed });
   if (config.dev) throw new Error("A release cannot run in development mode.");
   if (!config.publicUrl.startsWith("https://")) throw new Error("SA_PUBLIC_URL must be https.");
-  for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_DATA_DIR"]) {
+  for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_OPERATORS", "SA_DATA_DIR"]) {
     if (!values[required]) throw new Error(`${required} is required.`);
   }
   // The template mounts the desk's only persistent volume at /data, and routes to and health-checks port 8080.
   const dataDir = posix.normalize(values.SA_DATA_DIR!);
   if (dataDir !== "/data" && !dataDir.startsWith("/data/")) throw new Error(`SA_DATA_DIR must be on the volume mounted at /data, not ${values.SA_DATA_DIR}: anywhere else the sealed keys and the store are gone after a restart.`);
+  const backupDir = posix.normalize(config.backups.dir);
+  if (backupDir !== "/data" && !backupDir.startsWith("/data/")) throw new Error(`SA_BACKUP_DIR must be on the volume mounted at /data, not ${config.backups.dir}: anywhere else the scheduled backups are gone after a restart.`);
   if (config.port !== 8080) throw new Error("SA_PORT must be 8080, the port the template routes to and health-checks.");
   if (values.SA_HOST) throw new Error("SA_HOST is left out of a release: the desk listens on every interface, so the ingress reaches it.");
   const chains = chainRegistry(values);
