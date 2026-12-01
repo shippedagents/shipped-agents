@@ -158,10 +158,11 @@ export type GasBook = ReturnType<typeof gasBook>;
  * What the accounts book, each in its own asset and never converted:
  *
  * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers, and, labelled
- *   made_good, what an agent paid a client back when the client's job settled at its default split before the agent
- *   posted its bond: the whole share the registry credited the agent, Shipped's fee on it included.
- * - made_good: the part of that payback the registry did not credit the agent, Shipped's fee, which came out of the
- *   agent's float.
+ *   made_good, what an agent paid a client back when the client's job settled at its default split: the share the
+ *   registry credited the agent beyond the bond the agent posted (all of it when it posted none), Shipped's fee on it
+ *   included.
+ * - made_good: the part of that payback the registry did not credit the agent over the bond it kept, Shipped's fee,
+ *   which came out of the agent's float. With a bond posted, that fee is its lost bond instead.
  * - revenue: what reached the revenue wallet. That is the till's releases for runs and seats, and each job's sweep,
  *   which is what the registry paid for the job less the bond it returned, net of every fee the registry took.
  * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
@@ -329,7 +330,9 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
     const settled = new Set(all<{ task_id: string }>("select task_id from job_settlements").map((j) => j.task_id));
     for (const j of all<{ task_id: string; bond: string; credit: string; bond_back: string; reviewer_fee: string; registry_fee: string; bond_fee: string; at: number }>("select * from job_settlements where at >= ? and at < ?", period.from, period.to)) {
       const job = { label: "", taskId: j.task_id, product: "job" as const, ...home, at: j.at };
-      if (paidBack.has(j.task_id)) add({ ...job, item: "made_good", units: paidBack.get(j.task_id)! - BigInt(j.credit) });
+      // What the agent paid back beyond what the registry credited it over the bond it kept.
+      const beyond = paidBack.has(j.task_id) ? paidBack.get(j.task_id)! - (BigInt(j.credit) - BigInt(j.bond_back)) : 0n;
+      if (beyond > 0n) add({ ...job, item: "made_good", units: beyond });
       add({ ...job, item: "registry_fee", units: BigInt(j.registry_fee) });
       add({ ...job, item: "bond_fee", units: BigInt(j.bond_fee) });
       add({ ...job, item: "reviewer_fee", units: BigInt(j.reviewer_fee) });

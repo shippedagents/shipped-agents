@@ -196,7 +196,7 @@ test("a bond whose funding fails leaves no allowance to the registry standing", 
   }
 });
 
-test("the desk takes a job only from a wallet that can fund it, closes an unfunded one at the run's cutoff with nothing locked, and stops taking work from the wallet", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
+test("the desk takes a job only from a wallet that can fund it, closes an unfunded one once its time to fund has passed, with nothing locked, and stops taking work from the wallet", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
   const [client, reviewer] = [fresh(), fresh()];
   await fund(client.address, "1", "0");
   const request = { product: "job", client: client.address, title: "Fork job", brief: "Collect the dataset and summarize it in one page.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 3_700, reviewer: reviewer.address };
@@ -222,9 +222,9 @@ test("the desk takes a job only from a wallet that can fund it, closes an unfund
   await app.worker.tick();
   assert.equal(app.store.tasks.get(task.id)!.state, "awaiting_funds", "with time left for the work, the job waits");
 
-  // Fifteen minutes before the deadline the run could no longer start.
+  // Past the time to fund it by (the deadline less the work time the desk needs) the agent no longer takes it.
   const real = Date.now.bind(Date);
-  const ahead = 3_700 - 900 + 30;
+  const ahead = 3_700 - app.config.minWorkSeconds + 30;
   Date.now = () => real() + ahead * 1000;
   try {
     await anvilTest.increaseTime({ seconds: ahead });

@@ -529,7 +529,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
   },
   {
     // A job the client never funds holds nothing, so none of the ways it can end moves money: the agent closing it at the
-    // run's cutoff, the client's reviewer rejecting it after the deadline, and anyone settling it after the review window.
+    // fund-by time, the client's reviewer rejecting it after the deadline, and anyone settling it after the review window.
     name: "job-never-funded",
     async run() {
       const [client, reviewer] = [fresh(), fresh()];
@@ -555,12 +555,12 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       await drive(lapsed.taskId, "refunded", "the desk to record the stranger's settlement");
       const rulings = await Promise.all([closed, rejected, lapsed].map(async (j) => [(await deed(j.jobId)).ruling, app.store.tasks.get(j.taskId)!.outcome]));
       assert.deepEqual(rulings, [[RULING.conceded, "unfunded"], [RULING.rejected, "unfunded"], [RULING.default, "unfunded"]]);
-      assert.equal(app.store.tasks.get(closed.taskId)!.error, "The client did not fund the job in time for the work, so the agent closed it. Nothing was locked in it.");
+      assert.equal(app.store.tasks.get(closed.taskId)!.error, "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it.");
       assert.deepEqual(moved(before, await moneyOf(wallets)), { client: 0n, agent: 0n, reviewer: 0n, treasury: 0n }, "nothing moved in any ending");
       assert.deepEqual(await moneyOf({ stranger }).then((m) => m.stranger), 0n);
       for (const j of [closed, rejected, lapsed]) assert.deepEqual(ledgerOf(agent.id, j.taskId), [], "the agent never locked a bond");
       assert.equal(app.store.tasks.lapsed(client.address), 3, "each counts against the wallet");
-      return `three jobs were never funded and held nothing: the agent closed ${closed.jobId} at the run's cutoff, the client's reviewer rejected ${rejected.jobId} after the deadline, and a stranger settled ${lapsed.jobId} after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three`;
+      return `three jobs were never funded and held nothing: the agent closed ${closed.jobId} once its time to fund had passed, the client's reviewer rejected ${rejected.jobId} after the deadline, and a stranger settled ${lapsed.jobId} after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three`;
     },
   },
   {
@@ -652,6 +652,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(book.filter((p) => p.kind === "refund").map((p) => [p.amount, p.status, p.to]), [[owe.toString(), "settled", client.address]]);
       assert.equal(settlementOf(taskId)!.revenue, "0");
       assert.equal(settlementOf(taskId)!.bond_back, (split.worker - owe).toString(), "the agent kept its bond less Shipped's fee");
+      const report = accountsOf({ config: app.config, store: app.store, books: app.books }).report(periodOf({}), { task: taskId });
+      const line = (item: string, label: string | null = null) => report.tasks[0]!.lines.find((l) => l.item === item && l.label === label)?.amount ?? null;
+      assert.deepEqual([line("refunded", "made_good"), line("made_good"), line("bond_lost"), line("revenue")], [formatUnits(owe, 6), null, formatUnits(split.treasury, 6), null], "the payback comes out of the credit; the agent's cost is Shipped's fee on its bond");
       await shipped(client).jobs.collect();
       const change = moved(before, await moneyOf(wallets));
       assert.deepEqual(change, { client: 0n, agent: -1_000_000n - (1_000_000n - (split.worker - owe)), reviewer: 0n, treasury: split.treasury, revenue: 0n }, "the client ends with everything it paid");

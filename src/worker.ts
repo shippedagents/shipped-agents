@@ -270,6 +270,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (deed.ruling === DEFAULT_RULING) {
       const kept = await keepBond(task, agent, book, deed, posted);
       if (!kept) return;
+      silenceBooked(task, deed, posted, kept.owe);
       const error = kept.owe > 0n
         ? `The job settled at its default split before the agent ${posted > 0n ? "started" : "posted its bond"}, so Shipped's registry credited part of your payment to the agent. The agent paid that part back to you, ${usdg(kept.owe)}, in ${kept.tx}: with what the registry credited you, you have your whole payment back.`
         : "The job settled at its default split before the work started: the client's whole price was credited back to it, and the agent's bond to the agent.";
