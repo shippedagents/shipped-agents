@@ -149,7 +149,8 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
   try {
     const read = readEntries(path);
     entries = read.entries;
-    const fresh = !existsSync(path);
+    // A file made here needs its directory entry on disk too; syncing it again for an empty one costs nothing.
+    const fresh = read.size === 0;
     fd = openSync(path, "a+", 0o600);
     if (read.torn > 0) {
       ftruncateSync(fd, read.size - read.torn);

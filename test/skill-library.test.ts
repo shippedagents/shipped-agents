@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, ftruncateSync, futimesSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Address } from "viem";
@@ -145,14 +145,18 @@ test("an approved version is opened once and reused, and a read still checks the
   const listed = catalogSkill(root, "acme", 1, { body: "# Acme\n\nORIGINAL-BODY\n" });
   assert.deepEqual(loadSkills({ dataDir: dir(), index: [listed] }).skipped, []);
   const path = join(listed.dir, "SKILL.md");
-  const { mtime, atime } = statSync(path);
-  writeFileSync(path, readFileSync(path, "utf8").replace("ORIGINAL-BODY", "CHANGED-BODY!"));
-  utimesSync(path, atime, mtime);
+  // The same length and the same times, other bytes.
+  const fd = openSync(path, "r+");
+  const { mtime, atime } = fstatSync(fd);
+  writeSync(fd, readFileSync(fd, "utf8").replace("ORIGINAL-BODY", "CHANGED-BODY!"), 0);
+  futimesSync(fd, atime, mtime);
   // Whether the reuse notices the change (sub-millisecond times) or not, the changed bytes never reach the agent.
   const again = loadSkills({ dataDir: dir(), index: [listed] });
   if (again.active.some((s) => s.name === "acme")) await assert.rejects(skillRead(again.library).run({ skill: "acme", path: "SKILL.md", offset: 0 } as never), /changed after it loaded/);
   else assert.match(again.skipped[0]!.reason, /changed after it was approved/);
-  writeFileSync(path, "# grown\n");
+  ftruncateSync(fd);
+  writeSync(fd, "# grown\n", 0);
+  closeSync(fd);
   assert.match(loadSkills({ dataDir: dir(), index: [listed] }).skipped[0]?.reason ?? "", /changed after it was approved|SKILL.md/);
 });
 

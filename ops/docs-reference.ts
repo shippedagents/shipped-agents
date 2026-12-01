@@ -23,11 +23,11 @@ import { RATE_LIMITED } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
 import { RULES } from "../src/skills/rules.ts";
-import { DESK } from "./api-docs.ts";
+import { cell as tableCell, DESK } from "./api-docs.ts";
 
 export const ROOT = join(import.meta.dirname, "..");
 const at = (...parts: string[]) => join(ROOT, ...parts);
-const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim();
+const cell = (text: string) => tableCell(text.replace(/\s*\n\s*/g, " ").trim());
 
 function files(dir: string, pattern: RegExp): string[] {
   return readdirSync(at(dir), { withFileTypes: true }).flatMap((entry) => {

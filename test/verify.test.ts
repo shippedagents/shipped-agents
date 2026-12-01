@@ -58,8 +58,8 @@ const jobOf = async (id: string) => jobs.get(id) ?? null;
 
 let app: Hono;
 const deskFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-  const text = String(url);
-  return text.startsWith(DESK) ? app.request(text.slice(DESK.length), init) : fetch(url, init);
+  const target = new URL(String(url));
+  return target.origin === DESK ? app.request(`${target.pathname}${target.search}`, init) : fetch(url, init);
 }) as typeof fetch;
 /** The evidence server below listens on loopback, which the network guard refuses, so most tests read it directly. */
 const plainFetch = async (url: string) => {

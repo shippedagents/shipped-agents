@@ -62,7 +62,7 @@ const verifyQuote = async (): Promise<QuoteVerdict> => {
 
 const build = (extra: Partial<PagesOptions> = {}) =>
   pages({ config, reads: w.reads, store, index, recordOf, books: ledgers, record, products: () => products, listing: (id) => (id === "shop" ? listing : null), skills: (id) => (id === ids.tdx ? skills : { current: [], history: [] }), desk: w.accounts.desk.address, excluded: () => [{ address: shippedClient, role: "operator" }], verifyQuote, fetchEvidence: async (url) => otherDocs.get(url) ?? Promise.reject(new Error("down")), ...extra });
-const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ");
+const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
 const fixturePins = () => pinsFor(store.agents.get(ids.tdx)!.evidence!);
 
@@ -273,7 +273,7 @@ test("a product page shows earned first, commissioned apart, and the listing", (
   assert.ok(earned >= 0 && commissioned > earned);
   assert.doesNotMatch(page, /(^|[^.\d])(5|3\.5|6\.5) USDG/, "totals are never added together");
   assert.ok(page.includes("1 earned payment made on jobs for wallets Shipped Agents runs is left out of it."));
-  assert.ok(page.includes("Sells <data> for research.") && page.includes("shop.example.com") && page.includes("Approved versions"));
+  assert.ok(page.includes("Sells <data> for research.") && page.includes("Site shop.example.com") && page.includes("Hosts shop.example.com") && page.includes("Approved versions"));
   assert.ok(!page.includes("Related"), "two labels only");
   assert.ok(page.includes("Earned payments") && page.includes("Commissioned payments"));
 

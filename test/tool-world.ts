@@ -1,4 +1,4 @@
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, getAddress, http, keccak256, numberToHex, parseAbi, toEventSelector, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
@@ -216,9 +216,9 @@ export const output = (result: { output: unknown }) => result.output as Record<s
 export function onDisk(dir: string, value: string): string[] {
   const hits: string[] = [];
   const walk = (at: string) => {
-    for (const name of readdirSync(at)) {
-      const path = join(at, name);
-      if (lstatSync(path).isDirectory()) walk(path);
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) walk(path);
       else if (readFileSync(path).includes(value)) hits.push(path);
     }
   };
