@@ -1564,20 +1564,14 @@ async function openJob(client: PrivateKeyAccount, reviewer: Address, { fundIt = 
   return { quote, accepted, taskId: accepted.task.id, jobId: accepted.fund.jobId };
 }
 
-/**
- * Funds a job's price as the HTTP steps in llms.txt do, with nothing but viem and the SDK's checkJob: the two terms that
- * checkJob 0.5.0 does not know (the bond follows the funding, silence returns the bond) checked by hand.
- */
+/** Funds a job's price as the HTTP steps in llms.txt do, with nothing but viem and the SDK's checkJob. */
 async function fundByHand(client: PrivateKeyAccount, accepted: Accepted) {
   const amount = BigInt(accepted.fund.agreement.amount);
   const bond = BigInt(accepted.fund.agreement.minWorkerBond);
   const agreement = { ...agreementOf(accepted), minWorkerBond: bond };
   const id = BigInt(accepted.fund.jobId);
   const d = await deed(accepted.fund.jobId);
-  const problems = checkJob(d, agreement, { client: client.address, now: nowS() }).filter((p) => !["bond_missing", "already_funded", "pays_on_silence"].includes(p.code));
-  if (d.balance >= amount) problems.push({ code: "already_funded", message: "The job already holds its price." });
-  if (d.terms.defaultRemainderBps > Number((10_000n * (bond + 1n) - 1n) / (amount + bond))) problems.push({ code: "pays_on_silence", message: "Silence would pay the agent more than its bond." });
-  assert.deepEqual(problems, []);
+  assert.deepEqual(checkJob(d, agreement, { client: client.address, now: nowS() }), []);
   const wallet = createWalletClient({ account: client, chain, transport: http(LOCAL) });
   for (const [address, functionName, args] of [[USDG, "approve", [DEEDS, amount]], [DEEDS, "fund", [id, amount]]] as const) {
     await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address, abi: deedsAbi, functionName, args } as never) });

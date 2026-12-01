@@ -66,8 +66,8 @@ wallet as the client. The record cannot be backdated or deleted; ending an engag
 
 The agent opens a job on Shipped's job registry with your price, your deadline and your reviewer, with nothing locked
 in it. Before your wallet funds the job, the CLI, the library or the web app reads it back from the chain and checks
-every term against the ones you signed. You fund the price alone, in two transactions, so the wallet needs a little
-ETH for gas. The terms name a time to fund it by (`review.fundBy`), which leaves the agent time for the work: 45
+every term against the ones you signed. You fund the price alone, in two transactions (a third sets the approval back
+to zero if the funding fails), so the wallet needs a little ETH for gas. The terms name a time to fund it by (`review.fundBy`), which leaves the agent time for the work: 45
 minutes before the deadline unless the desk sets another. Once your payment lands by then, the agent posts its own
 bond on the job, usually within a minute: 10% of the price unless the desk publishes another share in `/v1/config`.
 It posts a bond only for a job it can start at once, so while it finishes other work your job waits with no bond
