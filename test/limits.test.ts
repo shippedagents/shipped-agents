@@ -13,6 +13,7 @@ import { createPublicClient, http } from "viem";
 import { mountA2a } from "../src/a2a.ts";
 import { gasFee, JOB_GAS, openGas } from "../src/agents.ts";
 import { DEEDS, USDG } from "../src/chain.ts";
+import { OPENING_HOLD } from "../src/desk.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
 import { mountMcp } from "../src/mcp.ts";
@@ -520,5 +521,37 @@ test("the desk takes no job that the agent's funded jobs and paid runs could kee
     assert.equal(behindRun.status, 503, "a short job waits behind no paid run");
   } finally {
     d.store.tasks.move(runTask, "opening", "failed", { error: "A stand-in for a paid run." });
+  }
+});
+
+// Last in the file: its desk ticks run the hourly prune, which an earlier test needs to run first.
+test("a paid run still opening ten minutes after its payment is failed while a funded job waits for its agent", async () => {
+  const client = await d.client();
+  const now = Math.floor(Date.now() / 1000);
+  const jobQuote = await d.quote(job(client.address, (await d.client()).address), "198.51.100.180");
+  d.store.quotes.accept(jobQuote.quoteId);
+  const jobTask = crypto.randomUUID();
+  d.store.tasks.add({ id: jobTask, product: "job", quote_id: jobQuote.quoteId, engagement_id: "998", agent_id: poolId, client: client.address, job_id: "77", payment_key: null, signature: null, parent: null, brief: null, state: "awaiting_funds" });
+  const runQuote = await d.quote(run(client.address), "198.51.100.181");
+  const runTask = crypto.randomUUID();
+  d.store.tasks.add({ id: runTask, product: "run", quote_id: runQuote.quoteId, engagement_id: null, agent_id: poolId, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "opening" });
+  // Its next try is not due, so only the hold can move it.
+  d.store.tasks.update(runTask, { attempts: 3, next_at: now + 3_600 });
+  const paidAgo = (seconds: number) => d.store.db.prepare("update tasks set created_at = ? where id = ?").run(now - seconds, runTask);
+  try {
+    paidAgo(OPENING_HOLD + 60);
+    await d.desk.tick();
+    assert.equal(d.store.tasks.get(runTask)!.state, "opening", "no funded job waits, so the run keeps its tries");
+    d.store.tasks.update(jobTask, { funded_at: now });
+    paidAgo(OPENING_HOLD - 60);
+    await d.desk.tick();
+    assert.equal(d.store.tasks.get(runTask)!.state, "opening", "inside the hold the run keeps its tries");
+    paidAgo(OPENING_HOLD + 60);
+    await d.desk.tick();
+    const failed = d.store.tasks.get(runTask)!;
+    assert.equal(failed.state, "failed");
+    assert.match(failed.error!, /^The engagement could not be recorded on Robinhood Chain within 10 minutes of your payment, and the agent has other paid work waiting\. Ask for a new quote\./);
+  } finally {
+    d.store.tasks.move(jobTask, "awaiting_funds", "refunded", { outcome: "conceded" });
   }
 });
