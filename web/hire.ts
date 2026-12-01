@@ -152,8 +152,8 @@ export function runRequest(form: RunForm, client: Address): Extract<QuoteInput, 
   return { product: "run", client, docsUrl: form.docsUrl.trim(), brief: form.brief.trim(), visibility: form.visibility, ...(payees.length ? { ownPayees: payees } : {}) };
 }
 
-export function seatRequest(form: SeatForm, client: Address, renew: string | null): Extract<QuoteInput, { product: "seat" }> {
-  return { product: "seat", client, brief: form.brief.trim(), skills: [...form.skills], ...(renew ? { agentId: renew } : {}) };
+export function seatRequest(form: SeatForm, client: Address, renew: string | null, uploads: readonly { name: string; hash: string }[] = []): Extract<QuoteInput, { product: "seat" }> {
+  return { product: "seat", client, brief: form.brief.trim(), skills: [...form.skills], ...(renew ? { agentId: renew } : {}), ...(uploads.length ? { uploads: uploads.map((u) => ({ name: u.name, hash: u.hash })) } : {}) };
 }
 
 /** Deadline presets: whole hours from now, so the date reads cleanly. */
