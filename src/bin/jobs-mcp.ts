@@ -1,18 +1,21 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { getAddress, isAddress, type Address } from "viem";
-import { createClient, DEEDS, usdgToUnits } from "@shippedcalls/sdk";
+import { getAddress, isAddress, parseEther, type Address } from "viem";
+import { CallsError, createClient, DEEDS, usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, rpcUrls } from "../chain.ts";
 import { ShippedError } from "../client/errors.ts";
 import { KEYSTORE_ENV, loadAccount, PASSPHRASE_ENV } from "../client/node.ts";
-import { BONDS_API, createJobsServer, PUBLIC_RPC, session, viemChain } from "../jobs-mcp.ts";
+import { defaultStateFolder, fileLedger } from "../jobs-ledger.ts";
+import { BONDS_API, createJobsServer, DEFAULT_MAX_GAS, PUBLIC_RPC, viemChain } from "../jobs-mcp.ts";
 
 /**
  * The jobs MCP server over stdio: jobs and bonds on Shipped's job registry, read from Robinhood Chain and listed from
  * the Bonds API, and with a key written through the jobs client of Shipped's SDK. From the environment:
  *
  *   SHIPPED_AGENTS_KEY or SHIPPED_AGENTS_KEYSTORE with SHIPPED_AGENTS_PASSPHRASE   the wallet it signs with
- *   SHIPPED_AGENTS_MAX_SPEND      the most USDG of that wallet's money it moves this session; unset or 0, none
+ *   SHIPPED_AGENTS_MAX_SPEND      the most USDG of that wallet's money it moves; unset or 0, none
+ *   SHIPPED_AGENTS_MAX_GAS        the most ETH that wallet spends on gas through it; 0.01 by default
+ *   SHIPPED_AGENTS_JOBS_STATE     the folder where what each wallet moved is counted, across restarts and processes
  *   SHIPPED_AGENTS_RPC            Robinhood Chain RPC endpoints, comma-separated; the public endpoint by default
  *   SHIPPED_AGENTS_JOB_REGISTRY   pins the job registry: Shipped's live one, the only one the SDK writes to
  *   SHIPPED_AGENTS_BONDS_API      the Bonds API the listings come from; https://api.shippedagents.com by default
@@ -33,6 +36,13 @@ function apiOf(): string {
   return value.replace(/\/$/, "");
 }
 
+function gasOf(): bigint {
+  const value = env.SHIPPED_AGENTS_MAX_GAS?.trim();
+  if (!value) return DEFAULT_MAX_GAS;
+  if (!/^\d*\.?\d{1,18}$/.test(value)) throw new ShippedError("bad_setting", "SHIPPED_AGENTS_MAX_GAS must be an amount of ETH, such as 0.01.");
+  return parseEther(value);
+}
+
 async function start() {
   const account = await loadAccount({
     env,
@@ -41,16 +51,19 @@ async function start() {
     },
   });
   const max = env.SHIPPED_AGENTS_MAX_SPEND?.trim();
-  const spend = session(max ? usdgToUnits(max, "SHIPPED_AGENTS_MAX_SPEND") : null);
+  const limits = { usdg: max ? usdgToUnits(max, "SHIPPED_AGENTS_MAX_SPEND") : null, gas: gasOf() };
   const urls = env.SHIPPED_AGENTS_RPC?.trim() ? rpcUrls(env.SHIPPED_AGENTS_RPC) : [PUBLIC_RPC];
   const chain = viemChain({ urls, registry: registryOf() });
   const api = apiOf();
   // The SDK's own cap per call is 0; each write passes the amount its confirm text named, no more.
   const jobs = account ? createClient({ account, chainId: CHAIN_ID, rpc: urls, maxJobFund: 0n }).jobs : null;
-  serveStdio(() => createJobsServer({ chain, jobs, wallet: account?.address ?? null, session: spend, api }));
+  const ledger = account ? fileLedger(env.SHIPPED_AGENTS_JOBS_STATE?.trim() || defaultStateFolder(env), account.address) : undefined;
+  serveStdio(() => createJobsServer({ chain, jobs, wallet: account?.address ?? null, limits, ledger, api }));
 }
 
+// Only this server's own sentences reach stderr: an error it did not expect is named by its kind alone.
 start().catch((error: unknown) => {
-  process.stderr.write(`npm run mcp:jobs could not start: ${(error as Error).message}\n`);
+  const said = error instanceof ShippedError || error instanceof CallsError ? error.message : `an unexpected ${error instanceof Error ? error.name : "error"}.`;
+  process.stderr.write(`npm run mcp:jobs could not start: ${said}\n`);
   process.exit(1);
 });
