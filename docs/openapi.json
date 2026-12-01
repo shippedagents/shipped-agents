@@ -1465,6 +1465,349 @@
         }
       }
     },
+    "/v1/hires": {
+      "get": {
+        "summary": "The jobs, runs and seats the signing wallet holds on this desk, to that wallet alone. Sign the five lines of the hires message, with a nonce, in X-Wallet headers; the signed time must be within two minutes, and each nonce is taken once.",
+        "tags": [
+          "hire"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,12}\\.[0-9a-f-]{36}$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The wallet's hires, newest first, and its seats. Empty lists for a wallet with none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "type": "string"
+                    },
+                    "hires": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "taskId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "product": {
+                            "type": "string",
+                            "enum": [
+                              "job",
+                              "run",
+                              "seat"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "paying",
+                              "opening",
+                              "awaiting_funds",
+                              "working",
+                              "delivered",
+                              "paid",
+                              "refunded",
+                              "ended",
+                              "failed"
+                            ]
+                          },
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "quoteId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "createdAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "updatedAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "links": {
+                            "type": "object",
+                            "properties": {
+                              "api": {
+                                "type": "string",
+                                "description": "The resource in the API."
+                              },
+                              "page": {
+                                "type": "string",
+                                "description": "Its page in the desk's web app."
+                              }
+                            },
+                            "required": [
+                              "api",
+                              "page"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "taskId",
+                          "product",
+                          "title",
+                          "state",
+                          "agentId",
+                          "quoteId",
+                          "createdAt",
+                          "updatedAt",
+                          "links"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Jobs, commissioned runs and seat months, newest first. A seat's messages are on the seat."
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "active",
+                              "grace",
+                              "releasing",
+                              "released"
+                            ]
+                          },
+                          "openedAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "endsAt": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991,
+                            "description": "The end of the last month paid for."
+                          },
+                          "graceUntil": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "releasedAt": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "months": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "taskId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "startAt": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "endAt": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "endedAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "taskId",
+                                "startAt",
+                                "endAt",
+                                "endedAt"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "links": {
+                            "type": "object",
+                            "properties": {
+                              "api": {
+                                "type": "string",
+                                "description": "The resource in the API."
+                              },
+                              "page": {
+                                "type": "string",
+                                "description": "Its page in the desk's web app."
+                              }
+                            },
+                            "required": [
+                              "api",
+                              "page"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "agentId",
+                          "state",
+                          "openedAt",
+                          "endsAt",
+                          "graceUntil",
+                          "releasedAt",
+                          "months",
+                          "links"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Every seat this wallet holds or held on this desk, newest first."
+                    },
+                    "next": {
+                      "description": "Pass as `before` for the next page of hires, or null when there is none.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "wallet",
+                    "hires",
+                    "seats",
+                    "next"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor or the read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed, signed at a time more than two minutes off, not the wallet's signature over this list, or a nonce already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/quotes/{id}": {
       "get": {
         "summary": "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.",

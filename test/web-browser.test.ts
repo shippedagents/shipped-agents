@@ -864,6 +864,46 @@ it("two tabs never sign or pay for the same build twice, and a signed hire is re
   await a.context.close();
 });
 
+it("Your work lists what the wallet holds on the desk once it signs, from a browser that never saw the hire, and the browser remembers it after", async () => {
+  const client = await world.wallet({ usdgUnits: 20_000_000n });
+  const first = await world.open({ wallet: client });
+  await fillRun(first.page);
+  await getQuote(first.page);
+  await reviewAndSign(first.page);
+  const id = await taskId(first.page);
+  await reaches(world, id, "working");
+  await first.context.close();
+
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/work`);
+  await heading(page, "Your work");
+  await page.getByText("No hires in this browser yet.").waitFor();
+  await page.getByRole("button", { name: "Connect a wallet" }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign and list your hires" }).click();
+  const listed = page.getByRole("list", { name: "Hires on this desk" });
+  await listed.getByRole("link", { name: "Commissioned run of docs.example.com" }).waitFor();
+  assert.match((await listed.textContent()) ?? "", new RegExp(`Commissioned run · task ${id.slice(0, 6)}.*Working`));
+  assert.equal(client.calls.filter((c) => c === "personal_sign").length, 1, "one signature for the list");
+  await page.getByText("Nothing else is kept in this browser.").waitFor();
+
+  await page.reload();
+  await heading(page, "Your work");
+  await page.locator("section[aria-labelledby=work-tasks]").getByRole("link", { name: "Commissioned run of docs.example.com" }).waitFor();
+
+  const stranger = await world.wallet();
+  const other = await world.open({ wallet: stranger, tab: context });
+  await other.page.goto(`${DESK}/work`);
+  // This browser remembers the wallet chosen in the first tab, so the second may connect by itself, without the picker.
+  const none = other.page.getByText(/holds no hires on this desk\.$/);
+  await other.page.getByRole("button", { name: /^(Connect a wallet|Sign and list your hires)$/ }).click();
+  await other.page.getByRole("button", { name: "Test Wallet" }).click({ timeout: 3_000 }).catch(() => undefined);
+  if (!(await none.isVisible())) await other.page.getByRole("button", { name: "Sign and list your hires" }).click();
+  await none.waitFor();
+  assert.deepEqual([...problems, ...other.problems], []);
+  await context.close();
+});
+
 it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {
   const { page, problems, context } = await world.open();
   await page.route(`${DESK}/v1/config`, async (route) => {

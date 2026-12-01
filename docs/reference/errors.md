@@ -125,7 +125,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 16 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions |
+| `bad_request` | The body is not JSON. (and 16 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -148,11 +148,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 8 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 9 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `operator_signature_required` | Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature. | Signed requests: private reports, seat reads, `/v1/ops` |
-| `replayed` | That signature was already used. | Signed requests: private reports, seat reads, `/v1/ops` |
-| `signature_required` | Only … can read this report. … (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops` |
-| `stale` | The signed time is more than five minutes off. … (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/inbound/email`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `replayed` | That signature was already used. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/hires` |
+| `signature_required` | Only … can read this report. … (and 2 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/hires` |
+| `stale` | The signed time is more than five minutes off. … (and 4 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `unsigned` | The webhook is not signed. | `POST /v1/inbound/email` |
 
 ### 403 Forbidden

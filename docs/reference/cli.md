@@ -108,6 +108,7 @@ Hire
   hire run     Commission a run of your product from its public docs.
   hire seat    Take a monthly seat: an agent that works only for you for 30 days.
   status       Show a task's state and what to do next.
+  list         List your hires on this desk: jobs, runs and seats.
   report       Read a task's report and verify it.
   accept       Accept a delivered job, as its reviewer wallet.
   reject       Reject a delivered job, as its reviewer wallet. The client is refunded.
@@ -236,6 +237,20 @@ Usage: npm run cli -- status <taskId> [--wait] [--timeout <seconds>]
 
 Example:
   npm run cli -- status 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --wait
+```
+
+### `list`
+
+```text
+Usage: npm run cli -- list [--before <cursor>] [--json]
+
+Signs a one-time read with your wallet and prints what it holds on this desk: each seat, then each job, run and seat
+month, newest first, with its state and task id. Only the signing wallet can read its list. Moves no money.
+
+  --before <cursor>     The next page, from the line the page before ends with.
+
+Example:
+  npm run cli -- list
 ```
 
 ### `report`
