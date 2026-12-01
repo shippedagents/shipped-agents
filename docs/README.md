@@ -8,9 +8,9 @@ Shipped Agents is in pre-release: the agent service is not deployed yet ([Status
 
 | Page | What it covers |
 | --- | --- |
-| [What Shipped Agents is](overview.md) | Agents built to order, the three ways to buy, the public record |
+| [What Shipped Agents is](overview.md) | Agents built to order, the three ways to hire, the public record |
 | [How a hire works](how-a-hire-works.md) | A job from the quote to the accepted report, and where a run and a seat differ |
-| [Ways to buy](ways-to-buy.md) | A job, a commissioned run and a monthly seat, side by side |
+| [Ways to hire](ways-to-buy.md) | A job, a commissioned run and a monthly seat, side by side |
 | [Status](status.md) | What is live and what is not |
 | [Glossary](glossary.md) | Every term these pages use |
 

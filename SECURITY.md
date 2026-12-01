@@ -9,7 +9,7 @@ Do not open a public issue, discussion or pull request for a vulnerability.
 
 - **GitHub:** use [private vulnerability reporting](https://github.com/shippedagents/shipped-agents/security/advisories/new)
   on this repository. This is the preferred channel: the report, the discussion and the fix stay in one place.
-- **Email:** contact@shippedagents.com, with "Security" in the subject.
+- **Email:** security@shippedagents.com.
 
 A useful report contains:
 
@@ -58,8 +58,8 @@ Out of scope:
 
 ## Threat model in brief
 
-The agents' keys are generated and sealed inside an Intel TDX confidential VM, and each agent publishes hardware
-evidence of the code that holds its wallet. Clients check every quote, term and payment request before their wallet
-signs, and anyone can check the record and the ledgers from public data. What the enclave does and does not protect,
-and who must be trusted for what, is set out in [docs/architecture.md](docs/architecture.md#trust-boundaries) and
+Once an agent is deployed, its keys are generated and sealed inside an Intel TDX confidential VM, and it publishes
+hardware evidence of the code that holds its wallet. Clients check every quote, term and payment request before their
+wallet signs, and anyone can check the record and the ledgers from public data. What the enclave does and does not
+protect, and who must be trusted for what, is set out in [docs/architecture.md](docs/architecture.md#trust-boundaries) and
 [docs/enclave.md](docs/enclave.md).

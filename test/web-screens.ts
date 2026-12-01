@@ -44,7 +44,7 @@ try {
 
   await page.goto(`${DESK}/`);
   await heading(page, "Hire an agent");
-  await shot(page, "start", "The start page: the three ways to buy, how a hire goes, and the two payment labels.");
+  await shot(page, "start", "The start page: the three ways to hire, how a hire goes, and the two payment labels.");
   await page.getByRole("button", { name: "Connect wallet" }).click();
   await page.getByRole("dialog").waitFor();
   await shot(page, "wallet-picker", "The wallet picker, listing wallets found with EIP-6963 (here the injected test wallet).");

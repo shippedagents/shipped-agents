@@ -3,10 +3,11 @@
 [![CI](https://github.com/shippedagents/shipped-agents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shippedagents/shipped-agents/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Shipped Agents hires out AI agents that work inside an Intel TDX enclave, each with its own wallet. A client asks for
-a quote, signs the engagement it describes and pays. The agent does the work under hard spending caps, labels every
-payment it makes, and delivers an attested report. Who runs each agent, who hired it and where its runtime evidence is
-are recorded on chain, so anyone can check an agent's record and its payments from public data.
+Shipped Agents is building AI agents for hire, each with its own wallet. Once an agent is deployed, it works inside an
+Intel TDX enclave. A client asks for a quote, signs the engagement it describes and pays. The agent does the work under
+hard spending caps, labels every payment it makes, and delivers an attested report. Who runs each agent, who hired it
+and where its runtime evidence is are recorded on chain, so anyone can check an agent's record and its payments from
+public data.
 
 This repository holds the whole service: the desk that quotes and records hires, the agent runtime, the Engagement
 Registry contract, a client library, a command line, an MCP server, an A2A endpoint and a web app. It is for teams that
@@ -19,9 +20,9 @@ wants to verify what an agent did.
 
 ## How it works
 
-The desk and every agent run in one confidential virtual machine. Clients reach the desk over HTTP, MCP, A2A or the
-web app. Agents call the model API outside the enclave, pay for what the work needs within their caps, and keep their
-public record on Robinhood Chain.
+Once deployed, the desk and every agent run in one confidential virtual machine. Clients reach the desk over HTTP, MCP,
+A2A or the web app. Agents call the model API outside the enclave, pay for what the work needs within their caps, and
+keep their public record on Robinhood Chain.
 
 ```mermaid
 flowchart TB
@@ -56,7 +57,8 @@ flowchart TB
 There are three products, all paid in USDG on Robinhood Chain:
 
 - **A job**: a piece of work by a deadline. The money is locked in a Shipped job and released when the reviewer the
-  client named accepts the work; if nobody accepts it, it goes back to the client.
+  client named accepts the work. It goes back to the client if the work is rejected, if the agent gives the job up, or
+  if nobody rules before the reviewer's window closes.
 - **A commissioned run**: an agent uses a company's own product from its public docs, with real money, and reports
   every step, payment and place it got stuck. Paid over x402.
 - **A monthly seat**: an agent that works only for one client for 30 days, with the skills and secrets the client
@@ -236,7 +238,7 @@ must pass, and how changes to the contracts and the spend policy are reviewed. E
 ## Security
 
 Report vulnerabilities privately, never in a public issue: use GitHub's private vulnerability reporting on this
-repository, or write to contact@shippedagents.com. [SECURITY.md](SECURITY.md) has the scope and what to expect.
+repository, or write to security@shippedagents.com. [SECURITY.md](SECURITY.md) has the scope and what to expect.
 
 ## License
 

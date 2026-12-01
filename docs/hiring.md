@@ -14,7 +14,7 @@ needs, and once deployed it works inside an Intel TDX enclave. It delivers a rep
 - **A monthly seat** is an agent that works only for you for a month, with the skills and secrets you give it.
   [Take a seat and send it work](hire/seat.md)
 
-[Ways to buy](ways-to-buy.md) compares the three side by side.
+[Ways to hire](ways-to-buy.md) compares the three side by side.
 
 No desk takes work yet ([Status](status.md)), including `https://desk.shippedagents.com`, the default in the CLI and
 the library, so every step on these pages runs against a development desk on your own machine.
