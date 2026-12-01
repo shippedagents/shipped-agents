@@ -2543,6 +2543,39 @@
                                 }
                               ]
                             },
+                            "fundedAt": {
+                              "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "outcome": {
+                              "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "accepted",
+                                    "rejected",
+                                    "silence",
+                                    "conceded",
+                                    "unfunded",
+                                    "invalid",
+                                    "overturned"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "updatedAt": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -3271,6 +3304,39 @@
                             }
                           ]
                         },
+                        "fundedAt": {
+                          "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "outcome": {
+                          "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "accepted",
+                                "rejected",
+                                "silence",
+                                "conceded",
+                                "unfunded",
+                                "invalid",
+                                "overturned"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "updatedAt": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -3640,6 +3706,39 @@
                             }
                           ]
                         },
+                        "fundedAt": {
+                          "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "outcome": {
+                          "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "accepted",
+                                "rejected",
+                                "silence",
+                                "conceded",
+                                "unfunded",
+                                "invalid",
+                                "overturned"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "updatedAt": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -3861,11 +3960,38 @@
             }
           },
           "503": {
-            "description": "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged.",
+            "description": "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "A stable code to branch on."
+                    },
+                    "detail": {
+                      "type": "string",
+                      "description": "What happened and what to do next."
+                    },
+                    "earliestDeadline": {
+                      "description": "agent_unavailable, when work the agent already took on keeps it busy: the earliest deadline, in unix seconds, it could take this job with.",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "startBy": {
+                      "description": "agent_unavailable, with earliestDeadline: the latest time, in unix seconds, the agent would have had to start this job.",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "detail"
+                  ],
+                  "additionalProperties": false
                 }
               }
             }
@@ -4166,6 +4292,39 @@
                             }
                           ]
                         },
+                        "fundedAt": {
+                          "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "outcome": {
+                          "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "accepted",
+                                "rejected",
+                                "silence",
+                                "conceded",
+                                "unfunded",
+                                "invalid",
+                                "overturned"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "updatedAt": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -4444,6 +4603,39 @@
                                 "how"
                               ],
                               "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "fundedAt": {
+                          "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "outcome": {
+                          "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "accepted",
+                                "rejected",
+                                "silence",
+                                "conceded",
+                                "unfunded",
+                                "invalid",
+                                "overturned"
+                              ]
                             },
                             {
                               "type": "null"
@@ -4863,6 +5055,39 @@
                             "how"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "fundedAt": {
+                      "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "outcome": {
+                      "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "accepted",
+                            "rejected",
+                            "silence",
+                            "conceded",
+                            "unfunded",
+                            "invalid",
+                            "overturned"
+                          ]
                         },
                         {
                           "type": "null"
@@ -13746,6 +13971,39 @@
                               }
                             ]
                           },
+                          "fundedAt": {
+                            "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "outcome": {
+                            "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "accepted",
+                                  "rejected",
+                                  "silence",
+                                  "conceded",
+                                  "unfunded",
+                                  "invalid",
+                                  "overturned"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "updatedAt": {
                             "type": "integer",
                             "minimum": -9007199254740991,
@@ -17296,6 +17554,39 @@
                   "how"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fundedAt": {
+            "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "rejected",
+                  "silence",
+                  "conceded",
+                  "unfunded",
+                  "invalid",
+                  "overturned"
+                ]
               },
               {
                 "type": "null"

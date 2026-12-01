@@ -16,10 +16,13 @@ export class DeskRefusal extends ShippedError {
   readonly status: number;
   /** Seconds the desk asked to wait before trying again, when it said. */
   readonly retryAfter: number | null;
-  constructor(status: number, code: string, message: string, retryAfter: number | null = null) {
+  /** Figures the desk sent beside its message, such as `earliestDeadline` when the agent could not take a job by its deadline. */
+  readonly facts: Record<string, number | string>;
+  constructor(status: number, code: string, message: string, retryAfter: number | null = null, facts: Record<string, number | string> = {}) {
     super(code, message);
     this.status = status;
     this.retryAfter = retryAfter;
+    this.facts = facts;
   }
 }
 

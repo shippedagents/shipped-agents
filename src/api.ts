@@ -170,7 +170,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.onError((error, c) => {
     if (error instanceof DeskError) {
       if (error.retryAfter !== null) c.header("retry-after", String(error.retryAfter));
-      return c.json({ error: error.code, detail: error.message }, error.status as 400);
+      return c.json({ ...error.facts, error: error.code, detail: error.message }, error.status as 400);
     }
     if (error instanceof IllegalMove) return c.json({ error: "conflict", detail: "The task moved on while this request ran. Read it again." }, 409);
     if ((error instanceof HttpError && error.status < 500) || error instanceof MailError) return c.json({ error: error.code, detail: error.message }, error.status as 400);

@@ -5,7 +5,7 @@ import { adviceSchema, draftRequest } from "./briefs.ts";
 import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
-import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, wipeSchema } from "./hiring.ts";
+import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest } from "./quote.ts";
 import { contactsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, signedOnly, topupBody } from "./seats.ts";
@@ -110,7 +110,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, or the client's wallet holds less USDG than this job and its other unfunded jobs need."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: problem("The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged.") },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, or the client's wallet holds less USDG than this job and its other unfunded jobs need."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
   },
   {
     method: "post",

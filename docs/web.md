@@ -13,7 +13,7 @@ the reader's own wallet.
 | `/hire` (`#product=job`, `run` or `seat`, `&skills=<id>,<id>`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms' addresses: each opens the build sheet on its product, or on the seat's renewal, and the address bar then shows the build sheet's own |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
-| `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
+| `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
@@ -50,13 +50,19 @@ The build's state, its checks, the request it becomes and the order line's figur
   once the seat is active. An upload named like a built-in skill or like a chosen catalog product stops the quote. A
   job or a run says why it takes none: the desk's shared agent reads any listed skill when the brief needs it.
 - **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
-  report; a seat's month.
+  report; a seat's month. Under a job's deadline the step gives the fund-by time it sets (the deadline less the desk's
+  `minWorkSeconds`): the agent takes the job only if the payment lands by then, and posts its bond when it starts. The
+  quote's terms carry the exact time, and the review lists it as **Fund by**.
 - **Wallet**: what the agent may spend from its own wallet, per payment, per task and per day on each chain, from the
   desk's `caps`; a seat's month allowances and handling fee from `seats`; the two payment labels.
 - **Review and sign**: the problems still in the way, each a link to its field, then **Get a quote**. The quote opens in
   the step, its terms in the order the wallet asks for them (the engagement's typed data, then the money, then the rest
   of the terms), and the hire runs from there exactly as on the quote page. A build changed after its quote says so and
-  asks for a new one; a signed build is fixed until its hire finishes. A brief the desk declines when you sign drops
+  asks for a new one; a signed build is fixed until its hire finishes. When the agent's work already taken on could keep
+  it from starting a job by its fund-by time, the desk refuses the accept with the earliest deadline it could take
+  (`earliestDeadline` beside the refusal's detail); in place of the desk's message the step offers **Set the deadline
+  to …**, which drops the quote and sets that deadline, ready for a new quote, or **Try again** with the same signature,
+  which works once the agent is free in time. A brief the desk declines when you sign drops
   the quote and opens the Brief step, where the reason and what to change read exactly as the check before signing
   words them. A seat with skills of the client's own stays on
   the step after signing: Pending until the chain records the seat, then Active, then each skill signed, uploaded and

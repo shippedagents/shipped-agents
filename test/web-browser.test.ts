@@ -87,6 +87,80 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   await reviewing.context.close();
 });
 
+it("a job's terms in the build sheet: the fund-by time from the quote, the bond after the payment, the state between them, and a later deadline offered when the agent is busy", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = await world.wallet();
+  const { page, problems, context } = await world.open({ wallet: client });
+
+  // The pool agent is on a run that can keep it busy for its whole run time, so a job due soon cannot start in time.
+  const runner = (await world.wallet()).account.address;
+  const run = await world.quote({ product: "run", client: runner, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const busy = `00000000-0000-4000-8000-${String(Date.now()).slice(-12)}`;
+  world.store.tasks.add({ id: busy, product: "run", quote_id: run.quoteId, engagement_id: null, agent_id: world.agentId, client: runner, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  try {
+    await fillJob(page, { reviewer: reviewer.account.address });
+    await openStep(page, "terms");
+    const soon = await page.evaluate(() => {
+      const d = new Date(Math.ceil((Date.now() + 70 * 60_000) / 60_000) * 60_000);
+      const p = (n: number) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+    });
+    await page.locator("#c-deadline").fill(soon);
+    await page.getByText(/Fund it by .+ UTC: the agent takes the job only if your payment lands by then, and posts its bond when it starts\. The quote gives the exact time\./).waitFor();
+    const quoteId = await getQuote(page);
+    const terms = world.store.quotes.get(quoteId)!;
+    const fundBy = (JSON.parse(terms.terms) as { review: { fundBy: number } }).review.fundBy;
+    const listed = (await page.locator(`dl[aria-label="What you sign"]`).textContent()) ?? "";
+    assert.match(listed, /Fund by.+UTC\. The agent takes the job only if your payment lands by then\./);
+    assert.match(listed, /Agent's bond1 USDG, posted by the agent once your payment is in and it starts/);
+    assert.match(listed, /If nobody rulesThe agent keeps only its own bond, and your payment comes back to you\./);
+    assert.ok(fundBy > 0);
+
+    await reviewAndSign(page);
+    const offer = page.getByRole("alert").filter({ hasText: "The agent can take this job with a later deadline" });
+    await offer.waitFor({ timeout: 20_000 });
+    assert.equal(world.store.tasks.forQuote(quoteId), undefined, "nothing was recorded");
+    assert.equal(await page.getByText("The desk said no").count(), 0, "the offer stands in for the desk's refusal, not beside it");
+    const set = offer.getByRole("button", { name: /^Set the deadline to / });
+    const label = (await set.textContent())!.replace("Set the deadline to ", "");
+    await set.click();
+    await openStep(page, "terms");
+    await page.getByText(`That is ${label},`).waitFor();
+  } finally {
+    world.store.tasks.move(busy, "working", "failed", { error: "Test." });
+  }
+
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  // The state between the payment and the bond, as the desk reports it to any browser. The test world's stand-in
+  // registry starts the job on funding, so the task is set back to where the worker leaves a funded job.
+  const set = (state: string, error: string | null, outcome: string | null = null) => world.store.db.prepare("update tasks set state = ?, funded_at = ?, error = ?, outcome = ?, updated_at = updated_at + 1 where id = ?").run(state, Math.floor(Date.now() / 1000), error, outcome, id);
+  set("awaiting_funds", null);
+  const other = await world.open({ wallet: client });
+  await other.page.goto(`${DESK}/tasks/${id}`);
+  await other.page.getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(other.page);
+  await other.page.getByText("Your payment is in. The agent posts its 1 USDG bond when it starts, usually within a minute.").first().waitFor({ timeout: 20_000 });
+  await other.page.getByText(/^If the agent cannot start by .+, it gives the job up and Shipped's registry credits the whole payment back to you, to withdraw from this page\.$/).first().waitFor();
+  assert.equal(await other.page.getByText(/Fund it from the browser you hired from|Connect the client's wallet to fund it/).count(), 0, "nothing is asked of a client whose payment is in");
+
+  // Given up: the desk's reason, what the registry holds and the withdrawal, on the same page.
+  set("refunded", "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there.", "conceded");
+  world.owed.set(client.account.address, 10_000_000n);
+  await other.page.reload();
+  await other.page.getByText("Given up").first().waitFor({ timeout: 20_000 });
+  await other.page.getByText(/^The job was funded after the time by which the agent takes it/).first().waitFor();
+  await other.page.getByText("The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet.").first().waitFor();
+  await other.page.getByRole("button", { name: "Withdraw 10 USDG" }).click();
+  await other.page.getByText("You withdrew 10 USDG").waitFor({ timeout: 20_000 });
+  assert.equal(world.jobs.filter((j) => j.op === "collect" && j.args[0] === client.account.address).length, 1);
+  assert.deepEqual([...problems, ...other.problems], []);
+  await other.context.close();
+  await context.close();
+});
+
 it("a run paid over x402 to a report verified in the page", async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
@@ -1111,7 +1185,7 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await page.getByText("Shipped's job registry holds 11 USDG for this wallet.").waitFor({ timeout: 20_000 });
   await page.getByRole("button", { name: "Withdraw 11 USDG" }).click();
   await page.getByText("You withdrew 11 USDG").waitFor({ timeout: 20_000 });
-  assert.deepEqual(world.jobs.filter((j) => j.op === "collect").map((j) => j.args[0]), [client.account.address]);
+  assert.equal(world.jobs.filter((j) => j.op === "collect" && j.args[0] === client.account.address).length, 1, "this wallet withdrew once");
   await page.reload();
   await page.getByText("Shipped's registry holds no USDG for this wallet.").waitFor({ timeout: 20_000 });
   await context.close();

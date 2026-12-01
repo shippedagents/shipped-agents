@@ -400,7 +400,7 @@ from Shipped's job SDK comes back as one too. The classes are exported from `src
 | `OverLimit` | `over_limit` | `limit`, `wanted` | A payment over `maxPrice` or what is left of `limit`. |
 | `Declined` | `declined` | | `confirm` returned false. |
 | `QuoteExpired` | `quote_expired` | | The quote ran out, or is too close to its end for the next step. Ask for a new one. |
-| `DeskRefusal` | the desk's code | `status`, `retryAfter` | The desk answered with an error. `code` and the message are the desk's own, or `http_<status>` when the answer had no JSON error (a proxy's page, for example); [Errors and rate limits](errors.md) lists them. |
+| `DeskRefusal` | the desk's code | `status`, `retryAfter`, `facts` | The desk answered with an error. `code` and the message are the desk's own, or `http_<status>` when the answer had no JSON error (a proxy's page, for example); [Errors and rate limits](errors.md) lists them. `facts` holds any figures the desk sent beside the message, such as `earliestDeadline` on `agent_unavailable`. |
 | `RateLimited` | the desk's code | `status` 429, `retryAfter` | A rate limit whose wait is longer than `maxWait`, or one still in force after every attempt. |
 | `Unreachable` | `unreachable` or `unavailable` | | No answer after every attempt, or a desk still restarting (502, 504, or a 503 without its own reason). |
 | `ShippedError` | see below | | Everything else. |

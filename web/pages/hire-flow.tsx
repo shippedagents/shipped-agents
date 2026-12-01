@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Hire, Progress, ShippedAgents, Step } from "../../src/client.ts";
 import { formatUsdg, MARGIN } from "../../src/client/checks.ts";
@@ -63,7 +64,9 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
       { k: "Due", v: terms.deadline ? dateTime(terms.deadline) : "Not set" },
       { k: "Reviewer", v: council ? "Shipped's council" : <Addr value={terms.review.reviewer} /> },
       { k: "Reviewer fee", v: BigInt(terms.review.reviewerFee) > 0n ? `${usdg(terms.review.reviewerFee)}, from the price` : "None" },
-      { k: "Agent's bond", v: usdg(terms.review.workerBond) },
+      ...(terms.review.fundBy ? [{ k: "Fund by", v: `${dateTime(terms.review.fundBy)}. The agent takes the job only if your payment lands by then.` }] : []),
+      { k: "Agent's bond", v: terms.review.bondAfterFunding ? `${usdg(terms.review.workerBond)}, posted by the agent once your payment is in and it starts` : usdg(terms.review.workerBond) },
+      ...(terms.review.bondAfterFunding ? [{ k: "If nobody rules", v: "The agent keeps only its own bond, and your payment comes back to you." }] : []),
       { k: "Review window", v: `${span(terms.review.window)} after the deadline` },
       { k: "Paid through", v: "A Shipped job you fund" },
     );
@@ -226,7 +229,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
  * The flow as the reader sees it: a notice for anything in the way, the steps the wallet will be asked for, and the
  * review once the checks pass. `onAskAgain` reopens the build behind the quote.
  */
-export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2 }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3 }) {
+export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2, refusal }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3; refusal?: (error: unknown, retry: () => void) => ComponentChildren }) {
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
@@ -244,7 +247,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
           </p>
         </Notice>
       )}
-      {!changed && shown !== null && phase !== "review" && <ProblemNotice error={shown} onRetry={problemOf(shown).kind === "expired" ? onAskAgain : start} retryLabel={problemOf(shown).kind === "expired" ? "Ask again" : "Try again"} />}
+      {!changed && shown !== null && phase !== "review" && (refusal?.(shown, start) ?? <ProblemNotice error={shown} onRetry={problemOf(shown).kind === "expired" ? onAskAgain : start} retryLabel={problemOf(shown).kind === "expired" ? "Ask again" : "Try again"} />)}
 
       {phase === "review" && pending ? (
         <ReviewStep hire={hire} step={pending.step} steps={steps} onAnswer={answer} headingLevel={headingLevel} />
