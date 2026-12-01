@@ -11,7 +11,7 @@ export const SECTIONS = [
     pages: [
       { source: "docs/overview.md", slug: "overview", kind: "Start", label: "Overview" },
       { source: "docs/how-a-hire-works.md", slug: "how-a-hire-works", kind: "Start", label: "How a hire works" },
-      { source: "docs/ways-to-buy.md", slug: "ways-to-buy", kind: "Start", label: "Ways to buy" },
+      { source: "docs/ways-to-buy.md", slug: "ways-to-buy", kind: "Start", label: "Ways to hire" },
       { source: "docs/status.md", slug: "status", kind: "Start", label: "Status" },
       { source: "docs/glossary.md", slug: "glossary", kind: "Reference", label: "Glossary" },
     ],

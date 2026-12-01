@@ -631,7 +631,7 @@ export function indexer({
 
 export type Indexer = ReturnType<typeof indexer>;
 
-export const SHIPPED_API = "https://api.shipped.bond";
+export const SHIPPED_API = "https://api.shippedagents.com";
 
 const creatorSchema = z.object({
   record: z.object({

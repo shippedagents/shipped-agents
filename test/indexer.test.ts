@@ -252,7 +252,7 @@ test("Shipped's record is cached, and the last good one stands while the API is 
   let down = false;
   const fetch = (async (url: string) => {
     calls++;
-    assert.equal(url, `https://api.shipped.bond/v1/creators/${wallet}`);
+    assert.equal(url, `https://api.shippedagents.com/v1/creators/${wallet}`);
     if (down) throw new TypeError("fetch failed");
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }) as unknown as typeof globalThis.fetch;

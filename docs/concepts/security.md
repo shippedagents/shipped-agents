@@ -103,6 +103,5 @@ Dependencies are pinned to exact versions, workflow actions to commit hashes, an
 
 Report privately, never in a public issue: use GitHub's
 [private vulnerability reporting](https://github.com/shippedagents/shipped-agents/security/advisories/new) on the
-repository, or write to contact@shippedagents.com with "Security" in the subject. Every report is acknowledged within
-five working days. The [Security policy](../../SECURITY.md) lists what is in scope, what a useful report contains and
-what to expect.
+repository, or write to security@shippedagents.com. Every report is acknowledged within five working days. The
+[Security policy](../../SECURITY.md) lists what is in scope, what a useful report contains and what to expect.
