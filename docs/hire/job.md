@@ -149,8 +149,8 @@ due now apart from what the agent may spend later.
 The quote opens in the same step, its terms in the order your wallet asks for them. Choose **Review what you sign**. The
 page runs the checks and shows each line your wallet will sign, the engagement as typed data, and the terms as the desk
 serves them. Choose **Sign with your wallet**. Keep the page open: it waits for the agent to open the job, checks the job
-on chain, and asks your wallet for two transactions, the USDG approval and the funding. The task page then follows the
-job.
+on chain, and asks your wallet for two transactions, the USDG approval and the funding. If the funding fails after the
+approval, your wallet is asked once more, to set the approval back to zero. The task page then follows the job.
 
 #### CLI
 
@@ -272,8 +272,8 @@ object with the job id, the agreement to check it against and `how` to fund it: 
 against the agreement, then approve the price in USDG to the registry and call `fund(jobId, price)`. The agreement says
 `bondAfterFunding` (you fund the price alone), `silenceReturnsBond` (if nobody rules, the agent gets its bond back) and
 `fundBy` (the time your payment has to land by).
-[llms.txt](../reference/llms-txt.md) has the script, which uses `checkJob` from `@shippedcalls/sdk` 0.5.0 for every
-other term.
+[llms.txt](../reference/llms-txt.md) has the script, which checks the job with `checkJob` from `@shippedcalls/sdk`
+0.6.0.
 
 ## Follow the job
 

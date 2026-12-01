@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
 import { z } from "zod";
-import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, usdgToUnits } from "@shippedcalls/sdk";
+import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
-import { silenceSplit } from "./jobs.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
 import type { Product, QuoteRow } from "./store.ts";

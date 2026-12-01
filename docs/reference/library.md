@@ -194,14 +194,15 @@ seconds left throws `QuoteExpired`.
 
 Before funding, a job whose amount, reviewer, worker, deadline, reviewer fee, bond, bond timing, split on silence or
 time to fund by differs from the signed terms throws `CheckFailed` (`agreement`), and a job on chain that the check
-refuses throws `CheckFailed` (`job`). The check is the SDK's `checkJob`, except that a job without the agent's bond
-yet passes, as long as it names exactly the agreed bond (`bond_not_agreed` otherwise), and a default split up to the
-agreed bond's share passes (`src/jobs.ts`). Past the agreement's `fundBy` the call funds nothing and throws
+refuses throws `CheckFailed` (`job`). The check is the SDK's `checkJob` with the bond timing and the split on silence in
+the agreement: a job without the agent's bond yet passes, as long as it names exactly the agreed bond (`bond_not_agreed`
+otherwise), and so does a default split up to the agreed bond's share. Past the agreement's `fundBy` the call funds nothing and throws
 `ShippedError` with code `too_late`: the agent no longer takes the job. The client funds the price alone; the agent
 posts its bond once the payment lands and it can start the work. A job that already holds the price on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
 returns it as it is.
 
-Funding sends transactions, so the wallet needs USDG and a little ETH on Robinhood Chain. Errors from the chain or the
+Funding sends transactions, the USDG approval and the funding, so the wallet needs USDG and a little ETH on Robinhood
+Chain. If the funding fails after the approval, one more transaction sets the approval back to zero. Errors from the chain or the
 SDK while funding come back as this client's own, such as `no_usdg`, `no_gas` or `chain_unavailable`, and the amount is
 given back to `limit`.
 

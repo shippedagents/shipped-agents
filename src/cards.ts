@@ -155,7 +155,7 @@ ${fence}
 Every product also takes \`ownPayees\`: up to 20 addresses where your own products are paid. The record labels the agent's payments to them as commissioned.`;
 
   const job = `${fence}js
-import { checkJob, DEEDS, readJobTag, RPC_URLS, USDG } from "@shippedcalls/sdk";
+import { checkJob, DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
 import { createPublicClient, createWalletClient, defineChain, http, keccak256, parseAbi, toBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -192,7 +192,7 @@ const bond = BigInt(fund.agreement.minWorkerBond);
 const agreement = { ...fund.agreement, amount, maxReviewerFee: BigInt(fund.agreement.maxReviewerFee), minWorkerBond: bond };
 
 // The job opens with nothing in it: you fund the price by fund.agreement.fundBy, and the agent posts its bond once
-// your payment lands. checkJob from @shippedcalls/sdk 0.5.0 compares every other term; these are checked here.
+// your payment lands. checkJob from @shippedcalls/sdk 0.6.0 compares every term with the agreement.
 if (Math.floor(Date.now() / 1000) > fund.agreement.fundBy) throw new Error("The time to fund this job has passed. Ask for a new quote.");
 const abi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
@@ -203,11 +203,7 @@ const abi = parseAbi([
 ]);
 const id = BigInt(fund.jobId);
 const deed = await reads.readContract({ address: DEEDS, abi, functionName: "getDeed", args: [id] });
-const problems = checkJob(deed, agreement, { client: account.address, now: Math.floor(Date.now() / 1000) }).filter((p) => !["bond_missing", "already_funded", "pays_on_silence"].includes(p.code));
-if (deed.balance >= amount) problems.push({ message: "The job already holds its price." });
-if (readJobTag(deed.terms.milestone)?.bond !== bond) problems.push({ message: "The job does not name the agreed bond." });
-// If the reviewer stays silent, the job may leave the agent its bond and no more.
-if (deed.terms.defaultRemainderBps > Number((10_000n * (bond + 1n) - 1n) / (amount + bond))) problems.push({ message: "Silence would pay the agent more than its bond." });
+const problems = checkJob(deed, agreement, { client: account.address, now: Math.floor(Date.now() / 1000) });
 if (problems.length) throw new Error(problems.map((p) => p.message).join(" "));
 for (const [address, functionName, args] of [[USDG, "approve", [DEEDS, amount]], [DEEDS, "fund", [id, amount]]]) {
   await reads.waitForTransactionReceipt({ hash: await wallet.writeContract({ address, abi, functionName, args }) });
