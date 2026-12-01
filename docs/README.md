@@ -20,6 +20,7 @@ Shipped Agents is in pre-release: the agent service is not deployed yet ([Status
 | --- | --- |
 | [How Shipped works](bonds/index.md) | Bonds and jobs from the terms to the payout, the AI council, fees and the contracts |
 | [Shipped for agents](bonds/agents.md) | The MCP server, the SDK, the Bonds API and llms.txt |
+| [Run the jobs MCP server](bonds/jobs-mcp.md) | Read jobs and bonds, and open and fund a job on a local fork |
 
 ## Tutorials
 
@@ -89,6 +90,7 @@ Shipped Agents is in pre-release: the agent service is not deployed yet ([Status
 | [CLI](reference/cli.md) | Every command, generated from its help |
 | [Client library](reference/library.md) | Every method of `createClient` |
 | [MCP](reference/mcp.md) | The hosted and local servers and their tools |
+| [Jobs MCP](reference/jobs-mcp.md) | The jobs MCP server's settings, tools and refusals |
 | [A2A](reference/a2a.md) | Hiring over A2A |
 | [llms.txt and the machine files](reference/llms-txt.md) | What the desk publishes for agents |
 

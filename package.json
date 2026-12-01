@@ -25,6 +25,7 @@
     "desk:scripted": "node --disable-warning=ExperimentalWarning ops/scripted-desk.ts",
     "cli": "node --disable-warning=ExperimentalWarning src/bin/cli.ts",
     "mcp": "node src/bin/mcp.ts",
+    "mcp:jobs": "node --disable-warning=ExperimentalWarning src/bin/jobs-mcp.ts",
     "contracts:test": "cd contracts && forge test",
     "rehearse:fork": "node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts",
     "smoke:desk": "node --disable-warning=ExperimentalWarning ops/smoke-desk.ts",
@@ -56,6 +57,7 @@
     "typescript": "7.0.2"
   },
   "bin": {
-    "shipped-agents": "src/bin/cli.ts"
+    "shipped-agents": "src/bin/cli.ts",
+    "shipped-agents-jobs-mcp": "src/bin/jobs-mcp.ts"
   }
 }

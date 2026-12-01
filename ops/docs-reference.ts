@@ -5,6 +5,7 @@
 //   docs/reference/configuration.md  every setting the code reads, from .env.example and the code itself
 //   docs/reference/errors.md         every error code the desk answers with, and the rate limits
 //   docs/reference/mcp.md            the tools each MCP server lists
+//   docs/reference/jobs-mcp.md       the jobs MCP server's settings, instructions, tools and refusals
 //
 //   node --disable-warning=ExperimentalWarning ops/docs-reference.ts           write them
 //   node --disable-warning=ExperimentalWarning ops/docs-reference.ts --check   exit 1 when any of them is stale
@@ -15,10 +16,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { privateKeyToAccount } from "viem/accounts";
+import { DEEDS } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
+import { createJobsServer, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
 import { RATE_LIMITED } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
@@ -88,7 +92,7 @@ interface Setting {
   secret: boolean;
 }
 
-const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME", "INIT_CWD"]);
+const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME", "INIT_CWD", "XDG_CONFIG_HOME"]);
 
 /** Sections are comment lines with a blank line on each side; a variable's description is the comments right above it. */
 function settingsOf(): Setting[] {
@@ -439,16 +443,18 @@ function errorsBlock(): string {
   ].join("\n\n");
 }
 
-/** The tools a server lists, read from the server itself over an in-memory transport. */
-async function toolsOf(options: Partial<McpOptions>) {
-  const server = createMcpServer({ hiring: {} as McpOptions["hiring"], verify: async () => ({}), publicUrl: DESK, ...options });
+/** The tools and instructions a server gives, read from the server itself over an in-memory transport. */
+async function listed(server: McpServer) {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "docs", version: "1" });
   await Promise.all([server.connect(serverSide as never), client.connect(clientSide)]);
   const { tools } = await client.listTools();
+  const instructions = client.getInstructions() ?? "";
   await client.close();
-  return tools;
+  return { tools, instructions };
 }
+
+const toolsOf = async (options: Partial<McpOptions>) => (await listed(createMcpServer({ hiring: {} as McpOptions["hiring"], verify: async () => ({}), publicUrl: DESK, ...options }))).tools;
 
 type Tool = Awaited<ReturnType<typeof toolsOf>>[number];
 
@@ -475,6 +481,68 @@ async function mcpBlocks(): Promise<[string, string]> {
   return [toolTable(hosted), toolTable(added)];
 }
 
+const JOBS_SETTINGS = ["SHIPPED_AGENTS_KEY", "SHIPPED_AGENTS_KEYSTORE", "SHIPPED_AGENTS_PASSPHRASE", "SHIPPED_AGENTS_MAX_SPEND", "SHIPPED_AGENTS_MAX_GAS", "SHIPPED_AGENTS_JOBS_STATE", "SHIPPED_AGENTS_RPC", "SHIPPED_AGENTS_JOB_REGISTRY", "SHIPPED_AGENTS_BONDS_API"];
+
+/** The settings src/bin/jobs-mcp.ts reads, as .env.example describes them. */
+function jobsSettingsBlock(): string {
+  const all = new Map(settingsOf().map((s) => [s.name, s]));
+  const rows = JOBS_SETTINGS.map((name) => {
+    const s = all.get(name);
+    if (!s) throw new Error(`ops/docs-reference.ts: .env.example does not list ${name}.`);
+    const fallback = s.fallback && !s.secret && !/example\.invalid|<private key>/.test(s.fallback) ? `\`${s.fallback}\`` : "none";
+    return `| \`${name}\` | ${fallback} | ${cell(`${s.secret ? "Secret. " : ""}${s.about}`)} |`;
+  });
+  return ["| Setting | Default | What it does |", "| --- | --- | --- |", ...rows].join("\n");
+}
+
+/**
+ * Every refusal the jobs MCP server answers with: its own codes where src/jobs-mcp.ts throws them, the registry's
+ * errors by the sentence it gives each, and the job terms Shipped's SDK refuses before open_job sends anything.
+ */
+function jobsRefusalsBlock(): string {
+  const found = new Map<string, { from: string; details: string[] }>();
+  // A code in CamelCase is a registry error's own name, whoever raises it.
+  const add = (code: string, from: string, detail: string) => {
+    const row = found.get(code) ?? { from: /^[A-Z]/.test(code) ? "The registry" : from || "This server", details: [] };
+    if (detail) row.details.push(detail);
+    found.set(code, row);
+  };
+  const own = readFileSync(at("src/jobs-mcp.ts"), "utf8");
+  for (const m of own.matchAll(/new ShippedError\(\s*"([A-Za-z_]+)",\s*(?=([\s\S]{0,400}))/g)) add(m[1]!, "This server", detailOf(m[2]!));
+  for (const [key, sentence] of Object.entries(REFUSALS)) {
+    const [call, name] = key.includes(".") ? key.split(".") : [null, key];
+    add(name!, "", call ? `${sentence} (from \`${call}\`)` : sentence);
+  }
+  const sdk = readFileSync(at("node_modules/@shippedcalls/sdk/src/jobs.ts"), "utf8");
+  const start = sdk.indexOf("export function jobTerms(");
+  for (const m of sdk.slice(start, sdk.indexOf("\nexport function", start + 1)).matchAll(/new CallsError\(\s*((?:"(?:[^"\\]|\\.)*")|(?:`(?:[^`\\]|\\.)*`)),\s*"([a-z_]+)"\)/g)) add(m[2]!, "Shipped's SDK, job terms", detailOf(m[1]!));
+  const rows = [...found.entries()].sort(([a, x], [b, y]) => x.from.localeCompare(y.from) || a.localeCompare(b)).map(([code, { from, details }]) => `| \`${code}\` | ${from} | ${cell([...new Set(details)].join(" Or: ") || "Varies.")} |`);
+  return ["| Code | From | Detail |", "| --- | --- | --- |", ...rows].join("\n");
+}
+
+/** The codes check_job's problems carry, from the checks of Shipped's SDK that `fund` runs again before it sends. */
+function jobsProblemsBlock(): string {
+  const sdk = readFileSync(at("node_modules/@shippedcalls/sdk/src/jobs.ts"), "utf8");
+  const start = sdk.indexOf("export function checkJob(");
+  const found = new Map<string, string[]>();
+  for (const m of sdk.slice(start, sdk.indexOf("\nexport function", start + 1)).matchAll(/(?:add\(|code: )"([a-z_]+)",\s*(?:message: )?(?=([\s\S]{0,300}))/g)) {
+    // A message chosen by a condition is each of its literals in turn.
+    const raw = m[2]!.slice(0, m[2]!.indexOf(");"));
+    const details = detailOf(raw) ? [detailOf(raw)] : [...raw.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((l) => l[1]!);
+    found.set(m[1]!, [...new Set([...(found.get(m[1]!) ?? []), ...details])]);
+  }
+  return ["| Code | Problem |", "| --- | --- |", ...[...found.entries()].map(([code, details]) => `| \`${code}\` | ${cell(details.join(" Or: "))} |`)].join("\n");
+}
+
+async function jobsBlocks() {
+  // Listing tools reads nothing from the chain and sends nothing through the SDK.
+  const chain = { registry: DEEDS } as unknown as JobsChain;
+  const reader = await listed(createJobsServer({ chain }));
+  const writer = await listed(createJobsServer({ chain, jobs: {} as JobWrites, wallet: privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").address, limits: { usdg: 25_000_000n, gas: 10n ** 16n } }));
+  const writes = writer.tools.filter((t) => !reader.tools.some((r) => r.name === t.name));
+  return { instructions: `\`\`\`text\n${reader.instructions}\n\`\`\``, reads: toolTable(reader.tools), writes: toolTable(writes) };
+}
+
 /** Every rule code the skill checker uses, with whether it refuses the skill and what it checks. */
 function rulesBlock(): string {
   const rows = Object.entries(RULES).map(([code, [kind, check]]) => `| \`${code}\` | ${kind === "problem" ? "Problem" : "Warning"} | ${cell(check)} |`);
@@ -491,6 +559,8 @@ export async function outputs(): Promise<Map<string, string>> {
   page("docs/skills.md", [["skill-rules", rulesBlock()]]);
   const [hosted, local] = await mcpBlocks();
   page("docs/reference/mcp.md", [["mcp-hosted", hosted], ["mcp-local", local]]);
+  const jobs = await jobsBlocks();
+  page("docs/reference/jobs-mcp.md", [["jobs-mcp-settings", jobsSettingsBlock()], ["jobs-mcp-instructions", jobs.instructions], ["jobs-mcp-reads", jobs.reads], ["jobs-mcp-writes", jobs.writes], ["jobs-mcp-refusals", jobsRefusalsBlock()], ["jobs-mcp-problems", jobsProblemsBlock()]]);
   return out;
 }
 

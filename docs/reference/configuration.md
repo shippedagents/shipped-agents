@@ -213,19 +213,23 @@ dollars.
 | `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where each alert is also sent, as JSON signed with SA_ALERT_WEBHOOK_SECRET (https outside development). When it is unset, alerts go only to the log, /ready and ops alerts. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_SECRET` | Desk, secret | none | The shared secret, at least 32 characters, that signs each event sent to SA_ALERT_WEBHOOK_URL. | `src/config.ts`, `src/evidence.ts` |
 
-### Client, CLI and local MCP server
+### Client, CLI and local MCP servers
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SHIPPED_AGENTS_URL` | Client | `https://desk.shippedagents.com` | The desk the CLI, the library and the local MCP server talk to. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/operator.ts`, `src/verify.ts` |
-| `SHIPPED_AGENTS_RPC` | Client | none | A Robinhood Chain RPC for the CLI and the local MCP server. Public endpoints when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/verify.ts` |
+| `SHIPPED_AGENTS_RPC` | Client | none | Robinhood Chain RPC endpoints for the CLI and the local MCP servers, comma-separated. Public endpoints when unset; the jobs MCP server uses https://rpc.mainnet.chain.robinhood.com alone. | `src/bin/cli.ts`, `src/bin/jobs-mcp.ts`, `src/bin/mcp.ts`, `src/verify.ts` |
 | `SHIPPED_AGENTS_CHAIN_ID` | Client | `4663` | The chain the client expects the desk to be on. | `src/bin/cli.ts`, `src/bin/mcp.ts` |
 | `SHIPPED_AGENTS_REGISTRY` | Client | none | Pins the Engagement Registry instead of taking it from the desk's /v1/config; a desk that names another is refused. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/verify.ts` |
 | `SHIPPED_AGENTS_TILL` | Client | none | Pins the till x402 payments may go to, instead of the one /v1/config names. | `src/bin/cli.ts`, `src/bin/mcp.ts` |
-| `SHIPPED_AGENTS_KEY` | Client, secret | none | The client wallet's private key, 64 hex characters with or without 0x. Use SHIPPED_AGENTS_KEYSTORE for a keystore. | `src/client/node.ts` |
+| `SHIPPED_AGENTS_KEY` | Client, secret | none | The signing wallet's private key, 64 hex characters with or without 0x: the client's for the CLI, and for the jobs MCP server the worker's, the client's or the reviewer's. Use SHIPPED_AGENTS_KEYSTORE for a keystore. | `src/client/node.ts` |
 | `SHIPPED_AGENTS_KEYSTORE` | Client | none | A v3 keystore holding the client wallet, such as ./keystore.json, instead of SHIPPED_AGENTS_KEY. | `src/client/node.ts` |
-| `SHIPPED_AGENTS_PASSPHRASE` | Client, secret | none | The keystore's passphrase. Asked for at a hidden prompt when unset. | `src/client/node.ts` |
-| `SHIPPED_AGENTS_MAX_SPEND` | Client | none | The most the local MCP server may pay and fund in one session, in USDG. | `src/bin/mcp.ts` |
+| `SHIPPED_AGENTS_PASSPHRASE` | Client, secret | none | The keystore's passphrase. The CLI asks for it at a hidden prompt when it is unset; the MCP servers cannot ask, so with a keystore and no passphrase they refuse to start and say to set this in their environment. | `src/client/node.ts` |
+| `SHIPPED_AGENTS_MAX_SPEND` | Client | none | The most the local MCP server may pay and fund in one session, in USDG. For the jobs MCP server, the spend limit: the most USDG its wallet moves through it, counted across restarts and processes until this is raised or the wallet's state file is deleted. Unset or 0, it moves none. | `src/bin/jobs-mcp.ts`, `src/bin/mcp.ts` |
+| `SHIPPED_AGENTS_MAX_GAS` | Client | `0.01` | The jobs MCP server's gas limit: the most ETH its wallet spends on gas through it, counted like the spend limit. | `src/bin/jobs-mcp.ts` |
+| `SHIPPED_AGENTS_JOBS_STATE` | Client | none | The folder where the jobs MCP server counts what each wallet moved, one file per wallet and chain, readable by the user alone: an absolute path on a local disk. $XDG_CONFIG_HOME/shipped-agents/jobs-mcp, or ~/.config/shipped-agents/jobs-mcp, when unset. | `src/bin/jobs-mcp.ts` |
+| `SHIPPED_AGENTS_JOB_REGISTRY` | Client | `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F` | Pins the job registry the jobs MCP server acts on. It writes through Shipped's SDK, which acts on Shipped's live registry on Robinhood Chain alone, so the server refuses to start when this names another. | `src/bin/jobs-mcp.ts` |
+| `SHIPPED_AGENTS_BONDS_API` | Client | `https://api.shippedagents.com` | The Bonds API the jobs MCP server lists jobs and bonds from. | `src/bin/jobs-mcp.ts` |
 | `SHIPPED_AGENTS_HOME` | Client | `~/.shipped-agents` | Where the CLI keeps hires in progress. | `src/bin/cli.ts` |
 | `SA_OPERATOR_KEY` | Client, secret | none | An operator wallet's key for the operator commands. | `src/operator.ts` |
 
