@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
-import { gasFee, JOB_GAS, OPEN_GAS, type Agent, type AgentPool } from "./agents.ts";
+import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
@@ -252,10 +252,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   /**
    * Why the agent cannot take on these jobs from what it holds, or null when it can: the gas each can still take of it
-   * (opening the ones not open yet, then the bond, the evidence and a concession), and their bonds.
+   * (`jobGas`), and their bonds.
    */
-  function short(agent: Agent, { gas, held, fee }: { gas: bigint; held: bigint; fee: bigint }, jobs: { bond: bigint; open: boolean }[]): string | null {
-    const units = jobs.reduce((sum, j) => sum + JOB_GAS + (j.open ? 0n : OPEN_GAS), 0n);
+  function short(agent: Agent, { gas, held, fee }: { gas: bigint; held: bigint; fee: bigint }, jobs: { bond: bigint; gas: bigint }[]): string | null {
+    const units = jobs.reduce((sum, j) => sum + j.gas, 0n);
     const total = jobs.reduce((sum, j) => sum + j.bond, 0n);
     if (gas < units * fee) return `agent ${agent.id} holds ${gas} wei of ETH for the ${units * fee} its jobs can take in gas`;
     if (held < total) return `agent ${agent.id} holds ${usdg(held)} for ${usdg(total)} in bonds`;
@@ -263,15 +263,27 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
+   * The gas a job can still take of its agent: opening it, for what the registry will hold of its title and brief, unless
+   * it is open, then the bond, the evidence and a concession. Before the engagement is recorded its number is not
+   * known, so the longest one stands in for it.
+   */
+  function jobGas(terms: Terms, quote: QuoteRow, engagementId: string | null, open: boolean) {
+    if (open) return JOB_GAS;
+    const milestone = jobMilestone(`${terms.brief}${jobSuffix(engagementId ?? "9".repeat(20), termsURI(quote))}`, BigInt(terms.price.amount), BigInt(terms.review!.workerBond));
+    return JOB_GAS + openGas(Buffer.byteLength(terms.title) + Buffer.byteLength(milestone));
+  }
+
+  /**
    * How long the work the agent already took on can still keep it from a new job, in seconds: the rest of the run in
-   * progress, and a whole run for every other job and run it accepted and has not finished. A run lasts at most
-   * `SA_TASK_MAX_SECONDS` from its start and ends `SA_DEADLINE_MARGIN_SECONDS` before its deadline.
+   * progress, and a whole run for every paid run and every funded job it has not finished. A job reserves the agent only
+   * once it holds its price. A run lasts at most `SA_TASK_MAX_SECONDS` from its start and ends
+   * `SA_DEADLINE_MARGIN_SECONDS` before its deadline.
    */
   function workAhead(agentId: string, at: number) {
     const firstTurn = store.db.prepare("select min(at) as at from run_usage where task_id = ?");
     let total = 0;
     for (const t of store.tasks.forAgent(agentId)) {
-      if (t.product === "seat" || !(t.state === "opening" || t.state === "awaiting_funds" || t.state === "working")) continue;
+      if (!holds(t)) continue;
       const started = (firstTurn.get(t.id) as { at: number | null }).at ?? at;
       const deadline = termsOf(t).deadline;
       const end = Math.min(started + run.maxSeconds, deadline ? deadline - run.margin : Infinity);
@@ -280,8 +292,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return total;
   }
 
+  /** Whether the task holds its agent: a run paid for, or a job funded, and not finished. */
+  const holds = (t: TaskRow) => t.product !== "seat" && (t.state === "working" || (t.state === "opening" && t.product !== "job") || (t.state === "awaiting_funds" && t.funded_at !== null));
+
   /**
-   * A job its client never funds still costs the agent gas and a place in its work, so the client's wallet has to hold
+   * A job its client never funds still costs the agent the gas to open and close it, so the client's wallet has to hold
    * the price of this job and of every other job of its that is not funded yet.
    */
   function canFund(client: string, price: bigint, held: bigint) {
@@ -315,6 +330,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The agent posts a job's bond only when it can start the job at once, and gives up one it cannot start by the
       // time the terms name; so it takes no job that the work it already took on could keep waiting past that time.
+      // Only paid runs and funded jobs count: a job accepted and never funded reserves nothing.
       const at = now();
       const startBy = terms.review?.fundBy ?? terms.deadline! - run.margin;
       const free = at + workAhead(row.agent_id, at);
@@ -322,11 +338,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         const earliest = Math.ceil((free + terms.deadline! - startBy) / 60) * 60;
         throw new DeskError(503, "agent_unavailable", `The agent has work it already took on that can last until ${new Date(free * 1000).toISOString()}, so it could not start this job by ${new Date(startBy * 1000).toISOString()}, the latest time it can. Nothing was recorded. Ask for a new quote with a deadline at ${new Date(earliest * 1000).toISOString()} or later.`);
       }
-      // The agent's jobs that are not bonded yet each still need their bond and their gas: accepts at the same moment
-      // must not count the same money twice.
-      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && !bonded(t));
-      const owed = waiting.map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), open: t.job_id !== null }));
-      const why = short(agent, held, [{ bond, open: false }, ...owed]);
+      // This job and the agent's funded jobs still waiting for their bond each need the bond and its gas, so accepts at
+      // the same moment do not count the same money twice. A job accepted and not funded reserves nothing: the worker
+      // posts a bond only when the agent can, and gives up unbonded a funded job it cannot start.
+      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && !bonded(t));
+      const owed = waiting.map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
+      const why = short(agent, held, [{ bond, gas: jobGas(terms, row, null, false) }, ...owed]);
       if (why) {
         log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
         throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
@@ -544,7 +561,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // The job opens on the terms the client signed. Under today's terms nothing is locked, and the agent posts its bond
     // once the client has funded (src/worker.ts), so it has to be able to then; terms signed before lock the bond now.
     const later = terms.review!.bondAfterFunding === true;
-    const why = short(agent, await balances(agent, bond), [{ bond, open: false }]);
+    const why = short(agent, await balances(agent, bond), [{ bond, gas: jobGas(terms, quote, task.engagement_id, false) }]);
     if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
     let seq: number | null = null;

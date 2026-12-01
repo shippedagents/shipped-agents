@@ -9,7 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before } from "node:test";
 import { createAdaptorServer } from "@hono/node-server";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createPublicClient, http } from "viem";
 import { mountA2a } from "../src/a2a.ts";
+import { gasFee, JOB_GAS, openGas } from "../src/agents.ts";
 import { DEEDS, USDG } from "../src/chain.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
@@ -259,6 +261,29 @@ test("an agent takes a job only with the gas for everything the job can need of 
   }
 });
 
+test("the gas an agent holds for opening a job is reckoned from the job's own brief: a long one needs more than a short one", async () => {
+  assert.ok(openGas(1_950) >= (1_779_782n * 5n) / 4n, "the longest brief measured on a fork, with the quarter a send adds");
+  assert.ok(openGas(266) < 700_000n, "and a short one reserves little more than it takes");
+  const fee = await gasFee(createPublicClient({ transport: http(d.w.url) }));
+  // Enough for a job whose title and milestone take 800 bytes: a short brief's, not a 1,500-character one's.
+  await setEth((JOB_GAS + openGas(800)) * fee);
+  try {
+    const client = await d.client(20_000_000n);
+    const reviewer = (await d.client()).address;
+    const long = await d.quote({ ...job(client.address, reviewer), brief: "List the five largest x402 sellers on Base with sources. ".repeat(26).slice(0, 1_500) }, "198.51.100.163");
+    const refused = await d.post(`/v1/quotes/${long.quoteId}/accept`, { signature: await d.sign(client, long) }, {}, "198.51.100.163");
+    assert.equal(refused.status, 503, "a 1,500-character brief takes about 2.1M gas to open, with the quarter a send adds");
+    const short = await d.quote(job(client.address, reviewer), "198.51.100.164");
+    const taken = await d.post(`/v1/quotes/${short.quoteId}/accept`, { signature: await d.sign(client, short) }, {}, "198.51.100.164");
+    assert.ok(taken.status < 300, await taken.clone().text());
+    const task = d.store.tasks.forQuote(short.quoteId)!;
+    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+    d.store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+  } finally {
+    await setEth(10n ** 18n);
+  }
+});
+
 test("a job whose bond the agent's spending caps would refuse is turned down at accept, before the client funds anything", async () => {
   const book = d.books(BigInt(poolId));
   const policy = policyOf(d.config.caps);
@@ -299,7 +324,7 @@ test("a quote signed under terms that lock the bond at opening opens that way, w
   }
 });
 
-test("a wallet's own limit counts the quotes it takes up, and two accepts at the same moment cannot share one bond", async () => {
+test("a wallet's own limit counts the quotes it takes up, and two accepts at the same moment cannot share one funded job's bond", async () => {
   const reviewer = await d.client();
   const quote = async (client: { address: string }, ip: string) => d.quote(job(client.address, reviewer.address), ip);
   const accept = async (client: Parameters<DeskWorld["sign"]>[0], q: Awaited<ReturnType<DeskWorld["quote"]>>, ip: string) => d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, ip);
@@ -307,18 +332,16 @@ test("a wallet's own limit counts the quotes it takes up, and two accepts at the
   const [x, y] = [await d.client(10_000_000n), await d.client(10_000_000n)];
   const [qx, qy] = [await quote(x, "198.51.100.60"), await quote(y, "198.51.100.61")];
   const both = await Promise.all([accept(x, qx, "198.51.100.60"), accept(y, qy, "198.51.100.61")]);
-  const statuses = both.map((r) => r.status).sort();
-  assert.ok(statuses[0]! < 300, `one accept goes through: ${statuses}`);
-  assert.equal(statuses[1], 503, "the other is told now, not after the job fails to open");
-  const refused = both.find((r) => r.status === 503)!;
-  assert.equal(await errorOf(refused), "agent_unavailable");
-  const taken = [qx, qy].map((q) => d.store.tasks.forQuote(q.quoteId)).filter((t) => t !== undefined);
-  assert.equal(taken.length, 1, "and nothing was recorded for it");
-  await until(() => d.store.tasks.get(taken[0]!.id)!.state === "awaiting_funds", "the job to open");
+  assert.deepEqual(both.map((r) => r.status < 300), [true, true], "a job accepted and not funded reserves none of the float");
+  const taken = [qx, qy].map((q) => d.store.tasks.forQuote(q.quoteId)!);
+  for (const t of taken) await until(() => d.store.tasks.get(t.id)!.state === "awaiting_funds", "the job to open");
 
+  // Once the worker sees a job's price in, its bond has a claim on the float until it is posted.
+  d.store.tasks.update(taken[0]!.id, { funded_at: Math.floor(Date.now() / 1000) });
   const third = await d.client(10_000_000n);
   const later = await accept(third, await quote(third, "198.51.100.66"), "198.51.100.66");
-  assert.equal(await errorOf(later), "agent_unavailable", "a job still waiting for its funds keeps its bond's claim on the float");
+  assert.equal(await errorOf(later), "agent_unavailable", "a funded job still waiting for its bond keeps its claim on the float");
+  for (const t of taken) d.store.tasks.move(t.id, "awaiting_funds", "refunded", { outcome: "conceded" });
 
   // The bond of every job still waiting for its funds stays the agent's to post: enough float for the jobs below.
   await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 10_000_000n);
@@ -450,15 +473,27 @@ test("expired quotes nobody accepted are pruned; accepted terms stay served", as
   assert.equal((await d.request(`/v1/terms/${(used as unknown as { termsHash: string }).termsHash}`)).status, 200);
 });
 
-test("the desk takes no job the agent's accepted work could keep from starting by its fund-by time, and names the deadline it could take", async () => {
+test("the desk takes no job that the agent's funded jobs and paid runs could keep from starting by its fund-by time, and names the deadline it could take", async () => {
   const reviewer = await d.client();
   const client = await d.client(30_000_000n);
   // Float for the two bonds this test leaves waiting, so only the agent's queue can refuse.
   await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 2_000_000n);
   const accept = async (q: Awaited<ReturnType<DeskWorld["quote"]>>, ip: string) => d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, ip);
+  const soonQuote = async (ip: string) => d.quote({ ...job(client.address, reviewer.address), deadline: Math.floor(Date.now() / 1000) + 3_700 }, ip);
   const first = await d.quote(job(client.address, reviewer.address), "198.51.100.170");
   const ahead = await accept(first, "198.51.100.170");
   assert.ok(ahead.status < 300, await ahead.clone().text());
+  const firstTask = d.store.tasks.forQuote(first.quoteId)!;
+  await until(() => d.store.tasks.get(firstTask.id)!.state === "awaiting_funds", "the job to open");
+  const short = await soonQuote("198.51.100.173");
+  const unreserved = await accept(short, "198.51.100.173");
+  assert.ok(unreserved.status < 300, `a job accepted and not funded keeps no other job out: ${await unreserved.clone().text()}`);
+  const unreservedTask = d.store.tasks.forQuote(short.quoteId)!;
+  await until(() => d.store.tasks.get(unreservedTask.id)!.state === "awaiting_funds", "the job to open");
+  d.store.tasks.move(unreservedTask.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+
+  // Once it holds its price, the job reserves the agent.
+  d.store.tasks.update(firstTask.id, { funded_at: Math.floor(Date.now() / 1000) });
   const due = Math.floor(Date.now() / 1000) + 3_700;
   const soon = await d.quote({ ...job(client.address, reviewer.address), deadline: due }, "198.51.100.171");
   const refused = await accept(soon, "198.51.100.171");
@@ -472,9 +507,18 @@ test("the desk takes no job the agent's accepted work could keep from starting b
   const later = await d.quote({ ...job(client.address, reviewer.address), deadline: Date.parse(named[3]!) / 1000 }, "198.51.100.172");
   const taken = await accept(later, "198.51.100.172");
   assert.ok(taken.status < 300, `the deadline it named is taken: ${await taken.clone().text()}`);
-  for (const q of [first, later]) {
-    const task = d.store.tasks.forQuote(q.quoteId)!;
-    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
-    d.store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+  const laterTask = d.store.tasks.forQuote(later.quoteId)!;
+  await until(() => d.store.tasks.get(laterTask.id)!.state === "awaiting_funds", "the job to open");
+  for (const id of [firstTask.id, laterTask.id]) d.store.tasks.move(id, "awaiting_funds", "refunded", { outcome: "conceded" });
+
+  // A paid run waiting for the agent counts the same way.
+  const paid = await d.quote(run(client.address), "198.51.100.175");
+  const runTask = crypto.randomUUID();
+  d.store.tasks.add({ id: runTask, product: "run", quote_id: paid.quoteId, engagement_id: "1", agent_id: poolId, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "opening" });
+  try {
+    const behindRun = await accept(await soonQuote("198.51.100.174"), "198.51.100.174");
+    assert.equal(behindRun.status, 503, "a short job waits behind no paid run");
+  } finally {
+    d.store.tasks.move(runTask, "opening", "failed", { error: "A stand-in for a paid run." });
   }
 });

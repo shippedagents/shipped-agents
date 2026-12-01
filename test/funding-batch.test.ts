@@ -10,7 +10,7 @@ import { createPublicClient, createTestClient, createWalletClient, erc20Abi, for
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { operatorAuth } from "../src/access.ts";
-import { gasFee, JOB_GAS, MIN_GAS, OPEN_GAS, type AgentPool } from "../src/agents.ts";
+import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas, type AgentPool } from "../src/agents.ts";
 import { chainOf, USDG, type Chains, type Network } from "../src/chain.ts";
 import { BASE, chainRegistry, USDC_BASE } from "../src/chains.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -140,7 +140,7 @@ test("the checksum is the Transaction Builder's own, on its published vector and
 test("a batch per chain tops every wallet the desk runs up to its floor, and once the Safe runs it every need reads empty", async () => {
   // The pool agent's gas floor covers as many jobs as its bonds floor (a 50 USDG daily cap, fifty bonds of 1 USDG on
   // the largest job), at what gas costs on this chain now.
-  const jobs = 50n * (OPEN_GAS + JOB_GAS) * (await gasFee(chains.reads));
+  const jobs = 50n * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * (await gasFee(chains.reads));
   const poolGas = jobs > MIN_GAS ? jobs : MIN_GAS;
   const listed = await needs();
   assert.deepEqual(

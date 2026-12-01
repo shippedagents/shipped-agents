@@ -29,11 +29,17 @@ export interface Agent {
 export const MIN_GAS = 50_000_000_000_000n;
 
 /**
- * Gas units a job can take of its agent, as measured on a fork of Robinhood Chain, with the quarter every send adds to
- * its estimate: opening it (425,221), then approving and funding the bond (57,976 and 75,343), posting the evidence
- * (29,141, more for a longer link) and conceding it (195,981).
+ * Gas units to open a job whose title and milestone (its brief with the tag) take `bytes` bytes on Shipped's registry,
+ * with the quarter every send adds to its estimate. Measured on forks of Robinhood Chain: 483,038 for 266 bytes,
+ * 1,653,348 for 1,873 and 1,779,782 for 1,950, between 690 and 770 a byte, a little more for a wallet's first job.
  */
-export const OPEN_GAS = 540_000n;
+export const openGas = (bytes: number) => ((340_000n + 780n * BigInt(bytes)) * 5n) / 4n;
+/** The most a job's title (96 characters, up to 4 bytes each) and milestone (what the registry holds) can take. */
+export const MAX_OPEN_BYTES = 96 * 4 + 2_048;
+/**
+ * Gas units an open job can take of its agent after that, measured the same way: approving and funding the bond
+ * (57,976 and 75,343), posting the evidence (29,141, more for a longer link) and conceding it (195,981).
+ */
 export const JOB_GAS = 450_000n;
 /** Of a job's gas, what giving it up takes. */
 export const CONCEDE_GAS = 250_000n;
