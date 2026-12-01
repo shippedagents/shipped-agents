@@ -194,10 +194,8 @@ it("a job's catalog skills: picked in the build sheet with what each reaches, on
   // A new version is listed while the build sheet is open: the quote waits until the client keeps it.
   await listProduct(world, "job-prices", undefined, { owner, version: "1.1.0" });
   await openStep(page, "review");
-  const ask = page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ });
-  const connecting = (await ask.textContent())?.includes("Connect");
-  await ask.click();
-  if (connecting) await pickWallet(page);
+  // The listing is read again before the wallet is asked for anything.
+  await page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ }).click();
   const updated = page.getByRole("status").filter({ hasText: "job-prices has a new version" });
   await updated.waitFor({ timeout: 20_000 });
   assert.match((await updated.textContent()) ?? "", /you chose version 1, and version 2 is listed now/);
