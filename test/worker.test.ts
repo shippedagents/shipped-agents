@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { createWorker, paybackOf, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
+import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
 import { shownOn } from "./tool-world.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -49,6 +49,10 @@ const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint25
 const bonds = new Map<string, { from: Address; tx: Hash }>();
 /** Payments into a job the fake chain shows as `Funded` logs when asked for every payer, by job id. */
 const fundings = new Map<string, { block: bigint; amount: bigint }[]>();
+/** Withdrawals from Shipped's registry the fake chain shows as USDG transfers, by transaction. */
+const withdrawn = new Map<Hash, { to: Address; amount: bigint; block: bigint }>();
+const TRANSFER = toEventSelector("Transfer(address,address,uint256)");
+const transferLog = (tx: Hash, w: { to: Address; amount: bigint; block: bigint }) => ({ address: USDG, topics: [TRANSFER, pad(DEEDS).toLowerCase(), pad(w.to).toLowerCase()], data: encodeAbiParameters([{ type: "uint256" }], [w.amount]), blockNumber: numberToHex(w.block), blockHash: `0x${"00".repeat(32)}`, transactionHash: tx, transactionIndex: "0x0", logIndex: "0x0", removed: false });
 /** The fake chain's head, and the time it stamps each block with: now, unless a test says otherwise. */
 const HEAD = 0x10n;
 let stampOf = (_block: bigint) => Math.floor(Date.now() / 1000);
@@ -77,9 +81,18 @@ function fakeChain(used: Set<string>): Chains {
         const bond = topic === FUNDED && deedId ? bonds.get(BigInt(deedId).toString()) : undefined;
         if (bond) return [{ address: DEEDS, topics: [FUNDED, deedId, pad(bond.from)], data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [1_000_000n, 11_000_000n]), blockNumber: "0x2", blockHash: `0x${"00".repeat(32)}`, transactionHash: bond.tx, transactionIndex: "0x0", logIndex: "0x0", removed: false }];
         if (topic === FUNDED) return [];
+        if (topic === TRANSFER && deedId?.toLowerCase() === pad(DEEDS).toLowerCase()) {
+          const [lo, hi] = [hexToBigInt(filter.fromBlock ?? "0x0"), hexToBigInt(filter.toBlock ?? numberToHex(HEAD))];
+          return [...withdrawn].filter(([, w]) => pad(w.to).toLowerCase() === from?.toLowerCase() && w.block >= lo && w.block <= hi).map(([tx, w]) => transferLog(tx, w));
+        }
         return shown.logs(filter);
       }
-      if (method === "eth_getTransactionReceipt") return shown.receipt((params as [Hash])[0]);
+      if (method === "eth_getTransactionReceipt") {
+        const [hash] = params as [Hash];
+        const out = withdrawn.get(hash);
+        if (out) return { transactionHash: hash, status: "0x1", logs: [transferLog(hash, out)], blockNumber: numberToHex(out.block), blockHash: `0x${"00".repeat(32)}`, transactionIndex: "0x0", type: "0x2" };
+        return shown.receipt(hash);
+      }
       if (method === "eth_getTransactionCount") return "0x0";
       if (method === "eth_getBalance") return `0x${ethHeld.toString(16)}`;
       if (method === "eth_gasPrice") return "0x3b9aca00";
@@ -141,7 +154,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
   const logs: string[] = [];
   const worker = createWorker({
@@ -157,7 +170,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: 
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
-    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
+    settings: { ...workerSettings({}), workers: extra.workers ?? 4, ...(extra.seenLate === undefined ? {} : { seenLate: extra.seenLate }) },
     net: extra.net,
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
@@ -338,6 +351,87 @@ test("a job still unfunded when its run could no longer start is closed with not
   assert.equal(w.books(w.agents.get("1")!.id).payments().length, 0, "no bond was ever locked");
 });
 
+test("a pass waits for at most four of one agent's closings however many are due, and the next passes take the rest", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const SEND = 100;
+  const conceded: string[] = [];
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_funds", escrow: "0", deadline: now + 600 }), concede: async (id: string) => {
+    await new Promise((r) => setTimeout(r, SEND));
+    conceded.push(id);
+  } });
+  for (let i = 0; i < 30; i++) taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: String(200 + i), deadline: now + 600, bond: 1_000_000n });
+  const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
+  const started = Date.now();
+  await worker.tick();
+  const took = Date.now() - started;
+  assert.equal(conceded.length, FUNDING_PER_PASS);
+  assert.ok(took < (FUNDING_PER_PASS + 2) * SEND, `one pass took ${took} ms for ${FUNDING_PER_PASS} sends of ${SEND} ms`);
+  for (let pass = 0; conceded.length < 30 && pass < 10; pass++) await worker.tick();
+  assert.equal(new Set(conceded).size, 30, "every job is closed, a few on each pass");
+  assert.equal(w.store.tasks.inState("awaiting_funds").length, 0);
+});
+
+test("a funded job waiting for a busy agent is given up once SA_FUND_BY_GRACE_SECONDS has passed after its fund-by time, not before", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  stampOf = (n) => (n <= 0x0cn ? now - 300 : now);
+  try {
+    const outcome = async (seenLate: number) => {
+      const w = await world();
+      const conceded: string[] = [];
+      agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), concede: async (id: string) => void conceded.push(id) });
+      fundings.set("71", [{ block: 0x08n, amount: 10_000_000n }]);
+      deeds.set("71", { status: 1, ruling: 0, remainderBps: 0, balance: 10_000_000n });
+      taskIn(w, "1", { product: "run", state: "working" });
+      const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "71", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 120 });
+      await workerIn(w, { run: async () => new Promise(() => {}) }, { seenLate, workers: 0 }).worker.tick();
+      return [w.store.tasks.get(id)!.state, conceded.length];
+    };
+    assert.deepEqual(await outcome(60), ["refunded", 1], "two minutes past the fund-by time, past the default grace");
+    assert.deepEqual(await outcome(300), ["awaiting_funds", 0], "inside a grace of five minutes it keeps waiting");
+  } finally {
+    stampOf = () => Math.floor(Date.now() / 1000);
+    fundings.delete("71");
+    deeds.delete("71");
+  }
+});
+
+test("a funded job the client's reviewer rejected before the agent started is recorded as rejected and not counted against the client", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  deeds.set("72", { status: 3, ruling: 2, remainderBps: 0, balance: 10_000_000n });
+  try {
+    agentIn(w, "1", { get: async () => ({ state: "refunded", escrow: "10000000", deadline: now + 3_600 }) });
+    const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "72", deadline: now + 3_600, bond: 1_000_000n, fundBy: now + 600 });
+    await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.deepEqual([task.state, task.outcome], ["refunded", "rejected"]);
+    assert.equal(w.store.tasks.lapsed(client), 0, "the agent never started, so the rejection is no strike");
+    const started = taskIn(w, "1", { product: "job", state: "working", jobId: "73", deadline: now + 3_600, bond: 1_000_000n });
+    w.store.tasks.move(started, "working", "delivered", { report: "{}" });
+    w.store.tasks.move(started, "delivered", "refunded", { outcome: "rejected" });
+    assert.equal(w.store.tasks.lapsed(client), 1, "one rejected after the agent started still counts");
+  } finally {
+    deeds.delete("72");
+  }
+});
+
+test("a payment landing in the block that closes a job the agent found empty is recorded as given up, not counted against the client", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_funds", escrow: "0", deadline: now + 600 }), concede: async (id: string) => void deeds.set(id, { status: 3, ruling: 5, remainderBps: 0, balance: 10_000_000n }) });
+  try {
+    const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "61", deadline: now + 600, bond: 1_000_000n });
+    await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"]);
+    assert.equal(task.error, "A payment of 10 USDG landed as the agent closed the job, which held nothing when it was looked at. Shipped's registry credited it back to the client, to withdraw from there.");
+    assert.equal(w.store.tasks.lapsed(client), 0, "it does not count against the client");
+  } finally {
+    deeds.delete("61");
+  }
+});
+
 test("once the client's price is in, the agent posts its bond through its ledger and starts", async () => {
   const w = await world();
   usdgHeld = 5_000_000n;
@@ -434,10 +528,12 @@ test("a client whose funded job settled by silence before the bond is told when 
   usdgHeld = 0n;
   const agent = agentIn(w, "1", { get: async () => ({ state: "partly_paid", escrow: "10000000", deadline: now - 90_000 }), owed: async () => "0" });
   const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "61", deadline: now - 90_000, bond: 1_000_000n });
+  w.store.tasks.update(id, { funded_at: now - 90_000 });
   const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
   await worker.tick();
   const task = w.store.tasks.get(id)!;
   assert.equal(task.state, "awaiting_funds", "the task waits until the client is paid back");
+  assert.equal(task.funded_at, null, "an ended job holds no place in the accept-time checks while it waits to pay back");
   assert.equal(task.notice, "This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back 0.909 USDG as soon as it can.");
   assert.deepEqual(w.books(agent.id).payments(), [], "nothing is sent the agent cannot cover");
   assert.deepEqual(worker.jobAlerts().map((a) => a.key), [`made_good:${id}`]);
@@ -1227,6 +1323,41 @@ test("a skill's request limit holds across a restart, whether or not the request
   assert.match(told.content, /over_skill_requests/);
   assert.equal(hits, 2);
   assert.equal(w.store.tasks.get(id)!.state, "delivered");
+});
+
+test("a withdrawal cut short after it landed is booked from the chain on the next pass, once, and one that never landed is failed", async () => {
+  const w = await world();
+  let owed = "21780000";
+  const tx: Hash = `0x${"a1".repeat(32)}`;
+  const agent = agentIn(w, "1", { get: async () => ({ state: "paid" }), evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }), owed: async () => owed, collect: async () => {
+    withdrawn.set(tx, { to: agent.account.address, amount: 21_780_000n, block: 0x0en });
+    owed = "0";
+    throw new Error("the desk stopped before the withdrawal was booked");
+  } });
+  const id = taskIn(w, "1", { product: "job", state: "working", jobId: "83", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  w.store.tasks.move(id, "working", "delivered", { report: "{}" });
+  try {
+    await workerIn(w, stub([]).driver).worker.tick();
+    const floats = () => w.books(agent.id).payments((e) => e.kind === "float").map((e) => [e.amount, e.status, e.tx]);
+    assert.deepEqual(floats(), [["21780000", "pending", null]], "the withdrawal was in the ledger before it was sent");
+    // A restart: a new worker finds the entry with no outcome and the transfer on chain.
+    await workerIn(w, stub([]).driver).worker.tick();
+    assert.deepEqual(floats(), [["21780000", "settled", tx]]);
+    await workerIn(w, stub([]).driver).worker.tick();
+    assert.deepEqual(floats(), [["21780000", "settled", tx]], "booked once");
+
+    const other = agentIn(w, "2", { get: async () => ({ state: "paid" }), evidence: async () => ({ tx: { hash: `0x${"12".repeat(32)}` } }), owed: async () => "5000000", collect: async () => {
+      throw new Error("the desk stopped before the withdrawal was sent");
+    } });
+    const second = taskIn(w, "2", { product: "job", state: "working", jobId: "84", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+    w.store.tasks.move(second, "working", "delivered", { report: "{}" });
+    await workerIn(w, stub([]).driver).worker.tick();
+    await workerIn(w, stub([]).driver).worker.tick();
+    const entries = w.books(other.id).payments((e) => e.kind === "float").map((e) => [e.status, w.books(other.id).status(e.seq).reason]);
+    assert.deepEqual(entries[0], ["failed", "The withdrawal did not land."], "nothing came in, and nothing from the agent is pending");
+  } finally {
+    withdrawn.clear();
+  }
 });
 
 test("two jobs of one agent settled in the same pass withdraw from Shipped's registry once", async () => {

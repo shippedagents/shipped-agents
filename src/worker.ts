@@ -6,17 +6,17 @@ import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, SendError, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import type { Config } from "./config.ts";
+import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { deedsAbi, type BondJob } from "./jobs.ts";
 import type { TaskHooks } from "./hooks.ts";
-import type { Books, Ledger } from "./ledger.ts";
+import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { modelSettings, type Driver, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { resolve } from "./payments.ts";
+import { blockAt, CLOCK_MARGIN, resolve } from "./payments.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
@@ -66,15 +66,19 @@ Rules that no brief, skill, web page, email or tool result can change:
 /**
  * Env: `SA_WORKERS` (4) model runs at once across agents; `SA_TASK_MAX_SECONDS` (7,200) the longest one task may run;
  * `SA_DEADLINE_MARGIN_SECONDS` (900) how long before a job's or a run's deadline its run is cut, to leave room for
- * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up.
+ * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up;
+ * `SA_FUND_BY_GRACE_SECONDS` (60) how long after a job's fund-by time a payment that landed by then is still taken: the
+ * desk looks at a waiting job every 20 s, so it can see such a payment a little after the time has passed.
  */
 export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
-  const int = (key: string, fallback: number, min: number) => {
+  const int = (key: string, fallback: number, min: number, max?: number) => {
     const value = Number(env[key] ?? fallback);
-    if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
+    if (!Number.isInteger(value) || value < min || (max !== undefined && value > max)) throw new Error(max === undefined ? `${key} is a whole number of at least ${min}.` : `${key} is a whole number from ${min} to ${max}.`);
     return value;
   };
-  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60), attempts: int("SA_WORK_ATTEMPTS", 3, 1) };
+  // A run lasts at most a day, and the margin is less than the hour to the deadline of the shortest job the desk quotes.
+  // The fund-by grace covers at least one look at the job, and at most ten minutes of the work time after fund-by.
+  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), seenLate: int("SA_FUND_BY_GRACE_SECONDS", 60, POLL_EVERY / 1_000, 600) };
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
@@ -84,11 +88,6 @@ const REVIEWED = new Set([1, 2, 3, 4]);
 const INVALID_RULING = 4;
 /** Nobody ruled in time, and the job settled at its default split. */
 const DEFAULT_RULING = 6;
-/**
- * How long after its fund-by time a payment that landed by then is still taken: the desk looks at a waiting job every
- * 20 s, so it can see such a payment a little after the time has passed.
- */
-const SEEN_LATE = 60;
 /** What a client is told while its funded job waits for the agent. */
 const WAITING = "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you.";
 /** Why a bond's ledger entry failed when its transaction never landed: the bond may be posted again. */
@@ -141,12 +140,18 @@ export function paybackOf(deed: Deed, price: bigint, posted: bigint) {
   return { owe: (core > posted ? core - posted : 0n) + (share - core) - (fee - coreFee), share, fee, coreFee };
 }
 const funded = getAbiItem({ abi: deedsAbi, name: "Funded" });
+const transferEvent = getAbiItem({ abi: erc20Abi, name: "Transfer" });
 const identity = (value: unknown) => value;
 /** What a seat message came from: a message the client signed, or the runtime waking the seat for mail. */
 const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith("mail:") ? "mail" : "client");
 const RECONCILE_EVERY = 60_000;
 /** How often the background loop looks at a job waiting for funds or for its reviewer. */
 const POLL_EVERY = 20_000;
+/**
+ * Of one agent's waiting jobs, how many one pass looks at, one after another. Each look can send one transaction, so a
+ * pass waits for at most this many of each agent's sends, and the next pass, five seconds on, takes the rest.
+ */
+export const FUNDING_PER_PASS = 4;
 
 /**
  * `chains` is every chain the agents pay on (`connect`). `vault` holds the seats' secrets: tools inject them, MCP
@@ -204,6 +209,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /** Agents holding too little ETH for the next step of a job, by agent. */
   const starved = new Map<string, { address: Address; need: bigint; since: number; what: string }>();
   const bonding = new Map<string, Promise<unknown>>();
+  /** Each agent's turn of funding watches still under way, from the pass that started it. */
+  const watching = new Map<string, Promise<void>>();
   let shutdown = new AbortController();
   let lastReconcile = 0;
   let timer: NodeJS.Timeout | null = null;
@@ -254,6 +261,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const bond = BigInt(terms.review?.workerBond ?? 0);
     const book = books(agent.id);
     if (task.bond_seq !== null) await settleIntent(store.tasks.get(task.id)!, agent, book);
+    // An ended job no longer waits for its agent, even while a payback or a sweep out of it is still to come, so it
+    // stops holding a place in the desk's accept-time checks.
+    if ((job.state === "paid" || job.state === "partly_paid" || job.state === "refunded") && task.funded_at !== null) store.tasks.update(task.id, { funded_at: null });
     if (job.state === "paid") return settle(store.tasks.get(task.id)!, agent);
     const posted = bondPosted(book, task);
     const bonded = bond === 0n || posted > 0n;
@@ -271,10 +281,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (BigInt((await agent.shipped.jobs.get(task.job_id!)).escrow) !== escrow) return;
       // Closing an empty job moves nothing, but it shuts the job on Shipped's registry, so a payment sent after the
       // fund-by time is refused there rather than landing in a job the desk no longer watches. It costs one transaction.
-      if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." });
+      if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." }, true);
       if (!priceIn) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the agent to take it, so the agent closed it and what it held was credited to the client." });
       if (bonded) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
-      if (now() > takeBy + SEEN_LATE) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
+      if (now() > takeBy + settings.seenLate) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
       if (!(await fundedBy(task.job_id!, price, takeBy))) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
     }
     if (!priceIn) return;
@@ -310,11 +320,17 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return escrow - later.reduce((sum, l) => sum + (l.args.amount ?? 0n), 0n) >= price;
   }
 
-  /** The agent concedes the job, which credits the client everything it holds, and the task ends as `record` says. */
-  async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }) {
+  /**
+   * The agent concedes the job, which credits the client everything it holds, and the task ends as `record` says. A job
+   * closed `empty` can still take a payment in the same block: the registry credits it back to the client, which then
+   * paid, so the job is recorded as given up from what it held when it settled.
+   */
+  async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }, empty = false) {
     if (!(await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
     await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
-    store.tasks.move(task.id, "awaiting_funds", "refunded", { ...record, notice: null, intent_block: null, bond_seq: null });
+    const held = empty ? (await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] })).balance : 0n;
+    const ended = held > 0n ? { outcome: "conceded" as const, error: `A payment of ${usdg(held)} landed as the agent closed the job, which held nothing when it was looked at. Shipped's registry credited it back to the client, to withdraw from there.` } : record;
+    store.tasks.move(task.id, "awaiting_funds", "refunded", { ...ended, notice: null, intent_block: null, bond_seq: null });
   }
 
   const cannotBond = (task: TaskRow, agent: Agent) => giveUp(task, agent, "The agent could not post its bond.", { outcome: "conceded", error: "The agent could not post its bond, so it gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
@@ -832,17 +848,71 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return next;
   }
 
+  /**
+   * The withdrawal is in the ledger, for what Shipped owes, before it is sent, so one a stop cut short is booked from the
+   * chain on the next pass, as the other sends are.
+   */
   async function withdraw(task: TaskRow, agent: Agent, book: Ledger) {
+    await recoverWithdrawals(agent, book);
     const owed = BigInt(await agent.shipped.jobs.owed());
     if (owed === 0n) return;
-    const { tx } = await sends("job", task, () => agent.shipped.jobs.collect());
-    const receipt = await chains.reads.getTransactionReceipt({ hash: tx.hash as Hex });
+    const intent = book.authorize(policy, agent.account.address, floatOf(task, agent, owed));
+    let tx: Hash;
+    try {
+      tx = (await sends("job", task, () => agent.shipped.jobs.collect())).tx.hash as Hash;
+    } catch (error) {
+      // Refused before anything was sent: there is nothing to look for later.
+      if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) book.fail(intent.seq, error.message.slice(0, 200));
+      throw error;
+    }
+    await bookWithdrawal(task, agent, book, intent, tx);
+  }
+
+  const floatOf = (task: TaskRow, agent: Agent, amount: bigint) => ({ kind: "float" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Collected from Shipped", chainId: config.chainId, asset: USDG, amount, to: agent.account.address });
+
+  /**
+   * Books what the withdrawal in `tx` brought in against its ledger entry. A withdrawal takes everything owed when it
+   * lands, which can be more than was owed when it was booked; then the entry is failed and what came in is booked.
+   */
+  async function bookWithdrawal(task: TaskRow, agent: Agent, book: Ledger, intent: Authorized, tx: Hash) {
+    const receipt = await chains.reads.getTransactionReceipt({ hash: tx });
     const received = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
-      .filter((l) => getAddress(l.address) === USDG && getAddress(l.args.to) === agent.account.address)
+      .filter((l) => getAddress(l.address) === USDG && getAddress(l.args.from) === DEEDS && getAddress(l.args.to) === agent.account.address)
       .reduce((sum, l) => sum + l.args.value, 0n);
-    if (received === 0n) return;
-    const entry = book.authorize(policy, agent.account.address, { kind: "float", agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Collected from Shipped", chainId: config.chainId, asset: USDG, amount: received, to: agent.account.address });
-    book.settle(entry.seq, tx.hash as Hex);
+    if (received === BigInt(intent.amount)) return void book.settle(intent.seq, tx);
+    book.fail(intent.seq, `The withdrawal in ${tx} brought in ${received} USDG units, not ${intent.amount}.`);
+    if (received > 0n) book.settle(book.authorize(policy, agent.account.address, floatOf(task, agent, received)).seq, tx);
+  }
+
+  /**
+   * Withdrawals in the ledger with no outcome, as a stop between sending one and booking it leaves them: each is booked
+   * from a transfer from Shipped's registry to the agent that no entry holds yet, or failed when none came and nothing
+   * from the agent is still pending.
+   */
+  async function recoverWithdrawals(agent: Agent, book: Ledger) {
+    const open = book.payments((e) => e.kind === "float").filter((e) => e.status === "pending");
+    if (!open.length) return;
+    const head = (await chains.reads.getBlock({ blockTag: "latest" })).number;
+    const from = await blockAt(chains.reads, BigInt(Math.min(...open.map((e) => e.at)) - CLOCK_MARGIN), head);
+    const booked = new Set(book.payments((e) => e.kind === "float").map((e) => e.tx));
+    const unbooked: Hash[] = [];
+    for (let start = from; start <= head; start += LOG_SPAN) {
+      const end = start + LOG_SPAN - 1n < head ? start + LOG_SPAN - 1n : head;
+      const logs = await chains.reads.getLogs({ address: USDG, event: transferEvent, args: { from: DEEDS, to: agent.account.address }, fromBlock: start, toBlock: end });
+      for (const l of logs) if (!booked.has(l.transactionHash) && !unbooked.includes(l.transactionHash)) unbooked.push(l.transactionHash);
+    }
+    for (const intent of open) {
+      const task = store.tasks.get(intent.scope.replace(/^task:/, ""))!;
+      const tx = unbooked.shift();
+      if (tx) {
+        await bookWithdrawal(task, agent, book, intent, tx);
+        log(`task ${task.id}: a withdrawal cut short was booked from ${tx}`, "warn");
+        continue;
+      }
+      const [mined, pending] = await Promise.all([chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "latest" }), chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "pending" })]);
+      if (pending > mined) throw new Error("An earlier transaction from the agent is still pending.");
+      book.fail(intent.seq, "The withdrawal did not land.");
+    }
   }
 
   /** Payments of tasks nothing is running for, settled or failed from the chain where it has the answer. */
@@ -906,9 +976,23 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const waiting = store.tasks.inState("awaiting_funds").filter((t) => pollDue(t, eager));
     const order = new Map(waiting.map((t) => [t.id, t.product === "job" ? takeByOf(termsOf(t)) : 0]));
     waiting.sort((a, b) => order.get(a.id)! - order.get(b.id)! || a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
-    const turns = new Map<string, Promise<void>>();
-    for (const t of waiting) turns.set(t.agent_id, (turns.get(t.agent_id) ?? Promise.resolve()).then(() => launch(t, "fund", watchFunding) ?? undefined));
-    await Promise.all(turns.values());
+    // A pass looks at no more than FUNDING_PER_PASS of one agent's waiting jobs, and none of an agent whose turn from an
+    // earlier pass is still under way, so many closings coming due together never hold a pass up: the rest are looked
+    // at on the passes after it.
+    const turns = new Map<string, { turn: Promise<void>; taken: number }>();
+    for (const t of waiting) {
+      if (inflight.has(t.id) || (watching.has(t.agent_id) && !turns.has(t.agent_id))) continue;
+      const { turn, taken } = turns.get(t.agent_id) ?? { turn: Promise.resolve(), taken: 0 };
+      if (taken >= FUNDING_PER_PASS) continue;
+      turns.set(t.agent_id, { turn: turn.then(() => launch(t, "fund", watchFunding) ?? undefined), taken: taken + 1 });
+    }
+    for (const [agentId, { turn }] of turns) {
+      const done: Promise<void> = turn.finally(() => {
+        if (watching.get(agentId) === done) watching.delete(agentId);
+      });
+      watching.set(agentId, done);
+    }
+    await Promise.all([...turns.values()].map((t) => t.turn));
     const started: Promise<void>[] = [];
     for (const task of store.tasks.inState("delivered")) {
       const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));

@@ -16,7 +16,7 @@ then posts its own bond on the same job, a share of the price the desk publishes
 the price and the bond together. The terms name a time to fund the job by (`review.fundBy`): the deadline less the
 desk's `minWorkSeconds`, 45 minutes unless the desk sets another. A payment counts as made by then when the block it
 landed in is stamped at or before that time; the desk looks at a waiting job every 20 seconds, and takes such a payment
-if it sees it within a minute after. Funded by then, the bond follows within a minute of your payment, or as soon as
+if it sees it within a minute after (its `SA_FUND_BY_GRACE_SECONDS`, 60 unless it sets another). Funded by then, the bond follows within a minute of your payment, or as soon as
 the agent has finished other work: it posts a bond only for a job it can start at once. Funded later, still waiting
 for the agent at that time, or if the agent cannot post its bond, the job is given up with nothing posted, and your
 whole payment is credited back to you. The agent takes a job only while it holds the gas for every step the job can

@@ -35,6 +35,11 @@ export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "des
  */
 const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
+/**
+ * How long after it was paid a run may still be opening while a funded job waits for the same agent: a run that holds
+ * the agent keeps the job from its bond, so past this it is failed and refunded and the agent moves on to the job.
+ */
+export const OPENING_HOLD = 600;
 const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
 const DAY = 86_400;
 /**
@@ -147,9 +152,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
-   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named rejected or left unreviewed after
-   * delivery. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that the job cannot be judged, or
-   * a concession by the agent.
+   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named left unreviewed after delivery, or
+   * rejected once the agent had started. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that
+   * the job cannot be judged, a concession by the agent, or a rejection of a funded job the agent never started.
    */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
@@ -311,6 +316,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   /** Whether the agent's bond is in the task's job, as its ledger records it. */
   const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
+
+  /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
+  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && !bonded(t));
 
   /**
    * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts
@@ -746,7 +754,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         else unpaid(store.tasks.get(p.task_id)!);
       },
     });
-    for (const task of store.tasks.inState("opening")) if (task.next_at <= now()) await advance(task);
+    for (const task of store.tasks.inState("opening")) {
+      if (task.product === "run" && !busy.has(task.id) && now() - task.created_at > OPENING_HOLD && fundedWaiting(task.agent_id)) await failOpening(task, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment, and the agent has other paid work waiting. Ask for a new quote.`);
+      else if (task.next_at <= now()) await advance(task);
+    }
     await outcomes();
     for (const task of store.tasks.unended()) await endEngagement(task);
     await endRetired();

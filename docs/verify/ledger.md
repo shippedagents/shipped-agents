@@ -167,7 +167,7 @@ stops between signing and recording. It adds:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `payment` (a purchase), `bond` (locked on a Shipped job), `sweep` (revenue sent on), `float` (money received) or `refund` (money paid back to a client) |
+| `kind` | `payment` (a purchase), `bond` (locked on a Shipped job), `sweep` (revenue sent on), `float` (money received; a withdrawal from Shipped's registry is entered for what is owed before it is sent, and failed when what came in differs, with what came in entered after it) or `refund` (money paid back to a client) |
 | `label` | `earned` or `commissioned` for a payment; `null` for every other kind ([Earned and Commissioned](../products/labels.md)) |
 | `product` | The catalog product the payment was booked to, or `null` |
 | `payee` | Who was paid |

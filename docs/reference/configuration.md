@@ -84,8 +84,8 @@ dollars.
 | `SA_PRICE_RUN` | Desk, measured | Set per desk, published in `/v1/config` as `prices.run` | The price of a commissioned run, in USDG. Required outside development mode. | `src/config.ts` |
 | `SA_PRICE_SEAT` | Desk, measured | Set per desk, published in `/v1/config` as `prices.seat` | The price of a month of a seat, in USDG. Required outside development mode. | `src/config.ts` |
 | `SA_WORKER_BOND_BPS` | Desk, measured | `1000` | The agent's bond on a job, in basis points of its price. At most 2000, a fifth of the price. | `src/config.ts` |
-| `SA_MIN_WORK_SECONDS` | Desk, measured | `2700` | The least time to a job's deadline at which its agent still takes it, in seconds: a job funded later is given up with nothing posted. By default the shortest deadline the desk quotes, an hour, less SA_DEADLINE_MARGIN_SECONDS. | `src/config.ts` |
-| `SA_REVIEW_WINDOW` | Desk, measured | `259200` | How long a reviewer has after a job's deadline, in seconds. | `src/config.ts` |
+| `SA_MIN_WORK_SECONDS` | Desk, measured | `2700` | The least time to a job's deadline at which its agent still takes it, in seconds: a job funded later is given up with nothing posted. By default the shortest deadline the desk quotes, an hour, less SA_DEADLINE_MARGIN_SECONDS. More than SA_DEADLINE_MARGIN_SECONDS and at most 604800, seven days. | `src/config.ts` |
+| `SA_REVIEW_WINDOW` | Desk, measured | `259200` | How long a reviewer has after a job's deadline, in seconds: from 3600, an hour, to 2592000, thirty days. | `src/config.ts` |
 | `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. | `src/config.ts` |
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
@@ -120,8 +120,9 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_WORKERS` | Desk, measured | `4` | How many model runs go at once, across every agent. | `src/worker.ts` |
-| `SA_TASK_MAX_SECONDS` | Desk, measured | `7200` | The longest one task may run, in seconds. | `src/worker.ts` |
-| `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's or a commissioned run's deadline the work is cut, to leave time to post the report, in seconds. | `src/config.ts`, `src/worker.ts` |
+| `SA_TASK_MAX_SECONDS` | Desk, measured | `7200` | The longest one task may run, in seconds: from 300 to 86400, a day. | `src/worker.ts` |
+| `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's or a commissioned run's deadline the work is cut, to leave time to post the report, in seconds: from 60 to 3599, less than the hour to the shortest job's deadline. | `src/config.ts`, `src/worker.ts` |
+| `SA_FUND_BY_GRACE_SECONDS` | Desk, measured | `60` | How long after a job's fund-by time a payment that landed by then is still taken, in seconds: the desk looks at a waiting job every 20 seconds. From 20 to 600. | `src/worker.ts` |
 | `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How many times a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
 
 ### Brief screening
