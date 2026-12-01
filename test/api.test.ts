@@ -285,6 +285,7 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
     return c.text("done");
   });
   let closed = false;
+  let scheduled = "not started";
   const booted = {
     config: { port, host: "127.0.0.1", shutdownGrace: 5 },
     log: { info: () => {}, error: () => {} },
@@ -295,8 +296,10 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
     worker: { start: () => {}, stop: async () => {} },
     metrics: { count: () => {} },
     store: { close: () => (closed = true) },
+    backups: { start: () => ((scheduled = "started"), { stop: () => void (scheduled = "stopped") }) },
   };
   const served = run(booted as never);
+  assert.equal(scheduled, "started");
   await new Promise((r) => setTimeout(r, 50));
   assert.equal((served.server.address() as { address: string }).address, "127.0.0.1", "the desk listens where SA_HOST says");
   const slow = fetch(`http://127.0.0.1:${port}/slow`).then((r) => r.text());
@@ -310,4 +313,5 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   assert.equal(await slow, "done");
   await stopping;
   assert.equal(closed, true);
+  assert.equal(scheduled, "stopped", "the backup schedule stops with the desk");
 });

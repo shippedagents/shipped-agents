@@ -372,11 +372,11 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
  */
 export function run(booted: Booted, { background = [] as { stop: () => unknown }[] } = {}) {
   const { config, log, lifecycle } = booted;
+  background = [...background, booted.backups.start()];
   const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
   server.listen(config.port, config.host);
   const running = loops(booted);
-  background = [...background, booted.backups.start()];
   let closing: Promise<void> | null = null;
 
   const shutdown = (signal: string) =>
