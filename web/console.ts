@@ -74,6 +74,8 @@ export interface Context {
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
   listed?: readonly string[] | null;
+  /** A seat's own skills whose files this browser tab no longer holds, so they could not be uploaded. */
+  unkept?: readonly string[];
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
@@ -89,7 +91,7 @@ const FIELDS: Record<StepKey, string[]> = {
 const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
 
 /** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
-export function problemsOf(build: Build, { config, client, now, listed = null }: Context): Record<StepKey, Errors> {
+export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [] }: Context): Record<StepKey, Errors> {
   const all: Errors =
     build.product === "job"
       ? checkJob(jobForm(build), { config, client, now })
@@ -99,7 +101,16 @@ export function problemsOf(build: Build, { config, client, now, listed = null }:
   const engagement: Errors = build.product === null ? { product: "Choose a job, a run or a seat." } : openFor(config, build.product) ? { product: openFor(config, build.product)! } : {};
   const gone = listed ? build.skills.filter((id) => !listed.includes(id)) : [];
   const clash = uploadConflicts(build.uploads, build.skills).find((c) => c.kind === "blocking");
-  const skills: Errors = build.product !== "seat" ? {} : gone.length ? { skills: `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the catalog. Remove ${gone.length === 1 ? "it" : "them"} to ask for a quote.` } : clash ? { skills: clash.message } : pick(all, FIELDS.skills);
+  const skills: Errors =
+    build.product !== "seat"
+      ? {}
+      : gone.length
+        ? { skills: `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer in the catalog. Remove ${gone.length === 1 ? "it" : "them"} to ask for a quote.` }
+        : clash
+          ? { skills: clash.message }
+          : unkept.length
+            ? { skills: `The files of ${unkept.join(", ")} are not kept in this browser tab. Drop ${unkept.length === 1 ? "its folder" : "their folders"} again, or remove ${unkept.length === 1 ? "it" : "them"}, to ask for a quote.` }
+            : pick(all, FIELDS.skills);
   return {
     engagement,
     brief: pick(all, FIELDS.brief),
@@ -230,18 +241,69 @@ export const SKILL_LIMIT = LIMITS.skills;
 
 const SKILL_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-/** What a console link carries in its fragment: the product and catalog skills. Never the brief. */
-export function linkOf(fragment: string): { product: Product | null; skills: string[] } {
+export interface Link {
+  product: Product | null;
+  skills: string[];
+  job: Partial<Pick<Build["job"], "amount" | "deadline" | "reviewer" | "reviewerWallet" | "visibility">>;
+  run: Partial<Pick<Build["run"], "payees" | "visibility">>;
+}
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const visibilityOf = (v: string | null) => (v === "public" || v === "parties" ? v : undefined);
+
+/**
+ * What a console link carries in its fragment: the product, catalog skills and terms. Never the brief, a job's title or
+ * a run's docs address: those stay in the browser that wrote them.
+ */
+export function linkOf(fragment: string): Link {
   const q = new URLSearchParams(fragment.replace(/^#/, ""));
   const p = q.get("product");
   const skills = (q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s));
-  return { product: p === "job" || p === "run" || p === "seat" ? p : null, skills: [...new Set(skills)] };
+  const job: Link["job"] = {};
+  const amount = q.get("amount");
+  if (amount !== null && unitsOf(amount) !== null) job.amount = amount;
+  const due = Number(q.get("due"));
+  if (Number.isInteger(due) && due > 0) job.deadline = due;
+  const reviewer = q.get("reviewer");
+  if (reviewer === "council") job.reviewer = "council";
+  else if (reviewer && ADDRESS.test(reviewer)) Object.assign(job, { reviewer: "wallet", reviewerWallet: reviewer });
+  const report = visibilityOf(q.get("report"));
+  const run: Link["run"] = {};
+  const payees = (q.get("payees") ?? "").split(",").filter((a) => ADDRESS.test(a));
+  if (payees.length) run.payees = payees.join("\n");
+  const product = p === "job" || p === "run" || p === "seat" ? p : null;
+  if (report && product === "job") job.visibility = report;
+  if (report && product === "run") run.visibility = report;
+  return { product, skills: [...new Set(skills)], job, run };
 }
 
-/** A link applied to a build: its product chosen and its skills added to the loadout, unless the build is quoted. */
+/** The fragment that reopens this build: its product, skills and terms, and nothing it was written with. */
+export function linkFor(build: Build): string {
+  const q = new URLSearchParams();
+  if (build.product) q.set("product", build.product);
+  if (build.product === "seat" && build.skills.length) q.set("skills", build.skills.join(","));
+  if (build.product === "job") {
+    if (unitsOf(build.job.amount) !== null) q.set("amount", build.job.amount.trim());
+    if (build.job.deadline) q.set("due", String(build.job.deadline));
+    if (build.job.reviewer === "council") q.set("reviewer", "council");
+    else if (ADDRESS.test(build.job.reviewerWallet.trim())) {
+      q.set("reviewer", build.job.reviewerWallet.trim());
+      q.set("report", build.job.visibility);
+    }
+  }
+  if (build.product === "run") {
+    const payees = build.run.payees.split(/[\s,]+/).filter((a) => ADDRESS.test(a));
+    if (payees.length) q.set("payees", payees.join(","));
+    q.set("report", build.run.visibility);
+  }
+  // Commas and colons stay readable in the address bar.
+  return q.toString().replace(/%2C/g, ",");
+}
+
+/** A link applied to a build: its product chosen, its skills added to the loadout and its terms set, unless the build is quoted. */
 export function applyLink(build: Build, fragment: string): Build {
   if (build.quoteId) return build;
-  const { product, skills } = linkOf(fragment);
-  if (!product && !skills.length) return build;
-  return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))] };
+  const { product, skills, job, run } = linkOf(fragment);
+  if (!product && !skills.length && !Object.keys(job).length && !Object.keys(run).length) return build;
+  return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))], job: { ...build.job, ...job }, run: { ...build.run, ...run } };
 }

@@ -28,8 +28,8 @@ const NOW = 1_800_000_000;
 test("routes: every app page matches, and no API, record or statement path does", () => {
   const id = "6f1c0b8e-2d4a-4c3b-9e1f-0a2b3c4d5e6f";
   assert.deepEqual(match("/"), { page: "start" });
-  assert.deepEqual(match("/hire/seat", "?renew=12"), { page: "hire", product: "seat", renew: "12" });
-  assert.deepEqual(match("/hire/job", "?renew=12"), { page: "hire", product: "job", renew: null });
+  assert.deepEqual(match("/hire/seat", "?renew=12"), { page: "console", renew: "12", fragment: "product=seat" }, "the earlier forms' addresses open the build sheet");
+  assert.deepEqual(match("/hire/job", "?renew=12"), { page: "console", renew: null, fragment: "product=job" });
   assert.deepEqual(match(`/quotes/${id.toUpperCase()}`), { page: "quote", quoteId: id });
   assert.deepEqual(match(`/tasks/${id}/report/`), { page: "report", taskId: id });
   assert.deepEqual(match("/seats/12/billing"), { page: "seat", agentId: "12", tab: "billing" });
@@ -38,7 +38,7 @@ test("routes: every app page matches, and no API, record or statement path does"
   assert.equal(match("/agents/12").page, "missing");
   assert.equal(match("/v1/tasks/x").page, "missing");
   assert.equal(APP_PATHS.length, 12);
-  for (const path of [href.start(), href.hire("run"), href.quote(id), href.task(id), href.report(id), href.work(), href.seats(), href.seat("3", "notes"), href.list(), href.submission(id)]) assert.notEqual(match(path.split("?")[0]!).page, "missing", path);
+  for (const path of [href.start(), href.console({ product: "run" }), href.quote(id), href.task(id), href.report(id), href.work(), href.seats(), href.seat("3", "notes"), href.list(), href.submission(id)]) assert.notEqual(match(path.split(/[?#]/)[0]!).page, "missing", path);
 });
 
 test("chrome: the header and footer for the record pages carry the product names, mark the current page and claim no relation", () => {

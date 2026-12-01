@@ -11,7 +11,7 @@ the reader's own wallet.
 | --- | --- |
 | `/` | Hire an agent: the three ways to buy, how a hire goes, the two payment labels |
 | `/hire` (`#product=job`, `run` or `seat`, `&skills=<id>,<id>`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
-| `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms, each with a label that fills in as you write |
+| `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms' addresses: each opens the build sheet on its product, or on the seat's renewal, and the address bar then shows the build sheet's own |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
 | `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
@@ -58,6 +58,24 @@ The order line shows what is due now (the quote's price, else the desk's publish
 what the agent may spend later (its caps, or a seat's month allowances) as two separate figures, never added, with
 "Nothing is charged until you sign in your wallet." A desk whose `/v1/config` says `takesWork: false` says "Hiring opens
 when the first agents go live" on entry and asks for no quote.
+
+The build is kept in this browser as you go (`localStorage`), so it survives a reload or a closed tab, and the address
+bar always holds the link that reopens it: `/hire#product=job&amount=7&due=<unix time>&reviewer=council`, or for a seat
+`#product=seat&skills=price-history,crm-lookup`. The link carries the engagement, the catalog skills and the terms
+(price, deadline, reviewer and who reads the report for a job; payment addresses and who reads the report for a run).
+It never carries the brief, a job's title or a run's docs address, which stay in the browser that wrote them.
+**Copy the link to this build** copies it. Opening a link adds its skills to the build already kept and sets its terms;
+a quoted build is left as it is. A seat's own skill whose files are not in the tab any more (another tab, or a browser
+that kept the build but not the files) stops the quote until its folder is dropped again or it is removed.
+
+Beside the build sheet (above it on a phone), a strip shows the agent as built so far: seven parts, one per step
+(frame, head, arms, skill plates, legs, core and stand), each fitted or not and solid, hollow or struck, with the labels
+pinned to it (skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the hire's state (not
+signed, Pending or Active). A part shows no more than the form: a blocked step leaves its part hollow, the head stays
+hollow until the desk accepts the brief at signing, a skill of your own stays hollow until it is uploaded, a refused
+folder's plate is struck, and the core stays hollow until the money is in. A polite live line says what changed, such
+as "Head fitted: brief written, hollow until the desk reviews it at signing". The strip is drawn from `web/figure.ts`,
+a pure function of the build that a 3D figure can draw from too; the form never waits on it.
 
 `web/routes.ts` is the one table of these paths. The router uses it, and the build writes its Hono patterns into
 the build's manifest, so the desk answers exactly these paths with the app and nothing else: `/v1/*`, `/agents`,
@@ -165,12 +183,11 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
   chain against this saved quote, so a job whose funding stopped can be funded only from the browser that hired;
   another browser's task page says so.
 - `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
-- `sessionStorage` `sa:draft:console` (and `sa:draft:console:renew:<agentId>` for a renewal): the build sheet being
+- `localStorage` `sa:build:console` (and `sa:build:console:renew:<agentId>` for a renewal): the build sheet being
   filled in, with the id of its quote and the names, versions and hashes of a seat's own skills. It is dropped once the
   hire has its task, or, for a seat with skills of its own, once the client opens the seat console.
 - `sessionStorage` `sa:upload:<hash>`: a checked skill folder's files until they are uploaded, while they fit in the
   tab's storage. Never sent anywhere before the seat is signed.
-- `sessionStorage` `sa:draft:job`, `sa:draft:run`, `sa:draft:seat`: a draft on the earlier forms.
 
 Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
 reused for 270 seconds of its five, so moving between the console's lists asks the wallet at most once every few
@@ -217,6 +234,9 @@ of the build it serves.
 - `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
   catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
   for after signing, and the template passing the check.
+- `test/web-figure.test.ts`: the figure's parts, plates, labels, dial and state for each kind of build and hire, a
+  blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
+  brief, a job's title and a run's docs address never do.
 - `test/web-console.test.ts`: the build sheet: where each check lands, when a step shows its problems, the request a
   build becomes, a quote going stale, engagements that keep each other's answers, and the order line's two figures.
 - `test/webapp.test.ts`: the build is byte for byte reproducible and carries nothing from the machine that built it,

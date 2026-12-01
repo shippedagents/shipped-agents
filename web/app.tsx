@@ -12,7 +12,7 @@ import { isAppPath, match, type Route } from "./routes.ts";
 import { Button, Dialog, Lockup, Notice, ProblemNotice } from "./ui.tsx";
 import type { Announced, WalletState, Wallets } from "./wallet.ts";
 import { ConsolePage } from "./pages/console.tsx";
-import { HirePage, StartPage } from "./pages/hire.tsx";
+import { StartPage } from "./pages/hire.tsx";
 import { ListPage, SubmissionPage } from "./pages/list.tsx";
 import { QuotePage } from "./pages/quote.tsx";
 import { ReportPage } from "./pages/report.tsx";
@@ -69,8 +69,7 @@ export function A({ href, children, ...rest }: { href: string; children: Compone
 }
 
 function activeKey(route: Route) {
-  if (route.page === "start" || route.page === "console" || (route.page === "hire" && route.product !== "run")) return "hire";
-  if (route.page === "hire" && route.product === "run") return "run";
+  if (route.page === "start" || route.page === "console") return "hire";
   if (route.page === "list" || route.page === "submission") return "list";
   if (route.page === "work" || route.page === "seats" || route.page === "seat" || route.page === "task" || route.page === "report") return "work";
   return null;
@@ -259,8 +258,6 @@ function Page({ route }: { route: Route }) {
       return <StartPage />;
     case "console":
       return <ConsolePage renew={route.renew} fragment={route.fragment} />;
-    case "hire":
-      return <HirePage product={route.product} renew={route.renew} />;
     case "quote":
       return <QuotePage quoteId={route.quoteId} />;
     case "task":

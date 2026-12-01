@@ -135,6 +135,6 @@ test("console: one route for the console, a product or a renewal in its address,
   assert.deepEqual(match("/hire", "?renew=abc"), { page: "console", renew: null, fragment: "" });
   assert.equal(href.console({ product: "run" }), "/hire#product=run");
   assert.equal(href.console({ renew: "12" }), "/hire?renew=12");
-  assert.equal(match("/hire/job").page, "hire");
+  assert.deepEqual(match("/hire/job"), { page: "console", renew: null, fragment: "product=job" }, "an earlier form's address opens the build sheet on its product");
   assert.deepEqual(match("/"), { page: "start" });
 });

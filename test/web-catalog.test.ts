@@ -92,7 +92,7 @@ test("catalog: a chosen skill no longer listed stops the quote, and a link adds 
   const seat = { ...emptyBuild(), product: "seat" as const, brief: "Keep a note on every new x402 seller on Base each week.", skills: ["price-history", "gone-skill"] };
   assert.match(problemsOf(seat, { config, client: null, now: 0, listed: ["price-history"] }).skills.skills!, /gone-skill is no longer in the catalog/);
   assert.deepEqual(problemsOf(seat, { config, client: null, now: 0, listed: null }).skills, {}, "before the catalog is read, nothing is assumed gone");
-  assert.deepEqual(linkOf("#product=seat&skills=price-history,crm-lookup,Bad_Id,price-history"), { product: "seat", skills: ["price-history", "crm-lookup"] });
+  assert.deepEqual(linkOf("#product=seat&skills=price-history,crm-lookup,Bad_Id,price-history"), { product: "seat", skills: ["price-history", "crm-lookup"], job: {}, run: {} });
   const linked = applyLink({ ...emptyBuild(), product: "job", skills: ["crm-lookup"] }, "product=seat&skills=price-history");
   assert.deepEqual([linked.product, linked.skills], ["seat", ["crm-lookup", "price-history"]]);
   assert.equal(applyLink({ ...emptyBuild(), quoteId: "q" }, "product=run").product, null, "a quoted build is left as it is");

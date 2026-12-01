@@ -114,7 +114,7 @@ export interface Flow {
  * Runs the hire for a saved quote. `onDone` gets the finished hire and its task; without it the page hands over to the
  * task page, as it always has.
  */
-export function useHireFlow(initial: Hire, { onDone, onChange }: { onDone?: (result: HireResult) => void; onChange?: (hire: Hire, phase: Phase) => void } = {}): Flow {
+export function useHireFlow(initial: Hire, { onDone, onChange }: { onDone?: (result: HireResult) => void; onChange?: (hire: Hire, phase: Phase, error: unknown) => void } = {}): Flow {
   const { saved, session, onChain, connect, navigate, onConfirm } = useApp();
   const [hire, setHire] = useState<Hire>(initial);
   const [phase, setPhase] = useState<Phase>("terms");
@@ -125,7 +125,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange }: { onDone?: (res
   const now = useNow();
 
   useEffect(() => setHire(initial), [initial.quote.quoteId]);
-  useEffect(() => onChange?.(hire, phase), [hire, phase]);
+  useEffect(() => onChange?.(hire, phase, error), [hire, phase, error]);
 
   // An account or chain change in the middle of a flow stops it: the next signature would come from somewhere else.
   useEffect(() => {
