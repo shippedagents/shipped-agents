@@ -12,8 +12,9 @@ const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", 
 const DATE_TIME = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 
 /** Every time on the desk is shown in UTC: the clock deadlines are judged by. */
-export const date = (seconds: number) => DATE.format(new Date(seconds * 1000));
-export const dateTime = (seconds: number) => `${DATE_TIME.format(new Date(seconds * 1000))} UTC`;
+export const date = (seconds: number) => (Number.isFinite(new Date(seconds * 1000).getTime()) ? DATE.format(new Date(seconds * 1000)) : "a date out of range");
+// A time no Date can hold reads as words rather than taking the page down.
+export const dateTime = (seconds: number) => (Number.isFinite(new Date(seconds * 1000).getTime()) ? `${DATE_TIME.format(new Date(seconds * 1000))} UTC` : "a date out of range");
 
 const UNITS: [number, string][] = [
   [86_400, "day"],
@@ -44,3 +45,6 @@ export const bytes = (n: number) => (n < 1024 ? plural(n, "byte") : n < 1024 * 1
 export const chainName = (chainId: number) => (chainId === 4663 ? "Robinhood Chain" : chainId === 31337 ? "Local test chain" : `Chain ${chainId}`);
 
 export const percent = (value: number) => `${Math.round(value)}%`;
+
+/** Text from outside the desk without direction controls, so it cannot reorder an address or a name shown beside it. */
+export const undirected = (text: string) => text.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");

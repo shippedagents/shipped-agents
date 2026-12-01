@@ -93,13 +93,14 @@ const add = <T extends { skills: string[] }>(map: Map<string, T>, key: string, s
  * skill's spend limits, the secrets it will ask for and the tool servers it connects. `client` decides the labels: a
  * payment to a product the client publishes is Commissioned, any other Earned.
  */
-export function reachOf(loadout: readonly Listing[], bundled: ReadonlyMap<string, Bundled>, client: Address | null, own: readonly { name: string; manifest: Manifest }[] = []): Reach {
+export function reachOf(loadout: readonly Listing[], bundled: ReadonlyMap<string, Bundled>, client: Address | null, own: readonly { name: string; manifest: Manifest }[] = [], chosen: readonly string[] = loadout.map((l) => l.id)): Reach {
   const hosts = new Map<string, { host: string; skills: string[] }>();
   const payees = new Map<string, { address: Address; skills: string[]; mark: Mark }>();
   const secrets = new Map<string, { name: string; skills: string[] }>();
   const spend: Reach["spend"] = [];
   const servers: Reach["servers"] = [];
-  const unread: string[] = [];
+  // A chosen skill whose listing or files the page has not read, or whose files do not parse, reaches what nobody here knows.
+  const unread: string[] = chosen.filter((id) => !loadout.some((l) => l.id === id));
   const products = loadout.map((l) => ({ id: l.id, name: l.name, owner: getAddress(l.owner), payees: l.payees.map((p) => getAddress(p)) }));
   for (const l of loadout) {
     for (const host of l.skill.hosts) add(hosts, host, l.id, () => ({ host, skills: [] }));
@@ -114,7 +115,10 @@ export function reachOf(loadout: readonly Listing[], bundled: ReadonlyMap<string
       continue;
     }
     const m = b.manifest;
-    if (!m) continue;
+    if (!m) {
+      unread.push(l.id);
+      continue;
+    }
     for (const s of m.spend) spend.push({ skill: l.id, chainId: s.chainId, asset: s.asset, perCall: BigInt(s.perCall), perJob: BigInt(s.perJob), perDay: s.perDay === null ? null : BigInt(s.perDay) });
     for (const name of m.secrets) add(secrets, name, l.id, () => ({ name, skills: [] }));
     for (const server of m.mcp) servers.push({ skill: l.id, name: server.name, host: new URL(server.url).host, tools: server.tools });

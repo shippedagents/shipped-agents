@@ -1,9 +1,9 @@
 import type { ButtonHTMLAttributes, ComponentChildren } from "preact";
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { MARK } from "./chrome.ts";
 import { problemOf, type Problem } from "./errors.ts";
 import { short, span } from "./format.ts";
-import { hostOf, parse, plainText, type Block, type Inline } from "./markdown.ts";
+import { foreign, hostOf, parse, plainText, type Block, type Inline } from "./markdown.ts";
 import type { Step, Tone } from "./task.ts";
 
 export function Mark({ size = 24 }: { size?: number }) {
@@ -455,10 +455,12 @@ function Blocks({ blocks }: { blocks: Block[] }) {
   );
 }
 
-export function Markdown({ source }: { source: string }) {
+/** `foreign`: written outside the desk, so it may not link into this site. */
+export function Markdown({ source, foreign: outside = false }: { source: string; foreign?: boolean }) {
+  const blocks = useMemo(() => (outside ? foreign(parse(source)) : parse(source)), [source, outside]);
   return (
     <div class="prose">
-      <Blocks blocks={parse(source)} />
+      <Blocks blocks={blocks} />
     </div>
   );
 }

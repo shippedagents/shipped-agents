@@ -2,12 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { readDir } from "../src/skills/check.ts";
+import { readDir, toBundle } from "../src/skills/check.ts";
 import { manifestJsonc, skillMd } from "../src/skills/template.ts";
 import { reachOf } from "../web/catalog.ts";
 import { emptyBuild, problemsOf, restoreBuild } from "../web/console.ts";
 import { checkPicked, readPicked } from "../web/skills.ts";
-import { BUILTIN_SKILLS, replaceStaged, secretsNeeded, stageOf, uploadConflicts, walkDropped, type DroppedEntry } from "../web/uploads.ts";
+import { BUILTIN_SKILLS, replaceStaged, retryable, secretsNeeded, stageOf, uploadConflicts, walkDropped, type DroppedEntry } from "../web/uploads.ts";
+import { undirected } from "../web/format.ts";
+import { contentHash } from "../src/client/messages.ts";
+import { readBundle } from "../web/catalog.ts";
 import { checkSkill } from "../src/skills/check.ts";
 import { skillFolder } from "./web-flows.ts";
 
@@ -92,4 +95,22 @@ test("uploads: the template is the two files skills init writes, and it passes t
   const report = checkPicked(await readPicked(files.map((f) => ({ path: f.path, size: f.text.length, read: async () => new TextEncoder().encode(f.text) }))));
   assert.equal(report.checked.ok, true, JSON.stringify(report.checked.problems));
   assert.equal(report.checked.name, "acme-orders");
+});
+
+test("uploads: a failure that can pass on stays waiting, one the desk decided does not", () => {
+  for (const kind of ["declined", "wallet", "network", "busy"]) assert.equal(retryable(kind), true, kind);
+  for (const kind of ["desk", "check", "expired", "bug"]) assert.equal(retryable(kind), false, kind);
+});
+
+test("uploads: the hash the page says the wallet signs is the one the client signs, over the files as sent", async () => {
+  const { dir } = skillFolder(privateKeyToAccount(generatePrivateKey()).address, "price-notes");
+  const bundle = toBundle(readDir(dir));
+  const read = readBundle(bundle);
+  assert.equal(read.hash, checkSkill(readDir(dir)).hash, "the page recomputes the checked hash from the files it keeps");
+  assert.notEqual(contentHash.bundle(bundle), read.hash, "the signature is over the bundle as sent, not the skill hash");
+});
+
+test("catalog text: direction controls are removed, so nothing can reorder what sits beside it", () => {
+  assert.equal(undirected("Prices\u202E 0x1234\u202C by\u2066x\u2069\u200F"), "Prices 0x1234 byx");
+  assert.equal(undirected("Plain name"), "Plain name");
 });

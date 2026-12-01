@@ -4,7 +4,7 @@ import { getAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { checkSkill, readDir, toBundle } from "../src/skills/check.ts";
 import { conflictsOf, matches, noFilters, publishers, reachOf, readBundle, shown, type Bundled } from "../web/catalog.ts";
-import { applyLink, emptyBuild, linkOf, problemsOf } from "../web/console.ts";
+import { emptyBuild, linkOf, problemsOf, withLink } from "../web/console.ts";
 import type { Listing } from "../web/types.ts";
 
 const prices = readBundle(toBundle(readDir("examples/price-history")));
@@ -75,6 +75,18 @@ test("catalog: the reach sheet is the union across the loadout, and a payee is C
   assert.deepEqual(reachOf([catalog[1]!], read, null).unread, ["notes-helper"]);
 });
 
+test("catalog: a chosen skill the page could not read is unread, never an empty reach, and the quote waits for it", () => {
+  const nothing = reachOf([], new Map(), null, [], ["price-history", "crm-lookup"]);
+  assert.deepEqual(nothing.unread, ["price-history", "crm-lookup"], "the catalog list did not arrive");
+  assert.deepEqual([nothing.hosts, nothing.payees, nothing.spend, nothing.secrets, nothing.servers], [[], [], [], [], []]);
+  const broken = new Map([...read, ["price-history", { ...read.get("price-history")!, manifest: null }]]);
+  assert.deepEqual(reachOf([catalog[2]!], broken, null).unread, ["price-history"], "files that do not parse are unread too");
+  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true };
+  const seat = { ...emptyBuild(), product: "seat" as const, brief: "Keep a note on every new x402 seller on Base each week.", skills: ["price-history"] };
+  assert.equal(problemsOf(seat, { config, client: null, now: 0, listed: null, unread: ["price-history"] }).skills.skills, "This page has not read what price-history lets the agent do. The quote waits until every chosen skill is read.");
+  assert.deepEqual(problemsOf(seat, { config, client: null, now: 0, listed: null, unread: [] }).skills, {});
+});
+
 test("catalog: conflicts are said at the skills that cause them, over the limit blocking and a shared secret name advice", () => {
   const twin = listing("crm-twin", {}, { hosts: ["api.crm.example.com"] });
   const reach = reachOf([catalog[0]!, twin], new Map([...read, ["crm-twin", crm]]), null);
@@ -93,7 +105,6 @@ test("catalog: a chosen skill no longer listed stops the quote, and a link adds 
   assert.match(problemsOf(seat, { config, client: null, now: 0, listed: ["price-history"] }).skills.skills!, /gone-skill is no longer in the catalog/);
   assert.deepEqual(problemsOf(seat, { config, client: null, now: 0, listed: null }).skills, {}, "before the catalog is read, nothing is assumed gone");
   assert.deepEqual(linkOf("#product=seat&skills=price-history,crm-lookup,Bad_Id,price-history"), { product: "seat", skills: ["price-history", "crm-lookup"], job: {}, run: {} });
-  const linked = applyLink({ ...emptyBuild(), product: "job", skills: ["crm-lookup"] }, "product=seat&skills=price-history");
+  const linked = withLink({ ...emptyBuild(), product: "job", skills: ["crm-lookup"] }, linkOf("product=seat&skills=price-history"));
   assert.deepEqual([linked.product, linked.skills], ["seat", ["crm-lookup", "price-history"]]);
-  assert.equal(applyLink({ ...emptyBuild(), quoteId: "q" }, "product=run").product, null, "a quoted build is left as it is");
 });

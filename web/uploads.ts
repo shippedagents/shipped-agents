@@ -83,3 +83,6 @@ export async function walkDropped(root: DroppedEntry): Promise<{ path: string; s
   await walk(root, root.name);
   return out;
 }
+
+/** A failed upload that can be tried again stays waiting: the wallet said no, the network failed or the desk was busy. */
+export const retryable = (kind: string) => kind === "declined" || kind === "wallet" || kind === "network" || kind === "busy";

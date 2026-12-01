@@ -5,7 +5,7 @@ import type { Bundle } from "../../src/skills/check.ts";
 import type { DeskConfig } from "../../src/client/checks.ts";
 import { useApp } from "../app.tsx";
 import { publishers, readBundle, shown, type Bundled, type Conflict, type Filters, type Reach } from "../catalog.ts";
-import { chainName, date, plural, short } from "../format.ts";
+import { chainName, date, plural, short, undirected } from "../format.ts";
 import type { Listing } from "../types.ts";
 import { Addr, Button, Loading, Markdown, ProblemNotice } from "../ui.tsx";
 
@@ -31,7 +31,7 @@ export function useCatalog(enabled: boolean) {
     setError(null);
     anon.catalog
       .list()
-      .then((c) => setListings(c.products as Listing[]))
+      .then((c) => setListings((c.products as Listing[]).map((l) => ({ ...l, name: undirected(l.name), description: undirected(l.description) }))))
       .catch(setError);
   };
   useEffect(() => {
@@ -392,7 +392,7 @@ export function SkillSheet({ listing, catalog, chosen, onToggle, onClose, locked
       {b?.page ? (
         <div class="skill-page">
           <h4 class="caps">Its page, SKILL.md</h4>
-          <Markdown source={b.page} />
+          <Markdown source={b.page} foreign />
         </div>
       ) : b ? null : (
         <Loading what="Reading its page" />
@@ -402,8 +402,10 @@ export function SkillSheet({ listing, catalog, chosen, onToggle, onClose, locked
 }
 
 /** Everything the chosen skills let the agent do, across all of them. Shown on the Skills step and again on review. */
-export function ReachSheet({ reach, chosen, conflicts, id }: { reach: Reach; chosen: number; conflicts: Conflict[]; id: string }) {
+export function ReachSheet({ reach, chosen, conflicts, id, onRetry }: { reach: Reach; chosen: number; conflicts: Conflict[]; id: string; onRetry?: () => void }) {
   const { config } = useApp();
+  // While a chosen skill is unread, an empty row is not known to be empty.
+  const none = (word: string) => (reach.unread.length ? "Not known until every skill is read" : word);
   return (
     <section class="reach-sheet stack-sm" aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>What the chosen skills let the agent do</h3>
@@ -412,7 +414,7 @@ export function ReachSheet({ reach, chosen, conflicts, id }: { reach: Reach; cho
       ) : (
         <dl class="terms">
           <dt>Hosts it can call</dt>
-          <dd>{reach.hosts.length ? reach.hosts.map((h) => `${h.host} (${h.skills.join(", ")})`).join("; ") : "None"}</dd>
+          <dd>{reach.hosts.length ? reach.hosts.map((h) => `${h.host} (${h.skills.join(", ")})`).join("; ") : none("None")}</dd>
           <dt>Who it can pay</dt>
           <dd>
             {reach.payees.length
@@ -424,17 +426,28 @@ export function ReachSheet({ reach, chosen, conflicts, id }: { reach: Reach; cho
                     <span class="muted">({p.skills.join(", ")})</span>
                   </span>
                 ))
-              : "Nobody"}
+              : none("Nobody")}
           </dd>
           <dt>The most it can spend</dt>
-          <dd>{reach.spend.length ? reach.spend.map((s) => `${s.skill}: ${spendLine(config.caps, s)}`).join("; ") : "Nothing under these skills"}</dd>
+          <dd>{reach.spend.length ? reach.spend.map((s) => `${s.skill}: ${spendLine(config.caps, s)}`).join("; ") : none("Nothing under these skills")}</dd>
           <dt>Secrets it will ask for</dt>
-          <dd>{reach.secrets.length ? reach.secrets.map((s) => `${s.name} (${s.skills.join(", ")})`).join("; ") : "None"}</dd>
+          <dd>{reach.secrets.length ? reach.secrets.map((s) => `${s.name} (${s.skills.join(", ")})`).join("; ") : none("None")}</dd>
           <dt>Tool servers</dt>
-          <dd>{reach.servers.length ? reach.servers.map((s) => `${s.name} at ${s.host} (${s.skill})`).join("; ") : "None"}</dd>
+          <dd>{reach.servers.length ? reach.servers.map((s) => `${s.name} at ${s.host} (${s.skill})`).join("; ") : none("None")}</dd>
         </dl>
       )}
-      {reach.unread.length > 0 && <p class="field-hint">Reading the files of {reach.unread.join(", ")}: their limits, secrets and servers appear here once read.</p>}
+      {reach.unread.length > 0 && (
+        <div class="stack-sm" role="status">
+          <p class="field-hint">Not read yet: {reach.unread.join(", ")}. What {reach.unread.length === 1 ? "it allows is" : "they allow is"} added here once read, and the quote waits until then.</p>
+          {onRetry && (
+            <div>
+              <Button size="sm" onClick={onRetry}>
+                Read them again
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       {chosen > 0 && <p class="field-hint">A payment to a skill's payee is labelled Earned, or Commissioned when you publish the skill. All together the agent never spends more than the caps under Wallet and the seat's month allowance.</p>}
       {conflicts.length > 0 && (
         <ul class="legend">

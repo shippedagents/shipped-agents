@@ -517,7 +517,7 @@ test("skills check prints problems, warnings and the hash, and exits 0 only when
   const warned = write(join(dir(), "lookup"), [file("SKILL.md", `${SKILL}See https://other.example.org.\n`), file("shipped.json", manifest())]);
   assert.equal(await skillsMain(["check", warned]), 0);
   // SKILL is eight lines and a newline, so the mention written after it is on line 9.
-  assert.match(output(), /^SKILL\.md:9\n  warning  Mentions other\.example\.org/m, "a finding with a line is addressed as file:line");
+  assert.match(output(), /^SKILL\.md\n  warning  line 9: Mentions other\.example\.org/m, "a finding is listed under its file with its line");
 
   log.mock.resetCalls();
   const bad = write(join(dir(), "lookup"), lookup(file("run.sh", "echo hi\n")));

@@ -114,8 +114,8 @@ npm run -s cli -- skills check .
 ```
 
 ```text
-SKILL.md:23
-  warning  Mentions prices.example.com, which the manifest does not declare. Calls to it will be refused.
+SKILL.md
+  warning  line 23: Mentions prices.example.com, which the manifest does not declare. Calls to it will be refused.
 
 price-history 0.1.0 passes: 2 files, 3.7 KB, 1 warning.
   hosts     none
@@ -214,8 +214,8 @@ echo $?
 ```
 
 ```text
-shipped.json:7
-  problem  hosts 1: "https://prices.example.com" is not a host name. Write the host alone, without https:// or a path, such as api.example.com.
+shipped.json
+  problem  line 7: hosts 1: "https://prices.example.com" is not a host name. Write the host alone, without https:// or a path, such as api.example.com.
 
 price-history is refused: 1 problem. Fix the problems and run npm run cli -- skills check again.
 1

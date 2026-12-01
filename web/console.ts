@@ -6,6 +6,7 @@ import type { Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Advice } from "../src/screen.ts";
 import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
+import { dateTime, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
 
@@ -97,22 +98,53 @@ function restoreCheck(raw: unknown): BriefCheck | null {
 }
 
 /** A saved build from an older draft or another tab, filled out to the current shape. */
-export function restoreBuild(raw: unknown): Build {
+const DAY = 86_400;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UPLOAD_STATES = new Set(["waiting", "loaded", "refused"]);
+const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+
+/** A deadline the page can show and the desk could take: whole seconds from 2020 to a year from now. Else none. */
+export const saneDue = (v: unknown, now: number) => (typeof v === "number" && Number.isInteger(v) && v >= 1_577_836_800 && v <= now + 366 * DAY ? v : null);
+
+/** The most a job's price can be and still be a price: a billion USDG. Larger figures are dropped. */
+const MAX_AMOUNT = 10n ** 15n;
+
+/**
+ * A saved build from an older draft, another tab or a stranger, filled out to the current shape. Every value is held to
+ * what the page can show: a field of the wrong type, out of range or too long is dropped or cut, never shown as is.
+ */
+export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)): Build {
   const empty = emptyBuild();
   if (!raw || typeof raw !== "object") return empty;
-  const r = raw as Partial<Build>;
+  const r = raw as Record<string, unknown> & { job?: Record<string, unknown>; run?: Record<string, unknown>; seat?: Record<string, unknown> };
   const product = r.product === "job" || r.product === "run" || r.product === "seat" ? r.product : null;
+  const job = r.job && typeof r.job === "object" ? r.job : {};
+  const run = r.run && typeof r.run === "object" ? r.run : {};
   return {
     product,
-    brief: typeof r.brief === "string" ? r.brief : "",
-    job: { ...empty.job, ...(r.job ?? {}) },
-    run: { ...empty.run, ...(r.run ?? {}) },
-    skills: Array.isArray(r.skills) ? r.skills.filter((s): s is string => typeof s === "string") : [],
-    uploads: Array.isArray(r.uploads) ? r.uploads.filter((u): u is Staged => !!u && typeof u === "object" && typeof (u as Staged).name === "string" && typeof (u as Staged).hash === "string" && !!(u as Staged).manifest) : [],
-    seat: r.seat && typeof r.seat.taskId === "string" && typeof r.seat.agentId === "string" ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
+    brief: text(r.brief, 20_000),
+    job: {
+      title: text(job.title, 400),
+      amount: text(job.amount, 40),
+      deadline: saneDue(job.deadline, now),
+      reviewer: job.reviewer === "wallet" ? "wallet" : "council",
+      reviewerWallet: text(job.reviewerWallet, 64),
+      visibility: job.visibility === "public" ? "public" : "parties",
+    },
+    run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "parties" ? "parties" : "public" },
+    skills: Array.isArray(r.skills) ? [...new Set(r.skills.filter((s): s is string => typeof s === "string" && s.length <= 64 && SKILL_ID.test(s)))].slice(0, 100) : [],
+    uploads: Array.isArray(r.uploads)
+      ? r.uploads
+          .filter((u): u is Staged => {
+            const s = u as Staged;
+            return !!s && typeof s === "object" && typeof s.name === "string" && s.name.length <= 64 && typeof s.hash === "string" && /^0x[0-9a-f]{64}$/i.test(s.hash) && typeof s.version === "string" && s.version.length <= 64 && Number.isInteger(s.files) && UPLOAD_STATES.has(s.state) && !!s.manifest && typeof s.manifest === "object";
+          })
+          .slice(0, 40)
+      : [],
+    seat: r.seat && typeof r.seat.taskId === "string" && UUID.test(r.seat.taskId) && typeof r.seat.agentId === "string" && /^\d{1,20}$/.test(r.seat.agentId) ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
     renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
     check: restoreCheck(r.check),
-    quoteId: typeof r.quoteId === "string" ? r.quoteId : null,
+    quoteId: typeof r.quoteId === "string" && UUID.test(r.quoteId) ? r.quoteId : null,
     confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
   };
 }
@@ -128,6 +160,8 @@ export interface Context {
   listed?: readonly string[] | null;
   /** A seat's own skills whose files this browser tab no longer holds, so they could not be uploaded. */
   unkept?: readonly string[];
+  /** Chosen catalog skills whose limits the page has not read: the quote waits for them. */
+  unread?: readonly string[];
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
@@ -143,7 +177,7 @@ const FIELDS: Record<StepKey, string[]> = {
 const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
 
 /** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
-export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [] }: Context): Record<StepKey, Errors> {
+export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [], unread = [] }: Context): Record<StepKey, Errors> {
   const all: Errors =
     build.product === "job"
       ? checkJob(jobForm(build), { config, client, now })
@@ -162,7 +196,9 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
           ? { skills: clash.message }
           : unkept.length
             ? { skills: `The files of ${unkept.join(", ")} are not kept in this browser tab. Drop ${unkept.length === 1 ? "its folder" : "their folders"} again, or remove ${unkept.length === 1 ? "it" : "them"}, to ask for a quote.` }
-            : pick(all, FIELDS.skills);
+            : unread.length
+              ? { skills: `This page has not read what ${unread.join(", ")} ${unread.length === 1 ? "lets" : "let"} the agent do. The quote waits until every chosen skill is read.` }
+              : pick(all, FIELDS.skills);
   const own = pick(all, FIELDS.brief);
   const advice = Object.keys(own).length ? null : adviceOf(build);
   return {
@@ -306,29 +342,35 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const visibilityOf = (v: string | null) => (v === "public" || v === "parties" ? v : undefined);
 
 /**
- * What a console link carries in its fragment: the product, catalog skills and terms. Never the brief, a job's title or
- * a run's docs address: those stay in the browser that wrote them.
+ * What a console link carries in its fragment: the product, and only that product's catalog skills or terms. Never the
+ * brief, a job's title or a run's docs address: those stay in the browser that wrote them. A value out of range (a
+ * date past next year, a price no job has, more skills or payees than a hire takes) is dropped.
  */
-export function linkOf(fragment: string): Link {
-  const q = new URLSearchParams(fragment.replace(/^#/, ""));
+export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): Link {
+  const q = new URLSearchParams(fragment.replace(/^#/, "").slice(0, 4_096));
   const p = q.get("product");
-  const skills = (q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s));
-  const job: Link["job"] = {};
-  const amount = q.get("amount");
-  if (amount !== null && unitsOf(amount) !== null) job.amount = amount;
-  const due = Number(q.get("due"));
-  if (Number.isInteger(due) && due > 0) job.deadline = due;
-  const reviewer = q.get("reviewer");
-  if (reviewer === "council") job.reviewer = "council";
-  else if (reviewer && ADDRESS.test(reviewer)) Object.assign(job, { reviewer: "wallet", reviewerWallet: reviewer });
-  const report = visibilityOf(q.get("report"));
-  const run: Link["run"] = {};
-  const payees = (q.get("payees") ?? "").split(",").filter((a) => ADDRESS.test(a));
-  if (payees.length) run.payees = payees.join("\n");
   const product = p === "job" || p === "run" || p === "seat" ? p : null;
-  if (report && product === "job") job.visibility = report;
-  if (report && product === "run") run.visibility = report;
-  return { product, skills: [...new Set(skills)], job, run };
+  const job: Link["job"] = {};
+  const run: Link["run"] = {};
+  const report = visibilityOf(q.get("report"));
+  const skills = product === "seat" ? [...new Set((q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s)))].slice(0, SKILL_LIMIT) : [];
+  if (product === "job") {
+    const amount = q.get("amount");
+    const units = amount === null ? null : unitsOf(amount);
+    if (units !== null && units > 0n && units <= MAX_AMOUNT) job.amount = amount!;
+    const due = saneDue(Number(q.get("due")), now);
+    if (due !== null) job.deadline = due;
+    const reviewer = q.get("reviewer");
+    if (reviewer === "council") job.reviewer = "council";
+    else if (reviewer && ADDRESS.test(reviewer)) Object.assign(job, { reviewer: "wallet", reviewerWallet: reviewer });
+    if (report) job.visibility = report;
+  }
+  if (product === "run") {
+    const payees = [...new Set((q.get("payees") ?? "").split(",").filter((a) => ADDRESS.test(a)))].slice(0, LIMITS.payees);
+    if (payees.length) run.payees = payees.join("\n");
+    if (report) run.visibility = report;
+  }
+  return { product, skills, job, run };
 }
 
 /** The fragment that reopens this build: its product, skills and terms, and nothing it was written with. */
@@ -354,10 +396,63 @@ export function linkFor(build: Build): string {
   return q.toString().replace(/%2C/g, ",");
 }
 
-/** A link applied to a build: its product chosen, its skills added to the loadout and its terms set, unless the build is quoted. */
-export function applyLink(build: Build, fragment: string): Build {
-  if (build.quoteId) return build;
-  const { product, skills, job, run } = linkOf(fragment);
-  if (!product && !skills.length && !Object.keys(job).length && !Object.keys(run).length) return build;
+/** A build as a link sets it: the product chosen, its skills added to the loadout, its terms set. */
+export function withLink(build: Build, { product, skills, job, run }: Link): Build {
   return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))], job: { ...build.job, ...job }, run: { ...build.run, ...run } };
+}
+
+/** True once the client has put anything in the build, so a link may no longer change it without asking. */
+export function hasContent(b: Build): boolean {
+  const empty = emptyBuild();
+  return b.product !== null || b.brief.trim() !== "" || b.skills.length > 0 || b.uploads.length > 0 || b.quoteId !== null || b.seat !== null || JSON.stringify(b.job) !== JSON.stringify(empty.job) || JSON.stringify(b.run) !== JSON.stringify(empty.run);
+}
+
+export interface Change {
+  label: string;
+  /** What the link sets. */
+  to: string;
+  /** What the build holds now, or null when the field is empty. */
+  from: string | null;
+}
+
+const PRODUCT_NAME: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
+const reviewerName = (j: Build["job"]) => (j.reviewer === "council" ? "Shipped's council" : j.reviewerWallet.trim() || null);
+const jobReport = (j: Build["job"]) => (j.reviewer === "council" || j.visibility === "public" ? "Public" : "You and the reviewer");
+const runReport = (r: Build["run"]) => (r.visibility === "public" ? "Public" : "Only you");
+
+/** What a link would change in this build, field by field, in the words the build sheet uses. */
+export function linkChanges(build: Build, link: Link): Change[] {
+  const next = withLink(build, link);
+  const out: Change[] = [];
+  const add = (label: string, from: string | null, to: string | null) => {
+    if (to !== null && from !== to) out.push({ label, from, to });
+  };
+  add("Engagement", build.product ? PRODUCT_NAME[build.product] : null, next.product ? PRODUCT_NAME[next.product] : null);
+  const added = link.skills.filter((s) => !build.skills.includes(s));
+  if (added.length) out.push({ label: "Catalog skills added", from: build.skills.length ? build.skills.join(", ") : null, to: added.join(", ") });
+  if (link.product === "job") {
+    add("Price", unitsOf(build.job.amount) !== null ? usdg(unitsOf(build.job.amount)!) : null, link.job.amount !== undefined ? usdg(unitsOf(link.job.amount)!) : null);
+    add("Due", build.job.deadline ? dateTime(build.job.deadline) : null, link.job.deadline ? dateTime(link.job.deadline) : null);
+    add("Reviewer", reviewerName(build.job), link.job.reviewer !== undefined ? reviewerName(next.job) : null);
+    add("Who reads the report", jobReport(build.job), link.job.reviewer !== undefined || link.job.visibility !== undefined ? jobReport(next.job) : null);
+  }
+  if (link.product === "run") {
+    add("Payment addresses", build.run.payees.trim() ? build.run.payees.trim().split(/[\s,]+/).join(", ") : null, link.run.payees !== undefined ? link.run.payees.split("\n").join(", ") : null);
+    add("Who reads the report", runReport(build.run), link.run.visibility !== undefined ? runReport(next.run) : null);
+  }
+  return out;
+}
+
+/**
+ * What happens when a link reaches the build sheet. An empty build takes it, and the client is shown what it set. A
+ * build with anything in it is changed only when the client chooses (`ask`). A build with a quote or a seat is never
+ * changed by a link (`kept`).
+ */
+export function arrival(build: Build, fragment: string, now = Math.floor(Date.now() / 1000)): { build: Build; offer: { link: Link; changes: Change[]; mode: "told" | "ask" | "kept" } | null } {
+  const link = linkOf(fragment, now);
+  const changes = linkChanges(build, link);
+  if (!changes.length) return { build, offer: null };
+  if (build.quoteId || build.seat) return { build, offer: { link, changes, mode: "kept" } };
+  if (!hasContent(build)) return { build: withLink(build, link), offer: { link, changes, mode: "told" } };
+  return { build, offer: { link, changes, mode: "ask" } };
 }
