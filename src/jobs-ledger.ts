@@ -1,4 +1,4 @@
-import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Address } from "viem";
@@ -32,6 +32,31 @@ const LOCK_WAIT_MS = 5_000;
 const STALE_LOCK_MS = 15_000;
 
 const empty = (): Moved => ({ usdg: 0n, gas: 0n });
+
+/** Who holds a lock and for how long, read through one descriptor; null when it was just released. */
+function held(lock: string): { pid: number; age: number } | null {
+  let fd: number;
+  try {
+    fd = openSync(lock, "r");
+  } catch {
+    return null;
+  }
+  try {
+    return { pid: Number(readFileSync(fd, "utf8")) || 0, age: Date.now() - fstatSync(fd).mtimeMs };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const alive = (pid: number) => {
+  if (pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
 
 export function fileLedger(folder: string, wallet: Address): Ledger {
   const path = join(folder, `${wallet.toLowerCase()}.json`);
@@ -82,15 +107,10 @@ export function fileLedger(folder: string, wallet: Address): Ledger {
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new ShippedError("no_state", `This server cannot lock ${path}, so it sends nothing.`);
-        const age = (() => {
-          try {
-            return Date.now() - statSync(lock).mtimeMs;
-          } catch {
-            return 0;
-          }
-        })();
-        if (age > STALE_LOCK_MS) unlinkSync(lock);
-        else if (Date.now() - started > LOCK_WAIT_MS) throw new ShippedError("state_busy", `Another process has held ${lock} for ${Math.round(age / 1000)} s, so nothing was sent. Try again shortly.`);
+        const holder = held(lock);
+        // A lock is taken over only from a process that is gone, or that has held it far longer than a count takes.
+        if (holder && (holder.age > STALE_LOCK_MS || !alive(holder.pid))) rmSync(lock, { force: true });
+        else if (Date.now() - started > LOCK_WAIT_MS) throw new ShippedError("state_busy", `Another process has held ${lock} for ${Math.round((holder?.age ?? 0) / 1000)} s, so nothing was sent. Try again shortly.`);
         else await new Promise((resolve) => setTimeout(resolve, 20));
       }
     }

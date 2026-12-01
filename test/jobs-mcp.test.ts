@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAddress, zeroAddress, type Address, type Hash } from "viem";
@@ -612,9 +612,18 @@ test("the spend limit is kept per wallet in a file of its own: it survives a res
     const first = await connect(fake, { wallet: CLIENT, limit: 15_000_000n, ledger: fileLedger(folder, CLIENT) });
     body(await send(first, "fund_job", agreement));
     const path = join(folder, `${CLIENT.toLowerCase()}.json`);
-    assert.equal(statSync(path).mode & 0o777, 0o600, "readable by the user alone");
+    // Its mode and its contents read through one descriptor, so both describe the same file.
+    const opened = () => {
+      const fd = openSync(path, "r");
+      try {
+        return { mode: fstatSync(fd).mode & 0o777, record: JSON.parse(readFileSync(fd, "utf8")) };
+      } finally {
+        closeSync(fd);
+      }
+    };
+    const { mode, record } = opened();
+    assert.equal(mode, 0o600, "readable by the user alone");
     assert.deepEqual(readdirSync(folder), [`${CLIENT.toLowerCase()}.json`], "no temporary file or lock is left");
-    const record = JSON.parse(readFileSync(path, "utf8"));
     assert.deepEqual([record.wallet, record.usdg_moved, record.eth_spent], [CLIENT, "10000000", "1200000000000"]);
 
     const restarted = await connect(fake, { wallet: CLIENT, limit: 15_000_000n, ledger: fileLedger(folder, CLIENT) });
@@ -626,7 +635,12 @@ test("the spend limit is kept per wallet in a file of its own: it survives a res
     const [six, seven] = [await confirmOf(a, "fund_job", { ...agreement, job_id: "6" }), await confirmOf(b, "fund_job", { ...agreement, job_id: "7" })];
     const both = await Promise.all([call(a, "fund_job", { ...agreement, job_id: "6", confirm: six }), call(b, "fund_job", { ...agreement, job_id: "7", confirm: seven })]);
     assert.deepEqual(both.map((r) => (r.isError ? text(r).split(":")[0] : "sent")).sort(), ["over_limit", "sent"]);
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).usdg_moved, "20000000");
+    assert.equal(opened().record.usdg_moved, "20000000");
+
+    // A lock left by a process that died is taken over; the count goes on from the file.
+    writeFileSync(`${path}.lock`, "2147483646");
+    assert.deepEqual(await fileLedger(folder, CLIENT).update((m) => m), { usdg: 20_000_000n, gas: 2_400_000_000_000n });
+    assert.deepEqual(readdirSync(folder), [`${CLIENT.toLowerCase()}.json`]);
 
     // A file where the folder should be: the folder cannot be made, so every write refuses, and says why.
     const blocked = fileLedger(join(path, "state"), CLIENT);
