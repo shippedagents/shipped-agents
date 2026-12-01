@@ -231,6 +231,16 @@ export function saved(store: Store) {
     forget(quoteId: string) {
       store.removeItem(`${HIRE}${quoteId}`);
     },
+    /** Every hire this browser keeps, signed or not. */
+    hires(): Hire[] {
+      const out: Hire[] = [];
+      for (let i = 0; i < store.length; i++) {
+        const key = store.key(i);
+        const hire = key?.startsWith(HIRE) ? read<Hire>(key) : null;
+        if (hire?.quote?.quoteId) out.push(hire);
+      }
+      return out;
+    },
     /** The saved hire that leads to this task, for resuming a job's funding. */
     hireOfTask(taskId: string): Hire | null {
       for (let i = 0; i < store.length; i++) {

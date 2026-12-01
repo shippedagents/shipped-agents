@@ -12,8 +12,9 @@ const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", 
 const DATE_TIME = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 
 /** Every time on the desk is shown in UTC: the clock deadlines are judged by. */
-export const date = (seconds: number) => DATE.format(new Date(seconds * 1000));
-export const dateTime = (seconds: number) => `${DATE_TIME.format(new Date(seconds * 1000))} UTC`;
+export const date = (seconds: number) => (Number.isFinite(new Date(seconds * 1000).getTime()) ? DATE.format(new Date(seconds * 1000)) : "a date out of range");
+// A time no Date can hold reads as words rather than taking the page down.
+export const dateTime = (seconds: number) => (Number.isFinite(new Date(seconds * 1000).getTime()) ? `${DATE_TIME.format(new Date(seconds * 1000))} UTC` : "a date out of range");
 
 const UNITS: [number, string][] = [
   [86_400, "day"],

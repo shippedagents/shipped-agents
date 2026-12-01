@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { applyLink, emptyBuild, linkFor, linkOf, problemsOf, type Build } from "../web/console.ts";
+import { emptyBuild, linkFor, linkOf, problemsOf, withLink, type Build } from "../web/console.ts";
 import { changeLine, figureOf, PARTS, partWords, type FigureInput } from "../web/figure.ts";
 
 const client = privateKeyToAccount(generatePrivateKey()).address;
@@ -76,15 +76,15 @@ test("link: product, skills and terms go into the link, and the brief, a job's t
   assert.doesNotMatch(link, /brief|largest|Market|scan|title/i);
   assert.match(link, /product=job/);
   assert.match(link, /amount=5/);
-  const back = applyLink(emptyBuild(), link);
+  const back = withLink(emptyBuild(), linkOf(link, NOW));
   assert.deepEqual([back.product, back.brief, back.job.title], ["job", "", ""], "only what the link carries comes back");
   assert.deepEqual([back.job.amount, back.job.deadline, back.job.reviewer, back.job.reviewerWallet, back.job.visibility], ["5", NOW + 7 * 86_400, "wallet", reviewer, "public"]);
   const run: Build = { ...emptyBuild(), product: "run", brief, run: { docsUrl: "https://docs.secret.example", payees: `${reviewer}\nnope`, visibility: "parties" } };
   const runLink = linkFor(run);
   assert.doesNotMatch(runLink, /secret|docs/);
-  assert.deepEqual(linkOf(runLink).run, { payees: reviewer, visibility: "parties" });
+  assert.deepEqual(linkOf(runLink, NOW).run, { payees: reviewer, visibility: "parties" });
   const seat: Build = { ...emptyBuild(), product: "seat", brief, skills: ["price-history", "crm-lookup"] };
   assert.equal(linkFor(seat), "product=seat&skills=price-history,crm-lookup");
-  assert.deepEqual(applyLink({ ...emptyBuild(), brief: "kept" }, linkFor(seat)).brief, "kept", "a link never touches what the client wrote");
-  assert.deepEqual(linkOf("product=job&amount=1.2345678&due=-3&reviewer=nobody&report=open").job, {}, "values that are not terms are dropped");
+  assert.deepEqual(withLink({ ...emptyBuild(), brief: "kept" }, linkOf(linkFor(seat), NOW)).brief, "kept", "a link never touches what the client wrote");
+  assert.deepEqual(linkOf("product=job&amount=1.2345678&due=-3&reviewer=nobody&report=open", NOW).job, {}, "values that are not terms are dropped");
 });

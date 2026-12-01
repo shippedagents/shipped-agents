@@ -4,7 +4,7 @@ import { getAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { checkSkill, readDir, toBundle } from "../src/skills/check.ts";
 import { conflictsOf, matches, noFilters, publishers, reachOf, readBundle, shown, type Bundled } from "../web/catalog.ts";
-import { applyLink, emptyBuild, linkOf, problemsOf } from "../web/console.ts";
+import { emptyBuild, linkOf, problemsOf, withLink } from "../web/console.ts";
 import type { Listing } from "../web/types.ts";
 
 const prices = readBundle(toBundle(readDir("examples/price-history")));
@@ -93,7 +93,6 @@ test("catalog: a chosen skill no longer listed stops the quote, and a link adds 
   assert.match(problemsOf(seat, { config, client: null, now: 0, listed: ["price-history"] }).skills.skills!, /gone-skill is no longer in the catalog/);
   assert.deepEqual(problemsOf(seat, { config, client: null, now: 0, listed: null }).skills, {}, "before the catalog is read, nothing is assumed gone");
   assert.deepEqual(linkOf("#product=seat&skills=price-history,crm-lookup,Bad_Id,price-history"), { product: "seat", skills: ["price-history", "crm-lookup"], job: {}, run: {} });
-  const linked = applyLink({ ...emptyBuild(), product: "job", skills: ["crm-lookup"] }, "product=seat&skills=price-history");
+  const linked = withLink({ ...emptyBuild(), product: "job", skills: ["crm-lookup"] }, linkOf("product=seat&skills=price-history"));
   assert.deepEqual([linked.product, linked.skills], ["seat", ["crm-lookup", "price-history"]]);
-  assert.equal(applyLink({ ...emptyBuild(), quoteId: "q" }, "product=run").product, null, "a quoted build is left as it is");
 });

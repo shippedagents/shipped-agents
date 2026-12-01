@@ -4,12 +4,13 @@ import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
-import { useApp, usePage } from "../app.tsx";
-import { adviceOf, applyLink, capsOf, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, type Build, type Cap, type Status, type StepKey } from "../console.ts";
+import { A, useApp, usePage } from "../app.tsx";
+import { adviceOf, arrival, capsOf, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
+import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
-import { chainName, dateTime, plural, relative, usdg } from "../format.ts";
-import { fromLocalInput, LIMITS, openFor, presetDeadline, toLocalInput, type Errors } from "../hire.ts";
+import { chainName, dateTime, plural, relative, short, usdg } from "../format.ts";
+import { fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
 import { useQuote } from "./hire.tsx";
@@ -23,43 +24,27 @@ import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } f
 import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
-// The build is kept in this browser as the client goes, so it survives a closed tab; the link in the address bar
-// carries everything but what the client wrote.
-const KEY = "sa:build:console";
-const keyOf = (renew: string | null) => (renew ? `${KEY}:renew:${renew}` : KEY);
-const EARLIER = (renew: string | null) => (renew ? `sa:draft:console:renew:${renew}` : "sa:draft:console");
+/** Session and local storage, or a store that keeps nothing when the browser refuses them. */
+function storage(which: "sessionStorage" | "localStorage"): Store {
+  try {
+    return window[which];
+  } catch {
+    const nothing: Store = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined, length: 0, key: () => null };
+    return nothing;
+  }
+}
+
+const book = () => drafts({ tab: storage("sessionStorage"), browser: storage("localStorage"), hire: (id) => savedIn(storage("localStorage")).hire(id) });
 
 /** Keeps a build where the console finds it, so the quote page can send the client back to it filled in. */
-export function keepDraft(build: Build) {
-  try {
-    localStorage.setItem(keyOf(build.renew), JSON.stringify(build));
-  } catch {
-    // A build that cannot be kept is only lost when the browser is closed.
-  }
-}
+export const keepDraft = (build: Build) => book().keep(build);
 
-function readDraft(renew: string | null): Build | null {
-  try {
-    const raw = localStorage.getItem(keyOf(renew)) ?? sessionStorage.getItem(EARLIER(renew));
-    return raw ? restoreBuild(JSON.parse(raw)) : null;
-  } catch {
-    return null;
-  }
-}
+type Offer = ReturnType<typeof arrival>["offer"];
 
-function dropDraft(renew: string | null) {
-  try {
-    localStorage.removeItem(keyOf(renew));
-    sessionStorage.removeItem(EARLIER(renew));
-  } catch {
-    // Nothing to drop.
-  }
-}
-
-function startBuild(renew: string | null, fragment: string): Build {
-  const build = readDraft(renew) ?? emptyBuild();
-  if (renew) return { ...build, product: "seat", renew };
-  return applyLink(build, fragment);
+function startBuild(renew: string | null, fragment: string): { build: Build; offer: Offer } {
+  const build = book().read(renew) ?? emptyBuild();
+  if (renew) return { build: { ...build, product: "seat", renew }, offer: null };
+  return arrival(build, fragment);
 }
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
@@ -87,7 +72,9 @@ const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.ma
 export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
   const { config, session, saved, navigate, anon } = useApp();
   const now = useNow(30_000);
-  const [build, setBuild] = useState<Build>(() => startBuild(renew, fragment));
+  const [arrived] = useState(() => startBuild(renew, fragment));
+  const [build, setBuild] = useState<Build>(arrived.build);
+  const [offer, setOffer] = useState<Offer>(arrived.offer);
   const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
   const [phase, setPhase] = useState<Phase>("terms");
   const quote = useQuote((kept) => {
@@ -107,6 +94,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   // The draft the desk is reading now, as its JSON, and why the last check could not be made.
   const [checking, setChecking] = useState<string | null>(null);
   const [checkProblem, setCheckProblem] = useState<Problem | null>(null);
+  const [twin, setTwin] = useState<Hire | null>(null);
+  const [clearing, setClearing] = useState(false);
   const [filters, setFilters] = useState<Filters>(noFilters);
   const [sheet, setSheet] = useState<string | null>(null);
   const wide = useWide();
@@ -114,13 +103,22 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const heads = useRef<Partial<Record<StepKey, HTMLButtonElement | null>>>({});
 
   useEffect(() => keepDraft(build), [build]);
+  const first = useRef(true);
   // The address bar always holds the link that reopens this build, and an earlier form's address becomes it.
   const link = `/hire${build.renew ? `?renew=${build.renew}` : ""}${linkFor(build) ? `#${linkFor(build)}` : ""}`;
   useEffect(() => {
     if (location.pathname.startsWith("/hire") && location.pathname + location.search + location.hash !== link) history.replaceState(null, "", link);
   }, [link]);
+  // A link opened while the page is up, such as one followed from another page of the app, is offered as on arrival.
   useEffect(() => {
-    if (!renew) setBuild((b) => applyLink(b, fragment));
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    if (renew) return;
+    const next = arrival(build, fragment);
+    setBuild(next.build);
+    setOffer(next.offer);
   }, [fragment]);
 
   // A hire that already has its task, finished from the quote page or before a reload, goes on at the task page; a seat
@@ -131,7 +129,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
       update({ seat: { taskId: hire.taskId, agentId: hire.quote.terms.agentId } });
       return;
     }
-    dropDraft(build.renew);
+    book().drop(build);
     navigate(href.task(hire.taskId), { replace: true });
   }, [hire?.taskId, phase]);
 
@@ -210,19 +208,44 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     goTo("brief", "brief");
   };
 
-  const askQuote = async () => {
+  const askQuote = async (again = false) => {
     update({ confirmed: STEPS.map((s) => s.key) });
     if (!readyToQuote(problems)) return;
     // Every brief is checked before its quote, so a decline shows here and not after signing.
     if (!advice && (await checkBrief())?.decision === "declined") return goTo("brief", "brief");
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
     setHire(null);
+    setTwin(null);
     update({ quoteId: null });
     void quote.ask((client) => {
       const fresh = problemsOf(build, { config, client, now: Math.floor(Date.now() / 1000) });
       if (!readyToQuote(fresh)) return null;
-      return requestOf(build, client);
+      const request = requestOf(build, client);
+      // The same build signed in another tab, or hired before, is never quoted again without the client saying so.
+      const same = twinOf(saved.hires(), request);
+      if (same && !(same.taskId && again)) {
+        setTwin(same);
+        return null;
+      }
+      return request;
     }, () => undefined);
+  };
+
+  /** Clears this tab's build. A signed hire stays in the browser and is listed at the top until it is finished. */
+  const startNew = () => {
+    book().drop(build);
+    if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
+    setBuild(emptyBuild());
+    setHire(null);
+    setPhase("terms");
+    setOffer(null);
+    setTwin(null);
+    setSeatActive(false);
+    setChecked(null);
+    setClearing(false);
+    setOpen("engagement");
+    history.replaceState(null, "", "/hire");
+    focusStep("engagement");
   };
 
   // A refusal about one field opens the step that holds it.
@@ -237,7 +260,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   };
 
   const done = () => {
-    dropDraft(build.renew);
+    book().drop(build);
   };
 
   const onChecked = (report: Report) => {
@@ -336,7 +359,34 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
         <p class="field-hint copy">
           <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills and the terms. Your brief stays in this browser.
         </p>
+        {hasContent(build) &&
+          (clearing ? (
+            <div class="btn-row" role="group" aria-label="Start a new build">
+              <span class="field-hint">{hire?.signature ? "This tab's build is cleared. The signed hire stays listed here until it is finished." : "This tab's build is cleared, the brief included."}</span>
+              <Button size="sm" onClick={startNew}>
+                Clear it and start again
+              </Button>
+              <Button size="sm" kind="quiet" onClick={() => setClearing(false)}>
+                Keep it
+              </Button>
+            </div>
+          ) : (
+            <div class="btn-row">
+              <Button size="sm" kind="quiet" onClick={() => setClearing(true)}>
+                Start a new build
+              </Button>
+            </div>
+          ))}
       </header>
+      {offer && <LinkOffer offer={offer} onUse={() => {
+        setBuild((b) => withLink(b, offer.link));
+        setOffer(null);
+      }} onKeep={() => setOffer(null)} />}
+      <Waiting hires={saved.hires().filter((h) => h.signature && !h.taskId && h.quote.quoteId !== build.quoteId)} kept={book().elsewhere(build)} onContinue={hasContent(build) ? null : (kept) => {
+        setBuild(kept);
+        setHire(kept.quoteId ? saved.hire(kept.quoteId) : null);
+        setOpen("review");
+      }} />
       <EntryNotice build={build} />
       {!wide && strip}
       <div class="split">
@@ -351,7 +401,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             build.seat ? (
               <AfterSign seat={build.seat} uploads={build.uploads} secrets={needed} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} />
             ) : (
-              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={askQuote} onGoTo={goTo} onChange={(h, p, e) => {
+              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onGoTo={goTo} onChange={(h, p, e) => {
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                   setHire(h);
                   setPhase(p);
@@ -403,6 +453,115 @@ function walletSummary(caps: Cap[]) {
 }
 
 type StepProps = { build: Build; update: (patch: Partial<Build>) => void; locked: boolean; err: (field: string) => string | null | undefined };
+
+/** The same build already signed or hired from this browser: no second quote without the client saying so. */
+function Twin({ hire, onAgain }: { hire: Hire; onAgain: () => void }) {
+  if (!hire.taskId) {
+    return (
+      <Notice tone="ink" title="You signed this build already" role="alert">
+        <p>
+          The signature is kept in this browser, perhaps from another tab, and the hire is not recorded yet. <A href={href.quote(hire.quote.quoteId)}>Open it to finish</A>: nothing is signed or paid twice there.
+        </p>
+      </Notice>
+    );
+  }
+  return (
+    <Notice tone="ink" title="You hired this build already" role="alert">
+      <p>
+        The same engagement, brief and terms are <A href={href.task(hire.taskId)}>on a task</A> from this wallet. Change the build, or hire it once more on purpose.
+      </p>
+      <div class="btn-row">
+        <Button size="sm" onClick={onAgain}>
+          Hire it again
+        </Button>
+      </div>
+    </Notice>
+  );
+}
+
+/** What a link would set, field by field: applied on an empty build and shown once, else offered. */
+function LinkOffer({ offer, onUse, onKeep }: { offer: NonNullable<Offer>; onUse: () => void; onKeep: () => void }) {
+  const list = (
+    <dl class="terms" aria-label="What the link sets">
+      {offer.changes.map((c: Change) => (
+        <Fragment key={c.label}>
+          <dt>{c.label}</dt>
+          <dd>
+            {c.to}
+            {offer.mode !== "told" && c.from !== null && <span class="muted"> (now {c.from})</span>}
+          </dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+  if (offer.mode === "told") {
+    return (
+      <Notice title="This link set your build" role="status">
+        {list}
+        <div class="btn-row">
+          <Button size="sm" onClick={onKeep}>
+            Done
+          </Button>
+        </div>
+      </Notice>
+    );
+  }
+  if (offer.mode === "kept") {
+    return (
+      <Notice title="This link was not applied" role="status">
+        <p>This build has a quote, so a link does not change it. Finish this hire, or start a new build and open the link again.</p>
+        {list}
+        <div class="btn-row">
+          <Button size="sm" onClick={onKeep}>
+            Keep my build
+          </Button>
+        </div>
+      </Notice>
+    );
+  }
+  return (
+    <Notice tone="gold" title="This link would change your build" role="alert">
+      <p>Nothing changes unless you choose it.</p>
+      {list}
+      <div class="btn-row">
+        <Button size="sm" kind="solid" onClick={onUse}>
+          Use this link
+        </Button>
+        <Button size="sm" onClick={onKeep}>
+          Keep my build
+        </Button>
+      </div>
+    </Notice>
+  );
+}
+
+/** Hires signed in this browser and not finished, and a seat whose own skills wait to upload, wherever they began. */
+function Waiting({ hires, kept, onContinue }: { hires: Hire[]; kept: Build | null; onContinue: ((kept: Build) => void) | null }) {
+  if (!hires.length && !kept?.seat) return null;
+  return (
+    <Notice title="Signed and not finished" role="status">
+      <ul class="legend">
+        {hires.map((h) => (
+          <li key={h.quote.quoteId}>
+            <A href={href.quote(h.quote.quoteId)}>{h.quote.terms.title}</A>: signed with {short(h.request.client)}, not recorded yet. Open it to finish; nothing is signed or paid twice.
+          </li>
+        ))}
+        {kept?.seat && (
+          <li>
+            Seat {kept.seat.agentId}: its own skills wait to upload.{" "}
+            {onContinue ? (
+              <button type="button" class="text-button" onClick={() => onContinue(kept)}>
+                Continue it here
+              </button>
+            ) : (
+              "Open the build sheet in a new tab to continue it."
+            )}
+          </li>
+        )}
+      </ul>
+    </Notice>
+  );
+}
 
 function EntryNotice({ build }: { build: Build }) {
   const { config } = useApp();
@@ -754,6 +913,7 @@ function ReviewStep({
   stale,
   quoting,
   checking,
+  twin,
   onAsk,
   onGoTo,
   onChange,
@@ -766,6 +926,7 @@ function ReviewStep({
   stale: boolean;
   quoting: ReturnType<typeof useQuote>;
   checking: boolean;
+  twin: ComponentChildren;
   onAsk: () => void;
   onGoTo: (key: StepKey, field?: string) => void;
   onChange: (hire: Hire, phase: Phase, error: unknown) => void;
@@ -802,6 +963,7 @@ function ReviewStep({
           </ul>
         </div>
       )}
+      {twin}
       {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
       <Button kind="solid" size="lg" busy={quoting.busy || checking} disabled={closed} onClick={onAsk} block>
         {checking ? "The desk is reading the brief" : quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
