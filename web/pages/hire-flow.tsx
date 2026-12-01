@@ -89,7 +89,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
  * before versions were named list the skills by name.
  */
 function skillsField(terms: Hire["quote"]["terms"]): LabelField {
-  if (!terms.skills.length) return { k: "Skills", v: terms.product === "job" ? "None: the job loads the built-in skills only" : "None" };
+  if (!terms.skills.length) return { k: "Skills", v: terms.product === "job" && terms.catalog ? "None: the job loads the built-in skills only" : "None" };
   if (!terms.catalog?.length) return { k: "Skills", v: terms.skills.join(", ") };
   return {
     k: "Skills",

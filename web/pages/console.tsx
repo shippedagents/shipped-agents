@@ -782,7 +782,7 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
   if (!takesSkills(build.product)) {
     return (
       <div class="stack-sm">
-        <p>A run works from the docs you name and loads the built-in skills only, so it takes no catalog skills.</p>
+        <p>A run works from the docs you name. It loads the built-in skills and reads any skill listed in the catalog when the brief needs it, so it takes no skills of your choosing.</p>
         <p class="muted">Catalog skills come with a job, which loads exactly the ones you pick, or a monthly seat, which can also load skills you upload.</p>
       </div>
     );
