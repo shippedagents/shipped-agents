@@ -27,6 +27,11 @@ export interface Facts {
 export const MARGIN = { job: 60, run: 630, seat: 630 } as const;
 
 const DAY = 86_400;
+/**
+ * The largest bond, in basis points of the price, this client accepts whatever a desk publishes. Until the agent posts
+ * it, a bond only raises the share of the price a silent reviewer leaves the agent.
+ */
+const MAX_BOND_BPS = 2_000;
 const same = (a: string | null | undefined, b: string | null | undefined) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 const fail = (check: string, message: string): never => {
   throw new CheckFailed(check, message);
@@ -83,6 +88,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const fee = units(review.reviewerFee, "review", "The reviewer fee");
     if (fee !== (reviewer === "council" ? COUNCIL_MIN_FEE : 0n)) fail("review", `The quote sets a reviewer fee of ${usdg(fee)} USDG, which is not the published fee. Nothing was signed.`);
     const bond = units(review.workerBond, "review", "The worker bond");
+    if (facts.config.workerBondBps > MAX_BOND_BPS) fail("review", `The desk publishes a bond of ${facts.config.workerBondBps / 100}% of the price, and this client takes at most ${MAX_BOND_BPS / 100}%. Nothing was signed.`);
     if (bond !== (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price. Nothing was signed.`);
     if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds))) fail("review", `The quote asks for funding by ${new Date(review.fundBy * 1000).toISOString()}, which is not the desk's published time before the deadline. Nothing was signed.`);
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);

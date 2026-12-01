@@ -92,6 +92,10 @@ const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, (
   ["a lower worker bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "1" } }))],
   ["a silence that pays the agent more than its bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, silenceSplitBps: 910 } }))],
   ["a bond above the published share", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "9000000", silenceSplitBps: 4736 } }))],
+  ["a desk that publishes a bond above a fifth of the price", "review", (d) => {
+    d.tamper.config = (c) => ({ ...c, workerBondBps: 2_500 });
+    d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "2500000", silenceSplitBps: 2_000 } });
+  }],
   ["a time to fund it by that is not the desk's", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, fundBy: v.terms.review!.fundBy! - 600 } }))],
   ["another title", "request", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: "Something else" }))],
   ["the client as its own reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: v.terms.client } }))],
