@@ -51,17 +51,18 @@ test("the blocked payees never appear in any public or operator output", async (
   assert.deepEqual(outputs.flatMap(leaks), []);
 });
 
-test("outside development mode the desk does not boot unless the blocked payees are set, if only to empty, and an operator is", async () => {
+test("outside development mode the desk does not boot unless the blocked payees are set, if only to empty, an operator is, and its https address", async () => {
   assert.equal(loadConfig({ ...DEV_PRICES }).blocked, null);
   assert.deepEqual(loadConfig({ ...DEV_PRICES, SA_BLOCKED_PAYEES: "" }).blocked, []);
   const config = { ...loadConfig({ ...DEV_PRICES }), dev: false };
   await assert.rejects(boot(config, { views: () => ({}) as never }), /SA_BLOCKED_PAYEES is not set/);
   await assert.rejects(boot({ ...config, blocked: [], operators: [] }, { views: () => ({}) as never }), /^Error: SA_OPERATORS is not set\. Outside development mode it is required: the wallets, comma-separated, that sign operator requests/);
+  await assert.rejects(boot({ ...config, blocked: [], operators: [OPERATOR] }, { views: () => ({}) as never }), /^Error: SA_PUBLIC_URL is not set\. Outside development mode it is required: the desk's https address/);
 
   const warned = async (changes: Partial<Config>) => {
     const lines: string[] = [];
     // The boot goes on to open the enclave, which it cannot here; what it says before that is the point.
-    await assert.rejects(boot({ ...config, blocked: [], trustedProxies: [], dataDir: "/dev/null/data", ...changes }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
+    await assert.rejects(boot({ ...config, blocked: [], trustedProxies: [], publicUrl: "https://desk.example.test", dataDir: "/dev/null/data", ...changes }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
     return lines.map((l) => JSON.parse(l) as { level: string; msg: string }).filter((l) => l.level === "warn").map((l) => l.msg);
   };
   const tdx = await warned({ operators: [OPERATOR] });

@@ -145,7 +145,7 @@ const MONEY: Record<string, [string, string | null]> = {
   SA_SEAT_MODEL_CAP: ["What a seat may spend on model use in a month before new work waits for a top-up, in USDG.", "`seats.modelCap`"],
   SA_SEAT_SPEND_CAP: ["What a seat's agent may spend in a month before new work waits for a top-up, in USDG.", "`seats.spendCap`"],
   SA_USAGE_MARKUP_BPS: ["Added to a seat's model cost and spend when they are billed, in basis points.", "`seats.markupBps`"],
-  SA_TOPUP_MIN: ["The smallest top-up a seat may order, in USDG.", null],
+  SA_TOPUP_MIN: ["The smallest top-up a seat may order, in USDG. No larger than `SA_TOPUP_MAX`.", null],
   SA_TOPUP_MAX: ["The largest top-up a seat may order, in USDG.", null],
   SA_CARD_MAX: ["The most one prepaid card may hold, in dollars.", null],
   SA_CARD_PER_JOB: ["The most one agent may put on cards for one task, in dollars.", null],
