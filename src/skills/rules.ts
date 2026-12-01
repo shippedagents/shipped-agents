@@ -5,6 +5,7 @@
 export const RULES = {
   "skill-file-count": ["problem", "A skill has at most 200 files."],
   "path-not-normal": ["problem", "Each path stays inside the skill's folder and is in normal form."],
+  "path-too-long": ["problem", "A path is at most 512 characters."],
   "path-hidden": ["problem", "No hidden files or folders."],
   "path-duplicate": ["problem", "No two paths that differ only in capitals."],
   "file-sealed": ["problem", "On a seat, every file is one the desk sealed and can open."],

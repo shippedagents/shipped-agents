@@ -15,6 +15,8 @@ export const MAX_TOTAL = 2 * 1024 * 1024;
 export const MAX_FILES = 200;
 export const MAX_BODY_LINES = 500;
 export const MAX_BODY_TOKENS = 5000;
+/** The longest path a desk takes in an uploaded bundle. */
+export const MAX_PATH = 512;
 
 // Instructions only: anything a runtime could execute is refused, whatever its name says.
 const TEXT = new Set([".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".tsv"]);
@@ -129,7 +131,7 @@ function unsealed(path: string, full: string, size: number, executable: boolean,
   }
 }
 
-export const bundleSchema = z.object({ files: z.array(z.object({ path: z.string().max(512), content: z.string().max(Math.ceil((MAX_TOTAL * 4) / 3) + 4) })).max(MAX_FILES + 1) });
+export const bundleSchema = z.object({ files: z.array(z.object({ path: z.string().max(MAX_PATH), content: z.string().max(Math.ceil((MAX_TOTAL * 4) / 3) + 4) })).max(MAX_FILES + 1) });
 export type Bundle = z.infer<typeof bundleSchema>;
 
 /** An uploaded bundle: `{ files: [{ path, content }] }`, content base64. Directories are implied by paths. */
@@ -218,33 +220,77 @@ function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: 
   return { name, description, license, compatibility, metadata, allowedTools };
 }
 
-/** The line, counting from 1, of a character offset in a text. */
-const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n").length;
+/**
+ * The line, counting from 1, of any character offset in a text. The line starts are found once, so a text with a
+ * finding on every line costs one pass and a binary search per finding.
+ */
+export function lineIndex(text: string): (offset: number) => number {
+  let starts: number[] | null = null;
+  return (offset) => {
+    if (!starts) {
+      starts = [0];
+      for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+    }
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid]! <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
 
-/** Relative links in Markdown: `[text](path)`, with the line each is on. Links with a scheme, anchors and absolute paths are left alone. */
-function links(markdown: string): { target: string; line: number }[] {
-  const out: { target: string; line: number }[] = [];
+/** Relative links in Markdown: `[text](path)`, with where each starts. Links with a scheme, anchors and absolute paths are left alone. */
+function links(markdown: string): { target: string; at: number }[] {
+  const out: { target: string; at: number }[] = [];
   for (const match of markdown.matchAll(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
     const target = match[1]!;
     if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("/")) continue;
-    out.push({ target: target.replace(/[#?].*$/, ""), line: lineAt(markdown, match.index) });
+    out.push({ target: target.replace(/[#?].*$/, ""), at: match.index });
   }
   return out;
 }
 
-/** The line a JSON.parse error points at: engines name a line, or a character position. */
-function jsonLine(text: string, error: Error): number | null {
-  const line = /\bline (\d+)/.exec(error.message);
-  if (line) return Number(line[1]);
-  const position = /\bposition (\d+)/.exec(error.message);
-  return position ? lineAt(text, Number(position[1])) : null;
+/**
+ * The line a JSON.parse error points at, read only from the position engines append to the end of their message. The
+ * message may quote the file, so nothing earlier in it is trusted.
+ */
+export function jsonLine(text: string, error: Error): number | null {
+  const tail = / at position (\d+)(?: \(line (\d+) column \d+\))?$/.exec(error.message);
+  if (!tail) return null;
+  return tail[2] ? Number(tail[2]) : lineIndex(text)(Number(tail[1]));
 }
 
-/** The line of a top-level manifest field, found as its quoted key; null for a field the file does not have. */
-function keyLine(json: string, key: string | null): number | null {
-  if (!key) return null;
-  const match = new RegExp(`"${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:`).exec(json);
-  return match ? lineAt(json, match.index) : null;
+/**
+ * The line of each top-level key of a JSON object, at its first occurrence, read in one pass over the text: keys of
+ * nested objects and quotes inside strings are never mistaken for one.
+ */
+export function topKeys(json: string): Map<string, number> {
+  const out = new Map<string, number>();
+  let depth = 0;
+  let line = 1;
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i]!;
+    if (c === "\n") line++;
+    else if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    else if (c === '"') {
+      const start = i;
+      let end = i + 1;
+      while (end < json.length && json[end] !== '"') end += json[end] === "\\" ? 2 : 1;
+      let next = end + 1;
+      while (next < json.length && /\s/.test(json[next]!)) next++;
+      if (depth === 1 && json[next] === ":") {
+        const key = JSON.parse(json.slice(start, end + 1)) as string;
+        if (!out.has(key)) out.set(key, line);
+      }
+      for (let j = start; j < end; j++) if (json[j] === "\n") line++;
+      i = end;
+    }
+  }
+  return out;
 }
 
 /** A link's path as written with its percent-escapes decoded, or null when they do not decode. */
@@ -308,6 +354,10 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
       problem(entry.path, "path-not-normal", "The path leaves the skill's folder or is not in normal form.");
       continue;
     }
+    if (path.length > MAX_PATH) {
+      problem(path, "path-too-long", `The path is ${path.length} characters, and a desk takes at most ${MAX_PATH}. Use shorter folder and file names.`);
+      continue;
+    }
     if (path.split("/").some((part) => part.startsWith("."))) {
       problem(path, "path-hidden", "Hidden files and folders are not allowed. Remove files whose names start with a dot.");
       continue;
@@ -361,11 +411,12 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
       else {
         declaredName = text(parsed.fields.name)?.trim() || null;
         // A field's line is the first front matter line that starts with its name and a colon.
-        const head = skillText.split("\n").slice(0, parsed.lines);
-        const fieldLine = (field: string) => {
-          const at = head.findIndex((l) => l.startsWith(`${field}:`));
-          return at === -1 ? null : at + 1;
-        };
+        const starts = new Map<string, number>();
+        skillText.split("\n", parsed.lines).forEach((l, i) => {
+          const field = /^([^\s:#][^:]*):/.exec(l)?.[1];
+          if (field !== undefined && !starts.has(field)) starts.set(field, i + 1);
+        });
+        const fieldLine = (field: string) => starts.get(field) ?? null;
         skill = readMeta(parsed.fields, problems, warnings, fieldLine);
         body = parsed.body.trim();
         if (body === "") problem("SKILL.md", "body-empty", "SKILL.md has no instructions after the front matter. Write what the agent should do.");
@@ -385,6 +436,7 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
   let manifest: Manifest | null = null;
   const manifestText = texts.get(MANIFEST);
   let json = "";
+  let keys = new Map<string, number>();
   if (!manifestText) problem(MANIFEST, "manifest-missing", `Every skill declares its hosts, spend and payees in ${MANIFEST}. Run skills init to write one.`);
   else {
     let raw: unknown;
@@ -396,25 +448,28 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
     }
     if (raw !== undefined) {
       const parsed = parseManifest(raw);
-      for (const f of parsed.found.problems) problem(MANIFEST, f.rule, f.message, keyLine(json, f.key));
-      for (const f of parsed.found.warnings) warn(MANIFEST, f.rule, f.message, keyLine(json, f.key));
+      keys = topKeys(json);
+      for (const f of parsed.found.problems) problem(MANIFEST, f.rule, f.message, f.key ? keys.get(f.key) : null);
+      for (const f of parsed.found.warnings) warn(MANIFEST, f.rule, f.message, f.key ? keys.get(f.key) : null);
       manifest = parsed.manifest;
     }
   }
-  if (manifest && skill && manifest.name !== skill.name) problem(MANIFEST, "manifest-name-mismatch", `The manifest names ${manifest.name}; SKILL.md names ${skill.name}. Use the same name in both.`, keyLine(json, "name"));
+  if (manifest && skill && manifest.name !== skill.name) problem(MANIFEST, "manifest-name-mismatch", `The manifest names ${manifest.name}; SKILL.md names ${skill.name}. Use the same name in both.`, keys.get("name"));
 
   const paths = new Set(files.map((f) => f.path));
+  const dirs = new Set(files.flatMap((f) => f.path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
   for (const [path, markdown] of texts) {
     if (!path.endsWith(".md")) continue;
-    for (const { target: link, line } of links(markdown)) {
+    const lineOf = lineIndex(markdown);
+    for (const { target: link, at } of links(markdown)) {
       const target = decoded(link);
       if (target === null) {
-        problem(path, "link-escape", `Links to ${link}, whose percent-escapes do not decode. Write the path as it is, or escape it correctly.`, line);
+        problem(path, "link-escape", `Links to ${link}, whose percent-escapes do not decode. Write the path as it is, or escape it correctly.`, lineOf(at));
         continue;
       }
       const resolved = posix.normalize(posix.join(posix.dirname(path), target));
-      if (resolved.startsWith("../") || resolved === "..") warn(path, "link-outside", `Links to ${target}, which is outside the skill. The agent cannot read it.`, line);
-      else if (!paths.has(resolved) && !files.some((f) => f.path.startsWith(`${resolved}/`))) warn(path, "link-missing", `Links to ${target}, which is not in the skill.`, line);
+      if (resolved.startsWith("../") || resolved === "..") warn(path, "link-outside", `Links to ${target}, which is outside the skill. The agent cannot read it.`, lineOf(at));
+      else if (!paths.has(resolved) && !dirs.has(resolved)) warn(path, "link-missing", `Links to ${target}, which is not in the skill.`, lineOf(at));
     }
   }
 
@@ -423,12 +478,19 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
     const secrets = new Set(manifest.secrets);
     for (const [path, content] of texts) {
       if (path === MANIFEST) continue;
+      const lineOf = lineIndex(content);
+      // Each undeclared host or secret is said once, at its first mention.
+      const said = new Set<string>();
       for (const match of content.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)) {
         const host = match[1]!.toLowerCase().replace(/\.+$/, "");
-        if (!declared.has(host)) warn(path, "host-undeclared", `Mentions ${host}, which the manifest does not declare. Calls to it will be refused.`, lineAt(content, match.index));
+        if (declared.has(host) || said.has(`host ${host}`)) continue;
+        said.add(`host ${host}`);
+        warn(path, "host-undeclared", `Mentions ${host}, which the manifest does not declare. Calls to it will be refused.`, lineOf(match.index));
       }
       for (const match of content.matchAll(/\{\{\s*secret:([^}\s]*)\s*\}\}/g)) {
-        if (!secrets.has(match[1]!)) warn(path, "secret-undeclared", `Uses the secret ${match[1]}, which the manifest does not list under secrets. It will be refused.`, lineAt(content, match.index));
+        if (secrets.has(match[1]!) || said.has(`secret ${match[1]}`)) continue;
+        said.add(`secret ${match[1]}`);
+        warn(path, "secret-undeclared", `Uses the secret ${match[1]}, which the manifest does not list under secrets. It will be refused.`, lineOf(match.index));
       }
     }
   }
@@ -449,4 +511,9 @@ export function checkSkill(entries: Entry[], options: CheckOptions = {}): Checke
   };
 }
 
-const dedupe = (list: Problem[]) => [...new Map(list.map((p) => [`${p.path}\n${p.message}`, p])).values()];
+/** The same finding said twice in one file is kept once, where it is first found. */
+function dedupe(list: Problem[]) {
+  const kept = new Map<string, Problem>();
+  for (const p of list) if (!kept.has(`${p.path}\n${p.message}`)) kept.set(`${p.path}\n${p.message}`, p);
+  return [...kept.values()];
+}

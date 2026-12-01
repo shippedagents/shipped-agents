@@ -239,8 +239,8 @@ Warnings do not stop a skill. The checker warns about:
 
 Each finding names its file, the line where the checker knows it (a front matter field, a manifest field, a JSON or
 YAML parse error, a link, a host or a secret the files mention), and the check that found it as a stable code in
-`rule`. `skills check` prints the address as `SKILL.md:12`; `--json` and the desk's refusals carry `rule` and `line` on
-each finding. The message text stays the one to read; the code is the one to match on.
+`rule`. `skills check` lists the findings under each file in the order the checker finds them, each with its line
+(`line 12:`) where the checker knows it; `--json` and the desk's refusals carry `rule` and `line` on each finding. The message text stays the one to read; the code is the one to match on.
 
 <!-- generated:skill-rules -->
 
@@ -248,6 +248,7 @@ each finding. The message text stays the one to read; the code is the one to mat
 | --- | --- | --- |
 | `skill-file-count` | Problem | A skill has at most 200 files. |
 | `path-not-normal` | Problem | Each path stays inside the skill's folder and is in normal form. |
+| `path-too-long` | Problem | A path is at most 512 characters. |
 | `path-hidden` | Problem | No hidden files or folders. |
 | `path-duplicate` | Problem | No two paths that differ only in capitals. |
 | `file-sealed` | Problem | On a seat, every file is one the desk sealed and can open. |

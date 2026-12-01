@@ -39,14 +39,11 @@ function init(dir: string): number {
   return 0;
 }
 
-/** Findings under their address: the file, and its line where the checker knows it, as `SKILL.md:12`. */
+/** Findings under their file, in the checker's order, each with its line where the checker knows it. */
 function grouped(list: Problem[], label: string) {
-  const byAddress = new Map<string, string[]>();
-  for (const p of list) {
-    const address = p.path === "." ? "the skill as a whole" : p.line ? `${p.path}:${p.line}` : p.path;
-    byAddress.set(address, [...(byAddress.get(address) ?? []), p.message]);
-  }
-  return [...byAddress.entries()].map(([address, messages]) => [address, ...messages.map((m) => `  ${label}  ${m}`)].join("\n"));
+  const byPath = new Map<string, string[]>();
+  for (const p of list) byPath.set(p.path, [...(byPath.get(p.path) ?? []), `  ${label}  ${p.line ? `line ${p.line}: ` : ""}${p.message}`]);
+  return [...byPath.entries()].map(([path, lines]) => [path === "." ? "the skill as a whole" : path, ...lines].join("\n"));
 }
 
 function summary(result: Checked): string[] {

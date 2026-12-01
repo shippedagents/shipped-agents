@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSkill, stripComments, type Entry } from "../src/skills/check.ts";
+import { checkSkill, jsonLine, MAX_FILE, MAX_FILES, MAX_TOTAL, stripComments, topKeys, type Entry } from "../src/skills/check.ts";
 import { parseManifest, SCHEMA } from "../src/skills/manifest.ts";
 import { frontMatter, YamlError } from "../src/skills/yaml.ts";
 
@@ -282,4 +282,77 @@ test("every finding carries a rule code, and every code is unique, kebab-case an
     checkSkill([file("SKILL.md", "no front matter")]),
   ];
   for (const r of results) for (const f of [...r.problems, ...r.warnings]) assert.ok(f.rule && f.rule in RULES, `${f.path}: ${f.message} has a rule (${f.rule})`);
+});
+
+test("a line never comes from text the engine quotes back, a key's line is its top-level one, and a repeat is found at its first mention", () => {
+  const quoted = checkSkill([file("SKILL.md", "---\nname: lookup\ndescription: Looks.\n---\n\n# Lookup\n"), file("shipped.json", '{"line 77": tru}')]);
+  assert.equal(quoted.problems[0]!.rule, "manifest-json");
+  assert.equal(quoted.problems[0]!.line, undefined, "the engine quoted the file, so no line is claimed");
+  assert.equal(jsonLine("{\n\n x", new Error('Unexpected token \'x\', "line 9" is not valid JSON')), null);
+  assert.equal(jsonLine("{\n\n x", new Error("Expected property name or '}' in JSON at position 4")), 3, "a bare position is counted in the text");
+
+  const nested = `{\n  "mcp": [{ "name": "tools", "url": "https://api.example.com/mcp" }],\n  "schema": 2,\n  "version": "1.0.0",\n  "hosts": ["api.example.com"],\n  "note": "a \\"name\\": here",\n  "name": "Not A Name"\n}\n`;
+  assert.deepEqual([...topKeys(nested)], [["mcp", 2], ["schema", 3], ["version", 4], ["hosts", 5], ["note", 6], ["name", 7]]);
+  const named = skill("name: lookup\ndescription: Looks.", undefined, [], nested);
+  assert.equal(named.problems.find((p) => p.rule === "manifest-name")?.line, 7, "the top-level name, not the server's");
+
+  const repeated = skill("name: lookup\ndescription: Looks.", `# Lookup\n\n${Array.from({ length: 5 }, () => "See https://other.example.com.").join("\n")}\n[a](gone.md) and [b](gone.md)\n`);
+  assert.deepEqual(repeated.warnings.filter((w) => w.rule === "host-undeclared").map((w) => w.line), [8], "said once, at its first line");
+  assert.deepEqual(repeated.warnings.filter((w) => w.rule === "link-missing").map((w) => w.line), [13]);
+});
+
+test("a path longer than a desk takes is refused in the check, before anything is paid", () => {
+  const long = `${"deep/".repeat(110)}notes.md`;
+  const result = skill("name: lookup\ndescription: Looks.", undefined, [file(long, "notes\n")]);
+  assert.deepEqual(result.problems.map((p) => [p.rule, p.path]), [["path-too-long", long]]);
+  assert.match(result.problems[0]!.message, /^The path is 558 characters, and a desk takes at most 512\. Use shorter folder and file names\.$/);
+  assert.equal(skill("name: lookup\ndescription: Looks.", undefined, [file(`${"deep/".repeat(100)}notes.md`, "notes\n")]).ok, true, "508 characters pass");
+});
+
+/**
+ * A skill at every size limit at once, made of what costs the checker most: 200 files and close to 2 MB, a file of
+ * nothing but links, one of links that all miss, one of distinct host mentions, one of the same host, one of secrets,
+ * and a manifest whose every field is wrong, spread over thousands of lines.
+ */
+function worst(scale: number): Entry[] {
+  const size = Math.floor(MAX_FILE * scale) - 64;
+  const fill = (line: (i: number) => string) => {
+    const lines: string[] = [];
+    for (let i = 0, n = 0; n + 40 < size; i++) n += lines[lines.push(line(i)) - 1]!.length;
+    return lines.join("");
+  };
+  const big = [
+    file("shipped.json", `{"name":"worst","version":"1.0.0","hosts":["api.example.com"]${"\n".repeat(Math.floor(size / 4))},"payees":[${Array(Math.floor((size * 3) / 8) - 64).fill("1").join(",")}]}`),
+    file("links.md", fill(() => "[a](a.md)\n")),
+    file("missing.md", fill((i) => `[m](m${i}.md)\n`)),
+    file("hosts.md", fill((i) => `https://h${i}.co\n`)),
+    file("same.md", fill(() => "https://e.co\n")),
+    file("secrets.md", fill((i) => `{{secret:S${i}}}\n`)),
+    file("mixed.md", fill((i) => `[x](x${i}.md) https://e${i}.co {{secret:T${i}}}\n`)),
+  ];
+  const small = Array.from({ length: MAX_FILES - big.length - 2 }, (_, i) => file(`refs/${i}.md`, `[x](../a.md) https://r${i}.co\n`));
+  return [file("SKILL.md", "---\nname: worst\ndescription: The worst case.\n---\n\nRead [a](a.md).\n"), file("a.md", "a\n"), ...big, ...small];
+}
+
+test("a skill at every size limit is checked in under a second, and twice the input takes about twice the time", () => {
+  const full = worst(1);
+  const bytes = full.reduce((n, e) => n + e.bytes!.length, 0);
+  assert.equal(full.length, MAX_FILES);
+  assert.ok(bytes > MAX_TOTAL * 0.85 && bytes <= MAX_TOTAL, `${bytes} bytes`);
+  const time = (entries: Entry[]) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      checkSkill(entries);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  };
+  const half = time(worst(0.5));
+  const whole = time(full);
+  assert.ok(whole < 1_000, `${Math.round(whole)} ms for ${bytes} bytes`);
+  assert.ok(whole < 3 * Math.max(half, 10), `${Math.round(half)} ms for half, ${Math.round(whole)} ms for all`);
+  const result = checkSkill(full);
+  assert.equal(result.ok, false);
+  assert.ok(result.warnings.length > 10_000, "every finding is still found");
 });
