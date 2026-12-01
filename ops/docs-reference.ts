@@ -221,6 +221,7 @@ const ROUTES: Record<string, string> = {
   "src/operator.ts": "`/v1/ops`",
   "src/quote.ts": "`POST /v1/quotes`",
   "src/seats.ts": "`/v1/seats`",
+  "src/sessions.ts": "`/v1/seats` reads on a read session",
   "src/secrets.ts": "`/v1/seats/{agentId}/secrets`",
   "src/settlement.ts": "x402 payments",
   "src/skills/seat.ts": "`/v1/seats/{agentId}/skills`",

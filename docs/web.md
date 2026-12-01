@@ -224,9 +224,11 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
 - `sessionStorage` `sa:upload:<hash>`: a checked skill folder's files until they are uploaded, while they fit in the
   tab's storage. Never sent anywhere before the seat is signed.
 
-Reports and seat data are held in memory only. A seat read proof (`Shipped Agents / Read seat <id> / At <time>`) is
-reused for 270 seconds of its five, so moving between the console's lists asks the wallet at most once every few
-minutes; background refreshes never open the wallet and wait for the reader instead.
+Reports and seat data are held in memory only. The seat console opens a read session with one signature and keeps
+its token in the tab (`sessionStorage` `sa:seat-session:<agentId>:<wallet>`): for eight hours the seat's lists are
+read without a wallet prompt, and the head of the console says until when, with **End reading on this seat** and **End
+every read session on this seat**. A note's text and the notebook export still sign a read proof each, reused for 270
+seconds of its five. Background refreshes never open the wallet: they wait for a session or a fresh proof.
 
 ## Run it against a development desk
 

@@ -14,7 +14,8 @@ import { plural } from "./plural.ts";
 import { seatBill } from "./quote.ts";
 import type { Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
-import { seatMessage } from "./signing.ts";
+import { SESSION_HEADER, SESSION_HOURS, seatSessions } from "./sessions.ts";
+import { seatMessage, sessionMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -30,6 +31,8 @@ const at = z.number().int("Give at as whole unix seconds.");
 const unitsField = z.string().regex(/^\d{1,18}$/, "Give an amount in USDG units, as a string of digits: 1 USDG is \"1000000\".");
 export const seatMessageBody = z.strictObject({ text: z.string().min(1).max(10_000, "A message is at most 10,000 characters."), at, signature });
 export const signedOnly = z.strictObject({ at, signature });
+/** Opening a read session: the signed time, a nonce of 16 to 64 letters, digits, - or _, and the signature over both. */
+export const sessionBody = z.strictObject({ at, nonce: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "Send a nonce of 16 to 64 letters, digits, - or _."), signature });
 export const contactsBody = z.strictObject({
   addresses: z.array(z.string().max(254).regex(/^[^\s@<>]+@[a-z0-9.-]+\.[a-z]{2,}$/i, "Give each as an email address.")).min(1).max(50, "Add at most 50 contacts at a time."),
   at,
@@ -155,6 +158,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const all = <T>(sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const signed = signatures(db, { verify: verifier(reads), now });
+  const sessions = seatSessions(db, now);
   const SCHEDULES = config.seats.schedules;
   /** The least gap between a schedule's times, in words. Times are whole minutes, so the setting rounds up to one. */
   const apart = () => {
@@ -304,8 +308,15 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   };
 
   /** The holder's read proof, from headers or from the query of a page opened in a browser. */
-  const reader = async (c: Context, agentId: string) => {
+  /** The holding a read is for, on the holder's read proof, or on a read session where `session` allows one. */
+  const reader = async (c: Context, agentId: string, { session = false } = {}) => {
     const h = holding(agentId);
+    const token = c.req.header(SESSION_HEADER);
+    if (token) {
+      if (!session) throw new DeskError(401, "signature_required", "A read session reads the seat's lists. A note's text and the notebook export each take a read proof signed for them.");
+      sessions.check(token, h);
+      return h;
+    }
     await holderOf(reads, { agentId, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: c.req.query(), now: now() });
     return h;
   };
@@ -322,8 +333,38 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   function routes() {
     const app = new Hono();
 
+    // One signature opens a read session on the seat for the wallet that holds it; see src/sessions.ts.
+    app.post("/:agentId/sessions", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(sessionBody, await bodyOf(c), "{ at, nonce, signature }");
+      const h = holding(agentId);
+      try {
+        await signed.check(getAddress(h.client as Address), sessionMessage(agentId, config.publicUrl, SESSION_HOURS, body.at, body.nonce), body.at, body.signature);
+      } catch (error) {
+        if (error instanceof HttpError) throw new DeskError(error.status, error.code, error.message);
+        throw error;
+      }
+      const opened = sessions.open(h);
+      return c.json({ ...opened, agentId, wallet: getAddress(h.client as Address), hours: SESSION_HOURS }, 201);
+    });
+
+    app.post("/:agentId/sessions/end", async (c) => {
+      const agentId = c.req.param("agentId");
+      const token = c.req.header(SESSION_HEADER);
+      if (!token) throw new DeskError(400, "bad_request", `Send the session to end in the ${SESSION_HEADER} header.`);
+      return c.json({ ended: sessions.end(token, agentId) });
+    });
+
+    app.post("/:agentId/sessions/end-all", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      await act(agentId, h, body, hashJson({ action: "sessions.end" }));
+      return c.json({ ended: sessions.endAll(h) });
+    });
+
     app.get("/:agentId", async (c) => {
-      const h = await reader(c, c.req.param("agentId"));
+      const h = await reader(c, c.req.param("agentId"), { session: true });
       return c.json(holdings.view(h, inboxOf(h)));
     });
 
@@ -349,7 +390,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     app.get("/:agentId/messages", async (c) => {
       const agentId = c.req.param("agentId");
       const q = parse(pageQuery, c.req.query(), "?before and ?limit");
-      const h = await reader(c, agentId);
+      const h = await reader(c, agentId, { session: true });
       const limit = q.limit ?? 20;
       const rows = store.tasks.page({ parents: parentsOf(h), before: cursor.parse(q.before), limit });
       return c.json({ messages: rows.map(messageView), next: rows.length === limit ? cursor.of(rows.at(-1)!.created_at, rows.at(-1)!.id) : null });
@@ -357,14 +398,14 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
     app.get("/:agentId/messages/:taskId", async (c) => {
       const agentId = c.req.param("agentId");
-      const h = await reader(c, agentId);
+      const h = await reader(c, agentId, { session: true });
       const task = store.tasks.get(c.req.param("taskId"));
       if (!task || !task.parent || !parentsOf(h).includes(task.parent)) throw new DeskError(404, "not_found", "This seat has no message with that id.");
       return c.json(messageView(task));
     });
 
     app.get("/:agentId/contacts", async (c) => {
-      const h = await reader(c, c.req.param("agentId"));
+      const h = await reader(c, c.req.param("agentId"), { session: true });
       return c.json({ contacts: mail ? mail.contacts(holdingOf(h)) : [] });
     });
 
@@ -379,7 +420,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     });
 
     app.get("/:agentId/schedules", async (c) => {
-      const h = await reader(c, c.req.param("agentId"));
+      const h = await reader(c, c.req.param("agentId"), { session: true });
       return c.json({ schedules: schedules(h.id).map(scheduleView), limits: SCHEDULES });
     });
 
@@ -410,7 +451,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     });
 
     app.get("/:agentId/usage", async (c) => {
-      const h = await reader(c, c.req.param("agentId"));
+      const h = await reader(c, c.req.param("agentId"), { session: true });
       return c.json(statement(h));
     });
 
@@ -447,7 +488,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
     app.get("/:agentId/notes", async (c) => {
       const agentId = c.req.param("agentId");
-      await reader(c, agentId);
+      await reader(c, agentId, { session: true });
       const notes = readNotes(notebook(agentId)).map((n) => ({ name: n.name, bytes: n.text === null ? null : Buffer.byteLength(n.text), ...(n.text === null ? { unreadable: true as const } : {}), url: `${config.publicUrl}/v1/seats/${agentId}/notes/${n.name}` }));
       return c.json({ notes, notebook: `${config.publicUrl}/v1/seats/${agentId}/notebook` });
     });

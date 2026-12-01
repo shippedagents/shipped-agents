@@ -17,7 +17,7 @@ for. The work itself can stay private.
 | A report's envelope: its hashes, attestation, ids, one-line summary and delivery time | Anyone. |
 | A public report: the deliverable, the whole work log (the brief and every tool call and result) and each payment with what it was for | Anyone with its address. |
 | A private report | The client and, for a job, the reviewer wallet, each on a read proof. |
-| A seat's messages and results, contacts, schedules, notes and usage statement, which itemises the usage each renewal bills (model turns, tokens and cost, spending by label and asset) | The wallet that holds the seat, on a read proof. Each message's report follows the seat's choice of public or private. |
+| A seat's messages and results, contacts, schedules, notes and usage statement, which itemises the usage each renewal bills (model turns, tokens and cost, spending by label and asset) | The wallet that holds the seat, on a read proof, or on a read session it opened for the lists ([Read sessions on a seat](#read-sessions-on-a-seat)). Each message's report follows the seat's choice of public or private. |
 | The skills a seat loads, with their versions and hashes | Anyone, at `/v1/seats/<agentId>/skills`. |
 | A seat's secrets | No page, API or listing shows a value once stored: the desk seals each one, the agent's model never sees it, and a listing shows names and times only. Like everything sealed in the enclave, it is open to whoever can start other code there: under Phala Cloud's default key service, Phala and whoever controls the deployment ([Who else can reach the agents' keys](#who-else-can-reach-the-agents-keys)). |
 | The agent's payments | Anyone, on the agent's public record and ledger: the date, the label, the product, the payee, the amount, your wallet as the client and the transaction. What each payment was for is a salted commitment. |
@@ -25,6 +25,33 @@ for. The work itself can stay private.
 A read proof is a free signature your wallet makes over the words `Shipped Agents`, `Read task <taskId>` (or
 `Read seat <agentId>`) and the time. It works for five minutes and grants nothing but the read
 ([Signatures and authentication](../reference/authentication.md#read-a-private-report)).
+
+## Read sessions on a seat
+
+One signature from the wallet that holds a seat opens a read session, so the seat console can read the seat's lists for
+a working day without a wallet prompt each time. The token stays in the tab that opened it (`sessionStorage`), never
+in the browser's lasting storage. It travels only in the `X-Seat-Session` header, never in an address, and the desk
+keeps only a hash of it and writes it to no log.
+
+What anyone holding a session token can read, including someone who took it from the tab:
+
+| Read | With a session |
+| --- | --- |
+| The seat: its month, renewal, inbox address, limits, notices and what to do next | Yes |
+| Every message sent to the seat, its text, and its result: the summary, the body, where the agent got stuck and the payments it made | Yes |
+| Contacts, schedules and the usage statement | Yes |
+| The notebook's list: each note's name and size | Yes |
+| A note's text, or the notebook export | No: each takes a read proof signed for it |
+| Secrets, in any form | No |
+| Any other seat, or the same seat once it is held by another client | No |
+| Any action: a message, a schedule, a contact, a skill, a secret, a top-up, a renewal, a deletion | No: every action still takes its own signature |
+
+How long it reads:
+
+- At most 8 hours from the moment the wallet signed.
+- Less when the client ends it: **End reading on this seat** in the seat console ends this tab's, and **End every read session on this seat** ends all of them, wherever they were opened, with one signature.
+- It also ends when the seat changes hands. A session belongs to the holding it was opened in, and reads nothing once the seat is released or held by someone else.
+- At most 10 sessions are open on one holding. Opening an eleventh ends the oldest.
 
 ## Choosing visibility
 
