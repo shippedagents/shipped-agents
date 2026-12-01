@@ -4,15 +4,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseAbi, parseEther, parseUnits, type Address, type Hash, type PrivateKeyAccount, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, custom, decodeFunctionData, defineChain, erc20Abi, http, parseAbi, parseEther, parseTransaction, parseUnits, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { createClient as createShipped, DEEDS } from "@shippedcalls/sdk";
+import { createClient as createShipped, DEEDS, silenceSplit } from "@shippedcalls/sdk";
 import type { Views } from "../src/api.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { silenceSplit, withBondAfterFunding } from "../src/jobs.ts";
 import { scriptedDriver } from "../src/model.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { boot } from "../src/server.ts";
@@ -120,10 +119,7 @@ test("a job nobody funds holds nothing and ends moving nothing, and a silent rev
     await fund(worker.address, "1", "5");
     await fund(client.address, "1", "20");
     await fund(reviewer.address, "1", "0");
-    const shipped = (account: PrivateKeyAccount) => {
-      const sdk = createShipped({ account, chainId: 4663, rpc: [LOCAL] });
-      return withBondAfterFunding(sdk.jobs, { reads: pub as PublicClient, writes: createWalletClient({ account, chain, transport: http(LOCAL) }), chainId: 4663, maxFund: 25_000_000n });
-    };
+    const shipped = (account: PrivateKeyAccount) => createShipped({ account, chainId: 4663, rpc: [LOCAL] }).jobs;
     const open = async () => (await shipped(worker).open({ title: "Bond after funding", brief: "A job opened to read what the registry does before and after the client funds it.", client: client.address, amount: 10_000_000n, deadline: Number(await chainNow()) + 3_600, reviewer: reviewer.address, reviewWindow: 3_600, workerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true })).id;
     const agreement = { amount: 10_000_000n, reviewers: [reviewer.address], worker: worker.address, client: client.address, maxReviewerFee: 0n, minWorkerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true };
     const money = async () => ({ worker: (await owed(worker.address)) + (await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [worker.address] })), client: (await owed(client.address)) + (await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [client.address] })) });
@@ -170,22 +166,26 @@ test("a bond whose funding fails leaves no allowance to the registry standing", 
     await fund(client.address, "1", "20");
     await fund(reviewer.address, "1", "0");
     const allowance = () => pub.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [worker.address, DEEDS] });
-    const writes = createWalletClient({ account: worker, chain, transport: http(LOCAL) });
     let jobId = "";
-    // The job is accepted, and so closed, just after the agent's approval lands and before its bond goes in.
-    const racing = { ...writes, writeContract: async (args: Parameters<typeof writes.writeContract>[0]) => {
-      const hash = await writes.writeContract(args);
-      const call = args as unknown as { functionName: string; args: readonly unknown[] };
-      if (call.functionName === "approve" && (call.args[1] as bigint) > 0n) {
-        await pub.waitForTransactionReceipt({ hash });
+    // The job is accepted, and so closed, just after the agent's approval lands and before its bond goes in: the worker's
+    // transport sees the approval go out, waits for it, and has the reviewer rule first.
+    const local = http(LOCAL)({ chain });
+    const racing = custom({
+      async request({ method, params }: { method: string; params?: unknown }) {
+        const answer = await local.request({ method, params } as never);
+        if (method !== "eth_sendRawTransaction") return answer;
+        const sent = parseTransaction((params as [Hex])[0]);
+        if (sent.to?.toLowerCase() !== USDG.toLowerCase() || !sent.data?.startsWith("0x095ea7b3")) return answer;
+        const [, amount] = decodeFunctionData({ abi: erc20Abi, data: sent.data }).args as [Address, bigint];
+        if (amount === 0n) return answer;
+        await pub.waitForTransactionReceipt({ hash: answer as Hash });
         await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: reviewer, chain, transport: http(LOCAL) }).writeContract({ address: DEEDS, abi: deedsAbi, functionName: "rule", args: [BigInt(jobId), 10_000, "Accepted before the bond."] }) });
-      }
-      return hash;
-    } } as typeof writes;
-    const sdk = createShipped({ account: worker, chainId: 4663, rpc: [LOCAL] });
-    const jobs = withBondAfterFunding(sdk.jobs, { reads: pub as PublicClient, writes: racing, chainId: 4663, maxFund: 25_000_000n });
+        return answer;
+      },
+    });
+    const jobs = createShipped({ account: worker, chainId: 4663, transport: racing }).jobs;
     jobId = (await jobs.open({ title: "Racing bond", brief: "A job closed between the agent's approval and its bond.", client: client.address, amount: 10_000_000n, deadline: Number(await chainNow()) + 3_600, reviewer: reviewer.address, reviewWindow: 3_600, workerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true })).id;
-    const clientJobs = withBondAfterFunding(createShipped({ account: client, chainId: 4663, rpc: [LOCAL] }).jobs, { reads: pub as PublicClient, writes: createWalletClient({ account: client, chain, transport: http(LOCAL) }), chainId: 4663, maxFund: 25_000_000n });
+    const clientJobs = createShipped({ account: client, chainId: 4663, rpc: [LOCAL] }).jobs;
     await clientJobs.fund(jobId, { amount: 10_000_000n, reviewers: [reviewer.address], worker: worker.address, client: client.address, maxReviewerFee: 0n, minWorkerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true });
     assert.equal(await allowance(), 0n);
     const refused = await jobs.postBond(jobId).then(() => null, (e: { code: string }) => e.code);

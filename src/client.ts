@@ -1,5 +1,5 @@
-import { createPublicClient, createWalletClient, defineChain, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
-import { CallsError, createClient as createShipped, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits } from "@shippedcalls/sdk";
+import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
+import { CallsError, createClient as createShipped, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
@@ -13,7 +13,6 @@ import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
-import { withBondAfterFunding, type BondAgreement, type BondJobs } from "./jobs.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
@@ -67,7 +66,7 @@ export interface Progress {
   task?: TaskView;
 }
 
-type Jobs = Pick<BondJobs, "get" | "check" | "fund" | "accept" | "reject" | "owed" | "collect">;
+type Jobs = Pick<JobsClient, "get" | "check" | "fund" | "accept" | "reject" | "owed" | "collect">;
 
 export interface AgentCheck {
   ok: boolean;
@@ -122,7 +121,7 @@ export interface ClientOptions {
   /** Per request, milliseconds. 30,000 by default. */
   timeout?: number;
   onRetry?: (retry: { path: string; attempt: number; waitMs: number; reason: string }) => void;
-  /** Shipped's jobs client for a signer. The SDK's from @shippedcalls/sdk, as src/jobs.ts extends it, by default. */
+  /** Shipped's jobs client for a signer. The one in @shippedcalls/sdk by default. */
   jobs?: (signer: Signer, maxFund: bigint) => Jobs;
   /** Checks a TDX quote against Intel's collateral. Needs Node; `src/client/node.ts` supplies it. */
   verifyQuote?: QuoteVerifier;
@@ -406,7 +405,7 @@ export function createClient(options: ClientOptions = {}) {
     return { hire, task: await getTask(hire.taskId, signal) };
   }
 
-  function agreementOf(terms: QuoteView["terms"]): BondAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint; bondAfterFunding: boolean; silenceReturnsBond: boolean; fundBy?: number } {
+  function agreementOf(terms: QuoteView["terms"]): JobAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint; bondAfterFunding: boolean; silenceReturnsBond: boolean; fundBy?: number } {
     const review = terms.review!;
     return {
       amount: BigInt(terms.price.amount),
@@ -426,10 +425,7 @@ export function createClient(options: ClientOptions = {}) {
   function shippedJobs(s: Signer, maxFund: bigint, own: ReturnType<typeof watched> | null): Jobs {
     const urls = rpcEndpoints(typeof options.rpc === "string" ? options.rpc : options.rpc ? [...options.rpc] : undefined);
     const transport = own?.transport ?? options.transport;
-    const sdk = createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(transport ? { transport } : { rpc: urls }) });
-    const net = defineChain({ id: chainId, name: `chain ${chainId}`, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: urls } } });
-    const via = transport ?? (urls.length === 1 ? httpTransport(urls[0]) : fallback(urls.map((u) => httpTransport(u))));
-    return withBondAfterFunding(sdk.jobs, { reads: createPublicClient({ chain: net, transport: via }) as PublicClient, writes: createWalletClient({ account: s.account, chain: net, transport: via }), chainId, maxFund });
+    return createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(transport ? { transport } : { rpc: urls }) }).jobs;
   }
 
   /** Calls Shipped's jobs client for this wallet, with any error the SDK raises turned into this client's own. */

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, type Address, type Hash, type Hex } from "viem";
-import { CallsError, canonical } from "@shippedcalls/sdk";
+import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, PAYBACK_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
@@ -8,7 +8,6 @@ import { confirm, DEEDS, LOG_SPAN, queued, SendError, submit, USDG, type Chains 
 import { spending, type GasPurpose } from "./gas.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
-import { deedsAbi, type BondJob } from "./jobs.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";

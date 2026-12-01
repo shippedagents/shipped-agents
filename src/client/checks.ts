@@ -1,7 +1,6 @@
 import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
 import type { z } from "zod";
-import { canonical, COUNCIL_MIN_FEE, usdgToUnits } from "@shippedcalls/sdk";
-import { silenceSplit } from "../jobs.ts";
+import { canonical, COUNCIL_MIN_FEE, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { plural } from "../plural.ts";
 import type { quoteRequest } from "../quote.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";

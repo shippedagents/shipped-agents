@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getAddress, zeroAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { jobTerms, USDG, type ChainDeed } from "@shippedcalls/sdk";
-import { bondStateOf, bondTerms, checkBondJob, silenceSplit } from "../src/jobs.ts";
+import { checkJob, jobStateOf, jobTerms, silenceSplit, USDG, type ChainDeed } from "@shippedcalls/sdk";
+
+// The rules of Shipped's jobs the desk relies on, as @shippedcalls/sdk keeps them.
 
 const BPS = 10_000n;
 const FEE_BPS = 100n;
@@ -46,33 +47,34 @@ const deedOf = (terms: ReturnType<typeof jobTerms>, balance: bigint, status = 1)
 const agreement = { amount: 10_000_000n, reviewers: [reviewer], worker, client, notAfter: NOW + 86_400, maxReviewerFee: 0n, minWorkerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: true };
 
 test("a job whose bond follows the funding is fine to fund empty, and only up to the split that returns the agreed bond", () => {
-  const terms = bondTerms({ ...input, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
+  const terms = jobTerms({ ...input, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
   assert.equal(terms.defaultRemainderBps, 909);
-  assert.equal(bondTerms(input, { worker, now: NOW }).defaultRemainderBps, 0, "without silenceReturnsBond, silence refunds everything");
-  assert.deepEqual(checkBondJob(deedOf(terms, 0n), agreement, { client, now: NOW }), []);
-  const codes = (deed: ChainDeed, a: typeof agreement | Omit<typeof agreement, "bondAfterFunding" | "silenceReturnsBond"> = agreement) => checkBondJob(deed, a, { client, now: NOW }).map((p) => p.code);
+  assert.equal(jobTerms(input, { worker, now: NOW }).defaultRemainderBps, 0, "without silenceReturnsBond, silence refunds everything");
+  assert.deepEqual(checkJob(deedOf(terms, 0n), agreement, { client, now: NOW }), []);
+  const codes = (deed: ChainDeed, a: typeof agreement | Omit<typeof agreement, "bondAfterFunding" | "silenceReturnsBond"> = agreement) => checkJob(deed, a, { client, now: NOW }).map((p) => p.code);
   assert.deepEqual(codes(deedOf(terms, 10_000_000n)), ["already_funded"], "a job that holds its price is not funded again");
   assert.deepEqual(codes(deedOf({ ...terms, defaultRemainderBps: 910 }, 0n)), ["pays_on_silence"], "one basis point over the bond's share is refused");
-  assert.match(checkBondJob(deedOf({ ...terms, defaultRemainderBps: 910 }, 0n), agreement, { client, now: NOW })[0]!.message, /more than its bond/);
+  assert.match(checkJob(deedOf({ ...terms, defaultRemainderBps: 910 }, 0n), agreement, { client, now: NOW })[0]!.message, /more than its bond/);
   const { bondAfterFunding: _b, silenceReturnsBond: _s, ...plain } = agreement;
   assert.deepEqual(codes(deedOf(terms, 0n), plain).sort(), ["bond_missing", "pays_on_silence"], "an agreement without the options keeps the SDK's refusals");
-  const bigger = bondTerms({ ...input, workerBond: 5_000_000n, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
+  const bigger = jobTerms({ ...input, workerBond: 5_000_000n, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
   assert.ok(codes(deedOf(bigger, 0n)).includes("pays_on_silence"), "a bigger bond in the tag cannot raise the split past the agreed bond's share");
   assert.ok(codes(deedOf(bigger, 0n)).includes("bond_not_agreed"), "a job whose bond follows the funding names exactly the agreed bond");
-  const smaller = bondTerms({ ...input, workerBond: 500_000n, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
+  const smaller = jobTerms({ ...input, workerBond: 500_000n, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
   assert.ok(codes(deedOf(smaller, 0n)).includes("bond_not_agreed"), "and never a smaller one");
+  assert.ok(codes(deedOf(terms, 0n), { ...agreement, minWorkerBond: undefined } as never).includes("bond_not_agreed"), "and an agreement has to name it");
   assert.deepEqual(codes(deedOf({ ...terms, refundTo: getAddress(reviewer) }, 0n)), ["refund_elsewhere"]);
   assert.deepEqual(codes(deedOf({ ...terms, asset: zeroAddress }, 0n)), ["wrong_asset"]);
   assert.equal(terms.asset, USDG);
 });
 
 test("a job that holds the client's price and not the bond reads awaiting_bond", () => {
-  const terms = bondTerms({ ...input, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
+  const terms = jobTerms({ ...input, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
   const refundableAt = NOW + 86_400 + 3_600;
-  assert.equal(bondStateOf(deedOf(terms, 0n), refundableAt, NOW), "awaiting_funds");
-  assert.equal(bondStateOf(deedOf(terms, 9_999_999n), refundableAt, NOW), "awaiting_funds");
-  assert.equal(bondStateOf(deedOf(terms, 10_000_000n), refundableAt, NOW), "awaiting_bond");
-  assert.equal(bondStateOf(deedOf(terms, 11_000_000n), refundableAt, NOW), "in_progress");
-  assert.equal(bondStateOf(deedOf(terms, 10_000_000n), refundableAt, refundableAt + 1), "refundable");
-  assert.equal(bondStateOf({ ...deedOf(terms, 11_000_000n, 4), remainderBps: 909 }, refundableAt, refundableAt + 1), "partly_paid");
+  assert.equal(jobStateOf(deedOf(terms, 0n), refundableAt, NOW), "awaiting_funds");
+  assert.equal(jobStateOf(deedOf(terms, 9_999_999n), refundableAt, NOW), "awaiting_funds");
+  assert.equal(jobStateOf(deedOf(terms, 10_000_000n), refundableAt, NOW), "awaiting_bond");
+  assert.equal(jobStateOf(deedOf(terms, 11_000_000n), refundableAt, NOW), "in_progress");
+  assert.equal(jobStateOf(deedOf(terms, 10_000_000n), refundableAt, refundableAt + 1), "refundable");
+  assert.equal(jobStateOf({ ...deedOf(terms, 11_000_000n, 4), remainderBps: 909 }, refundableAt, refundableAt + 1), "partly_paid");
 });
