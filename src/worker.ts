@@ -212,8 +212,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const bondPosted = (book: Ledger, task: TaskRow) => book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").filter((e) => e.status === "settled").reduce((sum, e) => sum + BigInt(e.amount), 0n);
   /** The last moment the agent takes the job: the fund-by time the client signed, or for older terms the run's cut-off. */
   const takeByOf = (terms: Terms) => terms.review?.fundBy ?? terms.deadline! - settings.margin;
-  /** Whether another task holds the agent: one at work or waiting its turn, or a bond on its way into another job. */
-  const busyWith = (task: TaskRow) => running.has(task.agent_id) || store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && (t.state === "working" || (t.state === "awaiting_funds" && t.bond_seq !== null)));
+  /**
+   * Whether another task holds the agent: one at work or waiting its turn, a paid run the desk is still opening, or a
+   * bond on its way into another job.
+   */
+  const busyWith = (task: TaskRow) => running.has(task.agent_id) || store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && (t.state === "working" || (t.state === "opening" && t.product !== "job") || (t.state === "awaiting_funds" && t.bond_seq !== null)));
+  /**
+   * Whether `other`, a funded job waiting for the same agent, goes before `task`: the earlier fund-by time first, then
+   * the one accepted first.
+   */
+  const before = (other: TaskRow, task: TaskRow) => {
+    const [a, b] = [takeByOf(termsOf(other)), takeByOf(termsOf(task))];
+    return a !== b ? a < b : other.created_at !== task.created_at ? other.created_at < task.created_at : other.id < task.id;
+  };
 
   /**
    * Whether the agent holds the ETH for `units` of gas at what gas costs now. When it does not, nothing is sent, the
@@ -256,13 +267,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const takeBy = takeByOf(terms);
     if (now() > takeBy) {
+      // A payment may have landed since the job was read: if it reads differently now, the next look decides.
+      if (BigInt((await agent.shipped.jobs.get(task.job_id!)).escrow) !== escrow) return;
       if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." });
       if (!priceIn) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the agent to take it, so the agent closed it and what it held was credited to the client." });
       if (bonded) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
       if (now() > takeBy + SEEN_LATE) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
-      if (!(await fundedBy(task.job_id!, price, escrow, takeBy))) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
+      if (!(await fundedBy(task.job_id!, price, takeBy))) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
     }
     if (!priceIn) return;
+    if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now() });
     if (escrow >= price + bond) return startUnseen(task, agent, book);
     // A bond the chain refused, or the agent could not cover, is not tried again: the job is given up.
     if (book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "failed" && book.status(e.seq).reason !== DID_NOT_LAND)) return cannotBond(task, agent);
@@ -271,10 +285,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /**
    * Whether the job held `price` at the end of the last block stamped at or before `at`. While a job is open money only
-   * comes in, so what it holds now less what came in after that block is what it held then.
+   * comes in, so what it holds at the head less what came in after that block is what it held then. What it holds is
+   * read at that same head, so a payment landing meanwhile is counted on both sides or neither.
    */
-  async function fundedBy(jobId: string, price: bigint, escrow: bigint, at: number) {
+  async function fundedBy(jobId: string, price: bigint, at: number) {
     const head = await chains.reads.getBlock({ blockTag: "latest" });
+    const escrow = (await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)], blockNumber: head.number })).balance;
     if (Number(head.timestamp) <= at) return escrow >= price;
     const stamp = async (n: bigint) => Number((await chains.reads.getBlock({ blockNumber: n })).timestamp);
     let [lo, hi, step] = [head.number, head.number, 64n];
@@ -442,8 +458,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    */
   async function postBond(task: TaskRow, agent: Agent, book: Ledger, bond: bigint) {
     if (task.state !== "awaiting_funds" || task.bond_seq !== null) return;
-    // A bond goes in only when the work can start at once, so a job never waits for its turn with the bond at stake.
-    if (busyWith(task)) {
+    // A bond goes in only when the work can start at once, so a job never waits for its turn with the bond at stake;
+    // of the agent's funded jobs, the one due to be funded first goes first.
+    if (busyWith(task) || store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && before(t, task))) {
       if (task.notice !== WAITING) store.tasks.update(task.id, { notice: WAITING });
       return;
     }
@@ -882,8 +899,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   async function pass(eager = false): Promise<Promise<void>[]> {
     // The Shipped SDK holds each agent's account object; queuing it in place covers the SDK's sends too.
     for (const agent of pool.all()) queued(agent.account);
-    const funding = store.tasks.inState("awaiting_funds").filter((t) => pollDue(t, eager)).map((t) => launch(t, "fund", watchFunding)).filter((p): p is Promise<void> => p !== null);
-    await Promise.all(funding);
+    // One agent's waiting jobs are looked at one after another, the earliest fund-by time first, then the one accepted
+    // first: that order, not which chain read answers first, decides which funded job gets the agent.
+    const waiting = store.tasks.inState("awaiting_funds").filter((t) => pollDue(t, eager));
+    const order = new Map(waiting.map((t) => [t.id, t.product === "job" ? takeByOf(termsOf(t)) : 0]));
+    waiting.sort((a, b) => order.get(a.id)! - order.get(b.id)! || a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
+    const turns = new Map<string, Promise<void>>();
+    for (const t of waiting) turns.set(t.agent_id, (turns.get(t.agent_id) ?? Promise.resolve()).then(() => launch(t, "fund", watchFunding) ?? undefined));
+    await Promise.all(turns.values());
     const started: Promise<void>[] = [];
     for (const task of store.tasks.inState("delivered")) {
       const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));
@@ -891,10 +914,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const step = launch(task, "after", afterDelivery);
       if (step) started.push(step);
     }
-    // A job's bond is at stake if its run starts late, so jobs start before runs; otherwise the oldest goes first.
+    // A job's bond is at stake if its run starts late, so jobs start before runs; otherwise the oldest goes first. No
+    // other task starts for an agent with a bond on its way or a job at work, one waiting out a retry included.
     const working = store.tasks.inState("working").sort((a, b) => Number(b.product === "job") - Number(a.product === "job"));
+    const bonded = new Set(working.filter((t) => t.product === "job").map((t) => t.agent_id));
     for (const task of working) {
       if (running.size >= settings.workers) break;
+      if (task.product !== "job" && (bonded.has(task.agent_id) || bonding.has(task.agent_id))) continue;
       if (task.product === "seat" && task.parent === null) continue;
       if (running.has(task.agent_id) || inflight.has(task.id) || !due(task)) continue;
       const step = launch(task, "work", work);

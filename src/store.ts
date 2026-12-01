@@ -128,6 +128,8 @@ export interface TaskRow {
   intent_block: number | null;
   /** The ledger entry for the worker bond while the job is being opened. */
   bond_seq: number | null;
+  /** When the worker first saw the job hold its price; null while it does not. Only a funded job reserves its agent. */
+  funded_at: number | null;
   engagement_ended_at: number | null;
   created_at: number;
   updated_at: number;
@@ -182,7 +184,7 @@ type HoldingPatch = Partial<Omit<HoldingRow, "id" | "agent_id" | "client" | "ope
 
 export type NewTask = Pick<TaskRow, "id" | "product" | "quote_id" | "engagement_id" | "agent_id" | "client" | "job_id" | "payment_key" | "signature" | "parent" | "brief" | "state">;
 
-type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "engagement_ended_at">>;
+type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "funded_at" | "engagement_ended_at">>;
 
 export interface TaskEvent {
   task_id: string;
@@ -252,6 +254,7 @@ const ADDED: Record<string, Record<string, string>> = {
     next_at: "integer not null default 0",
     intent_block: "integer",
     bond_seq: "integer",
+    funded_at: "integer",
     engagement_ended_at: "integer",
     notice: "text",
   },

@@ -486,6 +486,7 @@ test("the fund-by time is judged by the block the payment landed in: one that la
     agentIn(w, "2", jobsOf());
     fundings.set("71", [{ block: 0x0en, amount: 10_000_000n }]);
     fundings.set("72", [{ block: 0x08n, amount: 10_000_000n }]);
+    for (const id of ["71", "72"]) deeds.set(id, { status: 1, ruling: 0, remainderBps: 0, balance: 10_000_000n });
     const late = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "71", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 10 });
     const onTime = taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "72", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 10 });
     const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
@@ -556,6 +557,105 @@ test("of two funded jobs, the agent bonds one and the other waits; one still wai
   assert.equal(given.error, "The agent was still finishing other work by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.");
   assert.deepEqual(w.books(agent.id).payments((e) => e.scope === `task:${second}`), [], "nothing was locked in the job given up");
   assert.notEqual(w.store.tasks.get(first)!.state, "awaiting_funds");
+});
+
+test("a bonded job backing off after a failed attempt is not overtaken by a commissioned run", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  agentIn(w, "1");
+  const job = taskIn(w, "1", { product: "job", brief: "job piece", jobId: "90", deadline: now + 86_400, bond: 1_000_000n });
+  taskIn(w, "1", { product: "run", brief: "run piece" });
+  const started: string[] = [];
+  const driver: Driver = {
+    run: async (run) => {
+      started.push(briefOf(run));
+      if (briefOf(run) === "job piece") throw new Error("The model API is overloaded.");
+      return { text: "", stop: "aborted", refusal: null };
+    },
+  };
+  const { worker } = workerIn(w, driver);
+  await worker.tick();
+  await worker.tick();
+  assert.deepEqual(started, ["job piece"], "the run waits while the job backs off");
+  assert.equal(w.store.tasks.get(job)!.state, "working");
+});
+
+test("a run the desk activates while a bond is being posted does not start before the bonded job", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  let release = () => {};
+  const posting = new Promise<void>((resolve) => (release = resolve));
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (await posting, { id, amount: "1000000", tx: { hash: `0x${"91".repeat(32)}` } }) });
+  const job = taskIn(w, "1", { product: "job", state: "awaiting_funds", brief: "job piece", jobId: "91", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  const started: string[] = [];
+  const driver: Driver = { run: async (run) => (started.push(briefOf(run)), { text: "", stop: "aborted", refusal: null }) };
+  const { worker } = workerIn(w, driver);
+  const bonding = worker.tick();
+  await until(() => w.store.tasks.get(job)!.bond_seq !== null);
+  // The desk activates a paid run while the bond's transactions confirm, and the next pass comes.
+  taskIn(w, "1", { product: "run", brief: "run piece" });
+  await worker.tick();
+  assert.deepEqual(started, [], "no run starts while the bond is on its way");
+  release();
+  await bonding;
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(started.slice(0, 1), ["job piece"], "the bonded job goes first");
+});
+
+test("a paid run the desk is still opening holds the agent: a funded job waits unbonded", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async () => assert.fail("no bond while a paid run opens") });
+  taskIn(w, "1", { product: "run", state: "opening" });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "92", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+  assert.match(w.store.tasks.get(id)!.notice!, /^The agent is finishing other work\./);
+  assert.notEqual(w.store.tasks.get(id)!.funded_at, null, "marked funded, so it now reserves the agent");
+});
+
+test("of several funded jobs the bond goes to the earliest fund-by time, then the first accepted, whichever chain read answers first", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const posted: string[] = [];
+  // The job due to be funded first answers last.
+  const slow = new Set(["94"]);
+  agentIn(w, "1", { get: async (id: string) => (slow.has(id) && (await new Promise((r) => setTimeout(r, 50))), { state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"93".repeat(32)}` } }) });
+  taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "93", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 7_200 });
+  const first = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "94", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(posted, ["94"]);
+  assert.notEqual(w.store.tasks.get(first)!.state, "awaiting_funds");
+});
+
+test("a payment that lands while the job is looked at past its fund-by time is read again before the job is given up", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const conceded: string[] = [];
+  const posted: string[] = [];
+  let reads = 0;
+  // The first read misses a payment that landed in time; every later one sees it.
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: reads++ === 0 ? "0" : "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"95".repeat(32)}` } }), concede: async (id: string) => void conceded.push(id) });
+  deeds.set("95", { status: 1, ruling: 0, remainderBps: 0, balance: 10_000_000n });
+  fundings.set("95", [{ block: 0x08n, amount: 10_000_000n }]);
+  stampOf = (n) => (n <= 0x0cn ? now - 100 : now);
+  try {
+    taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "95", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 10 });
+    const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
+    await worker.tick();
+    assert.deepEqual(conceded, [], "not closed as unfunded on a read the chain had moved past");
+    await worker.tick();
+    await worker.stop();
+    assert.deepEqual([conceded, posted], [[], ["95"]], "taken: it was paid by its fund-by time");
+  } finally {
+    stampOf = () => Math.floor(Date.now() / 1000);
+  }
 });
 
 test("the payback keeps the agent's own bond less Shipped's fee, returns the price whole and money paid in beyond it less the fee on that part", () => {
