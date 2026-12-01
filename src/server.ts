@@ -121,8 +121,9 @@ export async function boot(config: Config, options: BootOptions) {
   if (options.scripted && !(options.driver && options.screen)) throw new Error("A scripted desk needs the script's driver and screen.");
   const work: Work = options.scripted ? "scripted" : "model";
   if (!config.dev && config.blocked === null) throw new Error("SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.");
+  if (!config.dev && !config.operators.length) throw new Error("SA_OPERATORS is not set. Outside development mode it is required: the wallets, comma-separated, that sign operator requests such as refunds, backups and wallet rotations.");
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
-  if (!config.dev && !config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
+  if (!config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
   if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
   tidy(config.dataDir, log);
   const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev });

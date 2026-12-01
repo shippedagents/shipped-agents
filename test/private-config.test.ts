@@ -1,11 +1,12 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { DEV_PRICES, loadConfig, publicView, type Config } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { boot, settingChecks } from "../src/server.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 
 const BLOCKED = ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"];
+const OPERATOR = "0x3333333333333333333333333333333333333333";
 let d: DeskWorld;
 
 before(async () => {
@@ -44,19 +45,23 @@ test("the blocked payees never appear in any public or operator output", async (
   assert.deepEqual(outputs.flatMap(leaks), []);
 });
 
-test("outside development mode the desk does not boot unless the blocked payees are set, if only to empty", async () => {
+test("outside development mode the desk does not boot unless the blocked payees are set, if only to empty, and an operator is", async () => {
   assert.equal(loadConfig({ ...DEV_PRICES }).blocked, null);
   assert.deepEqual(loadConfig({ ...DEV_PRICES, SA_BLOCKED_PAYEES: "" }).blocked, []);
   const config = { ...loadConfig({ ...DEV_PRICES }), dev: false };
   await assert.rejects(boot(config, { views: () => ({}) as never }), /SA_BLOCKED_PAYEES is not set/);
+  await assert.rejects(boot({ ...config, blocked: [], operators: [] }, { views: () => ({}) as never }), /^Error: SA_OPERATORS is not set\. Outside development mode it is required: the wallets, comma-separated, that sign operator requests/);
 
-  const lines: string[] = [];
-  // The boot goes on to the dstack socket, which is not here; what it says before that is the point.
-  await assert.rejects(boot({ ...config, blocked: [], operators: [], trustedProxies: [] }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
-  const warnings = lines.map((l) => JSON.parse(l) as { level: string; msg: string }).filter((l) => l.level === "warn").map((l) => l.msg);
-  assert.equal(warnings.length, 2);
-  assert.match(warnings[0]!, /no operator wallet is set/);
-  assert.match(warnings[1]!, /no trusted proxy is set .*behind the ingress/);
+  const warned = async (changes: Partial<Config>) => {
+    const lines: string[] = [];
+    // The boot goes on to open the enclave, which it cannot here; what it says before that is the point.
+    await assert.rejects(boot({ ...config, blocked: [], trustedProxies: [], dataDir: "/dev/null/data", ...changes }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
+    return lines.map((l) => JSON.parse(l) as { level: string; msg: string }).filter((l) => l.level === "warn").map((l) => l.msg);
+  };
+  const tdx = await warned({ operators: [OPERATOR] });
+  assert.equal(tdx.length, 1);
+  assert.match(tdx[0]!, /no trusted proxy is set .*behind the ingress/);
+  assert.deepEqual(await warned({ dev: true, operators: [] }), ["no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone"], "a development desk starts without one, and says so");
 });
 
 test("readiness says how the blocked payees, operators and trusted proxies are set, and never who is blocked", () => {

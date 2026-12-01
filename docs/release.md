@@ -184,8 +184,8 @@ It prints the path of the compose file it wrote and the file's sha256.
 
 The release file names the release, the image by digest, the desk's domain, the gateway's domain and the settings:
 `SA_PUBLIC_URL`, `SA_CHAIN_ID`, `SA_ENGAGEMENT_REGISTRY`, `SA_REGISTRY_FROM_BLOCK`, `SA_REVENUE_WALLET`,
-`SA_TREASURY` and `SA_DATA_DIR` are required, and so are the four prices, because a release never runs in development
-mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
+`SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` are required, and so are the four prices, because a release never runs
+in development mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
 each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), and refuses:
 
 - an image not pinned by digest, in the release file or anywhere in the template;

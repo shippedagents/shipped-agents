@@ -67,7 +67,8 @@ curl -s http://127.0.0.1:8642/v1/ops/agents
 {"error":"operator_signature_required","detail":"Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature."}
 ```
 
-With `SA_OPERATORS` empty, `/v1/ops/*` answers 404 to everyone, and so does `/metrics` unless a scraper's token is set.
+With `SA_OPERATORS` empty, which only a development desk allows, `/v1/ops/*` answers 404 to everyone, and so does
+`/metrics` unless a scraper's token is set.
 Where a command takes a reason, it is 3 to 300 characters: the rest of the command line after the id.
 
 ## Health, readiness and metrics
@@ -1296,7 +1297,8 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `alerts: webhook events dropped while it was down` | warn | More than 100 events waited, and the oldest were dropped. | `ops alerts` has the current state. |
 | `alerts: funding needs not read` | warn | The funding check failed; the last known needs stand. | Check the RPC. |
 | `ops: rotating an agent's wallet` | warn | An operator started a rotation, with the reason. | None. |
-| `no operator wallet is set (SA_OPERATORS)…`, `no trusted proxy is set (SA_TRUSTED_PROXIES)…` | warn, at boot | Outside development mode, a release setting is missing: without operators nobody may use `/v1/ops`; without trusted proxies every client counts as the ingress's address. | Set it in the release file, or release from the template, and release again. |
+| `no trusted proxy is set (SA_TRUSTED_PROXIES)…` | warn, at boot | Outside development mode, a release setting is missing: without trusted proxies every client counts as the ingress's address. | Set it in the release file, or release from the template, and release again. |
+| `no operator wallet is set (SA_OPERATORS)…` | warn, at boot | A development desk lists no operator, so nobody may use `/v1/ops`. Outside development mode the desk does not start without one. | Set `SA_OPERATORS` and restart. |
 
 In the release compose, Docker keeps the desk's logs in up to five files of 10 MB each. The release deploys the CVM
 with `--no-public-logs`, so its container logs are not published
@@ -1306,13 +1308,14 @@ container.
 ## When the desk does not start
 
 The desk checks its configuration before it serves anything, and stops with one of these messages when a check
-fails. The measured configuration, the blocked-payee list and the dstack image are checked outside development mode
-only.
+fails. The measured configuration, the blocked-payee list, the operators and the dstack image are checked outside
+development mode only.
 
 | Message | Cause | What to do |
 | --- | --- | --- |
 | `The runtime configuration is not the measured one: …` | A setting differs from the measured compose (`<name> differs from the measured value`), is set outside it (`<name> is set but not in the measured compose`), a secret does not come from an encrypted variable (`<name> must come from an encrypted variable`), or `DSTACK_SIMULATOR_ENDPOINT` is set | Correct the release's settings, write the compose again and release it; pass secrets only as encrypted variables |
 | `SA_BLOCKED_PAYEES is not set. …` | The blocked-payee list is missing | Set it as an encrypted variable, empty to block none |
+| `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
 | `<token> on <chain> does not sign under the … domain.` | The token the chain registry pins answers with another signing domain | Point the chain's RPC at the right chain, or correct the token's domain in `SA_CHAINS` |
 | `Two spending rules cover …`, `…'s caps have to grow from a payment to a job to a day.`, `A dollar total is set, and no spending rule is for a dollar stablecoin.`, and the other messages about spending rules | `SA_CAPS`, `SA_CAPS_TOTAL`, `SA_DOLLAR_ASSETS` and `SA_CHAINS` do not agree | Correct the settings the message names |
 | `The card limits have to grow from a card to a job to an agent's day to the desk's day.` | `SA_CARD_MAX`, `SA_CARD_PER_JOB`, `SA_CARD_PER_DAY` and `SA_CARD_DESK_PER_DAY` are out of order | Set them in that order, each no larger than the next |

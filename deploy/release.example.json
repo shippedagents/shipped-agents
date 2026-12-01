@@ -12,6 +12,7 @@
     "SA_REGISTRY_FROM_BLOCK": "<block from contracts/deployments/4663.json>",
     "SA_REVENUE_WALLET": "<revenue Safe>",
     "SA_TREASURY": "<treasury Safe>",
+    "SA_OPERATORS": "<operator wallets, comma-separated>",
     "SA_MODEL": "claude-opus-5-5",
     "SA_EFFORT": "high",
     "SA_IDLE_SEATS": "1",

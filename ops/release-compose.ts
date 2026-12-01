@@ -72,7 +72,7 @@ export function renderCompose(template: string, release: Release): string {
   const config = loadConfig({ ...values, ...fixed });
   if (config.dev) throw new Error("A release cannot run in development mode.");
   if (!config.publicUrl.startsWith("https://")) throw new Error("SA_PUBLIC_URL must be https.");
-  for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_DATA_DIR"]) {
+  for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_OPERATORS", "SA_DATA_DIR"]) {
     if (!values[required]) throw new Error(`${required} is required.`);
   }
   // The template mounts the desk's only persistent volume at /data, and routes to and health-checks port 8080.

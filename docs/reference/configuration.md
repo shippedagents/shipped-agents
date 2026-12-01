@@ -25,12 +25,14 @@ The **Kind** column says where a setting comes from in a release:
   `SA_PRICE_RUN` and `SA_PRICE_SEAT`. In development mode they have test values.
 - It never starts without `SA_ENGAGEMENT_REGISTRY`.
 - `ops/release-compose.ts` also requires `SA_PUBLIC_URL` (https), `SA_CHAIN_ID`, `SA_REGISTRY_FROM_BLOCK`,
-  `SA_REVENUE_WALLET`, `SA_TREASURY` and `SA_DATA_DIR` (on the `/data` volume) in the release file, keeps `SA_PORT` at
-  8080, and refuses `SA_DEV`, any secret, and any name the desk does not read.
+  `SA_REVENUE_WALLET`, `SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` (on the `/data` volume) in the release file,
+  keeps `SA_PORT` at 8080, and refuses `SA_DEV`, any secret, and any name the desk does not read.
 - Outside development mode the desk does not start without `SA_BLOCKED_PAYEES` among its encrypted variables: the
   payees agents may never pay, comma-separated, or empty to block none.
-- Outside development mode it logs a warning when no operator wallet (`SA_OPERATORS`) or no trusted proxy
-  (`SA_TRUSTED_PROXIES`) is set; `/ready` reports both.
+- Outside development mode the desk does not start without at least one operator wallet in `SA_OPERATORS`: nobody
+  could refund, back up or rotate otherwise. A development desk starts without one and logs a warning.
+- Outside development mode it logs a warning when no trusted proxy (`SA_TRUSTED_PROXIES`) is set; `/ready` reports
+  the operators and the proxies.
 
 ## What the desk publishes
 
@@ -191,7 +193,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. | `src/config.ts` |
+| `SA_OPERATORS` | Desk, measured | none | Wallets whose signatures open /v1/ops and /metrics, comma-separated. Required outside development mode. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_METRICS_TOKEN_SHA256` | Desk, measured | none | The sha256, in hex, of a bearer token that also reads /metrics, for a scraper that cannot sign each request. Keep the token itself with the scraper: it reads the metrics and nothing else. | `src/config.ts` |
 | `SA_TRUSTED_PROXIES` | Desk, measured | none | Proxies trusted to name the client, as addresses or CIDR ranges. When it is empty, the socket address is the client. A release sets it, and SA_PROXY_PROTOCOL, for the ingress its compose template puts in front of the desk. | `src/config.ts` |
 | `SA_CLIENT_IP_HEADER` | Desk, measured | `x-forwarded-for` | The forwarded header a trusted proxy names the client in. | `src/config.ts` |
