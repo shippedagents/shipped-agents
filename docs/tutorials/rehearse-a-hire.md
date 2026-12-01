@@ -1,6 +1,6 @@
 # Rehearse a whole hire
 
-Run twenty-six scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
+Run thirty scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
 and see each one checked end to end. The whole rehearsal takes about two minutes.
 
 ## What the rehearsal does
@@ -132,7 +132,7 @@ npm run rehearse:fork -- --list
 npm run rehearse:fork -- --only seat-topup,seat-lapsed
 ```
 
-## The twenty-six scenarios
+## The thirty scenarios
 
 | Scenario | What it asserts |
 | --- | --- |
@@ -140,7 +140,7 @@ npm run rehearse:fork -- --only seat-topup,seat-lapsed
 | `run-paid` | A run's x402 payment waits in the till; paying the same quote again returns the same task and charges nothing; the engagement opens after settlement; the public report is delivered and the till releases the payment to revenue. |
 | `run-refunded` | A run that ends without a delivery fails, and the till sends its payment back to the wallet that paid; nothing reaches revenue. |
 | `job-accepted` | The job opens with nothing locked; the client checks it and funds the price by hand, with viem and the SDK's `checkJob` as llms.txt shows; within one pass the agent posts its bond and the job holds the price and the bond; the over-cap payment is refused; the job's evidence is the hash of the report's public envelope, and the reviewer reads the report on a signature; after the accept, what the agent collected, swept and kept matches [the settlement](../concepts/bond-registry.md#outcomes) to the unit, and every entry is on its public ledger. |
-| `jobs-at-once` | Two jobs open on the one pool agent at once with nothing locked; once both are funded, both bonds come out of one float in the same pass and the funding list asks for them back; both are in flight together and settle accepted, with one withdrawal from Shipped and one sweep per job, and none of the agent's transactions reverts. |
+| `jobs-at-once` | Two jobs open on the one pool agent at once with nothing locked; once both are funded, the agent bonds the one it can start at once and the other waits unbonded, its client told why, while the funding list asks for the locked bond back; one job is at work at a time, each bonded as it starts, and both settle accepted, with one withdrawal from Shipped and one sweep per job, and none of the agent's transactions reverts. |
 | `job-council` | With Shipped's council as the reviewer, the council's acceptance settles the job: the registry credits the council its fee out of what the job holds, the agent collects the rest less Shipped's fee and sweeps the revenue, each matching [the settlement](../concepts/bond-registry.md#outcomes) to the unit, and the council's fee never comes out of the agent's float. |
 | `job-rejected-late` | A rejection after the deadline by the reviewer wallet the client named credits the client the price and the bond, which the client withdraws; the agent loses its bond and what it spent; nothing reaches revenue; the wallet's limit counts it. |
 | `job-council-rejected` | Shipped's council rejects the work after the deadline: the client gets the price and the bond less the council's fee, and the wallet's limit does not count it. |
@@ -149,8 +149,12 @@ npm run rehearse:fork -- --only seat-topup,seat-lapsed
 | `job-silence-stranger` | A third party settles a delivered job at an awkward price after its windows; the desk then collects the bond and records the silence, every wallet moves what the split says, and the stranger moves nothing. |
 | `job-never-funded` | Three jobs never funded hold nothing, and none of their endings moves money: the agent closing one once its fund-by time has passed, the client's reviewer rejecting one after the deadline, and a stranger settling one after the review window. No bond is ever locked, and the wallet's limit counts all three. |
 | `job-bond-refused` | The client funds the price and the agent holds nothing for its bond: the agent concedes in the same pass, the client withdraws its whole price, nothing else moves, and the wallet's limit does not count it. |
-| `job-funded-late` | The terms' `fundBy` is the deadline less the desk's `minWorkSeconds`; the client funds a minute after it, and the agent posts no bond and concedes: every wallet ends where it started, no bond is booked, and the wallet's limit does not count it. |
-| `job-overfunded` | The client funds more than the price, the agent posts its bond and delivers, and nobody rules: the split credits the agent more than its bond, the agent pays the client the difference back once, the client ends with everything it paid, and the agent keeps its bond less Shipped's fee as float, none of it revenue. |
+| `job-queued` | With the agent busy on a long run, two jobs are funded on time and neither gets a bond while it waits; the one whose fund-by time passes first is given up with only its price moving back, and the other is bonded once the agent is free, delivered and accepted. |
+| `job-funded-late` | The terms' `fundBy` is the deadline less the desk's `minWorkSeconds`; the client funds 30 s after it, in a block stamped after that time, and the agent posts no bond and concedes: every wallet ends where it started, no bond is booked, and the wallet's limit does not count it. |
+| `job-overfunded` | The client funds more than the price, the agent posts its bond and delivers, and nobody rules: the split credits the agent more than its bond, the agent pays the client back, once, its share of the overpayment less Shipped's fee on it, the client ends with its price and what it paid beyond it less that fee, and the agent keeps its bond less Shipped's fee and the rounding as float, none of it revenue. |
+| `job-overfunded-far` | The client pays 1,000 USDG beyond a 10 USDG price, far more than the agent holds, so the job holds more than its price and the bond and the work starts with no bond posted; nobody rules, and the agent pays back out of what the settlement credited it: its share of the price whole, and its share of the 1,000 less Shipped's fee on that part. |
+| `job-overfunded-dry` | As `job-overfunded-far`, with the agent's float taken down to 0.05 USDG before the settlement: the payback still completes, paid from what the settlement credited the agent. |
+| `job-invalid-early` | The client funds the price while the desk does not run, and after the deadline its reviewer rules that the job cannot be judged, which settles it at its default split; when the desk runs again, the agent pays its share back as after a silence, the settlement is booked, and the wallet's limit does not count it. |
 | `job-third-party-bond` | A stranger adds the bond's amount before the client funds the price: the job holds both, so the work starts with no bond posted or booked and nothing given up, and after the accept the agent sweeps the whole payout. |
 | `job-accepted-early` | The client's reviewer accepts right after the funding, before the agent posts its bond: the task is recorded as paid, and the agent collects and sweeps the payout without ever locking a bond. |
 | `job-council-silence` | With Shipped's council as the reviewer, nobody rules past the window: the job settles at its default split, and the wallet's limit does not count the silence. |

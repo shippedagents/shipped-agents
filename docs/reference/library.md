@@ -186,7 +186,8 @@ and check it with Shipped's SDK, fund it. Returns `{ hire, task }`.
 The checks before signing compare the quote with your request and with the terms the desk serves at `termsHash`
 (which must hash to it), and the typed data with the desk's chain, registry and terms. The reviewer fee must be the
 council's fee as Shipped's SDK states it (zero for a reviewer wallet), the agent's bond exactly the share of the
-price the desk publishes as `workerBondBps`, the default split on silence exactly the one that returns the price to
+price the desk publishes as `workerBondBps`, which may be at most 2,000 basis points (a fifth of the price) whatever
+the desk publishes, the default split on silence exactly the one that returns the price to
 you and the bond to the agent (`silenceSplitBps`), the time to fund by (`fundBy`) before the deadline and, when the
 desk publishes `minWorkSeconds`, exactly that long before it, and the review window the desk's `reviewWindow`. Anything that differs throws `CheckFailed` naming the check, and nothing is signed. A quote with less than 60
 seconds left throws `QuoteExpired`.
@@ -197,7 +198,7 @@ refuses throws `CheckFailed` (`job`). The check is the SDK's `checkJob`, except 
 yet passes, as long as it names exactly the agreed bond (`bond_not_agreed` otherwise), and a default split up to the
 agreed bond's share passes (`src/jobs.ts`). Past the agreement's `fundBy` the call funds nothing and throws
 `ShippedError` with code `too_late`: the agent no longer takes the job. The client funds the price alone; the agent
-posts its bond once the payment lands. A job that already holds the price on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
+posts its bond once the payment lands and it can start the work. A job that already holds the price on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
 returns it as it is.
 
 Funding sends transactions, so the wallet needs USDG and a little ETH on Robinhood Chain. Errors from the chain or the
