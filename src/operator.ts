@@ -199,7 +199,9 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
       const rotation = await pool.rotate(agent.row.agent_id);
       return c.json({ agentId: agent.row.agent_id, from: rotation.from, to: rotation.to, keyName: rotation.keyName, steps: rotation.steps });
     } catch (error) {
-      if ((error as { code?: string }).code === "busy") throw new DeskError(409, "busy", (error as Error).message);
+      const code = (error as { code?: string }).code;
+      if (code === "busy") throw new DeskError(409, "busy", (error as Error).message);
+      if (code === "needs_gas") throw new DeskError(409, "needs_gas", (error as Error).message);
       throw new DeskError(502, "rotation_incomplete", `The rotation stopped: ${(error as Error).message.slice(0, 300)} Run it again: it carries on from the step it reached.`);
     }
   });

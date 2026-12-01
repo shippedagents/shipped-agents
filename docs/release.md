@@ -282,21 +282,28 @@ bound to the old wallet (409 `busy`), and for a retired agent (409 `retired`). O
 first, so a rotation cut short finishes with the same key, and then, reading the chain before each step:
 
 1. creates the new key, sealed, inside the CVM;
-2. transfers the agent's ERC-8004 identity from the old key to the new one (the transfer clears the agent wallet);
-3. moves the old key's USDG to the new key;
-4. moves its gas, less the fee for that transfer, when the balance is more than twice that fee;
-5. sets the new key as the agent wallet with `setAgentWallet`, signed by the new key itself (EIP-712, domain
+2. reads the old key's tokens and ETH on every other chain agents pay on, and stops before anything moves when it
+   holds tokens there and too little ETH to send them (409 `needs_gas`, naming the chain, the balances and the ETH to
+   send to the old address);
+3. transfers the agent's ERC-8004 identity from the old key to the new one (the transfer clears the agent wallet);
+4. moves the old key's tokens on Robinhood Chain (USDG, and any other its spending caps cover) to the new key;
+5. moves its gas, less the fee for that transfer, when the balance is more than twice that fee;
+6. on every other chain agents pay on, moves its tokens and then its ETH the same way (on Base the fee includes the
+   L1 data fee);
+7. sets the new key as the agent wallet with `setAgentWallet`, signed by the new key itself (EIP-712, domain
    `ERC8004IdentityRegistry` version 1 on chain 4663, valid until 240 seconds after the latest block's time);
-6. names the desk as provider again, with the desk's signature, sent from the new key (an owner change clears it);
-7. records fresh evidence for the new wallet, which the desk sends;
-8. retires the old key, which stays sealed under `keys/retired/` in case funds arrive later.
+8. names the desk as provider again, with the desk's signature, sent from the new key (an owner change clears it);
+9. records fresh evidence for the new wallet, which the desk sends;
+10. retires the old key, which stays sealed under `keys/retired/` in case funds arrive later.
 
-That is up to five transactions from the agent's wallets and one from the desk. The answer lists the steps taken;
+That is up to five transactions from the agent's wallets on Robinhood Chain, one for each token and one for the ETH on
+each other chain where the old key holds them, and one from the desk. The answer lists the steps taken;
 [Operate a desk](operate/operations.md#rotate-an-agents-wallet) shows one.
 
 If a step fails, the desk answers 502 `rotation_incomplete` with the reason; run the same command again and it carries
 on from the step it reached. Rotation was rehearsed against the live Identity Registry on a fork of Robinhood Chain
-(`SA_FORK_TEST=1 npm test`) and run from `ops rotate` on a development desk on a fork.
+(`SA_FORK_TEST=1 npm test`), with a local chain under Base's chain id holding the agent's USDC, and run from
+`ops rotate` on a development desk on a fork.
 
 ## Backup and restore
 

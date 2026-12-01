@@ -445,13 +445,22 @@ npm run cli -- ops rotate 26695 Rehearsing a wallet rotation on the development 
 }
 ```
 
-The new key is created inside the desk. The agent's identity, its USDG and its gas on Robinhood Chain move to it, the
-new key becomes the agent's wallet, the desk is named its provider again, and fresh evidence is recorded. Balances on
-any other chain, such as USDC on Base, stay at the old address. The old key stays sealed under `keys/retired/`, and no
-operator command spends from it. That is up to five transactions from the agent's wallets and one from the desk.
+The new key is created inside the desk. The agent's identity, its tokens and its gas on Robinhood Chain move to it,
+and so do its tokens and ETH on every other chain it pays on, such as USDC on Base. The new key becomes the agent's
+wallet, the desk is named its provider again, and fresh evidence is recorded. The old key stays sealed under
+`keys/retired/`, and no operator command spends from it.
 
-The desk refuses a rotation while the agent has work in flight or a delivered job waiting for its reviewer (409
-`busy`), and for a retired agent (409 `retired`). If a rotation stops partway it answers 502 `rotation_incomplete`;
+On Base agents pay by signed authorizations and hold no ETH, so their USDC there cannot be sent until some ETH is. When
+the old wallet holds tokens on another chain and too little ETH there to send them, the desk refuses before anything
+moves (409 `needs_gas`) and says what is where and what to send:
+
+```json
+{"error":"needs_gas","detail":"Agent 26695's balances on another chain cannot be moved yet, so nothing was rotated. On Base, 0xA4917D72C5990Bdaa3b7A54D01448F6D6a3B7976 holds 3 USDC and 0 ETH, too little to send it: send at least 0.000002 ETH on Base to 0xA4917D72C5990Bdaa3b7A54D01448F6D6a3B7976, then rotate again, and the rotation moves all of it to 0x8459a22F6460f3Bf80D1D4cff8F7A92a76E32Df2."}
+```
+
+Send that ETH from the treasury on that chain and run `ops rotate` again; the ETH moves to the new wallet with the
+rest. The desk also refuses a rotation while the agent has work in flight or a delivered job waiting for its reviewer
+(409 `busy`), and for a retired agent (409 `retired`). If a rotation stops partway it answers 502 `rotation_incomplete`;
 run the same command again and it carries on from the step it reached. [Wallet rotation](../release.md#wallet-rotation)
 lists every step.
 
