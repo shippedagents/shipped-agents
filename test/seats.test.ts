@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAddress, type Address, type Hex, type PrivateKeyAccount } from "viem";
@@ -20,7 +20,8 @@ import type { Terms } from "../src/quote.ts";
 import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
 import { notebookRoot } from "../src/notes.ts";
-import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { recipeOf } from "../src/figure/claim.ts";
+import { deskWorld, KIT, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
 const DAY = 86_400;
@@ -809,3 +810,21 @@ function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): En
     file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [], secrets: id === "partner-desk" ? ["PARTNER_API_KEY"] : [], ...(publisher ? { publisher } : {}) })),
   ];
 }
+
+test("a renewal keeps the seat's agent whatever its request names, and no new order gets that agent", async () => {
+  const figure = { seed: randomUUID(), kit: KIT.version };
+  const { client, agentId, holding } = await buy(undefined, { figure });
+  assert.equal(d.store.figures.holder(recipeOf(KIT, figure))?.agent_id, agentId, "the seat's hire holds its agent");
+  await d.travel(holding().ends_at - now() - 6 * DAY);
+  for (const asked of [undefined, { seed: randomUUID(), kit: KIT.version }, figure]) {
+    const q = await d.quote({ product: "seat", client: client.address, brief, agentId, ...(asked ? { figure: asked } : {}) });
+    assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, `asked for ${JSON.stringify(asked)}`);
+  }
+  const { q } = await renew(client, agentId);
+  assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, "the renewal is recorded with the seat's agent");
+  await d.addAgent("seat");
+  const other = await d.client(20_000_000n);
+  const res = await d.post("/v1/quotes", { product: "seat", client: other.address, brief, figure });
+  assert.equal(res.status, 409);
+  assert.equal(((await res.json()) as { error: string }).error, "figure_taken");
+});
