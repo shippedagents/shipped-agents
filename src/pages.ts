@@ -11,7 +11,7 @@ import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type C
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
 import type { Books } from "./ledger.ts";
 import { agentSvg, moneyIn } from "./figure/svg.ts";
-import type { Kit } from "./figure/kit.ts";
+import { isSeed, type Kit } from "./figure/kit.ts";
 import { markSvg } from "./mark.ts";
 import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
@@ -500,7 +500,7 @@ export function pages(options: PagesOptions) {
     const row = termsHash ? store.quotes.byTermsHash(termsHash) : null;
     if (!row) return null;
     const terms = JSON.parse(row.terms) as { figure?: { seed: string; kit: number }; skills?: string[]; uploads?: unknown[] };
-    if (!terms.figure) return null;
+    if (!terms.figure || !isSeed(terms.figure.seed) || !Number.isInteger(terms.figure.kit)) return null;
     const task = store.tasks.forQuote(row.id);
     const lit = Boolean(task && moneyIn({ product: task.product, state: task.state, outcome: task.outcome, fundedAt: task.funded_at }));
     return { seed: terms.figure.seed, kit: terms.figure.kit, fittings: (terms.skills?.length ?? 0) + (terms.uploads?.length ?? 0), lit };

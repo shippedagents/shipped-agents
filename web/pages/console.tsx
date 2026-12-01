@@ -60,7 +60,7 @@ function seatFigure(agentId: string) {
   return terms?.figure ? draftFigureOf({ id: terms.figure.seed, kit: terms.figure.kit }) : null;
 }
 
-/** The step whose answer brings each piece of the agent: its light lifts off that step's line. */
+/** The step whose answer brings each piece of the agent: its light lifts off the field answered there. */
 const STEP_OF: Record<Piece | "core", StepKey> = { head: "brief", torso: "brief", arms: "skills", shoulders: "skills", fitting: "skills", hips: "terms", legs: "terms", core: "wallet" };
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
