@@ -1,6 +1,6 @@
 import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
 import type { AgentPool } from "./agents.ts";
-import { MIN_GAS } from "./agents.ts";
+import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas } from "./agents.ts";
 import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
@@ -88,7 +88,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   const bonds = bond > 0n && perDay / bond > 1n ? perDay / bond : 1n;
   for (const agent of pool.all()) {
     if (agent.row.status === "retired") continue;
-    await gas(agent.account.address, MIN_GAS, `agent ${agent.id}: gas`);
+    // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
+    // (src/desk.ts), so its floor covers as many jobs as its bonds do, each with the longest brief, at what gas costs now.
+    const jobs = agent.row.kind === "pool" ? bonds * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * (await gasFee(chains.reads).catch(() => 0n)) : 0n;
+    await gas(agent.account.address, jobs > MIN_GAS ? jobs : MIN_GAS, jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);
       const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;

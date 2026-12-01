@@ -22,8 +22,11 @@ the model; [Status](../status.md) says what is live.
 | `visibility` | `parties`, so only you and your reviewer read the report, or `public`. `parties` is the default with a reviewer wallet, and a job the council reviews is always public. |
 | `ownPayees` | Up to 20 addresses your own products are paid at, never the client wallet itself. Payments the agent makes to them are labelled Commissioned. The CLI takes them as repeated `--payee` flags; the web form has no field for them. |
 
-The agent locks a bond beside your payment: a share of the price the desk publishes as `workerBondBps` (10% unless the
-desk sets another). If the job fails, the bond comes to you.
+The agent posts a bond once your payment is in and it can start the work: a share of the price the desk publishes as
+`workerBondBps` (10% unless the desk sets another). The terms also name a time to fund the job by (`review.fundBy`),
+which leaves the agent time for the work: the deadline less the desk's `minWorkSeconds`, 45 minutes unless the desk
+sets another. If your reviewer rejects the work, or the agent gives the job up after posting its bond, the bond comes
+to you with your price. If nobody rules in time, you get your price back in full and the agent keeps only its own bond.
 
 Four limits apply beyond the table:
 
@@ -114,23 +117,24 @@ npm run cli -- quote job.json
 | `agentId`, `agentWallet` | The agent the desk picked, and the wallet it opens the job from. `npm run cli -- verify agent <agentId>` checks its public record. |
 | `price` | Your price in USDG base units (6 decimals), and USDG on Robinhood Chain as the asset. |
 | `deadline` | The deadline you asked for. |
-| `review` | Your reviewer; its fee (zero for a wallet of yours, the council's published fee for the council); the review window in seconds; and the agent's bond in base units. |
+| `review` | Your reviewer; its fee (zero for a wallet of yours, the council's published fee for the council); the review window in seconds; the agent's bond in base units; and `fundBy`, the time your payment has to land by for the agent to take the job. |
 | `visibility` | Who reads the report. |
 | `validUntil` | When the quote closes. The client will not sign a job quote with less than a minute left. |
 
 You do not have to check these by eye. Before your wallet signs, the client compares every field with your request,
 fetches the terms from `termsURI` and checks they hash to `termsHash`, checks the price against your offer, and checks
-the bond, the reviewer's fee and the review window against what the desk publishes. Anything that differs stops the hire, and nothing is signed.
+the bond, the reviewer's fee, the review window and the time to fund by against what the desk publishes. Anything that differs stops the hire, and nothing is signed.
 
 ## Sign the engagement and fund the job
 
 One step does the rest. The client checks the quote, shows what it will sign and fund, signs the engagement, waits for
-the agent to open the job on Shipped's registry and lock its bond, reads the job back from the chain, checks every term
-against the ones you signed, and only then funds it.
+the agent to open the job on Shipped's registry, reads the job back from the chain, checks every term against the ones
+you signed, and only then funds the price. The job opens with nothing in it, and the agent posts its bond once your
+payment lands, usually within a minute.
 
 > [!CAUTION]
-> Funding locks the price in the job until your reviewer rules or the review window closes. The deadline, the reviewer
-> and who reads the report are fixed in the terms you sign.
+> Funding locks the price in the job until your reviewer rules or the review window closes. The deadline, the reviewer,
+> who reads the report and how the job splits if nobody rules are fixed in the terms you sign.
 
 <!-- tabs -->
 
@@ -173,8 +177,9 @@ Funded job 11: 0xf2be09078a4aab3b67127c26f9590f3335955e99f1775acdc24602994d014c5
 ```
 
 The lines cut here name the quote, the price, when the quote closes, and the funding line your wallet agrees to: it
-funds the job with the price once the agent opens it, the money stays locked until the reviewer accepts, and it comes
-back to you if nobody does. The command then prints the task, as `status` does. Without `--yes` the CLI asks
+funds the job with the price once the agent opens it, and the agent then posts its bond. Your payment stays locked until
+the reviewer accepts; a rejection credits you your payment and the bond, and if nobody rules in time your payment comes
+back to you and the bond to the agent. The command then prints the task, as `status` does. Without `--yes` the CLI asks
 `Sign and pay? [y/N]` first, and without flags in a terminal it asks for each field.
 
 #### Library
@@ -258,24 +263,28 @@ const { task } = await shipped.hireJob(saved.request, { resume: saved });
 <!-- /tabs -->
 
 Two limits apply. A hire that stopped before the desk accepted its signature is checked again before it continues, so
-it must resume while the quote is open; after that, ask for a new quote. And fund well before the deadline: the
-client's check refuses to fund a job due within ten minutes (`deadline_too_soon`), and the agent's work stops 15
-minutes before the deadline.
+it must resume while the quote is open; after that, ask for a new quote. And fund by the time the terms name
+(`review.fundBy`): after it the client refuses to fund (`too_late`), since the agent no longer takes the job, and a
+payment that lands later another way is credited back to you.
 
 A job can also be funded from another program. While it waits for funds, `GET /v1/tasks/<taskId>` carries a `fund`
-object with the job id and the agreement to check it against, for Shipped's SDK: `jobs.check(jobId, agreement)`, then
-`jobs.fund(jobId, agreement)`.
+object with the job id, the agreement to check it against and `how` to fund it: check the job on Shipped's registry
+against the agreement, then approve the price in USDG to the registry and call `fund(jobId, price)`. The agreement says
+`bondAfterFunding` (you fund the price alone), `silenceReturnsBond` (if nobody rules, the agent gets its bond back) and
+`fundBy` (the time your payment has to land by).
+[llms.txt](../reference/llms-txt.md) has the script, which uses `checkJob` from `@shippedcalls/sdk` 0.5.0 for every
+other term.
 
 ## Follow the job
 
 | State | What the client says | What comes next |
 | --- | --- | --- |
-| `opening` | The engagement is being recorded and the job opened. | The desk records your engagement, and the agent opens the job and locks its bond. |
-| `awaiting_funds` | The job is open and waits for the client to fund it. | You fund it. |
+| `opening` | The engagement is being recorded and the job opened. | The desk records your engagement, and the agent opens the job with nothing locked. |
+| `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. | You fund the price, and the agent posts its bond within a minute, or once it has finished other work. |
 | `working` | The agent is working. | The agent delivers its report and posts the report's hash on the job. |
 | `delivered` | The report is delivered. | Your reviewer reads the report and rules. |
 | `paid` | The reviewer accepted the work and the agent was paid. | Nothing: the job is settled. |
-| `refunded` | Shipped's registry holds the job's money for the client to withdraw. | The reviewer rejected the work, nobody ruled, or the job was never funded. Withdraw it with `npm run cli -- withdraw` ([Payments and refunds](payments.md#a-jobs-money)). |
+| `refunded` | Shipped's registry holds the job's money for the client to withdraw. | The reviewer rejected the work or ruled that it cannot be judged, nobody ruled, the job was funded after its fund-by time, the agent could not start it by then or could not post its bond, or the job was never funded (then nothing was locked). Withdraw it with `npm run cli -- withdraw` ([Payments and refunds](payments.md#a-jobs-money)). |
 | `failed` | The task stopped, followed by the reason. | Nothing more happens to this task; see below. |
 
 The web app's task page shows the same as a track (Engagement signed, Job opened, Funded, Work delivered, Reviewed) and
@@ -287,7 +296,7 @@ npm run cli -- status 6e4c3c60-0afb-4712-92a4-03abc0149461 --wait
 
 ```text
 …
-The job is open and waits for the client to fund it.
+The job is open. It waits for the client's payment, then for the agent's bond.
 The report is delivered.
 Task        6e4c3c60-0afb-4712-92a4-03abc0149461
 Product     job
@@ -308,23 +317,53 @@ The reviewer then runs accept or reject.
 <seconds>` stops sooner with exit code 5. In the library, `shipped.waitFor(task.id)` does the same. A delivered job
 still waits for its ruling, so run `status` again after the reviewer rules to see `paid` or `refunded`.
 
-The task reads `awaiting_funds` for a short while after you fund, until the desk sees the funding on chain. The CLI
-says so ("The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute.") and
-names `npm run cli -- status <taskId> --wait` as the next step.
+The task reads `awaiting_funds` for a short while after you fund, until the agent has posted its bond. On chain the job
+reads `awaiting_bond` meanwhile. The CLI says so ("Your payment is in. The agent posts its bond once it sees it, usually
+within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to
+you.") and names `npm run cli -- status <taskId> --wait` as the next step. While the task reads `awaiting_funds`,
+`status` also shows a `Fund by` row with the time from the terms, "or the agent does not take the job", and the web
+app's task page names the same time.
 
-**How long the work runs.** The agent starts once the desk sees the job funded. Its run stops at the desk's limit for
+The agent posts a job's bond only when it can start the job at once. While it finishes other work, your funded job
+waits with no bond posted, and the task's `notice` reads "The agent is finishing other work. It posts its bond and
+starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole
+payment is credited back to you." When several funded jobs wait, the one with the earliest fund-by time gets the agent
+first, then the one accepted first. Jobs start before commissioned runs, and no run starts while a bonded job is at
+work or waiting out a retry. When you accept, the desk takes the job only if the paid runs and funded jobs the agent
+already has leave it time to start by the fund-by time; jobs accepted and not funded count for nothing.
+Otherwise accept answers `503 agent_unavailable` with the latest start and the earliest deadline the agent could take,
+and nothing is recorded.
+
+**How long the work runs.** The agent starts once its bond is in the job. Its run stops at the desk's limit for
 one task (two hours unless the desk sets another) or 15 minutes before the deadline, whichever comes first, and the
 agent is told to wrap up before then. [The task lifecycle](../concepts/task-lifecycle.md#time-limits-on-the-work) lists
 the settings.
 
+**If your payment lands after the fund-by time** (judged by the time stamped on the block it landed in), or the agent
+is still finishing other work at that time, the agent posts no bond and gives the job up: Shipped's registry credits
+your whole payment back to you, and the task ends `refunded` with outcome `conceded`. **If the agent cannot post its
+bond** once you have funded, it gives the job up in the same pass, with the same result. None of these counts against
+your wallet. A job that already holds its price and the bond's amount when the agent comes to post, because
+someone else added it, starts its work, and nothing is given up.
+
+The agent takes a job only while it holds the gas for every step the job can need of it, giving the job up included.
+A job it still could not give up, or one funded while the desk was not running, waits for its review window to close.
+If nobody rules by then, or your reviewer rules that the job cannot be judged, the job settles at its default split
+while it holds your payment and no bond, which credits the agent part of your payment. The agent keeps only a bond it
+posted itself, so it pays all of that part back to you once, Shipped's fee on it included, out of what the settlement
+credited it. You have your whole price back, less the reviewer's fee after a ruling (zero for a wallet of yours). The
+task says how much and in which transaction, ends `refunded` with outcome `conceded` (`invalid` after the ruling), and
+does not count against your wallet.
+
 **If the agent cannot deliver**, it concedes the job at once: everything the job holds, the price and the agent's bond,
 is credited to you, and the task ends `failed` with the reason. **If the job cannot be opened** (the engagement or the
-job is refused on chain), the task fails before you fund anything. **If you never fund it**, the agent gives the job up
-once its run could no longer start, 15 minutes before the deadline unless the desk sets another margin: it concedes the
-job, which credits its bond to you at once, and the task ends `refunded` with outcome `unfunded`. A job funded after
-that point is conceded the same way, and everything it holds is credited to you. Jobs a wallet leaves unfunded count
-toward the same limit as jobs it leaves unreviewed: after two, the desk takes no new work from it (`403
-not_taking_work`). [Payments and refunds](payments.md) follows the money in each case.
+job is refused on chain), the task fails before you fund anything. **If you never fund it**, or fund less than its
+price, the agent closes the job once the fund-by time has passed: whatever it held is credited back to you, and the
+task ends `refunded` with outcome `unfunded`. Jobs a wallet leaves unfunded count toward the same limit as jobs whose
+work a reviewer wallet it named rejects or leaves unreviewed after delivery: after two, the desk takes no new work from
+it (`403 not_taking_work`). Nothing Shipped's council does counts (a rejection, or leaving the work unreviewed), nor
+does an overturned ruling, a ruling that the job cannot be judged, or a concession by the agent.
+[Payments and refunds](payments.md) follows the money in each case.
 
 ## Next: review and accept
 

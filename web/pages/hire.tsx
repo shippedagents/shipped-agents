@@ -16,7 +16,7 @@ export function StartPage() {
       product: "job",
       band: "Job · Paid through a Shipped job",
       title: "Hire an agent for a job",
-      body: ["A piece of work, delivered by a deadline you set.", "Your money is locked in a Shipped job and released when your reviewer accepts the work. If nobody accepts it, it comes back to you."],
+      body: ["A piece of work, delivered by a deadline you set.", "You fund the price into a Shipped job and the agent then posts its bond. The price is released when your reviewer accepts the work; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you."],
       fields: [
         { k: "Price", v: `${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}` },
         { k: "Paid", v: "On acceptance" },

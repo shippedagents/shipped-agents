@@ -1,4 +1,4 @@
-import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type Transport } from "viem";
+import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type PublicClient, type Transport } from "viem";
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
 import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
@@ -7,6 +7,7 @@ import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { evidenceHashOf } from "./evidence.ts";
+import { withBondAfterFunding, type BondJobs } from "./jobs.ts";
 import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
@@ -20,12 +21,39 @@ export interface Agent {
   id: bigint;
   row: AgentRow;
   account: PrivateKeyAccount;
-  /** The Shipped SDK as this agent's wallet: it opens jobs as worker and collects what they pay. */
-  shipped: CallsClient;
+  /** The Shipped SDK as this agent's wallet: it opens jobs as worker, posts their bonds and collects what they pay. */
+  shipped: Omit<CallsClient, "jobs"> & { jobs: BondJobs };
 }
 
 /** Enough for registering, naming the provider and opening a few jobs at Robinhood Chain's gas prices. */
 export const MIN_GAS = 50_000_000_000_000n;
+
+/**
+ * Gas units to open a job whose title and milestone (its brief with the tag) take `bytes` bytes on Shipped's registry,
+ * with the quarter every send adds to its estimate. Measured on forks of Robinhood Chain: 483,038 for 266 bytes,
+ * 1,653,348 for 1,873 and 1,779,782 for 1,950, between 690 and 770 a byte, a little more for a wallet's first job.
+ */
+export const openGas = (bytes: number) => ((340_000n + 780n * BigInt(bytes)) * 5n) / 4n;
+/** The most a job's title (96 characters, up to 4 bytes each) and milestone (what the registry holds) can take. */
+export const MAX_OPEN_BYTES = 96 * 4 + 2_048;
+/**
+ * Gas units an open job can take of its agent after that, measured the same way: approving and funding the bond
+ * (57,976 and 75,343), posting the evidence (29,141, more for a longer link) and conceding it (195,981).
+ */
+export const JOB_GAS = 450_000n;
+/** Of a job's gas, what giving it up takes. */
+export const CONCEDE_GAS = 250_000n;
+/** A USDG transfer (43,466 on the fork), such as paying a client back. */
+export const PAYBACK_GAS = 60_000n;
+
+/** What one unit of gas can cost the agent now: the most a send may pay, or the chain's price where it has no base fee. */
+export async function gasFee(reads: PublicClient): Promise<bigint> {
+  try {
+    return (await reads.estimateFeesPerGas()).maxFeePerGas;
+  } catch {
+    return reads.getGasPrice();
+  }
+}
 export const REATTEST_AFTER = 20 * 86_400;
 
 /**
@@ -62,7 +90,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     // A rotation gives the agent a new key: the cached account and SDK client belong to the old one.
     if (hit && hit.row.key_name === row.key_name) return { ...hit, row };
     const account = keys.load(row.key_name);
-    const shipped = createClient({ account, chainId: config.chainId, rpc: chains.urls, transport, maxJobFund: config.prices.jobMax });
+    const sdk = createClient({ account, chainId: config.chainId, rpc: chains.urls, transport, maxJobFund: config.prices.jobMax });
+    const shipped = { ...sdk, jobs: withBondAfterFunding(sdk.jobs, { reads: chains.reads, writes: chains.writer(account), chainId: config.chainId, maxFund: config.prices.jobMax }) };
     const agent = { id: BigInt(row.agent_id), row, account, shipped };
     cache.set(row.agent_id, agent);
     return agent;

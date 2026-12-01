@@ -34,7 +34,7 @@ const fund: string[] = [];
 const owed = new Map<string, bigint>();
 const jobs: ClientOptions["jobs"] = (signer) =>
   ({
-    get: async (id: string) => ({ id, funded: fund.includes(`fund ${id}`), state: fund.some((c) => c.startsWith(`accept ${id}`)) ? "paid" : "in_review" }),
+    get: async (id: string) => ({ id, funded: fund.includes(`fund ${id}`), escrow: fund.includes(`fund ${id}`) ? "11000000" : "0", state: fund.some((c) => c.startsWith(`accept ${id}`)) ? "paid" : "in_review" }),
     check: async () => ({ ok: true, problems: [] }),
     fund: async (id: string, agreement: { amount: bigint }) => {
       fund.push(`fund ${id}`);
@@ -86,14 +86,14 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   const reviewer = privateKeyToAccount(reviewerKey).address;
   await h.mint(privateKeyToAccount(clientKey).address, 10_000_000n);
   const t = terminal(clientKey);
-  const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]);
+  const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes"]);
   assert.equal(code, EXIT.ok, t.text());
   assert.match(t.text(), /Sign the engagement for the job "Market scan" with agent \d+/);
   assert.match(t.text(), /Total: 10 USDG\./);
   assert.match(t.text(), /Funded job \d+: 0x(ab){32}/);
-  assert.match(t.text(), /State +The job is funded\. The agent starts once the desk sees the funding on chain, usually within a minute\./);
+  assert.match(t.text(), /State +Your payment is in\. The agent posts its bond once it sees it, usually within a minute, and then starts\./);
   assert.match(t.text(), /^Follow it: npm run cli -- status [0-9a-f-]{36} --wait$/m);
-  assert.doesNotMatch(t.text(), /Fund it|--resume|waits for the client to fund it/, "a funded job is not offered for funding again");
+  assert.doesNotMatch(t.text(), /Fund it|--resume|waits for the client's payment/, "a funded job is not offered for funding again");
   assert.doesNotMatch(t.text(), new RegExp(clientKey.slice(2)), "the key is never printed");
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
@@ -423,7 +423,7 @@ test("a refused funding prints this product's own message, and the client withdr
   const address = privateKeyToAccount(key).address;
   await h.mint(address, 10_000_000n);
   const t = terminal(key, { sdk: broke });
-  assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "2h", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
+  assert.equal(await t.run(["hire", "job", "--title", "Gas scan", "--brief", "A one-page report on median gas for the past week, with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes"]), EXIT.refused, t.text());
   assert.match(t.text(), new RegExp(`^${address} holds 1 USDG, and funding job \\d+ needs 10 USDG\\. Nothing was funded\\. Add USDG to it and run the hire again\\.$`, "m"));
   assert.doesNotMatch(t.text(), /Something went wrong|\bCall\b|CALLS_/);
 
@@ -434,7 +434,7 @@ test("a refused funding prints this product's own message, and the client withdr
   const stopped = terminal(null);
   assert.equal(await stopped.run(["status", taskId]), EXIT.ok, stopped.text());
   assert.match(stopped.text(), /^State +The task stopped: Stopped by the operator: the client asked to cancel\.$/m);
-  assert.match(stopped.text(), /^The job was given up on Shipped, so its registry holds the agent's bond for the client, and the price too if the job was funded\. Withdraw it from the client's wallet: npm run cli -- withdraw$/m);
+  assert.match(stopped.text(), /^The job was given up on Shipped, so its registry holds what the job held for the client: the price if it was funded, and the agent's bond if it was posted\. Withdraw it from the client's wallet: npm run cli -- withdraw$/m);
 
   owed.set(address, 11_000_000n);
   const w = terminal(key, { interactive: true, answers: ["y"] });

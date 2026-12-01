@@ -83,10 +83,11 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
 export function signSteps(terms: Terms, till: string | null, chain: string): { title: string; body: string }[] {
   const engagement = { title: "Sign the engagement", body: `An EIP-712 signature over the agent, your wallet, the desk, the dates and the terms' hash. The desk records it on the Engagement Registry on ${chain}, where it names your wallet as the client. It moves no money.` };
   if (terms.product === "job") {
+    const later = terms.review?.bondAfterFunding === true;
     return [
       engagement,
-      { title: "Wait for the agent to open the job", body: "The agent opens the Shipped job and puts up its bond. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." },
-      { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas. The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and comes back to you if nobody does.` },
+      { title: "Wait for the agent to open the job", body: later ? "The agent opens the Shipped job. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." : "The agent opens the Shipped job and puts up its bond. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." },
+      { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas.${later ? ` The agent then posts its ${usdg(terms.review!.workerBond)} bond, usually within a minute, or gives the job up and your payment is credited back.` : ""} The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and ${later ? "your payment comes" : "comes"} back to you if nobody does.` },
     ];
   }
   return [

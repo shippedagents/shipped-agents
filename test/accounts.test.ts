@@ -56,7 +56,7 @@ const reviewer = fresh().address;
 let poolId: string;
 let float: bigint;
 let seatId: string;
-type Job = { price: bigint; bond: bigint; deadline: number; reviewerFee: bigint; verifier: Address; funded: boolean; evidenced: boolean; collected: boolean };
+type Job = { price: bigint; bond: bigint; deadline: number; reviewerFee: bigint; verifier: Address; funded: boolean; bonded: boolean; evidenced: boolean; collected: boolean };
 const jobs = new Map<string, Job>();
 const ids = { job: "", council: "", run: "", refunded: "", seat: "" };
 const clients: Record<string, PrivateKeyAccount> = {};
@@ -106,14 +106,19 @@ function shippedJobs() {
   return {
     open: async (input: { amount: bigint; workerBond: bigint; deadline: number; reviewer: Address | "council"; reviewerFee: bigint }) => {
       const id = String(7 + jobs.size);
-      jobs.set(id, { price: input.amount, bond: input.workerBond, deadline: input.deadline, reviewerFee: input.reviewerFee, verifier: input.reviewer === "council" ? COUNCIL : input.reviewer, funded: false, evidenced: false, collected: false });
-      const hash = await asAgent.writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [DEEDS, input.workerBond] });
-      await d.w.reads.waitForTransactionReceipt({ hash });
-      return { id, tx: { hash } };
+      jobs.set(id, { price: input.amount, bond: input.workerBond, deadline: input.deadline, reviewerFee: input.reviewerFee, verifier: input.reviewer === "council" ? COUNCIL : input.reviewer, funded: false, bonded: false, evidenced: false, collected: false });
+      return { id, tx: { hash: `0x${id.padStart(64, "0")}` } };
     },
     get: async (id: string) => {
       const j = jobs.get(id)!;
-      return { id, state: j.evidenced ? "paid" : j.funded ? "in_progress" : "awaiting_funds", funded: j.funded, deadline: j.deadline };
+      return { id, state: j.evidenced ? "paid" : j.funded ? (j.bonded ? "in_progress" : "awaiting_bond") : "awaiting_funds", funded: j.funded && j.bonded, escrow: ((j.funded ? j.price : 0n) + (j.bonded ? j.bond : 0n)).toString(), deadline: j.deadline };
+    },
+    postBond: async (id: string) => {
+      const j = jobs.get(id)!;
+      const hash = await asAgent.writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [DEEDS, j.bond] });
+      await d.w.reads.waitForTransactionReceipt({ hash });
+      j.bonded = true;
+      return { id, amount: j.bond.toString(), tx: { hash } };
     },
     evidence: async (id: string, uri: string, hash: Hash) => {
       const tx = await asAgent.sendTransaction({ to: DEEDS, data: encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash]) });

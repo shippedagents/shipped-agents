@@ -4,9 +4,20 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { IllegalMove, MOVES, openStore, TASK_STATES, type NewTask } from "../src/store.ts";
+import { IllegalMove, MOVES, openStore, outcomeOf, TASK_STATES, type NewTask } from "../src/store.ts";
 
 const task = (over: Partial<NewTask> = {}): NewTask => ({ id: crypto.randomUUID(), product: "run", quote_id: crypto.randomUUID(), engagement_id: null, agent_id: "1", client: "0x00000000000000000000000000000000000000c1", job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "paying", ...over });
+
+test("a settled job's outcome tells a rejection from a ruling that it cannot be judged and from an overturned ruling", () => {
+  const ruled = (ruling: number, remainderBps: number, overturned = false, ruledBy = "0x00000000000000000000000000000000000000aa") => outcomeOf({ ruling, remainderBps, overturned, ruledBy });
+  assert.equal(ruled(1, 10_000), "accepted");
+  assert.equal(ruled(2, 0), "rejected");
+  assert.equal(ruled(4, 909), "invalid");
+  assert.equal(ruled(5, 0), "conceded");
+  assert.equal(ruled(6, 909, false, "0x0000000000000000000000000000000000000000"), "silence");
+  assert.equal(ruled(2, 0, true), "overturned", "an acceptance a panel reversed is not the client's rejection");
+  assert.equal(ruled(1, 10_000, true), "accepted", "a rejection a panel reversed pays the agent");
+});
 
 test("a task moves only along the lifecycle, and each move is recorded", () => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));

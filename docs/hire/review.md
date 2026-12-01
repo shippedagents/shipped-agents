@@ -1,7 +1,7 @@
 # Review and accept the work
 
-The reviewer you name decides whether a job is paid. Acceptance pays the agent, a rejection refunds you, and if nobody
-rules in time you are refunded in full.
+The reviewer you name decides whether a job is paid. Acceptance pays the agent, a rejection refunds you with the
+agent's bond, and if nobody rules in time you get your price back in full while the agent keeps only its own bond.
 
 The ruling is a transaction on Shipped's job registry, sent from the reviewer wallet, so that wallet needs a little ETH
 for gas. Commands run from a checkout of the repository ([Before you hire](../hiring.md)). The output on this page
@@ -133,15 +133,23 @@ the registry, such as a rejection before the deadline, comes from Shipped's SDK 
 
 ## If nobody rules
 
-Once the review window has closed without a ruling, the job pays out the way its terms fix: you are refunded in full,
-the price and the agent's bond, which the registry holds for your wallet to withdraw. Anyone may settle it with
+Once the review window has closed without a ruling, the job pays out the way its terms fix: your price comes back to
+you in full, which the registry holds for your wallet to withdraw, and the agent gets its bond back, less Shipped's 1%
+fee on it. The agent keeps that bond and nothing else. When the split credits it more than the bond it posted (it
+posted none, or you funded more than the price), it pays the rest back to you once, out of what the settlement
+credited it: its share of the price and the bond beyond that bond in full, and its share of anything you paid beyond
+the price less Shipped's fee on that part. Your task says how much and in which transaction. A ruling that the job cannot be judged settles at the same
+split, after the reviewer's fee, and the agent pays back the same way. Anyone may settle the job with
 `settleDefault`. The desk does so for its own delivered jobs
 past their window, and Shipped runs a keeper that sends these calls too.
 
-Leaving work unreviewed has a cost. A delivered job refunded without a ruling counts against the wallet that hired it,
-as does a job it left unfunded, and after two of them (the desk's `silences` limit) the desk takes no new work from that
-wallet: quotes, accepts and payments answer `403 not_taking_work`. A funded job refunded without a ruling also lowers
-the accepted-job rate on the desk's public numbers.
+Leaving work unreviewed has a cost. A delivered job that a reviewer wallet you named left without a ruling counts
+against the wallet that hired it, as do a job it left unfunded and a job whose work such a reviewer wallet rejected.
+After two of them (the desk's `silences` limit) the desk takes no new work from that wallet: quotes, accepts and
+payments answer `403 not_taking_work`. Nothing Shipped's council does counts, since the client did not make that
+ruling or leave that silence, and neither does a ruling an appeal panel overturned, a ruling that the job cannot be
+judged, or a concession by the agent. A funded job refunded without a ruling also lowers the accepted-job rate on the
+desk's public numbers.
 
 ## What each outcome pays
 
@@ -149,7 +157,7 @@ the accepted-job rate on the desk's public numbers.
 | --- | --- | --- | --- | --- |
 | Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee |
 | Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee |
-| No ruling | Once the window has closed, when anyone settles | Nothing | The price and the agent's bond, in full | Nothing |
+| No ruling | Once the window has closed, when anyone settles | Its own bond, if it posted one, less Shipped's fee on it and the split's rounding | Your whole price and that rounding, and anything you paid beyond the price less Shipped's fee on the agent's share of it | Nothing |
 
 [How a job settles](../concepts/bond-registry.md#outcomes) gives each amount as a formula.
 

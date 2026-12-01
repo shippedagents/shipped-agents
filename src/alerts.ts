@@ -8,7 +8,7 @@ import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "checkpoint_failing" | "backup_stale";
+export type AlertKind = "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "checkpoint_failing" | "backup_stale" | "job_made_good";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -33,12 +33,13 @@ const PENDING = 100;
 
 /**
  * The one place that decides what needs a person: stuck seat releases, a loop that keeps failing, till movements that
- * do not reach the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep
- * failing, and scheduled backups that stopped. Each pass compares what holds now with what held before: a new
+ * do not reach the chain, paused seat mail, funding floors not met or a job's agent short of gas, indexer lag,
+ * attestations and checkpoints that keep failing, scheduled backups that stopped, and clients an agent paid back, or
+ * still owes, for a job that settled before its bond. Each pass compares what holds now with what held before: a new
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
  * with the shared secret.
  */
-export function attention({ config, store, till, mail, pool, funding, indexer, backups, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
+export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
   config: Pick<Config, "publicUrl" | "alerts">;
   store: Store;
   till: Pick<Till, "stuck">;
@@ -49,6 +50,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   indexer?: () => Promise<{ ok: boolean; detail: string }>;
   /** The backup schedule: stale once its newest backup is older than twice `every`. */
   backups?: { every: number; dir: string; newest: () => number | null };
+  /** The worker's alerts about jobs (src/worker.ts): agents short of gas for a job's next step, clients paid back or owed. */
+  jobs?: () => { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[];
   log: Logger;
   send?: typeof fetch;
   now?: () => number;
@@ -86,6 +89,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       const key = `funding:${n.chain}:${n.token}:${n.address}`;
       alerts.push({ kind: "funding", key, detail: n.amount === null ? `${n.why}: its ${n.token} on ${n.chain} could not be read.` : `${n.why}: send ${n.amount} ${n.token} on ${n.chain} to ${n.address}.`, since: raised.get(key)?.since ?? needs.at });
     }
+    for (const j of jobs()) alerts.push(j);
     const lag = await indexer?.().catch(() => ({ ok: false, detail: "The indexer's lag could not be read." }));
     if (lag && !lag.ok) alerts.push({ kind: "indexer_lag", key: "indexer", detail: lag.detail, since: raised.get("indexer")?.since ?? at });
     for (const [agentId, c] of checkpoints) {

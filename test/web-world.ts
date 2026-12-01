@@ -116,7 +116,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: B
     jobs.push({ op, args });
     if (failJobs.delete(op)) throw new Error("The RPC endpoint did not answer.");
     const id = String(args[0]);
-    if (op === "get") return { id, funded: funded.has(id), state: funded.has(id) ? "in_progress" : "awaiting_funds" };
+    if (op === "get") return { id, funded: funded.has(id), escrow: funded.has(id) ? "11000000" : "0", state: funded.has(id) ? "in_progress" : "awaiting_funds" };
     if (op === "check") return { ok: true, problems: [] };
     if (op === "fund") {
       funded.add(id);

@@ -151,7 +151,7 @@ test("a job that fails while opening stays failed: retry refuses it and opens no
   });
   const buyer = await d.client(20_000_000n);
   const reviewer = await d.client();
-  const q = await d.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: reviewer.address });
+  const q = await d.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: reviewer.address });
   const accepted = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(buyer, q) });
   assert.equal(((await accepted.json()) as { error: string }).error, "not_opened");
   const task = d.store.tasks.forQuote(q.quoteId)!;

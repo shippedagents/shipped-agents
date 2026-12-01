@@ -1,5 +1,5 @@
-import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
-import { CallsError, createClient as createShipped, hashJson, RPC_URLS, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
+import { createPublicClient, createWalletClient, defineChain, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
+import { CallsError, createClient as createShipped, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits } from "@shippedcalls/sdk";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
@@ -12,6 +12,7 @@ import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
+import { withBondAfterFunding, type BondAgreement, type BondJobs } from "./jobs.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
@@ -65,7 +66,7 @@ export interface Progress {
   task?: TaskView;
 }
 
-type Jobs = Pick<JobsClient, "get" | "check" | "fund" | "accept" | "reject" | "owed" | "collect">;
+type Jobs = Pick<BondJobs, "get" | "check" | "fund" | "accept" | "reject" | "owed" | "collect">;
 
 export interface AgentCheck {
   ok: boolean;
@@ -120,7 +121,7 @@ export interface ClientOptions {
   /** Per request, milliseconds. 30,000 by default. */
   timeout?: number;
   onRetry?: (retry: { path: string; attempt: number; waitMs: number; reason: string }) => void;
-  /** The Shipped SDK's jobs client for a signer. `createClient` from @shippedcalls/sdk by default. */
+  /** Shipped's jobs client for a signer. The SDK's from @shippedcalls/sdk, as src/jobs.ts extends it, by default. */
   jobs?: (signer: Signer, maxFund: bigint) => Jobs;
   /** Checks a TDX quote against Intel's collateral. Needs Node; `src/client/node.ts` supplies it. */
   verifyQuote?: QuoteVerifier;
@@ -146,7 +147,7 @@ const TERMINAL = new Set(["delivered", "paid", "refunded", "ended", "failed"]);
 const STATES: Record<string, string> = {
   paying: "The payment is being settled.",
   opening: "The engagement is being recorded and the job opened.",
-  awaiting_funds: "The job is open and waits for the client to fund it.",
+  awaiting_funds: "The job is open. It waits for the client's payment, then for the agent's bond.",
   working: "The agent is working.",
   delivered: "The report is delivered.",
   paid: "The reviewer accepted the work and the agent was paid.",
@@ -278,7 +279,13 @@ export function createClient(options: ClientOptions = {}) {
     const product = t.product === "job" ? `the job "${t.title}"` : t.product === "run" ? `a commissioned run of ${t.docsUrl}` : `a ${t.seatDays}-day seat`;
     const lines = [`Sign the engagement for ${product} with agent ${t.agentId} (EIP-712, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}).`];
     if (t.product === "job") {
-      lines.push(`Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it. It stays locked until ${t.review!.reviewer === "council" ? "Shipped's council" : t.review!.reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`);
+      const review = t.review!;
+      const reviewer = review.reviewer === "council" ? "Shipped's council" : review.reviewer;
+      lines.push(
+        review.bondAfterFunding
+          ? `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it, and the agent then posts its ${formatUsdg(BigInt(review.workerBond))} USDG bond. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you. This sends transactions and needs a little ETH for gas.`
+          : `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it. It stays locked until ${reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`,
+      );
     } else if (t.product === "run") {
       lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
     } else {
@@ -369,16 +376,20 @@ export function createClient(options: ClientOptions = {}) {
       served.notAfter !== agreement.notAfter && "deadline",
       served.maxReviewerFee !== agreement.maxReviewerFee!.toString() && "reviewer fee",
       served.minWorkerBond !== agreement.minWorkerBond!.toString() && "bond",
+      (served.bondAfterFunding ?? false) !== agreement.bondAfterFunding && "when the bond is posted",
+      (served.silenceReturnsBond ?? false) !== agreement.silenceReturnsBond && "what silence pays",
+      served.fundBy !== agreement.fundBy && "the time to fund it by",
     ].filter(Boolean);
     if (differs.length) throw new CheckFailed("agreement", `The desk asks you to fund a job that does not match the terms you signed (${differs.join(", ")}). Nothing was funded.`);
     if (!fund.jobId) throw new ShippedError("not_open", "The desk has not opened the job yet. Run the hire again to continue.");
     const jobId = fund.jobId;
     const job = jobsFor(s, price);
     const onChain = await job("fund", (j) => j.get(jobId), { jobId });
-    if (onChain.funded) {
-      onProgress?.({ step: "funded", detail: `Job ${fund.jobId} is already funded.`, hire });
+    if (agreement.bondAfterFunding ? BigInt(onChain.escrow) >= price : onChain.funded) {
+      onProgress?.({ step: "funded", detail: onChain.state === "awaiting_bond" ? `Job ${fund.jobId} holds your payment. The agent posts its bond next.` : `Job ${fund.jobId} is already funded.`, hire });
       return { hire, task: await getTask(hire.taskId, signal) };
     }
+    if (agreement.fundBy !== undefined && now() > agreement.fundBy) throw new ShippedError("too_late", `Job ${fund.jobId} had to be funded by ${new Date(agreement.fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
     const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
     const refund = charge(price, price, `Funding job ${fund.jobId}`);
@@ -390,11 +401,11 @@ export function createClient(options: ClientOptions = {}) {
       refund();
       throw error;
     }
-    onProgress?.({ step: "funded", detail: `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
+    onProgress?.({ step: "funded", detail: agreement.bondAfterFunding ? `Funded job ${fund.jobId}: ${hire.funded}. The agent posts its bond once it sees your payment, usually within a minute.` : `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
     return { hire, task: await getTask(hire.taskId, signal) };
   }
 
-  function agreementOf(terms: QuoteView["terms"]): JobAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint } {
+  function agreementOf(terms: QuoteView["terms"]): BondAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint; bondAfterFunding: boolean; silenceReturnsBond: boolean; fundBy?: number } {
     const review = terms.review!;
     return {
       amount: BigInt(terms.price.amount),
@@ -404,14 +415,26 @@ export function createClient(options: ClientOptions = {}) {
       notAfter: terms.deadline!,
       maxReviewerFee: BigInt(review.reviewerFee),
       minWorkerBond: BigInt(review.workerBond),
+      bondAfterFunding: review.bondAfterFunding === true,
+      silenceReturnsBond: Boolean(review.silenceSplitBps),
+      ...(review.fundBy !== undefined ? { fundBy: review.fundBy } : {}),
     };
+  }
+
+  /** Shipped's jobs client for this wallet: the SDK's, with a wallet's own transport carrying its sends when it has one. */
+  function shippedJobs(s: Signer, maxFund: bigint, own: ReturnType<typeof watched> | null): Jobs {
+    const urls = rpcEndpoints(typeof options.rpc === "string" ? options.rpc : options.rpc ? [...options.rpc] : undefined);
+    const transport = own?.transport ?? options.transport;
+    const sdk = createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(transport ? { transport } : { rpc: urls }) });
+    const net = defineChain({ id: chainId, name: `chain ${chainId}`, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: urls } } });
+    const via = transport ?? (urls.length === 1 ? httpTransport(urls[0]) : fallback(urls.map((u) => httpTransport(u))));
+    return withBondAfterFunding(sdk.jobs, { reads: createPublicClient({ chain: net, transport: via }) as PublicClient, writes: createWalletClient({ account: s.account, chain: net, transport: via }), chainId, maxFund });
   }
 
   /** Calls Shipped's jobs client for this wallet, with any error the SDK raises turned into this client's own. */
   function jobsFor(s: Signer, maxFund: bigint) {
-    const rpc = typeof options.rpc === "string" ? options.rpc : options.rpc ? [...options.rpc] : undefined;
     const own = s.transport ? watched(s.transport) : null;
-    const jobs = options.jobs ? options.jobs(s, maxFund) : createShipped({ account: s.account, chainId, maxJobFund: maxFund, ...(own ? { transport: own.transport } : options.transport ? { transport: options.transport } : { rpc }) }).jobs;
+    const jobs = options.jobs ? options.jobs(s, maxFund) : shippedJobs(s, maxFund, own);
     return async <T>(step: JobStep, work: (jobs: Jobs) => Promise<T>, about: { jobId?: string | null; deadline?: number | null } = {}): Promise<T> => {
       own?.take();
       try {

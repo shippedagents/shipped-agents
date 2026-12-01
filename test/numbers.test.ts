@@ -25,7 +25,7 @@ const run = (id: string, client: Address, amount: bigint, refunded = 0n, payer =
   job: null,
 });
 const job = (id: string, client: Address): Hire => ({ engagementId: id, agentId: "2", agentWallet: a(0xa2), client, provider: desk, product: "job", openedAt: Number(id), price: { chainId: 4663, asset: USDG, amount: "10000000" }, payment: null, moves: [], job: { id: `j${id}`, outcome: null } });
-const facts = (ruling: number, remainderBps: number, settled = true, funded = true): JobFacts => ({ worker: a(0xa2), client: a(1), amount: 10_000_000n, remainderBps, ruling, ruledBy: zeroAddress, settled, funded });
+const facts = (ruling: number, remainderBps: number, settled = true, funded = true, balance = 11_000_000n): JobFacts => ({ worker: a(0xa2), client: a(1), amount: 10_000_000n, remainderBps, ruling, ruledBy: zeroAddress, settled, funded, balance, bond: 1_000_000n });
 
 test("each figure follows its method and leaves out wallets Shipped Agents runs", () => {
   const ours = a(0x5e1f);
@@ -74,7 +74,11 @@ test("shares, empty figures, a job's outcome and kept share, and amounts by chai
   assert.equal(share(0, 0), null);
   const none = Object.fromEntries(figures({ hires: [], jobs: new Map(), payments: [], excluded: [], display }).map((f) => [f.id, f.display]));
   assert.deepEqual(none, { paying_hirers: "0", repeat_rate: "None yet: no paying hirers", accepted_jobs: "None yet: no ended jobs", fees: "None yet", payments_by_label: "Earned: None yet. Commissioned: None yet." });
-  assert.equal(keptOf(job("1", a(1)), facts(7, 5_000)), 5_000_000n, "a partial ruling keeps its share");
+  assert.equal(keptOf(job("1", a(1)), facts(1, 10_000)), 10_000_000n, "an accepted job keeps its price");
+  assert.equal(keptOf(job("1", a(1)), facts(7, 5_000)), 4_500_000n, "a partial ruling keeps its share of what the job held, less the agent's own bond");
+  assert.equal(keptOf(job("1", a(1)), facts(6, 909)), 0n, "silence that returns the bond keeps nothing");
+  assert.equal(keptOf(job("1", a(1)), facts(6, 909, true, true, 10_000_000n)), 909_000n, "a share of a job the agent never bonded is the client's money");
+  assert.equal(jobOutcome(facts(4, 909)), "refunded_unruled", "a ruling that the milestone cannot be judged is no acceptance");
   assert.equal(jobOutcome(facts(0, 0)), "refunded_unruled");
   const shown = displayFor({ caps: [{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 0n, perJob: 0n, perDay: 0n }] });
   assert.equal(shown({ chainId: 4663, asset: USDG, amount: "1500000" }), "1.5 USDG");

@@ -11,11 +11,11 @@ import type { Mark } from "./marks.ts";
  * `sent` records the transaction or signed authorization once it has left the enclave; `settled` and `failed` close
  * the payment, and a failed payment no longer counts.
  *
- * Kinds other than `payment` (a bond locked on a job, revenue swept, float received) carry no mark: they are not
- * purchases from anyone. A card purchase is a payment with `card` set, paid from the desk's card wallet (`via`): it
+ * Kinds other than `payment` (a bond locked on a job, revenue swept, float received, money paid back to a client)
+ * carry no mark: they are not purchases from anyone. A card purchase is a payment with `card` set, paid from the desk's card wallet (`via`): it
  * counts against the card limits, not against the agent's own caps.
  */
-export type Kind = "payment" | "bond" | "sweep" | "float";
+export type Kind = "payment" | "bond" | "sweep" | "float" | "refund";
 
 export interface Authorization extends Spend {
   kind: Kind;
@@ -315,6 +315,17 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     allowanceLeft,
     /** Runs every check `authorize` runs and records nothing: for choosing among offers before one is paid. */
     preview: checks,
+    /**
+     * `preview` for a payment with `ahead` more of its asset already promised for the day, such as the bonds of jobs
+     * still waiting for their funds, which are not in the ledger yet.
+     */
+    previewAhead(policy: Policy, self: Address, auth: Authorization, ahead: bigint) {
+      const asset = spent(auth);
+      const all = dollars(policy, auth);
+      const rule = ruleFor(policy, auth.chainId, auth.asset);
+      const value = rule ? (dollarValue(policy, auth.chainId, rule.asset, ahead, rule.decimals) ?? 0n) : 0n;
+      check(policy, auth, { ...asset, day: asset.day + ahead }, self, { ...all, day: all.day + value });
+    },
     /**
      * Checks the policy and records the payment in one step, so two payments cannot both pass on the same headroom. A
      * payment is checked against its asset's rule and the dollar total, a card purchase against the card limits it must

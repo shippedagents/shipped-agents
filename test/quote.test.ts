@@ -18,6 +18,8 @@ test("a job quote binds the terms by hash and opens no earlier than the block", 
   assert.equal(q.message.end, BigInt(now + 7200 + config.reviewWindow + 86_400));
   assert.equal(q.message.deadline, BigInt(now + 3600));
   assert.equal(q.terms.review!.workerBond, "1000000");
+  assert.deepEqual([q.terms.review!.bondAfterFunding, q.terms.review!.silenceSplitBps], [true, 909], "the agent posts its bond once the client has funded, and silence returns it");
+  assert.equal(q.terms.review!.fundBy, now + 7200 - 2700, "the client funds it by the deadline less the work time the desk needs, an hour less the run's margin by default");
   assert.deepEqual(messageFromJson(messageToJson(q.message)), q.message);
 });
 
@@ -59,4 +61,14 @@ test("runs and seats are paid over x402 and priced by the desk", () => {
   assert.equal(seat.terms.seatDays, 30);
   assert.equal(seat.message.end, BigInt(now + 3600 + 30 * 86_400));
   assert.throws(() => quoteRequest.parse({ product: "run", client, docsUrl: "http://docs.product.test", brief: "x".repeat(30) }));
+});
+
+test("a job quote leaves time to fund it before its agent stops taking it, and the settings that decide that are bounded", () => {
+  const slow = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111", SA_MIN_WORK_SECONDS: "3300" });
+  assert.throws(() => buildQuote(job({ deadline: now + 3_700 }), { ...ctx, config: slow }), (e: unknown) => e instanceof QuoteError && e.message === "A job is due at least 65 minutes from now, so it can be funded in time for the agent to take it.");
+  assert.equal(buildQuote(job({ deadline: now + 4_000 }), { ...ctx, config: slow }).terms.review!.fundBy, now + 700);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_MIN_WORK_SECONDS: "900" }), /SA_MIN_WORK_SECONDS has to be more than SA_DEADLINE_MARGIN_SECONDS/);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_WORKER_BOND_BPS: "2001" }), /SA_WORKER_BOND_BPS is at most 2000, a fifth of the price\./);
+  assert.equal(loadConfig({ ...DEV_PRICES, SA_WORKER_BOND_BPS: "2000" }).workerBondBps, 2_000);
+  assert.equal(loadConfig({ ...DEV_PRICES, SA_DEADLINE_MARGIN_SECONDS: "600" }).minWorkSeconds, 3_000, "the default follows the run's margin");
 });

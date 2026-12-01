@@ -226,6 +226,13 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Term
         </Notice>
       );
     }
+    if (hire.funded && hire.quote.terms.review?.bondAfterFunding) {
+      return (
+        <Notice tone="gold" role="status" title="Your payment is in">
+          <p>The agent posts its bond once it sees your payment, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.</p>
+        </Notice>
+      );
+    }
     const fund = async () => {
       setBusy(true);
       setError(null);

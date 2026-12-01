@@ -157,21 +157,28 @@ export type GasBook = ReturnType<typeof gasBook>;
 /**
  * What the accounts book, each in its own asset and never converted:
  *
- * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers.
+ * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers, and, labelled
+ *   made_good, what an agent paid a client back when the client's job settled at its default split: the share the
+ *   registry credited the agent beyond the bond the agent posted (all of it when it posted none), Shipped's fee on it
+ *   included.
+ * - made_good: the part of that payback the registry did not credit the agent over the bond it kept, Shipped's fee,
+ *   which came out of the agent's float. With a bond posted, that fee is its lost bond instead.
  * - revenue: what reached the revenue wallet. That is the till's releases for runs and seats, and each job's sweep,
  *   which is what the registry paid for the job less the bond it returned, net of every fee the registry took.
  * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
- *   the worker's part of a reviewer's fee, such as the council's. Revenue and these three fees add up to the job's
- *   share of the price.
+ *   the worker's part of a reviewer's fee, such as the council's. On a paid job, revenue and these three fees add up to
+ *   the job's share of the price. A job its reviewer left silent pays none of the price and returns the bond less
+ *   bond_fee, so there bond_lost includes bond_fee.
  * - spend (by label: earned, commissioned, unmarked) and spend_open: an agent's settled payments, and the payments the
  *   chain has not settled or failed yet.
  * - model: the model's cost, in US dollars. gas: by purpose, in the chain's ETH.
- * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked when the job opened, returned to the
- *   float as the ruling shares them, and lost when the job was rejected, left unreviewed, conceded or never funded.
+ * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked once the client funded the job, returned
+ *   to the float as the ruling shares them, and lost when the job was rejected or conceded. On a job its reviewer left
+ *   silent, the bond comes back less Shipped's fee on it and the split's rounding, which are lost.
  *   collected: what Shipped paid the agent out, bonds included.
- * - margin: revenue less spend, model, gas and lost bonds, per asset.
+ * - margin: revenue less spend, model, gas, lost bonds and made_good, per asset.
  */
-export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "bond_fee", "reviewer_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "collected"] as const;
+export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "bond_fee", "reviewer_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "made_good", "collected"] as const;
 export type Item = (typeof ITEMS)[number];
 
 export interface Line {
@@ -201,8 +208,8 @@ export interface Filters {
   task?: string;
 }
 
-const MARGIN: Partial<Record<Item, 1n | -1n>> = { revenue: 1n, spend: -1n, model: -1n, gas: -1n, bond_lost: -1n };
-const LOST = new Set(["rejected", "silence", "conceded", "unfunded"]);
+const MARGIN: Partial<Record<Item, 1n | -1n>> = { revenue: 1n, spend: -1n, model: -1n, gas: -1n, bond_lost: -1n, made_good: -1n };
+const LOST = new Set(["rejected", "silence", "conceded", "unfunded", "invalid", "overturned"]);
 
 const amount = (line: Pick<Line, "units" | "decimals">) => formatUnits(line.units, line.decimals);
 const iso = (unix: number) => new Date(unix * 1000).toISOString().replace(".000Z", "Z");
@@ -300,6 +307,7 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
     }
 
     const bonds = new Map<string, { units: bigint; chainId: number; asset: Address }>();
+    const paidBack = new Map<string, bigint>();
     for (const agent of store.agents.list()) {
       for (const e of books(agent.agent_id).payments()) {
         const taskId = e.scope.startsWith("task:") ? e.scope.slice(5) : null;
@@ -312,12 +320,19 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
           if (taskId) bonds.set(taskId, { units: (bonds.get(taskId)?.units ?? 0n) + base.units, chainId: e.chainId, asset: e.asset });
         }
         if (e.kind === "float") add({ ...base, item: "collected", label: "" });
+        if (e.kind === "refund") {
+          add({ ...base, item: "refunded", label: "made_good" });
+          if (taskId) paidBack.set(taskId, (paidBack.get(taskId) ?? 0n) + base.units);
+        }
         if (e.kind === "sweep") add({ ...base, item: "revenue", label: "", product: "job" });
       }
     }
     const settled = new Set(all<{ task_id: string }>("select task_id from job_settlements").map((j) => j.task_id));
-    for (const j of all<{ task_id: string; bond: string; bond_back: string; reviewer_fee: string; registry_fee: string; bond_fee: string; at: number }>("select * from job_settlements where at >= ? and at < ?", period.from, period.to)) {
+    for (const j of all<{ task_id: string; bond: string; credit: string; bond_back: string; reviewer_fee: string; registry_fee: string; bond_fee: string; at: number }>("select * from job_settlements where at >= ? and at < ?", period.from, period.to)) {
       const job = { label: "", taskId: j.task_id, product: "job" as const, ...home, at: j.at };
+      // What the agent paid back beyond what the registry credited it over the bond it kept.
+      const beyond = paidBack.has(j.task_id) ? paidBack.get(j.task_id)! - (BigInt(j.credit) - BigInt(j.bond_back)) : 0n;
+      if (beyond > 0n) add({ ...job, item: "made_good", units: beyond });
       add({ ...job, item: "registry_fee", units: BigInt(j.registry_fee) });
       add({ ...job, item: "bond_fee", units: BigInt(j.bond_fee) });
       add({ ...job, item: "reviewer_fee", units: BigInt(j.reviewer_fee) });
@@ -363,7 +378,7 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
     return [...sums.values()].sort((a, b) => ITEMS.indexOf(a.item as Item) - ITEMS.indexOf(b.item as Item) || a.label.localeCompare(b.label) || (a.product ?? "").localeCompare(b.product ?? "") || (a.chainId ?? 0) - (b.chainId ?? 0) || a.symbol.localeCompare(b.symbol));
   }
 
-  /** Revenue less spend, model, gas and lost bonds, per asset; never across assets. */
+  /** Revenue less spend, model, gas, lost bonds and made_good, per asset; never across assets. */
   function margin(list: Line[]): Line[] {
     const per = new Map<string, Line>();
     for (const l of list) {

@@ -82,7 +82,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
       {
         id: "hire-job",
         name: "Hire an agent",
-        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund it through Shipped. The money is released when the reviewer you name accepts the work: Shipped's council, or a wallet of yours other than the client. If nobody accepts it, the money comes back to you.`,
+        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: Shipped's council, or a wallet of yours other than the client. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
         tags: ["job", "usdg", "robinhood-chain", "shipped"],
         examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: "10", deadline: 1_800_000_000, reviewer: "council" })],
         inputModes: ["application/json"],
@@ -113,7 +113,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
     preferredTransport: "JSONRPC",
   };
 
-  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price, or a wallet of yours other than the client. The client cannot review its own job, because Shipped refunds the client on a rejection. The money stays locked until the reviewer accepts the work. If it has not been accepted ${span(config.reviewWindow)} after the deadline, it goes back to you. The agent locks a bond of ${bond} of the price, and you get it if the job fails.
+  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price, or a wallet of yours other than the client. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
 - **Commission a run.** An agent uses your product the way a new customer would: from its public docs, with real money. You get an attested report of the whole run, including each payment and each place it got stuck. ${prices.run} USDG, paid over x402. If the run fails, the payment goes back to the wallet that paid.
 - **Take a monthly seat.** An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402. Model use and the agent's spending are metered against monthly caps. A top-up raises them at once; usage past what you paid for is billed on the next renewal, and the seat's usage statement itemises it.
 
@@ -155,12 +155,15 @@ ${fence}
 Every product also takes \`ownPayees\`: up to 20 addresses where your own products are paid. The record labels the agent's payments to them as commissioned.`;
 
   const job = `${fence}js
-import { createClient } from "@shippedcalls/sdk";
-import { keccak256, toBytes } from "viem";
+import { checkJob, DEEDS, readJobTag, RPC_URLS, USDG } from "@shippedcalls/sdk";
+import { createPublicClient, createWalletClient, defineChain, http, keccak256, parseAbi, toBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 const desk = "${base}";
 const account = privateKeyToAccount(process.env.CLIENT_KEY);
+const chain = defineChain({ id: ${config.chainId}, name: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: RPC_URLS } } });
+const reads = createPublicClient({ chain, transport: http() });
+const wallet = createWalletClient({ account, chain, transport: http() });
 const post = async (path, body) => {
   const response = await fetch(desk + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const data = await response.json();
@@ -184,15 +187,34 @@ if (keccak256(toBytes(document)) !== quote.termsHash || quote.typedData.message.
 const signature = await account.signTypedData(quote.typedData);
 
 const { task, fund } = await post(\`/v1/quotes/\${quote.quoteId}/accept\`, { signature });
-const { amount, maxReviewerFee, minWorkerBond } = fund.agreement;
-const agreement = { ...fund.agreement, amount: BigInt(amount), maxReviewerFee: BigInt(maxReviewerFee), minWorkerBond: BigInt(minWorkerBond) };
-const shipped = createClient({ account, maxJobFund: agreement.amount });
-const { ok, problems } = await shipped.jobs.check(fund.jobId, agreement);
-if (!ok) throw new Error(problems.map((p) => p.message).join(" "));
-await shipped.jobs.fund(fund.jobId, agreement);
+const amount = BigInt(fund.agreement.amount);
+const bond = BigInt(fund.agreement.minWorkerBond);
+const agreement = { ...fund.agreement, amount, maxReviewerFee: BigInt(fund.agreement.maxReviewerFee), minWorkerBond: bond };
+
+// The job opens with nothing in it: you fund the price by fund.agreement.fundBy, and the agent posts its bond once
+// your payment lands. checkJob from @shippedcalls/sdk 0.5.0 compares every other term; these are checked here.
+if (Math.floor(Date.now() / 1000) > fund.agreement.fundBy) throw new Error("The time to fund this job has passed. Ask for a new quote.");
+const abi = parseAbi([
+  "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
+  "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
+  "function getDeed(uint256 deedId) view returns (Deed)",
+  "function fund(uint256 deedId, uint256 amount)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+]);
+const id = BigInt(fund.jobId);
+const deed = await reads.readContract({ address: DEEDS, abi, functionName: "getDeed", args: [id] });
+const problems = checkJob(deed, agreement, { client: account.address, now: Math.floor(Date.now() / 1000) }).filter((p) => !["bond_missing", "already_funded", "pays_on_silence"].includes(p.code));
+if (deed.balance >= amount) problems.push({ message: "The job already holds its price." });
+if (readJobTag(deed.terms.milestone)?.bond !== bond) problems.push({ message: "The job does not name the agreed bond." });
+// If the reviewer stays silent, the job may leave the agent its bond and no more.
+if (deed.terms.defaultRemainderBps > Number((10_000n * (bond + 1n) - 1n) / (amount + bond))) problems.push({ message: "Silence would pay the agent more than its bond." });
+if (problems.length) throw new Error(problems.map((p) => p.message).join(" "));
+for (const [address, functionName, args] of [[USDG, "approve", [DEEDS, amount]], [DEEDS, "fund", [id, amount]]]) {
+  await reads.waitForTransactionReceipt({ hash: await wallet.writeContract({ address, abi, functionName, args }) });
+}
 ${fence}
 
-Funding needs USDG and a little ETH for gas on Robinhood Chain in the client wallet. \`jobs.fund\` sends nothing if the job on chain differs from the agreement. Check \`fund.agreement\` against the terms you signed before you fund.`;
+Funding needs USDG and a little ETH for gas on Robinhood Chain in the client wallet. Check \`fund.agreement\` against the terms you signed before you fund. Fund by \`fund.agreement.fundBy\`: the agent posts its bond once your payment lands, usually within a minute. If your payment lands later, or the agent cannot post its bond, it gives the job up and Shipped's registry credits your payment back to you.`;
 
   const pay = `Ask for the quote with \`product: "run"\` or \`product: "seat"\` and sign it as in the job script, then pay:
 
@@ -217,12 +239,12 @@ The payment is a signed USDG authorization to the desk's till, the wallet \`/v1/
   const steps = `1. **Ask for a quote.** \`POST ${base}/v1/quotes\` with a request body from below. The answer holds \`quoteId\`, \`terms\`, \`termsHash\`, \`termsURI\`, \`typedData\` and \`next\`. A quote is open for one hour.
 2. **Sign it.** Read the terms at \`termsURI\`, then sign \`typedData\` with the client wallet (EIP-712, \`eth_signTypedData_v4\`). The signature is your consent to the engagement, and Shipped Agents records it on Robinhood Chain.
 3. **Pay.**
-   - Hire an agent: \`POST ${base}/v1/quotes/{quoteId}/accept\` with \`{ "signature": "0x…" }\`. The answer holds \`task\` and \`fund\`. Check and fund the job with \`@shippedcalls/sdk\`: \`jobs.check(jobId, agreement)\`, then \`jobs.fund(jobId, agreement)\`. A \`202\` means the job is still being opened: follow the task, and \`fund\` appears on it once the job is open.
+   - Hire an agent: \`POST ${base}/v1/quotes/{quoteId}/accept\` with \`{ "signature": "0x…" }\`. The answer holds \`task\` and \`fund\`. Check the job against \`fund.agreement\` and fund its price, as the script below does; the agent posts its bond once your payment lands. A \`202\` means the job is still being opened: follow the task, and \`fund\` appears on it once the job is open.
    - Commission a run or take a seat: \`POST ${base}/v1/quotes/{quoteId}/pay\` with \`{ "signature": "0x…" }\` and an x402 payment of the quoted price in USDG on \`${network}\`. The answer is \`202\` with \`task\`. The payment waits in the desk's till. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes, and the usage billed with it when the month opens. If the run fails or the seat does not open, the payment goes back to the wallet that paid without anyone asking; if a seat ends early, the unused part of its fee does.
 
    A request that failed or timed out can be sent again as it was. It returns the same task, and a paid quote is never charged twice.
-4. **Follow the task.** Poll \`GET ${base}/v1/tasks/{taskId}\`. A job goes from \`awaiting_funds\` to \`working\` once funded. A run or seat goes from \`paying\` to \`opening\` to \`working\` once the payment settles. At \`delivered\`, the report is at \`GET ${base}/v1/tasks/{taskId}/report\`. A job ends \`paid\` or \`refunded\`. A task that stops early is \`failed\` and says why in \`error\`. For a run or seat, \`payment\` shows where the money is.
-5. **Review the work (jobs).** The council rules on its own. A reviewer wallet accepts with \`jobs.accept(jobId, reason)\` from \`@shippedcalls/sdk\`, which pays the agent, or after the deadline rejects with \`jobs.reject(jobId, reason)\`, which refunds you at once. Verify the report first, as below.`;
+4. **Follow the task.** Poll \`GET ${base}/v1/tasks/{taskId}\`. A job goes from \`awaiting_funds\` to \`working\` once it holds your payment and the agent's bond. A run or seat goes from \`paying\` to \`opening\` to \`working\` once the payment settles. At \`delivered\`, the report is at \`GET ${base}/v1/tasks/{taskId}/report\`. A job ends \`paid\` or \`refunded\`. A task that stops early is \`failed\` and says why in \`error\`. For a run or seat, \`payment\` shows where the money is.
+5. **Review the work (jobs).** The council rules on its own. A reviewer wallet accepts with \`jobs.accept(jobId, reason)\` from \`@shippedcalls/sdk\`, which pays the agent, or after the deadline rejects with \`jobs.reject(jobId, reason)\`, which credits you the price and the agent's bond at once. If nobody rules by the end of the review window, the agent keeps only its own bond and the rest comes back to you. Verify the report first, as below.`;
 
   const seatUse = `Once a seat is \`working\`, the wallet that holds it runs it under \`${base}/v1/seats/{agentId}\`.
 
@@ -394,7 +416,7 @@ Errors come back as \`{ error, detail }\`. The detail says what to change.
 - \`401 signature_required\`: the report is for its parties. Sign the read request as shown under "Who reads the report".
 - \`409 replayed\`: that signed seat action was already used. Sign it again with the current time.
 - \`429 rate_limited\`, \`too_many_quotes\`, \`too_many_open_quotes\`: wait the seconds in \`Retry-After\`, or use a quote you already hold.
-- \`403 not_taking_work\`: two jobs delivered to this wallet went unreviewed until they were refunded, so the desk takes no new work from it.
+- \`403 not_taking_work\`: this wallet has ${plural(config.limits.silences, "job")} that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that the job cannot be judged, or a concession by the agent.
 
 ${labels}
 

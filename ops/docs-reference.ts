@@ -420,7 +420,7 @@ function errorsBlock(): string {
     `| \`briefClient\` | Model reviews of draft briefs that name one wallet, from anywhere | ${DEFAULT_LIMITS.briefClient.burst} | ${DEFAULT_LIMITS.briefClient.perMinute} a minute |`,
     `| \`briefAll\` | Model reviews of draft briefs for every client together, apart from the reviews signing causes | ${DEFAULT_LIMITS.briefAll.burst} | ${DEFAULT_LIMITS.briefAll.perMinute} a minute |`,
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
-    `| \`silences\` | Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
+    `| \`silences\` | Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");
   const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`.`;
   return [

@@ -2,13 +2,14 @@ import { encodeFunctionData, erc20Abi, getAddress, isAddress, parseUnits, type A
 import type { PrivateKeyAccount } from "viem/accounts";
 import { getDomain } from "tldts";
 import { z } from "zod";
-import { canonical, type JobsClient } from "@shippedcalls/sdk";
+import { canonical } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
 import { chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
 import { spending } from "./gas.ts";
 import { chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { SHIPPED_API } from "./indexer.ts";
+import type { BondJobs } from "./jobs.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
 import { guard, type Net } from "./net.ts";
@@ -80,7 +81,7 @@ export interface ToolContext {
    */
   ownHosts: readonly string[];
   notes: Notebook;
-  jobs: JobsClient;
+  jobs: Pick<BondJobs, "get" | "evidence">;
   store: Store;
   seat: string | null;
   /** The guard every outbound request goes through. One per task, so its request budget is the task's. */

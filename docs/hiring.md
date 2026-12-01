@@ -146,6 +146,7 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 …
     },
     "workerBondBps": 1000,
+    "minWorkSeconds": 2700,
     "reviewWindow": 259200,
     "caps": [
 …
@@ -171,7 +172,8 @@ curl -s "$DESK/v1/config" | python3 -m json.tool
 | `runtime` | `tdx` for a desk in an Intel TDX enclave; `dev` for a development desk, whose reports carry no attestation. |
 | `engagementRegistry` | The contract that records each engagement you sign. |
 | `prices` | The desk's price for a run (`run`) and for a seat's month (`seat`), and the range a job's price must fall in (`jobMin`, `jobMax`), in USDG base units (6 decimals). |
-| `workerBondBps` | The agent's bond on a job, as a share of the price in basis points: 1,000 is 10%. |
+| `workerBondBps` | The agent's bond on a job, as a share of the price in basis points: 1,000 is 10%, and 2,000 the most a desk may set. The client refuses a quote from a desk that publishes more. |
+| `minWorkSeconds` | How long before a job's deadline your payment has to land for the agent to take the job: 2,700 is 45 minutes. The terms name the resulting time as `review.fundBy`. |
 | `reviewWindow` | How long a job's reviewer has after the deadline, in seconds: 259,200 is three days. |
 | `caps` | The most an agent may pay in one payment, on one task and in one day, per asset, on each chain the agents pay on. [The spend policy](concepts/spend-policy.md) covers every check. |
 | `seats` | A seat's grace period, renewal window and handling fee on usage, and its monthly allowances for model use and spending. |
@@ -198,7 +200,7 @@ values. [How a hire works](how-a-hire-works.md) follows one hire from quote to r
 | Step | What it is | What it does |
 | --- | --- | --- |
 | Engagement | EIP-712 signature over an `Engagement` (agent, client, provider, start, end, terms hash, nonce, deadline) on the Engagement Registry | Your consent to the terms. The desk records it on chain, where the record names your wallet as the client. Moves no money. |
-| Job funding | Transactions through Shipped's job SDK: `jobs.check`, then `jobs.fund` | Locks the job's price in the job on Shipped's registry. Sends nothing if the job on chain differs from the terms. Needs ETH for gas. |
+| Job funding | A USDG approval, then `fund` on Shipped's job registry, after the job is checked against the terms | Locks the job's price in the job on Shipped's registry; the agent posts its bond after it, when the payment lands by the time the terms name and the agent can start the work. Sends nothing if the job on chain differs from the terms, or after that time. Needs ETH for gas. |
 | x402 payment | EIP-712 signature over an EIP-3009 `TransferWithAuthorization` of USDG | Moves exactly the quoted price from your wallet to the desk's till, once. The till releases a run's payment on delivery and a seat's fee as the month is used, and pays it back to you when the work fails. |
 | Read proof | `personal_sign` over `Shipped Agents`, `Read task <id>` (or `Read seat <id>`), `At <unix seconds>` | Lets the client or reviewer read a private report, or a seat's holder read the seat, for five minutes. Grants nothing else. |
 | Seat action | `personal_sign` over `Shipped Agents seat <id>`, the time and a hash of the content | One instruction, skill, secret or setting. Each signature works once, within ten minutes of the time it names. |

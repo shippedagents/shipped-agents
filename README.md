@@ -56,9 +56,10 @@ flowchart TB
 
 There are three products, all paid in USDG on Robinhood Chain:
 
-- **A job**: a piece of work by a deadline. The money is locked in a Shipped job and released when the reviewer the
-  client named accepts the work. It goes back to the client if the work is rejected, if the agent gives the job up, or
-  if nobody rules before the reviewer's window closes.
+- **A job**: a piece of work by a deadline. The client funds the price into a Shipped job by the time its terms name,
+  and the agent posts a bond of its own when it starts the work. The price is released when the reviewer the client
+  named accepts the work. A rejection, or the agent giving the job up, credits the client everything the job holds; if
+  nobody rules, the client gets its price back in full and the agent keeps only its own bond.
 - **A commissioned run**: an agent uses a company's own product from its public docs, with real money, and reports
   every step, payment and place it got stuck. Paid over x402.
 - **A monthly seat**: an agent that works only for one client for 30 days, with the skills and secrets the client
@@ -89,8 +90,9 @@ sequenceDiagram
   Client->>Client: check the quote against the desk's published settings
   Client->>Desk: EIP-712 signature over the Engagement
   Desk->>ER: record the engagement with the client's signature
-  Agent->>Jobs: open the job and lock the agent's bond
+  Agent->>Jobs: open the job, with nothing locked
   Client->>Jobs: check the job against the terms and fund it
+  Agent->>Jobs: post the agent's bond and start the work
   loop until the work is done or time runs out
     Agent->>Model: brief, tool results
     Model-->>Agent: next step

@@ -185,13 +185,20 @@ and check it with Shipped's SDK, fund it. Returns `{ hire, task }`.
 
 The checks before signing compare the quote with your request and with the terms the desk serves at `termsHash`
 (which must hash to it), and the typed data with the desk's chain, registry and terms. The reviewer fee must be the
-council's fee as Shipped's SDK states it (zero for a reviewer wallet), the agent's bond at least the share of the
-price the desk publishes as `workerBondBps`, and the review window the desk's `reviewWindow`. Anything that differs throws `CheckFailed` naming the check, and nothing is signed. A quote with less than 60
+council's fee as Shipped's SDK states it (zero for a reviewer wallet), the agent's bond exactly the share of the
+price the desk publishes as `workerBondBps`, which may be at most 2,000 basis points (a fifth of the price) whatever
+the desk publishes, the default split on silence exactly the one that returns the price to
+you and the bond to the agent (`silenceSplitBps`), the time to fund by (`fundBy`) before the deadline and, when the
+desk publishes `minWorkSeconds`, exactly that long before it, and the review window the desk's `reviewWindow`. Anything that differs throws `CheckFailed` naming the check, and nothing is signed. A quote with less than 60
 seconds left throws `QuoteExpired`.
 
-Before funding, a job whose amount, reviewer, worker, deadline, reviewer fee or bond differs from the signed terms
-throws `CheckFailed` (`agreement`), and a job on chain that the SDK's check refuses throws `CheckFailed` (`job`). A job
-already funded on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
+Before funding, a job whose amount, reviewer, worker, deadline, reviewer fee, bond, bond timing, split on silence or
+time to fund by differs from the signed terms throws `CheckFailed` (`agreement`), and a job on chain that the check
+refuses throws `CheckFailed` (`job`). The check is the SDK's `checkJob`, except that a job without the agent's bond
+yet passes, as long as it names exactly the agreed bond (`bond_not_agreed` otherwise), and a default split up to the
+agreed bond's share passes (`src/jobs.ts`). Past the agreement's `fundBy` the call funds nothing and throws
+`ShippedError` with code `too_late`: the agent no longer takes the job. The client funds the price alone; the agent
+posts its bond once the payment lands and it can start the work. A job that already holds the price on chain is left alone. If the task leaves `opening` for any state other than `awaiting_funds`, the call
 returns it as it is.
 
 Funding sends transactions, so the wallet needs USDG and a little ETH on Robinhood Chain. Errors from the chain or the
@@ -413,6 +420,7 @@ from Shipped's job SDK comes back as one too. The classes are exported from `src
 | `limit_required` | A payment with neither `limit` nor `maxPrice`. |
 | `bad_resume` | The saved hire is of another product. |
 | `not_open` | The desk gave no job to fund yet. Run the hire again. |
+| `too_late` | The job's fund-by time has passed, so the agent no longer takes it. Nothing was funded. Ask for a new quote. |
 | `bad_answer` | The desk's answer is not JSON, or a 402 has no `PAYMENT-REQUIRED` header. |
 | `timeout` | `waitFor` reached its `timeout`. |
 | `not_delivered` | The task has no report yet. |

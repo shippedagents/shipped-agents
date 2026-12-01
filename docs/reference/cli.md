@@ -159,9 +159,11 @@ Exit codes:
 Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
-open the Shipped job, checks the job on chain against the terms and funds it. The money stays locked until the
-reviewer accepts the work. If nobody does, it comes back to you through Shipped's registry; send it to your wallet
-with npm run cli -- withdraw. Missing flags are asked for in a terminal.
+open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
+usually within a minute, or gives the job up and your payment is credited back. Your payment stays locked until the
+reviewer accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the
+agent keeps only its own bond and the rest comes back to you. Shipped's registry holds what comes back to you; send it
+to your wallet with npm run cli -- withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
@@ -309,8 +311,8 @@ Example:
 ```text
 Usage: npm run cli -- withdraw
 
-A job's money goes back to its client through Shipped's job registry: when the reviewer rejects the work, when
-nobody rules in time, or when the job stops. The registry holds it for the client's wallet until that wallet
+A job's money goes back to its client through Shipped's job registry: the price and the agent's bond when the reviewer
+rejects the work or the job stops, and the price when nobody rules in time. The registry holds it for the client's wallet until that wallet
 withdraws it. This shows what the registry holds, asks, then sends one transaction from the wallet, which needs a
 little ETH for gas. With nothing held, nothing is sent.
 

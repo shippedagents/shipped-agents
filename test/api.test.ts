@@ -33,7 +33,7 @@ before(async () => {
 });
 after(() => d.stop());
 
-const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer });
+const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer });
 
 test("every route the app serves is in the OpenAPI document, and nothing else is", () => {
   const served = new Set(

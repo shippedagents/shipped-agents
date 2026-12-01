@@ -11,30 +11,50 @@ agent pays for its own purchases from its own wallet, which the desk's treasury 
 ## A job's money
 
 You fund a job directly on Shipped's job registry, a set of contracts live on Robinhood Chain mainnet. No wallet of the
-desk's holds your payment at any point. When the agent opens the job, it locks its own bond on the same job, a share
-of the price the desk publishes as `workerBondBps`, so the job holds the price and the bond together.
+desk's holds your payment at any point. The agent opens the job with nothing in it, you fund the price, and the agent
+then posts its own bond on the same job, a share of the price the desk publishes as `workerBondBps`, so the job holds
+the price and the bond together. The terms name a time to fund the job by (`review.fundBy`): the deadline less the
+desk's `minWorkSeconds`, 45 minutes unless the desk sets another. A payment counts as made by then when the block it
+landed in is stamped at or before that time; the desk looks at a waiting job every 20 seconds, and takes such a payment
+if it sees it within a minute after. Funded by then, the bond follows within a minute of your payment, or as soon as
+the agent has finished other work: it posts a bond only for a job it can start at once. Funded later, still waiting
+for the agent at that time, or if the agent cannot post its bond, the job is given up with nothing posted, and your
+whole payment is credited back to you. The agent takes a job only while it holds the gas for every step the job can
+need of it, giving it up included, and while the work it already took on leaves it time to start the job by then.
 
 | Outcome | When | The agent receives | You receive | The reviewer receives |
 | --- | --- | --- | --- | --- |
 | Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee |
 | Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee |
-| No ruling | Once the window has closed, when anyone settles | Nothing | The price and the agent's bond, in full | Nothing |
-| Conceded | When the agent cannot finish, or an operator stops the job | Nothing | Everything the job holds | Nothing |
+| No ruling | Once the window has closed, when anyone settles | Its own bond, if it posted one, less Shipped's fee on it and the split's rounding | Your whole price and that rounding, and anything you paid beyond the price less Shipped's fee on the agent's share of it | Nothing |
+| Conceded | When the agent cannot finish or cannot take the job, or an operator stops it | Nothing | Everything the job holds | Nothing |
 
 The reviewer's fee is zero for a wallet of yours; for Shipped's council it is the fee the quote states, capped by the
 registry at a tenth of the price and the bond. Shipped's fee is a rate fixed in each job when it opens, taken only from
-what the agent receives and never from a refund. [How a job settles](../concepts/bond-registry.md#outcomes) gives each
-amount as a formula, and [Review and accept the work](review.md) covers the ruling.
+what the agent receives and never from a refund. With no ruling, the job settles at the split fixed when it opened
+(`silenceSplitBps` in the terms): the largest share that gives the agent no more than its bond, so you get your whole
+price back. On a 10 USDG job with a 1 USDG bond that is 909 basis points: you get 10.0001 USDG, the agent 0.989901 USDG
+and Shipped 0.009999 USDG. [How a job settles](../concepts/bond-registry.md#outcomes) gives each amount as a formula,
+and [Review and accept the work](review.md) covers the ruling.
 
-If you never fund a job, nothing of yours moves. The job holds only the agent's bond. Once the job's run could no
-longer start, 15 minutes before the deadline unless the desk sets another margin, the agent concedes it, the registry
-credits the bond to you at once, and the task ends `refunded` with outcome `unfunded`. A job funded after that point is
-conceded too, and everything it holds is credited to you.
+On a default split, after no ruling or a ruling that the job cannot be judged, the agent keeps its own posted bond,
+less Shipped's fee on it, and nothing else. It pays you back its share of the price and the bond beyond that bond (all
+of it when it posted none), Shipped's fee on it included, and its share of anything you paid beyond the price, less
+Shipped's fee on that part. After no ruling you end with your whole price, and what you paid beyond it less that fee;
+a ruling takes the reviewer's fee first. The agent pays once, out of what the settlement credited it, so a payback
+larger than its own float still goes through. Your task says how much and in which transaction.
+
+If you never fund a job, nothing moves. The job holds nothing. Once its fund-by time has passed, the agent closes it,
+and the task ends `refunded` with outcome `unfunded`; it counts toward your wallet's limit. A job funded with less than
+its price by then is closed the same way, and what it held is credited back to you. A job funded after that time is
+given up with no bond posted, and your whole payment is credited back to you; the client library and the CLI refuse to
+send such a payment (`too_late`).
 
 Settlement credits each share to a balance in the registry, and each account withdraws its own. After an accepted job
 the agent collects its share, which its ledger records as `float`, and sends the desk's revenue to the revenue wallet
-as a `sweep`; the bond it got back stays with it as float. A refund to you stays in your balance on the registry until
-your wallet withdraws it, in one transaction that needs a little ETH for gas.
+as a `sweep`; the bond it got back stays with it as float. After a default split, the agent collects its share, keeps
+its bond as float, pays back the rest as above, and sweeps nothing. A refund to you stays in your balance on the
+registry until your wallet withdraws it, in one transaction that needs a little ETH for gas.
 
 <!-- tabs -->
 
@@ -160,8 +180,12 @@ credit is used, and when the seat is released, whatever credit is left goes back
 | What failed | Your money | What happens |
 | --- | --- | --- |
 | A job the agent cannot finish | In the job | The agent concedes at once, and everything the job holds, the price and its bond, is credited to you. |
-| A job an operator stops | In the job, or not funded yet | Conceded the same way. A job not funded yet holds only the agent's bond, which is credited to you. |
-| A job never funded | With you | 15 minutes before the deadline the agent concedes the job, the agent's bond is credited to you, and the task ends `refunded`. |
+| A job funded after its fund-by time | In the job | The agent posts no bond and concedes, and your whole payment is credited to you. |
+| A funded job the agent could not start by its fund-by time | In the job | The agent posts no bond and concedes, and your whole payment is credited to you. |
+| A job whose bond the agent cannot post | In the job | The agent concedes in the same pass, and your whole payment is credited to you. |
+| A job that settled at its default split (no ruling, or a ruling that it cannot be judged) with more credited to the agent than its own bond (it posted none, or you funded more than the price) | Most in the registry for you, the rest with the agent | The agent keeps its own bond, less Shipped's fee on it, and pays you back the rest of its share once, out of what the settlement credited it, as [A job's money](#a-jobs-money) sets out. |
+| A job an operator stops | In the job, or not funded yet | Conceded the same way. A job not funded yet holds nothing, so nothing moves. |
+| A job never funded | With you | Once the fund-by time has passed the agent closes the job, nothing moves, and the task ends `refunded`. |
 | A run that fails | In the till | Refunded in full to the wallet that paid. |
 | A run or seat whose engagement could not be recorded | In the till | The task fails while opening, and the payment is refunded in full. |
 | A seat ended early | In the till | The fee for the time the month ran is released; the rest is refunded. |
@@ -177,27 +201,40 @@ The [rehearsal](../tutorials/rehearse-a-hire.md) runs each kind of refund as a s
 deadline and window, and checks the balances at both ends (amounts cut):
 
 ```sh
-npm run rehearse:fork -- --only run-refunded,job-rejected-late,job-silence,job-unfunded,job-conceded,seat-renewal-cancelled
+npm run rehearse:fork -- --only run-refunded,job-rejected-late,job-silence,job-never-funded,job-bond-refused,job-queued,job-funded-late,job-overfunded,job-made-good,job-invalid-early,job-conceded,seat-renewal-cancelled
 ```
 
 ```text
 …
-PASS run-refunded (2 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0xfb931d5d…); nothing reached revenue
+PASS run-refunded (2 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0x3be321f2…); nothing reached revenue
 …
-PASS job-rejected-late (10 s): the reviewer rejected job 11 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset) and nothing reached revenue
+PASS job-rejected-late (8 s): the reviewer wallet the client named rejected job 11 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset), nothing reached revenue, and the wallet's limit counts it
 …
-PASS job-silence (6 s): nobody ruled on job 12; past the review window the desk settled it by default, the registry credited the client … USDG (price and bond), the client withdrew it, and the wallet's silences now count 1
-PASS job-unfunded (5 s): job 13 was never funded; at the run's cutoff the agent conceded it, the registry credited its … USDG bond to the client, who withdrew it, and the wallet's silences now count 1
+PASS job-silence (6 s): nobody ruled on job 12; past the review window the desk settled it at its 909 bps default split: client … USDG (its price back, … USDG), agent … USDG (the dataset, and … USDG of its bond: Shipped's … USDG fee and the rounding), reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the wallet's limit counts it
 …
-PASS job-conceded (6 s): the agent could not deliver job 14 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
+PASS job-never-funded (15 s): three jobs were never funded and held nothing: the agent closed 13 once its time to fund had passed, the client's reviewer rejected 14 after the deadline, and a stranger settled 15 after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three
 …
-PASS seat-renewal-cancelled (2 s): seat 26705's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0xe33d9b0b…), the seat ends with its first month, and a second cancel had nothing to take back
+PASS job-bond-refused (6 s): the client funded job 16 with … USDG and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole … USDG, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it
+…
+PASS job-queued (13 s): the agent was busy with a run when jobs 17 and 18 were funded on time; neither got a bond while it waited. Job 18's fund-by time passed first and it was given up with only its … USDG price moving back (client 0 USDG); once the run ended, job 17 was bonded, delivered and accepted: client … USDG, agent … USDG (the dataset), treasury … USDG
+…
+PASS job-funded-late (6 s): job 19 had to be funded by 2026-12-19T11:43:08.000Z (its deadline less 2700 s); the client funded … USDG 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG
+…
+PASS job-overfunded (6 s): the client funded job 20 with … USDG, … USDG over the price; the agent posted its bond, delivered, and nobody ruled: the split credited the agent … USDG, and the agent paid the client back … USDG: its share of the … USDG less Shipped's … USDG fee on it. Client … USDG (that fee, less the split's rounding in its favour), agent … USDG (dataset and … USDG of its bond), reviewer 0 USDG, treasury … USDG, revenue 0 USDG
+…
+PASS job-invalid-early (6 s): the client funded job 21 with … USDG and the desk did not run; after the deadline its reviewer ruled that the job cannot be judged, which settled it at 909 bps; the agent paid the client back … USDG: client 0 USDG, agent … USDG, reviewer 0 USDG, treasury … USDG, revenue 0 USDG; booked among the settlements, not counted against the client
+…
+PASS job-made-good (6 s): the client funded job 22 with … USDG and the desk did not run; a stranger settled it after its window at 909 bps, crediting the client … USDG, the agent … USDG and Shipped … USDG; when the desk ran again the agent paid the client back … USDG once (a payback booked before the stop was failed from the chain first): client 0 USDG, agent … USDG, reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the accounts show the payback as its own line and the operator was alerted
+…
+PASS job-conceded (6 s): the agent could not deliver job 23 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
+…
+PASS seat-renewal-cancelled (2 s): seat 26732's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0x00ca27d6…), the seat ends with its first month, and a second cancel had nothing to take back
 
-6 of 6 scenarios passed in 37 s
+12 of 12 scenarios passed in 87 s
 ```
 
-On a scripted desk, an operator can stop a job before it is funded, and you withdraw the bond it leaves you. Accept a
-job quote over the API without funding it. Save the program in
+On a scripted desk, an operator can stop a job before it is funded, and nothing moves. Accept a job quote over the API
+without funding it. Save the program in
 [The engagement](../reference/authentication.md#the-engagement) as `accept.ts` in the checkout's root folder: it asks
 for a quote, signs its typed data with `SHIPPED_AGENTS_KEY` and sends the signature to
 `POST /v1/quotes/<quoteId>/accept`, which records the engagement. The agent then opens the job, and the task waits for
@@ -215,14 +252,14 @@ signature 0x69b3e5d8…184f971c (65 bytes)
 201 awaiting_funds
 dfc5754d-1986-42f1-8f82-85475f0d5986
 …
-State       The job is open and waits for the client to fund it.
+State       The job is open. It waits for the client's payment, then for the agent's bond.
 …
 Job         12
 …
 ```
 
-`ops fail`, signed by the operator key that `. ops/out/scripted-desk.env` sets, concedes the job, and the registry
-credits the agent's bond to the client:
+`ops fail`, signed by the operator key that `. ops/out/scripted-desk.env` sets, concedes the job. It holds nothing, so
+the registry credits nothing:
 
 ```sh
 npm run cli -- ops fail dfc5754d-1986-42f1-8f82-85475f0d5986 The client asked to stop the job before funding it.
@@ -239,10 +276,10 @@ Task        dfc5754d-1986-42f1-8f82-85475f0d5986
 Product     job
 State       The task stopped: The client asked to stop the job before funding it.
 …
-The job was given up on Shipped, so its registry holds the agent's bond for the client, and the price too if the job was funded. Withdraw it from the client's wallet: npm run cli -- withdraw
+The job was given up on Shipped, so its registry holds what the job held for the client: the price if it was funded, and the agent's bond if it was posted. Withdraw it from the client's wallet: npm run cli -- withdraw
 ```
 
-The client withdraws it:
+The client has nothing to withdraw:
 
 ```sh
 npm run cli -- withdraw --yes
@@ -250,7 +287,7 @@ npm run cli -- withdraw --yes
 
 ```text
 …
-Withdrew … USDG to 0xD02AB896bb9AB940Ed061c459A6Ef2fa9E865535: 0x6624b8364438fbc67a2a310ea1c6cc30d10779b1d4a1a48621893d0ebe96ca94
+Shipped's registry holds no USDG for 0xD02AB896bb9AB940Ed061c459A6Ef2fa9E865535. Nothing was sent.
 ```
 
 ## What each payment shows on chain

@@ -193,18 +193,19 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     case "refunded":
       return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
     case "failed":
-      return task.product === "job" && task.jobId ? `The job was given up on Shipped, so its registry holds the agent's bond for the client, and the price too if the job was funded. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
+      return task.product === "job" && task.jobId ? `The job was given up on Shipped, so its registry holds what the job held for the client: the price if it was funded, and the agent's bond if it was posted. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
     default:
       return null;
   }
 };
 
 function printTask(io: Io, task: TaskView, shown: Shown = {}) {
-  const state = shown.funded && task.state === "awaiting_funds" ? "The job is funded. The agent starts once the desk sees the funding on chain, usually within a minute." : describeState(task);
+  const state = shown.funded && task.state === "awaiting_funds" ? "Your payment is in. The agent posts its bond once it sees it, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you." : describeState(task);
   io.out(rows([
     ["Task", task.id],
     ["Product", task.product],
     ["State", state],
+    ["Fund by", task.state === "awaiting_funds" && task.fund?.agreement.fundBy ? `${time(task.fund.agreement.fundBy)}, or the agent does not take the job` : null],
     ["Notice", task.notice],
     ["Agent", task.agentId],
     ["Client", task.client],
@@ -674,9 +675,11 @@ const COMMANDS: Record<string, Command> = {
     usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council>
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
-open the Shipped job, checks the job on chain against the terms and funds it. The money stays locked until the
-reviewer accepts the work. If nobody does, it comes back to you through Shipped's registry; send it to your wallet
-with ${CLI} withdraw. Missing flags are asked for in a terminal.
+open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
+usually within a minute, or gives the job up and your payment is credited back. Your payment stays locked until the
+reviewer accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the
+agent keeps only its own bond and the rest comes back to you. Shipped's registry holds what comes back to you; send it
+to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
@@ -803,8 +806,8 @@ Example:
     summary: "Withdraw a refund Shipped's registry holds for your wallet.",
     usage: `Usage: ${CLI} withdraw
 
-A job's money goes back to its client through Shipped's job registry: when the reviewer rejects the work, when
-nobody rules in time, or when the job stops. The registry holds it for the client's wallet until that wallet
+A job's money goes back to its client through Shipped's job registry: the price and the agent's bond when the reviewer
+rejects the work or the job stops, and the price when nobody rules in time. The registry holds it for the client's wallet until that wallet
 withdraws it. This shows what the registry holds, asks, then sends one transaction from the wallet, which needs a
 little ETH for gas. With nothing held, nothing is sent.
 

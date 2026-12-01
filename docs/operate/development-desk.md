@@ -169,7 +169,7 @@ worker bonds:
 }
 ```
 
-The pool agent locks a bond on every job it opens. Its floor is the bond on the largest job the desk quotes
+The pool agent posts a bond on every job once its client has funded it. Its floor is the bond on the largest job the desk quotes
 (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`), times the number of such bonds its daily USDG cap in `SA_CAPS` lets it
 post (at least one). The figures here come from the development desk's test prices and default caps.
 

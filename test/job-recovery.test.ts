@@ -13,8 +13,8 @@ import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { createDesk, type Pool } from "../src/desk.ts";
 import { books as openBooks } from "../src/ledger.ts";
 import { limiter } from "../src/limits.ts";
-import { policyOf } from "../src/policy.ts";
 import { jobSuffix } from "../src/quote.ts";
+import { policyOf } from "../src/policy.ts";
 import { openStore } from "../src/store.ts";
 
 const deedAbi = parseAbi([

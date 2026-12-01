@@ -47,7 +47,15 @@ export const termsSchema = z.strictObject({
   skills: z.array(text),
   deadline: nullable(z.number().int()),
   seatDays: nullable(z.number().int()),
-  review: nullable(z.strictObject({ reviewer: text, reviewerFee: units, window: z.number().int(), workerBond: units })),
+  review: nullable(z.strictObject({
+    reviewer: text,
+    reviewerFee: units,
+    window: z.number().int(),
+    workerBond: units,
+    bondAfterFunding: z.boolean().optional().describe("The agent posts its bond once the client has funded the price."),
+    silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it."),
+    fundBy: z.number().int().optional().describe("Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back."),
+  })),
   visibility: z.enum(["public", "parties"]),
   ownPayees: z.array(text),
   bill: nullable(billSchema).optional(),
@@ -80,7 +88,17 @@ export const paymentSchema = z.strictObject({
 
 export const fundSchema = z.strictObject({
   jobId: nullable(text),
-  agreement: z.strictObject({ amount: units, reviewers: z.array(text), worker: text, notAfter: z.number().int(), maxReviewerFee: units, minWorkerBond: units }),
+  agreement: z.strictObject({
+    amount: units,
+    reviewers: z.array(text),
+    worker: text,
+    notAfter: z.number().int(),
+    maxReviewerFee: units,
+    minWorkerBond: units,
+    bondAfterFunding: z.boolean().optional().describe("Fund the price alone; the agent's bond follows it."),
+    silenceReturnsBond: z.boolean().optional().describe("A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds."),
+    fundBy: z.number().int().optional().describe("Unix seconds by which the payment has to land for the agent to take the job."),
+  }),
   how: text,
 });
 
@@ -208,6 +226,7 @@ export const configSchema = z.strictObject({
   treasury: nullable(text),
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
+  minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
   reviewWindow: z.number().int(),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,

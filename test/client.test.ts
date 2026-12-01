@@ -14,13 +14,13 @@ const jobOf = (client: Address, extra: Record<string, unknown> = {}) => ({ produ
 const runOf = (client: Address) => ({ product: "run" as const, client, docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck." });
 const seatOf = (client: Address) => ({ product: "seat" as const, client, brief: "Answer our partner inbox and keep notes on every thread." });
 
-function fakeJobs({ funded = false, problems = [] as { code: string; message: string }[], owed = 0n, fails = {} as Record<string, CallsError> } = {}) {
+function fakeJobs({ funded = false, priceIn = false, problems = [] as { code: string; message: string }[], owed = 0n, fails = {} as Record<string, CallsError> } = {}) {
   const calls: string[] = [];
   let isFunded = funded;
   let held = owed;
   const jobs = () =>
     ({
-      get: async (id: string) => ({ id, funded: isFunded, state: isFunded ? "in_progress" : "awaiting_funds" }),
+      get: async (id: string) => (priceIn ? { id, funded: false, escrow: "10000000", state: "awaiting_bond" } : { id, funded: isFunded, escrow: isFunded ? "11000000" : "0", state: isFunded ? "in_progress" : "awaiting_funds" }),
       check: async (id: string, agreement: { amount: bigint }) => {
         calls.push(`check ${id} ${agreement.amount}`);
         return { ok: problems.length === 0, problems };
@@ -77,7 +77,8 @@ test("shows the confirm callback what will be signed and paid, and stops when it
   assert.equal(jobs.calls.length, 0);
   assert.equal(seen[0]!.pays, 10_000_000n);
   assert.match(seen[0]!.lines.join("\n"), /Sign the engagement for the job "Weekly gas report" with agent 12/);
-  assert.match(seen[0]!.lines.join("\n"), /Fund the Shipped job with 10 USDG/);
+  assert.match(seen[0]!.lines.join("\n"), /Fund the Shipped job with 10 USDG once the agent opens it, and the agent then posts its 1 USDG bond\./);
+  assert.match(seen[0]!.lines.join("\n"), /A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you\./);
   assert.match(seen[0]!.lines.join("\n"), /readable by you and your reviewer only\. The terms, brief included, are public at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64}$/m, "a private report does not make the brief private");
 });
 
@@ -89,6 +90,13 @@ const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, (
   ["a public report the client did not ask for", "visibility", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { visibility: "public" }))],
   ["another reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: "0x00000000000000000000000000000000000000bb" } }))],
   ["a lower worker bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "1" } }))],
+  ["a silence that pays the agent more than its bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, silenceSplitBps: 910 } }))],
+  ["a bond above the published share", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "9000000", silenceSplitBps: 4736 } }))],
+  ["a desk that publishes a bond above a fifth of the price", "review", (d) => {
+    d.tamper.config = (c) => ({ ...c, workerBondBps: 2_500 });
+    d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "2500000", silenceSplitBps: 2_000 } });
+  }],
+  ["a time to fund it by that is not the desk's", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, fundBy: v.terms.review!.fundBy! - 600 } }))],
   ["another title", "request", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: "Something else" }))],
   ["the client as its own reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: v.terms.client } }))],
   ["a price in another asset", "price", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { price: { ...v.terms.price, asset: "eip155:4663:0x0000000000000000000000000000000000000bad" } }))],
@@ -160,11 +168,31 @@ test("refuses a funding agreement that differs from the signed terms, and a job 
   await assert.rejects(client.hireJob(jobOf(signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "agreement" && /worker/.test(e.message));
   assert.equal(jobs.calls.length, 0);
 
+  const silent = fakeDesk();
+  silent.tamper.fund = (f) => ({ ...f, agreement: { ...f.agreement, silenceReturnsBond: false } });
+  const third = setup({}, silent);
+  await assert.rejects(third.client.hireJob(jobOf(third.signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "agreement" && /what silence pays/.test(e.message));
+
   const bad = fakeJobs({ problems: [{ code: "reviewer", message: "The job names another reviewer." }] });
   const second = setup({ jobs: bad.jobs });
   await assert.rejects(second.client.hireJob(jobOf(second.signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "job" && /another reviewer/.test(e.message));
   assert.deepEqual(bad.calls, ["check 77 10000000"], "checked, never funded");
   assert.equal(second.client.spent(), 0n);
+});
+
+test("a job is never funded after the time its terms give for funding it", async () => {
+  const failing = fakeJobs({ fails: { fund: new CallsError("This wallet holds 1 USDG, and this needs 10 USDG.", "insufficient_usdg") } });
+  const desk = fakeDesk();
+  const { client, signer } = setup({ jobs: failing.jobs }, desk);
+  let saved: Hire | undefined;
+  await client.hireJob(jobOf(signer.address), { onProgress: (p) => void (p.hire && (saved = p.hire)) }).catch(() => null);
+  const fundBy = saved!.quote.terms.review!.fundBy!;
+  const late = fakeJobs();
+  const resumed = setup({ jobs: late.jobs, now: () => fundBy + 1, wallet: signer.wallet }, desk);
+  const error = await resumed.client.hireJob(jobOf(signer.address), { resume: saved }).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof ShippedError && error.code === "too_late", String(error));
+  assert.equal(error.message, `Job 77 had to be funded by ${new Date(fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
+  assert.deepEqual(late.calls, [], "nothing checked, nothing funded");
 });
 
 test("a job already funded on chain is not funded again", async () => {
@@ -173,6 +201,13 @@ test("a job already funded on chain is not funded again", async () => {
   const { hire } = await client.hireJob(jobOf(signer.address));
   assert.equal(hire.funded, null);
   assert.deepEqual(funded.calls, []);
+
+  const paid = fakeJobs({ priceIn: true });
+  const second = setup({ jobs: paid.jobs });
+  const said: string[] = [];
+  await second.client.hireJob(jobOf(second.signer.address), { onProgress: (p) => said.push(p.detail) });
+  assert.deepEqual(paid.calls, [], "a job that holds the client's payment and not yet the bond is not funded again");
+  assert.equal(said.at(-1), "Job 77 holds your payment. The agent posts its bond next.");
 });
 
 test("commissions a run over x402: the wallet signs only the checked authorization to the till", async () => {
