@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1137,13 +1137,21 @@ test("the state file is one wallet's on one chain, and writing it never follows 
     writeFileSync(elsewhere, record);
     symlinkSync(elsewhere, path);
     await ledger.update((m) => ({ ...m, usdg: m.usdg + 1n }));
-    assert.equal(lstatSync(path).isSymbolicLink(), false, "the record replaced the link");
-    assert.equal(readFileSync(elsewhere, "utf8"), record, "and what the link pointed at is untouched");
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).usdg_moved, "6");
-    assert.equal(lstatSync(path).mode & 0o777, 0o600);
+    // Opened without following a link, and read and measured through that one descriptor: it opens only if the record
+    // is a plain file now.
+    const plain = (file: string) => {
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        return { mode: fstatSync(fd).mode & 0o777, record: JSON.parse(readFileSync(fd, "utf8")) };
+      } finally {
+        closeSync(fd);
+      }
+    };
+    assert.deepEqual([plain(path).mode, plain(path).record.usdg_moved], [0o600, "6"], "the record replaced the link");
+    assert.equal(plain(elsewhere).record.usdg_moved, "5", "and what the link pointed at is untouched");
     assert.deepEqual(readdirSync(folder).sort(), [`4663-${CLIENT.toLowerCase()}.json`, "elsewhere.json"], "no temporary file is left");
     await fileLedger(folder, CLIENT, 1).update((m) => ({ ...m, usdg: 1n }));
-    assert.deepEqual([JSON.parse(readFileSync(join(folder, `1-${CLIENT.toLowerCase()}.json`), "utf8")).usdg_moved, JSON.parse(readFileSync(path, "utf8")).usdg_moved], ["1", "6"], "another chain counts in a file of its own");
+    assert.deepEqual([plain(join(folder, `1-${CLIENT.toLowerCase()}.json`)).record.usdg_moved, plain(path).record.usdg_moved], ["1", "6"], "another chain counts in a file of its own");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
