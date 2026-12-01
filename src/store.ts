@@ -128,7 +128,10 @@ export interface TaskRow {
   intent_block: number | null;
   /** The ledger entry for the worker bond while the job is being opened. */
   bond_seq: number | null;
-  /** When the worker first saw the job hold its price; null while it does not. Only a funded job reserves its agent. */
+  /**
+   * When the worker first saw the job hold its price; null while it does not, and again once the job has ended. Only a
+   * funded job that has not ended reserves its agent.
+   */
   funded_at: number | null;
   engagement_ended_at: number | null;
   created_at: number;

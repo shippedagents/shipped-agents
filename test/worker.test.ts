@@ -463,10 +463,12 @@ test("a client whose funded job settled by silence before the bond is told when 
   usdgHeld = 0n;
   const agent = agentIn(w, "1", { get: async () => ({ state: "partly_paid", escrow: "10000000", deadline: now - 90_000 }), owed: async () => "0" });
   const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "61", deadline: now - 90_000, bond: 1_000_000n });
+  w.store.tasks.update(id, { funded_at: now - 90_000 });
   const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
   await worker.tick();
   const task = w.store.tasks.get(id)!;
   assert.equal(task.state, "awaiting_funds", "the task waits until the client is paid back");
+  assert.equal(task.funded_at, null, "an ended job holds no place in the accept-time checks while it waits to pay back");
   assert.equal(task.notice, "This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back 0.909 USDG as soon as it can.");
   assert.deepEqual(w.books(agent.id).payments(), [], "nothing is sent the agent cannot cover");
   assert.deepEqual(worker.jobAlerts().map((a) => a.key), [`made_good:${id}`]);

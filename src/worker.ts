@@ -256,6 +256,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const bond = BigInt(terms.review?.workerBond ?? 0);
     const book = books(agent.id);
     if (task.bond_seq !== null) await settleIntent(store.tasks.get(task.id)!, agent, book);
+    // An ended job no longer waits for its agent, even while a payback or a sweep out of it is still to come, so it
+    // stops holding a place in the desk's accept-time checks.
+    if ((job.state === "paid" || job.state === "partly_paid" || job.state === "refunded") && task.funded_at !== null) store.tasks.update(task.id, { funded_at: null });
     if (job.state === "paid") return settle(store.tasks.get(task.id)!, agent);
     const posted = bondPosted(book, task);
     const bonded = bond === 0n || posted > 0n;
