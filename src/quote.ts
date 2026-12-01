@@ -35,7 +35,8 @@ const figure = z
     seed: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "Give the figure's seed as a lowercase UUID."),
     kit: z.number().int().min(1).max(65_535),
   })
-  .optional();
+  .optional()
+  .describe("The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.");
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({

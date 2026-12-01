@@ -426,7 +426,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             {!wide && agent}
             <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
             <p class="field-hint copy">
-              <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills and the terms. Your brief stays in this browser.
+              <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills, the terms and the agent drawn for them. Your brief stays in this browser.
             </p>
             {hasContent(build) &&
               (clearing ? (

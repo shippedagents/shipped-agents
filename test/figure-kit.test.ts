@@ -29,7 +29,7 @@ const round = (v: number) => Math.round(v * 1e6) / 1e6 || 0;
 
 test("the kit in the repository: original parts only, every file present at its hash, pinned at the version new builds take", () => {
   assert.equal(kit.format, "shipped-agents/kit/v1");
-  assert.deepEqual(kit.sources, ["original"], "parts drawn after other artists' designs never enter this kit");
+  assert.deepEqual(kit.sources, ["original"], "only parts drawn from text alone enter this kit");
   assert.equal(kit.version, KIT_VERSION);
   assert.ok(kit.issued.includes(kit.version));
   const ids = new Set<string>();
@@ -63,8 +63,8 @@ test("the port chooses the kit's own parts and lays them out where the kit does,
   }
 });
 
-test("the port and the lab's own assembler agree on 2,000 orders, when the lab's kit is on this machine", { skip: process.env.SA_FIGURE_LAB ? false : "SA_FIGURE_LAB names the parts kit's folder" }, async () => {
-  const lab = process.env.SA_FIGURE_LAB!;
+test("the port and the lab's own assembler agree on 2,000 orders, when the lab's kit is on this machine", { skip: process.env.KIT_LAB ? false : "KIT_LAB names the parts kit's folder" }, async () => {
+  const lab = process.env.KIT_LAB!;
   const { createKit: labKit } = (await import(pathToFileURL(join(lab, "assemble.js")).href)) as { createKit: (m: unknown, o: { sources: string[] }) => { recipe: (s: string, o: { version: number; order: number }) => { build: string; slots: unknown; attach: unknown } } };
   const theirs = labKit(JSON.parse(readFileSync(join(lab, "manifest.json"), "utf8")), { sources: ["original"] });
   for (let n = 0; n < 2_000; n++) {

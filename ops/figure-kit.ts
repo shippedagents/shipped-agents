@@ -4,12 +4,11 @@
 //   node --disable-warning=ExperimentalWarning ops/figure-kit.ts --lab <the kit's folder>
 //
 // It copies only what the default kit can pick: parts drawn from text alone (`source: "original"`) at the lab's kit
-// version, each display file byte for byte, and each torso's gold core layer through cwebp at a smaller size (it
-// loads only once money is in). It stops, writing nothing, when a part drawn after other artists' designs
-// (`source: "reference"`) would be copied, or when an agent of a version already issued would change: every part such
-// a version can pick stays in the kit with the same bytes, geometry and order. It also writes
-// src/figure/version.ts and test/fixtures/kit-recipes.json, the lab's own choices for 300 order numbers and 200 draft
-// ids, with the layouts of the first 20 of each.
+// version, each display file byte for byte, and each torso's gold core layer through cwebp at a smaller size (it loads
+// only once money is in). It stops, writing nothing, when any other part would be copied, or when an agent of a version
+// already issued would change: every part such a version can pick stays in the kit with the same bytes, geometry and
+// order. It also writes src/figure/version.ts and test/fixtures/kit-recipes.json, the lab's own choices for 300 order
+// numbers and 200 draft ids, with the layouts of the first 20 of each.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -32,7 +31,7 @@ const fail = (message: string): never => {
   process.exit(1);
 };
 
-const labArg = flag("--lab") ?? process.env.SA_FIGURE_LAB;
+const labArg = flag("--lab") ?? process.env.KIT_LAB;
 if (!labArg) fail("Name the parts kit's folder: --lab <folder>, the one holding manifest.json, assemble.js and parts/.");
 const lab = resolve(labArg!);
 for (const f of ["manifest.json", "assemble.js", "compositor.js", "parts"]) if (!existsSync(join(lab, f))) fail(`${lab} has no ${f}: name the parts kit's own folder.`);

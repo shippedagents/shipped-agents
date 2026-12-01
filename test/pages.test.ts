@@ -1,7 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -16,6 +16,8 @@ import { indexer, shippedRecords, type Indexer, type RecordOf } from "../src/ind
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { LEGEND, type Product } from "../src/marks.ts";
 import { mountRecord, pages, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
+import type { Kit } from "../src/figure/kit.ts";
+import { agentSvg } from "../src/figure/svg.ts";
 import { policyOf } from "../src/policy.ts";
 import type { SkillRecord } from "../src/skills/seat.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -430,9 +432,35 @@ test("a provider's terms URIs are links only when they are web addresses, and ev
   for (const path of [`/agents/${unsafeLinks}`, "/agents", "/agents/1", "/products/shop", "/agents/99"]) {
     const r = await app.request(path);
     const policy = r.headers.get("content-security-policy") ?? "";
-    assert.deepEqual(policy.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "font-src 'self'", "form-action 'none'", "frame-ancestors 'none'", `style-src ${hash}`], path);
+    // An agent's page draws each hire's agent from the web build's own images; no other page loads any.
+    const images = /^\/agents\/\d+$/.test(path) && r.status === 200 ? ["img-src 'self'"] : [];
+    assert.deepEqual(policy.split("; ").sort(), ["base-uri 'none'", "default-src 'none'", "font-src 'self'", "form-action 'none'", "frame-ancestors 'none'", ...images, `style-src ${hash}`].sort(), path);
     assert.equal(r.headers.get("x-frame-options"), "DENY", path);
     assert.equal(r.headers.get("referrer-policy"), "no-referrer", path);
     assert.ok((await r.text()).includes(style), `${path} styles itself with the stylesheet the policy names`);
   }
+});
+
+test("an agent's page draws each hire's agent beside it, from the terms this desk issued, its core lit while the money is in", async () => {
+  const kit = JSON.parse(readFileSync(join(import.meta.dirname, "..", "web", "kit", "kit.json"), "utf8")) as Kit;
+  const [first, second] = index.engagements(ids.dev);
+  const seed = "5b0e7c2a-1d3f-4a6b-8c9d-0e1f2a3b4c5d";
+  store.quotes.add({ id: "fig-q1", product: "job", agent_id: ids.dev, client: first!.client, caller: null, terms: JSON.stringify({ figure: { seed, kit: kit.version }, skills: ["shop", "tools"] }), terms_hash: first!.termsHash, message: "{}", price: "1", expires_at: 0 });
+  store.quotes.add({ id: "fig-q2", product: "seat", agent_id: ids.dev, client: second!.client, caller: null, terms: JSON.stringify({ skills: [] }), terms_hash: second!.termsHash, message: "{}", price: "1", expires_at: 0 });
+  store.tasks.add({ id: "fig-t1", product: "job", quote_id: "fig-q1", engagement_id: first!.id.toString(), agent_id: ids.dev, client: first!.client, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  store.tasks.update("fig-t1", { funded_at: 1_800_000_000 });
+
+  const site = build({ kit: () => kit });
+  const html = (await site.agentPage(ids.dev))!;
+  const svgs = html.match(/<svg class="agent-figure"[\s\S]*?<\/svg>/g) ?? [];
+  assert.equal(svgs.length, 1, "only the hire whose terms carry a figure");
+  assert.equal(svgs[0], agentSvg(kit, { seed, version: kit.version, fittings: 2, lit: true }), "the same agent the client watched being built, with its two fittings and its core lit");
+  assert.match(svgs[0]!, /aria-hidden="true"/);
+  const data = (await site.agentData(ids.dev))!;
+  assert.deepEqual(data.hirers.flatMap((h) => h.engagements).map((e) => e.figure), [{ seed, kit: kit.version, fittings: 2, lit: true }, null], "the JSON twin says the same");
+
+  store.tasks.update("fig-t1", { state: "delivered" });
+  store.tasks.update("fig-t1", { state: "refunded", outcome: "rejected" });
+  assert.doesNotMatch((await site.agentPage(ids.dev))!, /class="agent-core"/, "dark once the work is rejected and the money goes back");
+  assert.doesNotMatch((await build().agentPage(ids.dev))!, /<svg class="agent-figure"/, "a desk without a web build draws none");
 });

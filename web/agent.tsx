@@ -61,8 +61,9 @@ export function AgentFigure({ seed, version, look, from, size, onShown }: { seed
   const drawer = useRef<Compositor<HTMLImageElement> | null>(null);
   const [images, setImages] = useState<Map<string, HTMLImageElement> | null>(null);
   const lit = look.core === "solid";
-  // A page opened on a build that already has parts shows them without light; parts the client adds come with it.
-  const quiet = useRef(Object.values(look.pieces).some((s) => s !== "absent"));
+  // A page opened on a build that already has parts shows them without light; parts the client adds come with it, and
+  // so do the first parts of a new build started on the page.
+  const quietSeed = useRef(Object.values(look.pieces).some((s) => s !== "absent") ? seed : null);
 
   useEffect(() => onShown?.(usable), [usable]);
 
@@ -118,7 +119,8 @@ export function AgentFigure({ seed, version, look, from, size, onShown }: { seed
   }, [JSON.stringify(look), usable]);
 
   useEffect(() => {
-    if (agent && images) drawer.current?.setAgent(agent.layout, images, quiet.current);
+    // An agent is drawn once its body's images are in, so its parts never form ahead of their pictures.
+    if (agent && images && filesOf(agent).body.every((f) => images.has(f))) drawer.current?.setAgent(agent.layout, images, quietSeed.current === seed);
   }, [agent, images, usable]);
 
   if (!usable) return null;

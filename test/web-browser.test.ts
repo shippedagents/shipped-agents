@@ -42,6 +42,22 @@ const it = (name: string, run: () => Promise<void>) =>
     }
   });
 
+/** What a canvas holds: its size, and how many of its pixels are lit and how many gold. */
+const pixels = async (page: import("playwright-core").Page, selector: string) =>
+  (await page.evaluate(`(() => {
+    const c = document.querySelector(${JSON.stringify(selector)});
+    if (!c) return null;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let lit = 0;
+    let gold = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] + d[i + 1] + d[i + 2] > 90) lit++;
+      if (d[i] > 120 && d[i] - d[i + 2] > 45 && d[i + 1] > 80) gold++;
+    }
+    const box = c.getBoundingClientRect();
+    return { lit, gold, width: box.width, height: box.height };
+  })()`)) as { lit: number; gold: number; width: number; height: number } | null;
+
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
@@ -58,6 +74,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   const id = await taskId(page);
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.tasks.get(id)!.state, "working");
+  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.gold ?? 0) > 10, "the hire's agent on its task page, its core lit once the job is funded", 20_000);
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
@@ -846,6 +863,66 @@ it("a seat hired on a quote from before skills were staged still uploads them af
   await page.getByText("price-notes is loaded").waitFor({ timeout: 20_000 });
   assert.deepEqual(world.seatSkills.list(seatId).uploads.map((u) => [u.name, u.loads]), [["price-notes", true]]);
   assert.equal(Number((world.store.db.prepare("select count(*) as n from staged_skills where quote_id = ?").get(quote.quoteId) as { n: number }).n), 0, "nothing was staged for it");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("the console draws the order's agent: an empty place first, then each part as its step is answered, beside the sheet and above it on a phone; with its images blocked the strip says everything", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire`);
+  await heading(page, "Hire an agent");
+  const wide = ".aside .agent canvas";
+  await page.locator(wide).waitFor();
+  const empty = (await pixels(page, wide))!;
+  assert.ok(empty.width >= 340 && empty.height >= 360, `the agent has the column: ${empty.width} by ${empty.height}`);
+  assert.equal(empty.lit, 0, "before anything is written, only the place where the agent will stand");
+  assert.equal(await page.locator(wide).getAttribute("aria-hidden"), "true");
+  await page.goto(`${DESK}/hire#product=job`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
+  await page.getByLabel("Brief", { exact: true }).fill("Check twelve months of supplier prices against what we paid and list every overcharge.");
+  await until(async () => ((await pixels(page, wide))?.lit ?? 0) > 400, "the head and the torso to be drawn, hollow until the desk accepts the brief", 20_000);
+  const brief = (await pixels(page, wide))!;
+  assert.equal(brief.gold, 0, "no gold before the money is in");
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("7");
+  await page.getByRole("button", { name: "In a week" }).click();
+  await until(async () => ((await pixels(page, wide))?.lit ?? 0) > brief.lit * 1.3, "the hips and the legs to be drawn", 20_000);
+  const seed = await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id");
+  assert.match(page.url(), new RegExp(`figure=${seed}&kit=\\d+`), "the link carries the agent");
+
+  // On a phone, beside the title: the first field stays above the order line.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await heading(page, "Hire an agent for a job");
+  const narrow = ".page-head .agent canvas";
+  await until(async () => ((await pixels(page, narrow))?.lit ?? 0) > 300, "the agent drawn on a phone", 20_000);
+  const phone = (await pixels(page, narrow))!;
+  assert.ok(phone.height >= 180 && phone.width <= 120, `${phone.width} by ${phone.height}`);
+  assert.ok(await page.getByRole("region", { name: /^The agent so far/ }).evaluate((el) => el.classList.contains("visually-hidden")), "the strip stays for screen readers");
+  const fresh = await world.open({ width: 390, height: 844 });
+  await fresh.page.goto(`${DESK}/hire`);
+  await heading(fresh.page, "Hire an agent");
+  const field = (await fresh.page.getByText("A job", { exact: true }).first().boundingBox())!;
+  const line = (await fresh.page.locator(".order-line").boundingBox())!;
+  assert.ok(field.y + field.height <= line.y, `the first field (${field.y + field.height}) is above the order line (${line.y})`);
+  await fresh.context.close();
+
+  // The images do not load: no canvas, and the strip, shown, says what the drawing would.
+  const blocked = await world.open({ width: 390, height: 844 });
+  await blocked.page.route(`${DESK}/web/kit/**`, (route) => (route.request().url().endsWith(".webp") ? route.abort() : route.fallback()));
+  await blocked.page.goto(`${DESK}/hire#product=seat`);
+  await heading(blocked.page, "Take a monthly seat");
+  await openStep(blocked.page, "brief");
+  await blocked.page.getByLabel("Brief", { exact: true }).fill("Each week, list the new x402 sellers on Base with what each one charges.");
+  const strip = blocked.page.getByRole("region", { name: /^The agent so far/ });
+  await strip.getByText("Head: fitted, hollow").waitFor();
+  await until(async () => (await blocked.page.locator(".agent").count()) === 0, "the drawing to step aside");
+  assert.equal(await strip.evaluate((el) => el.classList.contains("visually-hidden")), false, "the strip is shown in its place");
+  const words = (await strip.textContent()) ?? "";
+  for (const part of ["Head: fitted, hollow", "Torso: fitted, hollow", "Arms: not fitted", "Shoulder guards: not fitted", "Hips: fitted", "Legs: fitted", "Core: fitted, hollow", "Fittings: none", "A monthly seat", "Not signed"]) assert.ok(words.includes(part), `the strip says ${part}`);
+  await blocked.context.close();
   assert.deepEqual(problems, []);
   await context.close();
 });
