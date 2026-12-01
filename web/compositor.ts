@@ -5,7 +5,7 @@
 //
 // Under the app's policy: it draws with canvas calls only, loads nothing itself, writes no HTML and injects no style.
 
-import { at, nearBand, outline, type Item, type Layout, type Piece } from "../src/figure/layout.ts";
+import { at, chestWindow, nearBand, outline, widest, type Item, type Layout, type Piece } from "../src/figure/layout.ts";
 import type { PartStatus } from "./figure.ts";
 
 /** What the drawing shows of each piece, each fitting in skill order, and the core. */
@@ -64,7 +64,7 @@ const FADE = 220;
 const QUIET = 150;
 /** Inscriptions write themselves out over this long once their part has seated. */
 const WRITE = 420;
-/** The smallest inscription drawn, in CSS pixels: below it the words are left off. */
+/** The smallest inscription drawn, in CSS pixels; on an agent drawn much smaller the words are left off. */
 const LEGIBLE = 9;
 
 interface Mote {
@@ -130,7 +130,7 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
     const v = view();
     const bands = outline(it);
     const area = (it.w * it.h * v.scale * v.scale) / (dpr * dpr);
-    const n = Math.round(Math.min(150, Math.max(40, area / 90)));
+    const n = Math.round(Math.min(220, Math.max(60, area / 60)));
     const out: Mote[] = [];
     for (let i = 0; i < n; i++) {
       const b = bands[Math.floor(Math.random() * bands.length)];
@@ -227,8 +227,10 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
     const alpha = t.status === "solid" ? alphaNow(t, now) : 0;
     if (alpha <= 0.01) return busy(t, now);
     const v = view();
-    const size = 0.085 * v.scale;
-    if (size < LEGIBLE * dpr) return false;
+    // Words at least LEGIBLE pixels tall, on an agent drawn large enough to carry them: a phone's or a task page's is not.
+    if (0.085 * v.scale < 0.7 * LEGIBLE * dpr) return false;
+    const size = Math.min(1.3 * LEGIBLE * dpr, Math.max(LEGIBLE * dpr, 0.085 * v.scale));
+    if (where === "limb" && widest(it.part) * it.s * v.scale < 1.3 * size) return false;
     const start = t.forming ? FORM - SEAT : 0;
     const shown = reducedMotion ? 1 : Math.min(1, Math.max(0, (now - t.since - start) / WRITE));
     const px = (p: [number, number]): [number, number] => [v.x + p[0] * v.scale, v.y + p[1] * v.scale];
@@ -244,14 +246,15 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
       origin = px([layout!.axis, (band ? band[0] : neck + 0.13) + 0.02]);
       angle = 0;
       room = band ? (band[2] - band[1]) * 0.78 * v.scale : 0;
-      rows = 2;
+      // Two lines while they stay clear of the chest window round the core, else one.
+      rows = origin[1] + size * 1.37 < px([0, chestWindow(it).y0])[1] ? 2 : 1;
     } else {
       const a = px(at(it, "top"));
       const b = px(at(it, "end"));
       const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
       angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
-      origin = [a[0] + (b[0] - a[0]) * 0.52, a[1] + (b[1] - a[1]) * 0.52];
-      room = len * 0.46;
+      origin = [a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5];
+      room = len * 0.56;
     }
     c.save();
     c.font = `500 ${size.toFixed(1)}px "Geist Mono", ui-monospace, monospace`;
@@ -348,7 +351,13 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = WHITE;
-    const r = Math.max(0.8, 0.75 * dpr);
+    ctx.strokeStyle = WHITE;
+    const r = Math.max(1, 1.15 * dpr);
+    ctx.lineWidth = r;
+    const along = (m: Mote, p: number): [number, number] => {
+      const q = 1 - p;
+      return [q * q * m.sx + 2 * q * p * m.cx + p * p * m.ex, q * q * m.sy + 2 * q * p * m.cy + p * p * m.ey];
+    };
     for (const t of tracks.values()) {
       if (!t.forming) continue;
       const age = now - t.since;
@@ -356,10 +365,15 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
       for (const m of t.motes) {
         const p = ease((age - m.delay) / m.span);
         if (p <= 0 || p >= 1) continue;
-        const q = 1 - p;
-        const x = q * q * m.sx + 2 * q * p * m.cx + p * p * m.ex;
-        const y = q * q * m.sy + 2 * q * p * m.cy + p * p * m.ey;
-        ctx.globalAlpha = 0.85 * Math.sin(Math.PI * Math.min(1, p * 1.15));
+        const [x, y] = along(m, p);
+        const [tx, ty] = along(m, Math.max(0, p - 0.09));
+        const a = Math.sin(Math.PI * Math.min(1, p * 1.15));
+        ctx.globalAlpha = 0.4 * a;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+        ctx.globalAlpha = 0.95 * a;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();

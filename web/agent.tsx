@@ -101,10 +101,13 @@ export function AgentFigure({ seed, version, look, from, size, onShown }: { seed
     };
   }, [agent, anything, lit]);
 
-  // An answer's light starts at the canvas's edge nearest the line of the step that gave it, level with that line.
+  // An answer's light starts at the canvas's edge nearest the field that gave it, level with that field.
   const source: Source = (piece) => {
     const id = from?.(piece);
-    const line = id ? document.getElementById(id) : null;
+    // The field just answered when it is in that step, else the step's own line.
+    const body = id ? document.getElementById(`${id}-body`) : null;
+    const field = document.activeElement;
+    const line = body && field instanceof HTMLElement && body.contains(field) ? field : id ? document.getElementById(id) : null;
     const c = canvas.current;
     if (!line || !c) return null;
     const a = c.getBoundingClientRect();
