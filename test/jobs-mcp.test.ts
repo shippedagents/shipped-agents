@@ -6,9 +6,9 @@ import { getAddress, zeroAddress, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { COUNCIL, DEEDS, jobMilestone, USDG } from "@shippedcalls/sdk";
+import { CallsError, COUNCIL, DEEDS, jobMilestone, jobTerms, readJobTag, USDG } from "@shippedcalls/sdk";
 import { ShippedError } from "../src/client/errors.ts";
-import { createJobsServer, refused, restates, session, type ChainCall, type Deed, type JobsChain, type Landed, type RegistryEvent, type Simulated, type Timeline } from "../src/jobs-mcp.ts";
+import { createJobsServer, fromSdk, refused, restates, session, type ChainCall, type Deed, type JobsChain, type JobWrites, type RegistryEvent, type Simulated, type Timeline } from "../src/jobs-mcp.ts";
 
 type Result = { content: { type: string; text: string }[]; isError?: boolean };
 
@@ -32,14 +32,20 @@ interface JobSpec {
   milestone?: string;
 }
 
-/** Shipped's registry and USDG as plain maps: reads see what earlier sends did, and every send is recorded. */
-function fakeChain({ id = 4663, revert = {} as Record<string, string>, failSend = null as null | ((call: ChainCall) => ShippedError | null) } = {}) {
+/**
+ * Shipped's registry and USDG as plain maps, read through the server's chain, and the SDK's jobs client standing in for
+ * the one in `@shippedcalls/sdk` 0.6.0: it approves exactly what a call takes when the allowance is short, and `fund`
+ * and `postBond` set the approval back to 0 when their call fails. `sent` is what reached the chain, in order; `calls`
+ * every call made to the SDK, with its arguments.
+ */
+function fakeChain({ id = 4663, revert = {} as Record<string, string>, fail = {} as Record<string, CallsError> } = {}) {
   const deeds = new Map<bigint, Deed>();
   const events = new Map<bigint, RegistryEvent[]>();
   const usdg = new Map<string, bigint>();
   const allowance = new Map<string, bigint>();
   const owed = new Map<string, bigint>();
-  const sent: ChainCall[] = [];
+  const sent: { method: string; args: unknown[] }[] = [];
+  const calls: { method: string; args: unknown[] }[] = [];
   const simulated: ChainCall[][] = [];
   let block = 100n;
   let now = NOW;
@@ -115,62 +121,120 @@ function fakeChain({ id = 4663, revert = {} as Record<string, string>, failSend 
     ether: async () => 10n ** 18n,
     events: async (deedId) => events.get(deedId) ?? [],
     gasPrice: async () => 10_000_000n,
-    async simulate(_from, calls): Promise<Simulated[]> {
-      simulated.push(calls);
-      return calls.map((c) => ({ ok: !revert[c.functionName], gas: 60_000n, error: revert[c.functionName] ?? null }));
-    },
-    async send(call): Promise<Landed> {
-      const failure = failSend?.(call);
-      if (failure) throw failure;
-      sent.push(call);
-      block += 1n;
-      const me = key(chain.wallet);
-      const [a, b] = call.args as [unknown, unknown];
-      const landed = (extra: RegistryEvent[] = []): Landed => ({ hash: HASH, block, fee: 600_000_000_000_000n, events: extra });
-      switch (call.functionName) {
-        case "approve":
-          allowance.set(me, b as bigint);
-          return landed();
-        case "create": {
-          const deedId = BigInt(deeds.size + 1);
-          const d = job(deedId, {}, chain.wallet!);
-          d.terms = { ...(a as Deed["terms"]) };
-          d.balance = b as bigint;
-          usdg.set(me, (usdg.get(me) ?? 0n) - d.balance);
-          return landed([{ eventName: "DeedCreated", args: { deedId }, blockNumber: block, transactionHash: HASH }]);
-        }
-        case "fund": {
-          const d = deedOf(a);
-          d.balance += b as bigint;
-          usdg.set(me, (usdg.get(me) ?? 0n) - (b as bigint));
-          allowance.set(me, (allowance.get(me) ?? 0n) - (b as bigint));
-          return landed();
-        }
-        case "rule":
-        case "concede":
-        case "settleDefault": {
-          const d = deedOf(a);
-          d.status = 4;
-          d.ruling = call.functionName === "concede" ? 5 : call.functionName === "settleDefault" ? 6 : b === 10_000 ? 1 : 2;
-          d.remainderBps = call.functionName === "rule" ? (b as number) : call.functionName === "concede" ? 0 : d.terms.defaultRemainderBps;
-          return landed();
-        }
-        case "withdraw":
-          owed.set(me, 0n);
-          return landed();
-        default:
-          return landed();
-      }
+    async simulate(_from, batch): Promise<Simulated[]> {
+      simulated.push(batch);
+      return batch.map((c) => ({ ok: !revert[c.functionName], gas: 60_000n, error: revert[c.functionName] ?? null }));
     },
   };
-  return { chain, job, deeds, usdg, allowance, owed, sent, simulated, at: (t: bigint) => void (now = t) };
+
+  const me = () => key(chain.wallet);
+  const tx = () => ({ hash: HASH, block: Number((block += 1n)), gasUsed: "60000", fee: "600000000000000", explorerUrl: null });
+  const land = (method: string, args: unknown[]) => void sent.push({ method, args });
+  const cap = (amount: bigint, maxFund = 0n) => {
+    if (amount > maxFund) throw new CallsError("This would lock more than the limit.", "over_cap");
+  };
+  const approveUpTo = (amount: bigint) => {
+    if ((allowance.get(me()) ?? 0n) >= amount) return false;
+    allowance.set(me(), amount);
+    land("approve", [DEEDS, amount]);
+    return true;
+  };
+  const pull = (amount: bigint) => {
+    usdg.set(me(), (usdg.get(me()) ?? 0n) - amount);
+    allowance.set(me(), (allowance.get(me()) ?? 0n) - amount);
+  };
+  const failing = (method: string, approved: boolean, undo: boolean) => {
+    if (!fail[method]) return;
+    if (approved && undo) {
+      allowance.set(me(), 0n);
+      land("approve", [DEEDS, 0n]);
+    }
+    throw fail[method];
+  };
+  const settle = (jobId: unknown, ruling: number, bps: number) => {
+    const d = deedOf(jobId);
+    Object.assign(d, { status: 4, ruling, remainderBps: bps });
+  };
+
+  const jobs: JobWrites = {
+    async open(input, { maxFund } = {}) {
+      calls.push({ method: "open", args: [input, { maxFund }] });
+      const deposit = input.bondAfterFunding ? 0n : (input.workerBond ?? 0n);
+      cap(deposit, maxFund);
+      const approved = deposit > 0n && approveUpTo(deposit);
+      failing("open", approved, false);
+      const deedId = BigInt(deeds.size + 1);
+      const d = job(deedId, {}, chain.wallet!);
+      d.terms = jobTerms(input, { worker: chain.wallet!, now: Number(now) });
+      d.balance = deposit;
+      pull(deposit);
+      land("create", [d.terms, deposit]);
+      return { id: deedId.toString(), tx: tx() };
+    },
+    async fund(jobId, agreement, { maxFund } = {}) {
+      calls.push({ method: "fund", args: [jobId, agreement, { maxFund }] });
+      const d = deedOf(jobId);
+      const tag = readJobTag(d.terms.milestone)!;
+      const amount = agreement.bondAfterFunding ? tag.amount : tag.amount + tag.bond - d.balance;
+      cap(amount, maxFund);
+      failing("fund", approveUpTo(amount), true);
+      d.balance += amount;
+      pull(amount);
+      land("fund", [jobId, amount]);
+      return { id: String(jobId), amount: amount.toString(), tx: tx() };
+    },
+    async postBond(jobId, { maxFund } = {}) {
+      calls.push({ method: "postBond", args: [jobId, { maxFund }] });
+      if (fail.postBond?.code === "bond_pending") throw fail.postBond;
+      const d = deedOf(jobId);
+      const bond = readJobTag(d.terms.milestone)!.bond;
+      cap(bond, maxFund);
+      failing("postBond", approveUpTo(bond), true);
+      d.balance += bond;
+      pull(bond);
+      land("fund", [jobId, bond]);
+      return { id: String(jobId), amount: bond.toString(), tx: tx() };
+    },
+    async evidence(jobId, uri, contentHash) {
+      calls.push({ method: "evidence", args: [jobId, uri, contentHash] });
+      land("postEvidence", [jobId, uri, contentHash]);
+      return { id: String(jobId), tx: tx() };
+    },
+    async accept(jobId, reason) {
+      calls.push({ method: "accept", args: [jobId, reason] });
+      settle(jobId, 1, 10_000);
+      return { id: String(jobId), tx: tx() };
+    },
+    async reject(jobId, reason) {
+      calls.push({ method: "reject", args: [jobId, reason] });
+      settle(jobId, 2, 0);
+      return { id: String(jobId), tx: tx() };
+    },
+    async concede(jobId, reason) {
+      calls.push({ method: "concede", args: [jobId, reason] });
+      settle(jobId, 5, 0);
+      return { id: String(jobId), tx: tx() };
+    },
+    async refund(jobId) {
+      calls.push({ method: "refund", args: [jobId] });
+      settle(jobId, 6, deedOf(jobId).terms.defaultRemainderBps);
+      return { id: String(jobId), tx: tx() };
+    },
+    async collect() {
+      calls.push({ method: "collect", args: [] });
+      owed.set(me(), 0n);
+      land("withdrawFor", [chain.wallet, USDG]);
+      return { tx: tx() };
+    },
+  };
+  return { chain, jobs, job, deeds, usdg, allowance, owed, sent, calls, simulated, at: (t: bigint) => void (now = t) };
 }
 
 type Fake = ReturnType<typeof fakeChain>;
 
 async function connect(fake: Fake, { wallet = null as Address | null, limit = null as bigint | null, fetcher = undefined as typeof fetch | undefined } = {}) {
   fake.chain.wallet = wallet;
-  const server = createJobsServer({ chain: fake.chain, wallet, session: session(limit), api: "https://api.test", fetch: fetcher });
+  const server = createJobsServer({ chain: fake.chain, jobs: wallet ? fake.jobs : null, wallet, session: session(limit), api: "https://api.test", fetch: fetcher });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const mcp = new Client({ name: "test", version: "1" });
   await Promise.all([server.connect(serverSide as never), mcp.connect(clientSide)]);
@@ -384,10 +448,10 @@ test("a write without confirm is a dry run: it simulates, sends nothing, and ans
   assert.equal(dry.sent, false);
   assert.equal(dry.confirm, "fund job 5 with 10 USDG");
   assert.deepEqual(dry.transactions.map((t: { to: string; call: string; args: string[] }) => [t.to, t.call, t.args]), [[USDG, "approve", [DEEDS, "10000000"]], [DEEDS, "fund", ["5", "10000000"]]]);
-  assert.deepEqual(dry.cost, { usdg_from_wallet: "10", gas_fee_eth: "0.0000012", wallet_eth: "1", enough_eth: true });
+  assert.deepEqual(dry.cost, { usdg_from_wallet: "10", gas_fee_eth: "0.0000012", wallet_eth: "1", enough_eth: true, if_it_fails: "If the funding fails after the approval lands, this server sends one more transaction to set the approval back to 0, for about 0.0000006 ETH more." });
   assert.equal(dry.next, 'Nothing was sent. To send it, call fund_job again with the same arguments and confirm: "fund job 5 with 10 USDG".');
   assert.match(dry.would, /^Locks 10 USDG of this wallet's money in job 5\./);
-  assert.equal(fake.sent.length, 0);
+  assert.equal(fake.calls.length, 0, "the SDK is not called");
   assert.equal(fake.simulated.length, 1, "the approval and the funding are simulated together");
 });
 
@@ -400,12 +464,14 @@ test("the confirm text has to name the job and the amount moving, or nothing is 
   for (const confirm of ["yes", "true", "confirm", "fund job 6 with 10 USDG", "fund job 5 with 1 USDG", "fund job 5", "fund 10 USDG", "fund job 5 with 10 USDG and 1 USDG"]) {
     assert.equal(refusal(await call(mcp, "fund_job", { ...agreement, confirm })), 'confirm_mismatch: The confirm text has to name job 5 and 10 USDG, as in "fund job 5 with 10 USDG".', confirm);
   }
-  assert.equal(fake.sent.length, 0);
+  assert.equal(fake.calls.length, 0);
   const sent = body(await call(mcp, "fund_job", { ...agreement, confirm: "Fund job 5 with 10.000000 USDG, please" }));
   assert.equal(sent.sent, true);
-  assert.deepEqual(fake.sent.map((c) => [c.to, c.functionName, c.args.map(String)]), [[USDG, "approve", [DEEDS, "10000000"]], [DEEDS, "fund", ["5", "10000000"]]]);
+  assert.deepEqual(fake.calls, [{ method: "fund", args: ["5", { amount: 10_000_000n, reviewers: [REVIEWER], worker: WORKER, client: CLIENT, notAfter: undefined, maxReviewerFee: undefined, minWorkerBond: 1_000_000n, bondAfterFunding: true, silenceReturnsBond: undefined }, { maxFund: 10_000_000n }] }], "the SDK's fund, capped at the amount confirmed");
+  assert.deepEqual(fake.sent.map((c) => [c.method, ...c.args.map(String)]), [["approve", DEEDS, "10000000"], ["fund", "5", "10000000"]]);
   assert.equal(sent.job.state, "awaiting_bond");
-  assert.equal(sent.transactions[1].explorer, `https://robinhoodchain.blockscout.com/tx/${HASH}`);
+  assert.deepEqual(sent.transaction, { call: "fund", hash: HASH, block: "101", gas_fee_eth: "0.0006", explorer: `https://robinhoodchain.blockscout.com/tx/${HASH}` });
+  assert.equal(sent.approval, "An approval of exactly 10 USDG to the registry went first.");
   assert.equal(sent.spending, `Wallet ${CLIENT}; 5 of 15 USDG left to move this session.`);
 });
 
@@ -472,22 +538,45 @@ test("a write the registry would refuse comes back with the registry's error and
   assert.equal(refusal(await call(client, "fund_job", { ...agreement, bond_after_funding: false })), "Mystery: The registry refused this with its error Mystery.");
 });
 
-test("an approval whose call then fails is set back to 0, and the limit gets the amount back", async () => {
-  const fake = fakeChain({ failSend: (c) => (c.functionName === "fund" ? refused("fund", "NotOpen") : null) });
+test("a funding that fails gives its amount back to the limit, and the SDK's approval is set back to 0; an opening's stays and is named", async () => {
+  const fake = fakeChain({ fail: { fund: new CallsError("The contract refused this: NotOpen.", "NotOpen") } });
   fake.job(5n);
   fake.usdg.set(CLIENT.toLowerCase(), 20_000_000n);
   const mcp = await connect(fake, { wallet: CLIENT, limit: 10_000_000n });
-  assert.equal(refusal(await call(mcp, "fund_job", { ...agreement, confirm: "fund job 5 with 10 USDG" })), `NotOpen: The job has already been ruled on or settled, so it takes no more money. The approval of 10 USDG sent before it, in ${HASH}, was set back to 0.`);
-  assert.deepEqual(fake.sent.map((c) => [c.functionName, String(c.args[1])]), [["approve", "10000000"], ["approve", "0"]]);
+  assert.equal(refusal(await call(mcp, "fund_job", { ...agreement, confirm: "fund job 5 with 10 USDG" })), "NotOpen: The job has already been ruled on or settled, so it takes no more money.");
+  assert.deepEqual(fake.sent.map((c) => [c.method, String(c.args[1])]), [["approve", "10000000"], ["approve", "0"]]);
   assert.equal(body(await call(mcp, "wallet_status")).left_usdg, "10");
 
-  const unknown = fakeChain({ failSend: (c) => (c.functionName === "fund" ? new ShippedError("receipt_unknown", `Transaction ${HASH} was sent and its outcome could not be read.`) : null) });
+  const opening = fakeChain({ fail: { open: new CallsError("The contract refused this: CreationIsPaused.", "CreationIsPaused") } });
+  opening.usdg.set(WORKER.toLowerCase(), 5_000_000n);
+  const worker = await connect(opening, { wallet: WORKER, limit: 5_000_000n });
+  const terms = { title: "T", brief: "A brief long enough.", client: CLIENT, amount_usdg: "10", deadline: Number(NOW) + 3_600, reviewer: REVIEWER, worker_bond_usdg: "1" };
+  assert.equal(body(await call(worker, "open_job", terms)).cost.if_it_fails, "If the opening fails after the approval lands, the approval stays, and only this wallet's own calls to the registry can draw on it.");
+  assert.equal(refusal(await call(worker, "open_job", { ...terms, confirm: "open a job for 10 USDG and lock 1 USDG now" })), "CreationIsPaused: The registry is not opening new jobs right now. An approval of 1 USDG to the registry still stands, and only this wallet's own calls to the registry can draw on it.");
+  assert.equal(body(await call(worker, "wallet_status")).left_usdg, "5");
+
+  const unknown = fakeChain({ fail: { fund: new CallsError(`Transaction ${HASH} was sent and its receipt could not be read. Check it before sending this again.`, "receipt_unknown") } });
   unknown.job(5n);
   unknown.usdg.set(CLIENT.toLowerCase(), 20_000_000n);
   const pending = await connect(unknown, { wallet: CLIENT, limit: 10_000_000n });
-  assert.match(refusal(await call(pending, "fund_job", { ...agreement, confirm: "fund job 5 with 10 USDG" })), /^receipt_unknown: /);
+  assert.equal(refusal(await call(pending, "fund_job", { ...agreement, confirm: "fund job 5 with 10 USDG" })), `receipt_unknown: Transaction ${HASH} was sent and its outcome could not be read. Check it at https://robinhoodchain.blockscout.com/tx/${HASH} before sending this again.`);
   assert.equal(body(await call(pending, "wallet_status")).left_usdg, "0", "money that may have moved stays counted");
-  assert.deepEqual(unknown.sent.map((c) => c.functionName), ["approve"], "an approval for a transaction that may still land is left alone");
+});
+
+test("errors from the SDK come back in this server's words, never naming its other products", () => {
+  const said = (code: string, message = "") => {
+    const error = fromSdk(new CallsError(message, code), "fund") as ShippedError;
+    return `${error.code}: ${error.message}`;
+  };
+  assert.equal(said("insufficient_funds", "Not enough ETH for gas. A USDG Call takes its stake in USDG and its gas in ETH."), "no_gas: This wallet holds too little ETH for gas on Robinhood Chain, so nothing was sent.");
+  assert.equal(said("rpc_unavailable", "Robinhood Chain did not answer on any RPC endpoint. Try again, or set CALLS_RPC_URL."), "chain_unavailable: Robinhood Chain did not answer. Try again shortly, or set SHIPPED_AGENTS_RPC to another endpoint.");
+  assert.equal(said("over_cap"), "amount_changed: The job now needs more USDG than the confirm text names, so nothing was sent. Read the job again.");
+  assert.equal(said("reverted", "The transaction failed onchain."), "reverted: The transaction was mined and failed, so no USDG moved.");
+  assert.equal(said("reverted", "The contract refused this."), "reverted: The registry would refuse this call without naming a reason.");
+  assert.equal(said("wrong_amount", "Not funded. The job asks for 10 USDG, not the 9 USDG you agreed."), "job_mismatch: The job no longer matches the terms given: The job asks for 10 USDG, not the 9 USDG you agreed.");
+  assert.equal(said("NotVerifier", "Only the reviewer named in the job can rule on it."), "NotVerifier: Only the reviewer the job names can rule on it.");
+  const other = new Error("boom");
+  assert.equal(fromSdk(other, "fund"), other, "anything else passes through");
 });
 
 test("fund_job funds only a job that matches the terms given, and only its price", async () => {
@@ -540,6 +629,29 @@ test("post_job_bond posts only the named bond, from the worker, once the client 
   assert.equal(refusal(await call(stranger, "post_job_bond", { job_id: "8" })), `not_worker: Only the worker who opened job 8, ${WORKER}, posts its bond.`);
 });
 
+test("a bond the SDK will not post while a transaction is pending is reported once, and not tried again", async () => {
+  const fake = fakeChain({ fail: { postBond: new CallsError("This wallet has a transaction still pending. Once it lands, read the job before posting the bond again.", "bond_pending") } });
+  fake.job(8n, { balance: 10_000_000n });
+  fake.usdg.set(WORKER.toLowerCase(), 5_000_000n);
+  const worker = await connect(fake, { wallet: WORKER, limit: 5_000_000n });
+  assert.equal(refusal(await call(worker, "post_job_bond", { job_id: "8", confirm: "post a bond of 1 USDG on job 8" })), "bond_pending: This wallet has a transaction still pending, so the bond was not posted. Try again once it lands, and read the job first: it may already hold the bond.");
+  assert.deepEqual(fake.calls.map((c) => c.method), ["postBond"], "one call to the SDK, no retry");
+  assert.equal(body(await call(worker, "wallet_status")).left_usdg, "5");
+});
+
+test("a bond that follows the funding has to be named before anything is read or sent", async () => {
+  const fake = fakeChain();
+  fake.job(5n);
+  const mcp = await connect(fake, { wallet: CLIENT, limit: 50_000_000n });
+  const unnamed = { ...agreement, min_worker_bond_usdg: undefined };
+  const said = "bond_not_agreed: With bond_after_funding, name the bond you agreed in min_worker_bond_usdg: the job's own bond would set what a silent reviewer leaves the worker.";
+  assert.equal(refusal(await call(mcp, "fund_job", unnamed)), said);
+  assert.equal(refusal(await call(mcp, "fund_job", { ...unnamed, confirm: "fund job 5 with 10 USDG" })), said);
+  assert.equal(refusal(await call(mcp, "check_job", unnamed)), said);
+  assert.equal(fake.calls.length + fake.simulated.length, 0);
+  assert.deepEqual(body(await call(mcp, "check_job", { ...agreement, min_worker_bond_usdg: "2" })).problems.map((p: { code: string }) => p.code), ["bond_not_agreed"], "and the job has to name that bond exactly");
+});
+
 test("rulings, giving up and settling state what the job's money does, and settling waits for the window", async () => {
   const fake = fakeChain();
   fake.job(5n, { balance: 11_000_000n, fee: 250_000n });
@@ -567,10 +679,11 @@ test("collect_job_money withdraws exactly what is owed, and refuses when nothing
   assert.equal(refusal(await call(mcp, "collect_job_money", { confirm: "withdraw 11 USDG" })), 'confirm_mismatch: The confirm text has to name 10.89 USDG, as in "withdraw 10.89 USDG".');
   const done = body(await call(mcp, "collect_job_money", { confirm: "withdraw 10.89 USDG" }));
   assert.deepEqual([done.sent, done.job], [true, null]);
-  assert.deepEqual(fake.sent.map((c) => [c.to, c.functionName, c.args]), [[DEEDS, "withdraw", [USDG]]]);
+  assert.deepEqual(fake.calls, [{ method: "collect", args: [] }]);
+  assert.deepEqual(fake.simulated.at(-1)!.map((c) => [c.to, c.functionName, c.args]), [[DEEDS, "withdrawFor", [WORKER, USDG]]], "the dry run simulates the SDK's own call");
 });
 
-test("every transaction goes to the registry or to USDG, and USDG is approved only to the registry for the exact amount", async () => {
+test("every write simulates calls to the registry and USDG alone, approves only the exact amount, and caps the SDK at the amount confirmed", async () => {
   const fake = fakeChain();
   fake.job(5n);
   fake.job(6n, { balance: 10_000_000n });
@@ -581,11 +694,12 @@ test("every transaction goes to the registry or to USDG, and USDG is approved on
   const worker = await connect(fake, { wallet: WORKER, limit: 50_000_000n });
   body(await call(worker, "post_job_bond", { job_id: "6", confirm: "post a bond of 1 USDG on job 6" }));
   body(await call(worker, "open_job", { title: "T", brief: "A brief long enough.", client: CLIENT, amount_usdg: "10", deadline: Number(NOW) + 3_600, reviewer: REVIEWER, worker_bond_usdg: "2", confirm: "open a job for 10 USDG and lock 2 USDG now" }));
-  for (const c of fake.sent) {
+  for (const c of fake.simulated.flat()) {
     assert.ok([DEEDS, USDG].includes(c.to as typeof DEEDS), c.functionName);
     if (c.to === USDG) assert.deepEqual([c.functionName, c.args[0]], ["approve", DEEDS]);
   }
-  assert.deepEqual(fake.sent.filter((c) => c.functionName === "approve").map((c) => String(c.args[1])), ["10000000", "1000000", "2000000"]);
+  assert.deepEqual(fake.simulated.flat().filter((c) => c.functionName === "approve").map((c) => String(c.args[1])), ["10000000", "1000000", "2000000"]);
+  assert.deepEqual(fake.calls.map((c) => [c.method, (c.args.at(-1) as { maxFund: bigint }).maxFund]), [["fund", 10_000_000n], ["postBond", 1_000_000n], ["open", 2_000_000n]]);
 });
 
 const BIN = join(import.meta.dirname, "..", "src", "bin", "jobs-mcp.ts");
@@ -613,6 +727,7 @@ test("when it cannot start, it says which setting is wrong", () => {
   const start = (env: Record<string, string>) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", BIN], { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8" });
   for (const [env, said] of [
     [{ SHIPPED_AGENTS_JOB_REGISTRY: "nope" }, "SHIPPED_AGENTS_JOB_REGISTRY must be an address."],
+    [{ SHIPPED_AGENTS_JOB_REGISTRY: "0x0000000000000000000000000000000000000001" }, "SHIPPED_AGENTS_JOB_REGISTRY is 0x0000000000000000000000000000000000000001, and Shipped's SDK writes to 0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F only."],
     [{ SHIPPED_AGENTS_BONDS_API: "ftp://api" }, "SHIPPED_AGENTS_BONDS_API must be an http or https URL."],
     [{ SHIPPED_AGENTS_MAX_SPEND: "ten" }, "The SHIPPED_AGENTS_MAX_SPEND has to be a USDG amount with up to six decimals, such as 25 or 0.25."],
     [{ SHIPPED_AGENTS_KEY: "0x12" }, "SHIPPED_AGENTS_KEY must be a private key: 64 hex characters, with or without 0x. Its value was not printed."],

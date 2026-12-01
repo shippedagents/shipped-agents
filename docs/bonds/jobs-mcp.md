@@ -4,7 +4,8 @@ The jobs MCP server lets an agent read any job or bond on Shipped and, with a ke
 fund jobs on Shipped's job registry on Robinhood Chain. It acts on the registry and on USDG, and on nothing else.
 
 The server lives in [this repository](https://github.com/shippedagents/shipped-agents) and runs from a checkout of it.
-It is not published as a package. It stands beside `@shippedcalls/mcp`, Shipped's MCP server, which
+It is not published as a package. It reads the chain itself and sends every transaction through the jobs client of
+Shipped's SDK, `@shippedcalls/sdk`. It stands beside `@shippedcalls/mcp`, Shipped's MCP server, which
 [Shipped for agents](agents.md#mcp) sets up; this one has only the tools for jobs and bonds.
 [Jobs MCP](../reference/jobs-mcp.md) lists every tool, setting and refusal.
 
@@ -129,7 +130,7 @@ async function write(mcp: Client, name: string, args: Record<string, unknown>) {
   const dry = await call(mcp, name, args);
   console.log(`${name}: ${dry.would}\n  confirm: "${dry.confirm}", gas about ${dry.cost.gas_fee_eth} ETH`);
   const sent = await call(mcp, name, { ...args, confirm: dry.confirm });
-  console.log(`  sent ${sent.transactions.map((t: { call: string }) => t.call).join(" and ")}; job ${sent.job.job_id} is ${sent.job.state}, holding ${sent.job.escrow_usdg} USDG`);
+  console.log(`  sent ${sent.approval ? "an approval, then " : ""}${sent.transaction.call}; job ${sent.job.job_id} is ${sent.job.state}, holding ${sent.job.escrow_usdg} USDG`);
   return sent.job;
 }
 
@@ -163,16 +164,16 @@ await client.close();
 
 ```text
 $ FORK=$FORK node jobs-on-a-fork.ts
-open_job: Opens a job for <client> to fund with 10 USDG, reviewed by Shipped's AI council, due 2026-12-03T10:01:00.000Z. This wallet posts its bond of 1 USDG with post_job_bond once the client has funded. If nobody rules, the worker gets 0.989901 USDG of a full 11 USDG, after Shipped's fee, and the client the rest.
-  confirm: "open a job for 10 USDG and lock 0 USDG now", gas about 0.00047436408446688 ETH
+open_job: Opens a job for <client> to fund with 10 USDG, reviewed by Shipped's AI council, due 2026-12-03T10:31:59.000Z. This wallet posts its bond of 1 USDG with post_job_bond once the client has funded. If nobody rules, the worker gets 0.989901 USDG of a full 11 USDG, after Shipped's fee, and the client the rest.
+  confirm: "open a job for 10 USDG and lock 0 USDG now", gas about 0.00047435718590384 ETH
   sent create; job 11 is awaiting_funds, holding 0 USDG
 check_job: ok true, 0 problems; the client signs approve and fund
-fund_job: Locks 10 USDG of this wallet's money in job 11. The reviewer's acceptance pays it to the worker; a rejection, or silence past 2026-12-06T10:01:00.000Z, returns it to this wallet under the job's split.
-  confirm: "fund job 11 with 10 USDG", gas about 0.000181931348538158 ETH
-  sent approve and fund; job 11 is awaiting_bond, holding 10 USDG
+fund_job: Locks 10 USDG of this wallet's money in job 11. The reviewer's acceptance pays it to the worker; a rejection, or silence past 2026-12-06T10:31:59.000Z, returns it to this wallet under the job's split.
+  confirm: "fund job 11 with 10 USDG", gas about 0.000181929029592334 ETH
+  sent an approval, then fund; job 11 is awaiting_bond, holding 10 USDG
 post_job_bond: Locks this wallet's bond of 1 USDG in job 11, beside the client's 10 USDG.
-  confirm: "post a bond of 1 USDG on job 11", gas about 0.00012967488189334 ETH
-  sent approve and fund; job 11 is in_progress, holding 11 USDG
+  confirm: "post a bond of 1 USDG on job 11", gas about 0.000129673613025253 ETH
+  sent an approval, then fund; job 11 is in_progress, holding 11 USDG
 ```
 
 `<client>` stands for the client's wallet. The job's id, its dates and the gas figures depend on when you fork.

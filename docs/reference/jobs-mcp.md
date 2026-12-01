@@ -23,7 +23,7 @@ them with every other client setting.
 | `SHIPPED_AGENTS_PASSPHRASE` | none | Secret. The keystore's passphrase. Asked for at a hidden prompt when unset. |
 | `SHIPPED_AGENTS_MAX_SPEND` | none | The most the local MCP server may pay and fund in one session, in USDG. The jobs MCP server takes it as the most USDG of its wallet's money it moves in a session; unset or 0, it moves none. |
 | `SHIPPED_AGENTS_RPC` | none | Robinhood Chain RPC endpoints for the CLI and the local MCP servers, comma-separated. Public endpoints when unset; the jobs MCP server uses https://rpc.mainnet.chain.robinhood.com alone. |
-| `SHIPPED_AGENTS_JOB_REGISTRY` | `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F` | The job registry the jobs MCP server acts on. Shipped's live registry on Robinhood Chain when unset. |
+| `SHIPPED_AGENTS_JOB_REGISTRY` | `0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F` | Pins the job registry the jobs MCP server acts on. It writes through Shipped's SDK, which acts on Shipped's live registry on Robinhood Chain alone, so the server refuses to start when this names another. |
 | `SHIPPED_AGENTS_BONDS_API` | `https://api.shippedagents.com` | The Bonds API the jobs MCP server lists jobs and bonds from. |
 
 <!-- /generated:jobs-mcp-settings -->
@@ -33,20 +33,25 @@ server exits at start with one line on stderr that names it.
 
 ## What it sends, and when
 
-- **Where.** Every transaction goes to the registry or to USDG. The only call to USDG is `approve`, to the registry,
-  for exactly what the next call takes, and only when the wallet's allowance is short of it. If that next call then
-  fails, the approval is set back to 0.
+- **Where.** The server sends through the jobs client of Shipped's SDK, `@shippedcalls/sdk` 0.6.0, which sends to the
+  registry and to USDG only. The only call to USDG is `approve`, to the registry, for exactly what the next call takes,
+  and only when the wallet's allowance is short of it. When a funding or a bond then fails, the SDK sends one more
+  transaction to set that approval back to 0. When an opening fails, the approval stays; only the wallet's own calls to
+  the registry can draw on it, and the refusal says how much stands.
 - **Dry run first.** A write called without `confirm` sends nothing. It simulates its transactions in order with
   `eth_simulateV1` and answers what they would do, the gas they would cost, and a confirm sentence such as
   `fund job 12 with 10 USDG`. Called again with `confirm`, it reads the chain afresh and sends only if the text names the
   same job number and the same USDG amounts, in the same order. Writes go out one at a time.
 - **The spend limit.** Opening a job with its bond locked, funding a job and posting a bond move the wallet's USDG.
   Each counts against `SHIPPED_AGENTS_MAX_SPEND` for the session before anything is sent, and is refused when the limit
-  is unset or 0 or would be passed. An amount comes back to the limit when its transaction fails, and stays counted when
-  its outcome could not be read. Posting evidence, ruling, giving a job up, settling and withdrawing move none of the
-  wallet's USDG and need the key alone.
+  is unset or 0 or would be passed. The SDK is also capped, per call, at the amount the confirm text named. An amount
+  comes back to the limit when its transaction fails, and stays counted when its outcome could not be read. Posting
+  evidence, ruling, giving a job up, settling and withdrawing move none of the wallet's USDG and need the key alone.
 - **Gas.** Every transaction pays for gas in ETH on Robinhood Chain. A write is refused before it sends when the wallet
   holds less ETH than the simulation's estimate.
+- **One bond at a time.** The SDK posts no bond while the wallet has a transaction pending. `post_job_bond` then
+  refuses with `bond_pending` and does not try again: read the job once the pending transaction lands, and post the
+  bond if the job still needs it.
 
 ## What an agent reads on connect
 
@@ -124,8 +129,8 @@ Hints: readOnly, openWorld.
 | `worker` | string | no | The worker the client agreed with. |
 | `not_after` | integer | no | The latest deadline the client accepts, unix seconds. |
 | `max_reviewer_fee_usdg` | string | no | The largest reviewer fee the client accepts. A tenth of the price by default. |
-| `min_worker_bond_usdg` | string | no | The least bond the worker has to name. |
-| `bond_after_funding` | boolean | no | The worker posts its bond after the client funds, so the job may hold no bond yet. With it, the job has to name exactly min_worker_bond_usdg. |
+| `min_worker_bond_usdg` | string | no | The least bond the worker has to have locked; with bond_after_funding, the exact bond the job has to name. |
+| `bond_after_funding` | boolean | no | The worker posts its bond after the client funds, so the job may hold no bond yet. With it, min_worker_bond_usdg is required, and the job has to name exactly that bond. |
 | `silence_returns_bond` | boolean | no | The client accepts that a silent reviewer returns the worker its bond: the job may pay the worker up to the bond's share if nobody rules. Off, a silent reviewer has to refund the client in full. |
 
 ### `list_jobs`
@@ -220,8 +225,8 @@ Hints: openWorld.
 | `worker` | string | no | The worker the client agreed with. |
 | `not_after` | integer | no | The latest deadline the client accepts, unix seconds. |
 | `max_reviewer_fee_usdg` | string | no | The largest reviewer fee the client accepts. A tenth of the price by default. |
-| `min_worker_bond_usdg` | string | no | The least bond the worker has to name. |
-| `bond_after_funding` | boolean | no | The worker posts its bond after the client funds, so the job may hold no bond yet. With it, the job has to name exactly min_worker_bond_usdg. |
+| `min_worker_bond_usdg` | string | no | The least bond the worker has to have locked; with bond_after_funding, the exact bond the job has to name. |
+| `bond_after_funding` | boolean | no | The worker posts its bond after the client funds, so the job may hold no bond yet. With it, min_worker_bond_usdg is required, and the job has to name exactly that bond. |
 | `silence_returns_bond` | boolean | no | The client accepts that a silent reviewer returns the worker its bond: the job may pay the worker up to the bond's share if nobody rules. Off, a silent reviewer has to refund the client in full. |
 | `confirm` | string | no | Leave out for a dry run. To send, the confirm sentence the dry run answered, naming the same job number and USDG amounts. |
 
@@ -348,29 +353,30 @@ detail names a transaction.
 | `UnknownDeed` | The registry | The registry has no job or bond with that id. |
 | `WindowClosed` | The registry | The reviewer's window has closed, so the job can now only be settled. (from `rule`) |
 | `already_funded` | This server | Job … already holds its price and its bond. |
+| `amount_changed` | This server | The job now needs more USDG than the confirm text names, so nothing was sent. Read the job again. |
 | `api_refused` | This server | Varies. |
 | `api_unavailable` | This server | The Bonds API did not answer. Try again shortly. Or: The Bonds API answered with something other than a list. |
 | `bad_request` | This server | Give the …'s id or its number, one of the two. |
 | `bad_terms` | This server | silence_returns_bond returns a bond, so name one in worker_bond_usdg. Or: bond_after_funding posts a bond later, so name one in worker_bond_usdg. |
+| `bond_not_agreed` | This server | With bond_after_funding, name the bond you agreed in min_worker_bond_usdg: the job's own bond would set what a silent reviewer leaves the worker. |
+| `bond_pending` | This server | This wallet has a transaction still pending, so the bond was not posted. Try again once it lands, and read the job first: it may already hold the bond. |
 | `chain_unavailable` | This server | Robinhood Chain did not answer. Try again shortly, or set SHIPPED_AGENTS_RPC to another endpoint. |
 | `confirm_mismatch` | This server | The confirm text has to name …, as in "…". |
 | `insufficient_usdg` | This server | This wallet holds … USDG, and … needs … USDG. |
-| `job_mismatch` | This server | Job … does not match the terms given: … Or: Job … would take … USDG to fund, and its price is … USDG. |
+| `job_mismatch` | This server | The job no longer matches the terms given: … Or: Job … does not match the terms given: … Or: Job … would take … USDG to fund, and its price is … USDG. |
 | `no_bond` | This server | Job … names no bond. |
 | `no_gas` | This server | This wallet holds too little ETH for gas on Robinhood Chain, so nothing was sent. Or: This wallet holds … ETH, and this needs about … ETH for gas on Robinhood Chain. |
 | `no_simulation` | This server | This RPC endpoint cannot simulate a sequence of calls (eth_simulateV1), so nothing was sent. Use one that can, such as the public endpoint. |
 | `no_spend_limit` | This server | No spend limit is set, so this server moves none of this wallet's USDG. Set SHIPPED_AGENTS_MAX_SPEND in its environment to the most it may move in a session. Or: The spend limit is 0 USDG, so this server moves none of this wallet's USDG. |
-| `no_wallet` | This server | This server holds no key, so it sends nothing. Or: Name the client's wallet in client: this server holds no key to take it from. Or: Name the wallet in address: this server holds no key to take it from. |
+| `no_wallet` | This server | Name the client's wallet in client: this server holds no key to take it from. Or: Name the wallet in address: this server holds no key to take it from. |
 | `not_a_job` | This server | Bond … is not a job: its milestone carries no job tag. Read it with get_bond. |
 | `not_funded` | This server | The client has not funded job …'s price yet. Post the bond once it has. |
-| `not_sent` | This server | The RPC endpoint refused the transaction, so nothing was sent. |
 | `not_usdg` | This server | Job … is not held in USDG. |
 | `not_worker` | This server | Only the worker who opened job …, …, posts its bond. |
 | `over_limit` | This server | This moves … USDG, and … of the … USDG limit is left this session. |
 | `receipt_unknown` | This server | Transaction … was sent and its outcome could not be read. Check it at … before sending this again. |
-| `replaced` | This server | Another transaction from this wallet took the nonce of …, so it will not land. |
-| `reverted` | This server | Transaction … was mined and failed, so no USDG moved. See …. Or: The registry would refuse this call without naming a reason. |
-| `wrong_chain` | This server | The RPC endpoint serves chain …, and Shipped's job registry is on Robinhood Chain, chain …. |
+| `reverted` | This server | The transaction was mined and failed, so no USDG moved. Or: The registry would refuse this call without naming a reason. |
+| `wrong_chain` | This server | The RPC endpoint serves another chain, and Shipped's job registry is on Robinhood Chain, chain …. Or: The RPC endpoint serves chain …, and Shipped's job registry is on Robinhood Chain, chain …. |
 
 <!-- /generated:jobs-mcp-refusals -->
 
@@ -391,17 +397,17 @@ messages.
 | `panel_not_agreed` | The job names an appeal panel you did not accept: …. |
 | `refund_elsewhere` | A failed job pays …, not you. |
 | `wrong_worker` | The job was opened by …, not the worker you agreed with. |
-| `pays_on_silence` | The job pays the worker if the reviewer stays silent. It has to refund you. |
+| `pays_on_silence` | The job pays the worker more than its bond if the reviewer stays silent. Or: The job pays the worker if the reviewer stays silent. It has to refund you. |
 | `has_check` | The job can be released by an on-chain check instead of the reviewer. |
 | `allows_partial` | The reviewer can split this job between you and the worker. |
 | `wrong_asset` | The job is not held in USDG. |
 | `wrong_amount` | The job asks for …, not the … you agreed. |
+| `bond_not_agreed` | Name the bond you agreed in minWorkerBond: with the bond to follow, the job's own bond would set what silence leaves the worker. Or: The job names a bond of …, not the … agreed. |
 | `bond_too_small` | The worker's bond is …, under the … you asked for. |
 | `bond_missing` | The worker has not locked the bond the job names. |
-| `already_funded` | This job already holds its full amount. |
+| `already_funded` | This job already holds its full amount. Or: This job already holds its amount. |
 | `fee_too_high` | The reviewer's fee is …, over the … you accept. |
 | `deadline_too_soon` | The deadline is too close for the work to be done. |
 | `deadline_too_late` | The deadline is later than you agreed. |
-| `bond_not_agreed` | The job names a bond of …, not the … agreed. |
 
 <!-- /generated:jobs-mcp-problems -->

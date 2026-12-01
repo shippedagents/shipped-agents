@@ -22,7 +22,7 @@ import { DEEDS } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
-import { createJobsServer, REFUSALS, session, type JobsChain } from "../src/jobs-mcp.ts";
+import { createJobsServer, REFUSALS, session, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
 import { RATE_LIMITED } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
@@ -520,24 +520,25 @@ function jobsRefusalsBlock(): string {
   return ["| Code | From | Detail |", "| --- | --- | --- |", ...rows].join("\n");
 }
 
-/** The codes check_job's problems carry: Shipped's SDK's own checks, and the ones src/jobs.ts adds for a bond after funding. */
+/** The codes check_job's problems carry, from the checks of Shipped's SDK that `fund` runs again before it sends. */
 function jobsProblemsBlock(): string {
   const sdk = readFileSync(at("node_modules/@shippedcalls/sdk/src/jobs.ts"), "utf8");
   const start = sdk.indexOf("export function checkJob(");
-  const found = new Map<string, string>();
-  const scan = (text: string) => {
-    for (const m of text.matchAll(/(?:add\(|code: )"([a-z_]+)",\s*(?:message: )?(?=([\s\S]{0,300}))/g)) if (!found.get(m[1]!)) found.set(m[1]!, detailOf(m[2]!));
-  };
-  scan(sdk.slice(start, sdk.indexOf("\nexport function", start + 1)));
-  scan(readFileSync(at("src/jobs.ts"), "utf8"));
-  return ["| Code | Problem |", "| --- | --- |", ...[...found.entries()].map(([code, detail]) => `| \`${code}\` | ${cell(detail || "Varies.")} |`)].join("\n");
+  const found = new Map<string, string[]>();
+  for (const m of sdk.slice(start, sdk.indexOf("\nexport function", start + 1)).matchAll(/(?:add\(|code: )"([a-z_]+)",\s*(?:message: )?(?=([\s\S]{0,300}))/g)) {
+    // A message chosen by a condition is each of its literals in turn.
+    const raw = m[2]!.slice(0, m[2]!.indexOf(");"));
+    const details = detailOf(raw) ? [detailOf(raw)] : [...raw.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((l) => l[1]!);
+    found.set(m[1]!, [...new Set([...(found.get(m[1]!) ?? []), ...details])]);
+  }
+  return ["| Code | Problem |", "| --- | --- |", ...[...found.entries()].map(([code, details]) => `| \`${code}\` | ${cell(details.join(" Or: "))} |`)].join("\n");
 }
 
 async function jobsBlocks() {
-  // Listing tools reads nothing from the chain.
+  // Listing tools reads nothing from the chain and sends nothing through the SDK.
   const chain = { registry: DEEDS } as unknown as JobsChain;
   const reader = await listed(createJobsServer({ chain }));
-  const writer = await listed(createJobsServer({ chain, wallet: privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").address, session: session(25_000_000n) }));
+  const writer = await listed(createJobsServer({ chain, jobs: {} as JobWrites, wallet: privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").address, session: session(25_000_000n) }));
   const writes = writer.tools.filter((t) => !reader.tools.some((r) => r.name === t.name));
   return { instructions: `\`\`\`text\n${reader.instructions}\n\`\`\``, reads: toolTable(reader.tools), writes: toolTable(writes) };
 }

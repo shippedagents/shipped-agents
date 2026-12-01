@@ -14,7 +14,7 @@ import { registryAbi } from "../src/jobs-mcp.ts";
 
 /**
  * The jobs MCP server's own tools, driven over stdio by a worker, a client and a reviewer, each its own server with its
- * own fresh key, on an anvil fork of Robinhood Chain with Shipped's live job registry and USDG: a job opened, checked,
+ * own fresh key and Shipped's SDK sending for it, on an anvil fork of Robinhood Chain with Shipped's live job registry and USDG: a job opened, checked,
  * funded, bonded, evidenced, accepted and withdrawn; one rejected after its deadline; one given up. Off unless
  * SA_FORK_TEST=1, which also needs FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed).
  */
@@ -149,7 +149,7 @@ test("a job opened, checked, funded, bonded, evidenced, accepted and withdrawn, 
   assert.match(refused.content[0]!.text, /^job_mismatch: Job \d+ does not match the terms given: The job asks for 10 USDG, not the 9 USDG you agreed\./);
 
   const funded = await write(c, "fund_job", agreement);
-  assert.deepEqual(funded.transactions.map((x: { call: string }) => x.call), ["approve", "fund"]);
+  assert.deepEqual([funded.transaction.call, funded.approval], ["fund", "An approval of exactly 10 USDG to the registry went first."]);
   assert.equal(funded.job.state, "awaiting_bond");
   assert.equal(await pub().readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [client.address, DEEDS] }), 0n, "the approval was exactly the price");
   assert.match(funded.spending, /5 of 15 USDG left/);
@@ -164,7 +164,7 @@ test("a job opened, checked, funded, bonded, evidenced, accepted and withdrawn, 
   assert.deepEqual(accepted.job.history.map((e: { event: string }) => e.event), ["opened", "funded", "funded", "evidence", "ruled", "settled"]);
 
   const collected = await write(w, "collect_job_money", {});
-  assert.equal(collected.transactions[0].call, "withdraw");
+  assert.equal(collected.transaction.call, "withdrawFor");
   const read = await call(w, "get_job", { job_id: id });
   assert.equal(read.source.read_from, "chain");
   assert.equal((await call(w, "get_owed", {})).owed.USDG, "0");
@@ -181,7 +181,7 @@ test("a job rejected after its deadline returns everything it holds to the clien
   const opened = await write(w, "open_job", { title: "Price feed audit", brief: "A list of every stale price on the feed for the past day, with the block of each.", client: client.address, amount_usdg: "10", deadline: (await chainNow()) + 1_800, reviewer: reviewer.address, review_window_hours: 2, worker_bond_usdg: "1" });
   const id = opened.job.job_id as string;
   assert.equal(opened.job.escrow_usdg, "1", "the bond is locked at opening");
-  assert.equal(opened.transactions.length, 2, "an exact approval, then the opening");
+  assert.equal(opened.approval, "An approval of exactly 1 USDG to the registry went first.");
 
   await write(c, "fund_job", { job_id: id, amount_usdg: "10", reviewers: [reviewer.address], worker: worker.address, min_worker_bond_usdg: "1" });
   const early = (await r.callTool({ name: "rule_on_job", arguments: { job_id: id, decision: "reject", reason: "Nothing delivered." } })) as Result;

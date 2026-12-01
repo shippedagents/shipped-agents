@@ -1,19 +1,18 @@
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, fallback, formatEther, formatLog, formatUnits, getAddress, http, MethodNotFoundRpcError, pad, parseAbi, parseEventLogs, RpcRequestError, toHex, zeroAddress, zeroHash, type Abi, type Address, type Hash, type LocalAccount, type PublicClient, type RpcLog } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, formatEther, formatLog, formatUnits, getAddress, http, MethodNotFoundRpcError, pad, parseAbi, parseEventLogs, RpcRequestError, toHex, zeroAddress, zeroHash, type Abi, type Address, type Hash, type PublicClient, type RpcLog } from "viem";
 import { simulateCalls } from "viem/actions";
 import { z } from "zod";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
-import { CallsError, COUNCIL, DEEDS, EXPLORER, readJobTag, RPC_URLS, USDG, usdgToUnits } from "@shippedcalls/sdk";
+import { CallsError, checkJob, COUNCIL, DEEDS, EXPLORER, jobStateOf, jobTerms, readJobTag, RPC_URLS, USDG, usdgToUnits, type JobAgreement, type JobsClient, type Tx } from "@shippedcalls/sdk";
 import pkg from "../package.json" with { type: "json" };
-import { CHAIN_ID, chainOf, SendError, shortOfGas } from "./chain.ts";
+import { CHAIN_ID, chainOf } from "./chain.ts";
 import { formatUsdg } from "./client/checks.ts";
 import { ShippedError } from "./client/errors.ts";
-import { bondStateOf, bondTerms, checkBondJob, type BondAgreement } from "./jobs.ts";
-import { sender } from "./registry.ts";
 
-// The jobs MCP server: Shipped's job registry and nothing else. It reads jobs and bonds from the chain and lists them
-// from the Bonds API; with a key it opens, funds, evidences, rules on, gives up, settles and withdraws, each write a dry
-// run until it is called again with a confirm text that names the job and the money. Transactions go to the registry
-// and to USDG only, and USDG is only ever approved to the registry for the exact amount the next call takes.
+// The jobs MCP server: Shipped's job registry and nothing else. It reads jobs and bonds from the chain, pinned to one
+// block per answer, and lists them from the Bonds API. With a key it writes through the jobs client of Shipped's SDK,
+// which sends to the registry and to USDG only and approves USDG to the registry for the exact amount the next call
+// takes. Each write is first simulated here as a dry run, and sent only when called again with a confirm text that
+// names the job and the money.
 
 export const PUBLIC_RPC = RPC_URLS[0];
 export const BONDS_API = "https://api.shippedagents.com";
@@ -38,7 +37,7 @@ export const registryAbi = parseAbi([
   "function rule(uint256 deedId, uint16 remainderBps, string reason)",
   "function concede(uint256 deedId, string reason)",
   "function settleDefault(uint256 deedId)",
-  "function withdraw(address asset) returns (uint256)",
+  "function withdrawFor(address account, address asset) returns (uint256)",
   "function getDeed(uint256 deedId) view returns (Deed)",
   "function timeline(uint256 deedId) view returns (uint64 deadline, uint64 verifierEnd, uint64 backupEnd, uint64 defaultAt, uint64 appealEnd, uint64 panelEnd)",
   "function owed(address account, address asset) view returns (uint256)",
@@ -194,17 +193,12 @@ export interface RegistryEvent {
   transactionHash: Hash;
 }
 
-export interface Landed {
-  hash: Hash;
-  block: bigint;
-  /** What the transaction paid for gas, in wei. */
-  fee: bigint;
-  events: RegistryEvent[];
-}
+/** The writes of the SDK's jobs client this server calls: `createClient({ account }).jobs` of `@shippedcalls/sdk`. */
+export type JobWrites = Pick<JobsClient, "open" | "fund" | "postBond" | "evidence" | "accept" | "reject" | "concede" | "refund" | "collect">;
 
 /**
- * Everything the server asks of Robinhood Chain. Reads take the block they are pinned to, so one answer is read at one
- * block. A failure comes back as a ShippedError whose code says what happened: a registry revert by its error name.
+ * What the server reads from Robinhood Chain, and the dry runs it simulates there. Reads take the block they are pinned
+ * to, so one answer is read at one block. A failure comes back as a ShippedError: a registry revert by its error name.
  */
 export interface JobsChain {
   registry: Address;
@@ -217,8 +211,6 @@ export interface JobsChain {
   gasPrice(): Promise<bigint>;
   /** Runs the calls in order from `from`, each seeing the state the ones before it left, and sends nothing. */
   simulate(from: Address, calls: ChainCall[]): Promise<Simulated[]>;
-  /** Signs and sends one call from the server's wallet, and waits for its receipt. */
-  send(call: ChainCall): Promise<Landed>;
 }
 
 // One plain sentence per registry error, keyed by `function.Error` where an error means different things on different
@@ -261,12 +253,10 @@ const revertName = (error: unknown): string | null => {
   return revert ? (revert.data?.errorName ?? "reverted") : null;
 };
 
-/** Robinhood Chain through viem: reads at pinned blocks, sequences simulated with eth_simulateV1, sends through the repository's own sender. */
-export function viemChain({ urls, registry, account }: { urls: readonly string[]; registry: Address; account: LocalAccount | null }): JobsChain {
-  const chain = chainOf(CHAIN_ID, urls);
-  const transport = (batch: boolean) => (urls.length === 1 ? http(urls[0], { batch, timeout: 15_000 }) : fallback(urls.map((url) => http(url, { batch, timeout: 15_000 })), { retryCount: 0 }));
-  const reads = createPublicClient({ chain, transport: transport(true), pollingInterval: 1_000 }) as PublicClient;
-  const sends = account ? sender(reads, createWalletClient({ account, chain, transport: transport(false) }), account) : null;
+/** Robinhood Chain through viem: reads at pinned blocks, and sequences of calls simulated with eth_simulateV1. */
+export function viemChain({ urls, registry }: { urls: readonly string[]; registry: Address }): JobsChain {
+  const transports = urls.map((url) => http(url, { batch: true, timeout: 15_000 }));
+  const reads = createPublicClient({ chain: chainOf(CHAIN_ID, urls), transport: transports.length === 1 ? transports[0]! : fallback(transports, { retryCount: 0 }) }) as PublicClient;
   const guard = async <T>(work: Promise<T>): Promise<T> => {
     try {
       return await work;
@@ -317,31 +307,36 @@ export function viemChain({ urls, registry, account }: { urls: readonly string[]
         throw unavailable();
       }
     },
-
-    async send(call) {
-      if (!sends) throw new ShippedError("no_wallet", "This server holds no key, so it sends nothing.");
-      try {
-        const receipt = await sends({ address: call.to, abi: call.abi, functionName: call.functionName, args: call.args });
-        return { hash: receipt.transactionHash, block: receipt.blockNumber, fee: receipt.gasUsed * receipt.effectiveGasPrice, events: decode(receipt.logs) };
-      } catch (error) {
-        throw sendError(error, call.functionName);
-      }
-    },
   };
 }
 
-function sendError(error: unknown, functionName: string): ShippedError {
-  if (error instanceof SendError) {
-    const link = error.hash ? `${EXPLORER}/tx/${error.hash}` : EXPLORER;
-    if (error.code === "unknown") return new ShippedError("receipt_unknown", `Transaction ${error.hash} was sent and its outcome could not be read. Check it at ${link} before sending this again.`);
-    if (error.code === "reverted") return new ShippedError("reverted", `Transaction ${error.hash} was mined and failed, so no USDG moved. See ${link}.`);
-    if (error.code === "replaced") return new ShippedError("replaced", `Another transaction from this wallet took the nonce of ${error.hash}, so it will not land.`);
+/**
+ * An error from the SDK's jobs client as this server's own refusal. A registry revert keeps the registry's error name,
+ * worded for the call that raised it; the SDK's other codes get sentences about jobs, never about its other products.
+ */
+export function fromSdk(error: unknown, functionName: string): unknown {
+  if (!(error instanceof CallsError)) return error;
+  const hash = /0x[0-9a-fA-F]{64}/.exec(error.message)?.[0];
+  switch (error.code) {
+    case "insufficient_funds":
+      return new ShippedError("no_gas", "This wallet holds too little ETH for gas on Robinhood Chain, so nothing was sent.");
+    case "rpc_unavailable":
+    case "unknown":
+      return unavailable();
+    case "receipt_unknown":
+      return new ShippedError("receipt_unknown", `Transaction ${hash ?? "for this call"} was sent and its outcome could not be read. Check it at ${hash ? `${EXPLORER}/tx/${hash}` : EXPLORER} before sending this again.`);
+    case "reverted":
+      return /onchain/.test(error.message) ? new ShippedError("reverted", "The transaction was mined and failed, so no USDG moved.") : refused(functionName, "reverted");
+    case "over_cap":
+      return new ShippedError("amount_changed", "The job now needs more USDG than the confirm text names, so nothing was sent. Read the job again.");
+    case "bond_pending":
+      return new ShippedError("bond_pending", "This wallet has a transaction still pending, so the bond was not posted. Try again once it lands, and read the job first: it may already hold the bond.");
+    case "wrong_chain":
+      return new ShippedError("wrong_chain", `The RPC endpoint serves another chain, and Shipped's job registry is on Robinhood Chain, chain ${CHAIN_ID}.`);
   }
-  if (shortOfGas(error)) return new ShippedError("no_gas", "This wallet holds too little ETH for gas on Robinhood Chain, so nothing was sent.");
-  const name = revertName(error);
-  if (name) return refused(functionName, name);
-  if (error instanceof SendError) return new ShippedError("not_sent", "The RPC endpoint refused the transaction, so nothing was sent.");
-  return unavailable();
+  if (/^[A-Z]/.test(error.code)) return refused(functionName, error.code);
+  if (error.message.startsWith("Not funded.")) return new ShippedError("job_mismatch", `The job no longer matches the terms given: ${error.message.replace(/^Not funded\.\s*/, "")}`);
+  return new ShippedError(error.code, error.message);
 }
 
 /** The USDG this server's wallet may still move this session, and the line its writes wait in, one at a time. */
@@ -365,7 +360,8 @@ export type Session = ReturnType<typeof session>;
 
 export interface JobsServerOptions {
   chain: JobsChain;
-  /** The wallet the chain sends from. Without one the server only reads. */
+  /** The SDK's jobs client for the wallet, and that wallet. Without them the server only reads. */
+  jobs?: JobWrites | null;
   wallet?: Address | null;
   session?: Session;
   /** The Bonds API, for listings. */
@@ -391,8 +387,8 @@ const AGREEMENT = {
   worker: ADDRESS.optional().describe("The worker the client agreed with."),
   not_after: z.number().int().optional().describe("The latest deadline the client accepts, unix seconds."),
   max_reviewer_fee_usdg: USDG_AMOUNT.optional().describe("The largest reviewer fee the client accepts. A tenth of the price by default."),
-  min_worker_bond_usdg: USDG_AMOUNT.optional().describe("The least bond the worker has to name."),
-  bond_after_funding: z.boolean().optional().describe("The worker posts its bond after the client funds, so the job may hold no bond yet. With it, the job has to name exactly min_worker_bond_usdg."),
+  min_worker_bond_usdg: USDG_AMOUNT.optional().describe("The least bond the worker has to have locked; with bond_after_funding, the exact bond the job has to name."),
+  bond_after_funding: z.boolean().optional().describe("The worker posts its bond after the client funds, so the job may hold no bond yet. With it, min_worker_bond_usdg is required, and the job has to name exactly that bond."),
   silence_returns_bond: z.boolean().optional().describe("The client accepts that a silent reviewer returns the worker its bond: the job may pay the worker up to the bond's share if nobody rules. Off, a silent reviewer has to refund the client in full."),
 };
 
@@ -456,7 +452,7 @@ function phaseOf(deed: Deed, timeline: Timeline, now: bigint): (typeof PHASES)[n
   return "due";
 }
 
-export function createJobsServer({ chain, wallet = null, session: spend = session(null), api = BONDS_API, fetch: fetcher = fetch }: JobsServerOptions): McpServer {
+export function createJobsServer({ chain, jobs = null, wallet = null, session: spend = session(null), api = BONDS_API, fetch: fetcher = fetch }: JobsServerOptions): McpServer {
   const registry = chain.registry;
   const pinned = same(registry, DEEDS);
   const numberOf = (id: bigint) => (pinned ? id - 1n : id);
@@ -494,7 +490,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     const { deed, timeline } = await deedAt(id, h);
     const tag = readJobTag(deed.terms.milestone);
     if (!tag) throw new ShippedError("not_a_job", `Bond ${id} is not a job: its milestone carries no job tag. Read it with get_bond.`);
-    const state = bondStateOf(deed, Number(timeline[3]), Number(h.timestamp));
+    const state = jobStateOf(deed, Number(timeline[3]), Number(h.timestamp));
     return { deed, timeline, tag, state };
   }
 
@@ -647,7 +643,11 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     },
   );
 
-  const agreementOf = (a: AgreementArgs, client: Address): BondAgreement => ({
+  // The SDK refuses a bond that follows the funding unless the agreement names it, because the job's own bond would set
+  // what silence leaves the worker; said here in this server's argument names, before anything is read.
+  const agreementOf = (a: AgreementArgs, client: Address): JobAgreement => {
+    if (a.bond_after_funding && a.min_worker_bond_usdg === undefined) throw new ShippedError("bond_not_agreed", "With bond_after_funding, name the bond you agreed in min_worker_bond_usdg: the job's own bond would set what a silent reviewer leaves the worker.");
+    return {
     amount: usdgToUnits(a.amount_usdg, "amount_usdg"),
     reviewers: a.reviewers,
     worker: a.worker,
@@ -657,7 +657,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     minWorkerBond: units(a.min_worker_bond_usdg, "min_worker_bond_usdg"),
     bondAfterFunding: a.bond_after_funding,
     silenceReturnsBond: a.silence_returns_bond,
-  });
+    };
+  };
 
   /** What funding the job takes from the client, as fund_job sends it: the price alone when the bond follows. */
   const fundingOf = (deed: Deed, tag: { amount: bigint; bond: bigint }, bondAfterFunding: boolean) => (bondAfterFunding ? tag.amount : tag.amount + tag.bond - deed.balance);
@@ -676,7 +677,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       const h = await head();
       const id = BigInt(job_id);
       const job = await jobAt(id, h);
-      const problems = checkBondJob(job.deed, agreementOf(agreed, who), { client: who, now: Number(h.timestamp) });
+      const agreement = agreementOf(agreed, who);
+      const problems = checkJob(job.deed, agreement, { client: who, now: Number(h.timestamp) });
       const amount = fundingOf(job.deed, job.tag, agreed.bond_after_funding === true);
       const [balance, allowance] = await Promise.all([read<bigint>(tokenCall("balanceOf", [who]), h), read<bigint>(tokenCall("allowance", [who, registry]), h)]);
       return {
@@ -787,10 +789,10 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     },
   );
 
-  if (wallet) registerWrites(wallet);
+  if (wallet && jobs) registerWrites(wallet, jobs);
   return server;
 
-  function registerWrites(me: Address) {
+  function registerWrites(me: Address, jobs: JobWrites) {
     const left = () => (spend.limit === null ? 0n : spend.limit - spend.spent());
     const budget = () =>
       spend.limit === null
@@ -813,47 +815,48 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       return allowance < amount ? amount : 0n;
     }
 
+    /** The plan's transactions in order, simulated together; a refusal when any of them would revert. */
+    async function simulated(p: Plan) {
+      const calls = p.approves > 0n ? [approve(p.approves), p.call] : [p.call];
+      const results = await chain.simulate(me, calls);
+      const failed = results.findIndex((r) => !r.ok);
+      if (failed >= 0) throw refused(calls[failed]!.functionName, results[failed]!.error ?? "reverted");
+      const [gasPrice, ether] = await Promise.all([chain.gasPrice(), chain.ether(me, p.head.number)]);
+      return { calls, results, gasPrice, ether, fee: results.reduce((sum, r) => sum + r.gas, 0n) * gasPrice };
+    }
+
     async function run(name: string, args: { confirm?: string }, plan: (h: Head) => Promise<Plan>) {
       if (args.confirm === undefined) return dryRun(name, await plan(await head()));
       return spend.inTurn(async () => {
-        const h = await head();
-        const p = await plan(h);
+        const p = await plan(await head());
         if (!restates(args.confirm!, p)) throw new ShippedError("confirm_mismatch", `The confirm text has to name ${p.job === null ? "" : `job ${p.job} and `}${p.amounts.length ? p.amounts.map((a) => `${usdg(a)} USDG`).join(" and ") : "no USDG amount"}, as in "${p.confirm}".`);
         if (p.moves > 0n) {
           if (spend.limit === null) throw new ShippedError("no_spend_limit", `No spend limit is set, so this server moves none of this wallet's USDG. Set SHIPPED_AGENTS_MAX_SPEND in its environment to the most it may move in a session.`);
           if (spend.limit === 0n) throw new ShippedError("no_spend_limit", "The spend limit is 0 USDG, so this server moves none of this wallet's USDG.");
           if (p.moves > left()) throw new ShippedError("over_limit", `This moves ${usdg(p.moves)} USDG, and ${usdg(left())} of the ${usdg(spend.limit)} USDG limit is left this session.`);
         }
-        const calls = callsOf(p);
-        const simulated = await chain.simulate(me, calls);
-        const failed = simulated.findIndex((s) => !s.ok);
-        if (failed >= 0) throw refused(calls[failed]!.functionName, simulated[failed]!.error ?? "reverted");
-        const [gasPrice, ether] = await Promise.all([chain.gasPrice(), chain.ether(me, h.number)]);
-        const fee = simulated.reduce((sum, s) => sum + s.gas, 0n) * gasPrice;
+        const { ether, fee } = await simulated(p);
         if (ether < fee) throw new ShippedError("no_gas", `This wallet holds ${formatEther(ether)} ETH, and this needs about ${formatEther(fee)} ETH for gas on Robinhood Chain.`);
 
+        // Counted before it is sent, and given back only when it surely did not move: a transaction whose outcome
+        // could not be read may still land.
         spend.count(p.moves);
-        const landed: Landed[] = [];
+        let sent: Sent;
         try {
-          for (const call of calls) landed.push(await chain.send(call));
+          sent = await p.send(p.moves);
         } catch (error) {
-          if (error instanceof ShippedError && error.code === "receipt_unknown") throw error;
+          const refusal = fromSdk(error, p.call.functionName);
+          if (refusal instanceof ShippedError && refusal.code === "receipt_unknown") throw refusal;
           spend.release(p.moves);
-          // An approval that went in for a call that did not is taken back, so no allowance stands for money that stayed.
-          if (p.approves > 0n && landed.length === 1) {
-            const back = await chain.send(approve(0n)).then(() => "was set back to 0", () => "still stands");
-            if (error instanceof ShippedError) throw new ShippedError(error.code, `${error.message} The approval of ${usdg(p.approves)} USDG sent before it, in ${landed[0]!.hash}, ${back}.`);
-          }
-          throw error;
+          throw p.approves > 0n ? await standing(refusal) : refusal;
         }
         const after = await head();
-        const main = landed.at(-1)!;
-        const opened = main.events.find((e) => e.eventName === "DeedCreated")?.args.deedId as bigint | undefined;
-        const job = p.job ?? opened ?? null;
+        const job = p.job ?? (sent.id ? BigInt(sent.id) : null);
         return {
           sent: true,
           did: p.would,
-          transactions: landed.map((l, i) => ({ call: calls[i]!.functionName, hash: l.hash, block: l.block.toString(), gas_fee_eth: formatEther(l.fee), explorer: `${EXPLORER}/tx/${l.hash}` })),
+          transaction: { call: p.call.functionName, hash: sent.tx.hash, block: String(sent.tx.block), gas_fee_eth: formatEther(BigInt(sent.tx.fee)), explorer: `${EXPLORER}/tx/${sent.tx.hash}` },
+          approval: p.approves > 0n ? `An approval of exactly ${usdg(p.approves)} USDG to the registry went first.` : null,
           source: source(after),
           job: job === null ? null : await jobView(job, after),
           spending: budget(),
@@ -861,29 +864,30 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       });
     }
 
+    /** A refusal after an approval may have landed, with the allowance the registry still holds from this wallet. */
+    async function standing(refusal: unknown) {
+      if (!(refusal instanceof ShippedError)) return refusal;
+      const allowance = await head().then((h) => read<bigint>(tokenCall("allowance", [me, registry]), h)).catch(() => null);
+      if (!allowance) return refusal;
+      return new ShippedError(refusal.code, `${refusal.message} An approval of ${usdg(allowance)} USDG to the registry still stands, and only this wallet's own calls to the registry can draw on it.`);
+    }
+
     async function dryRun(name: string, p: Plan) {
-      const calls = callsOf(p);
-      const simulated = await chain.simulate(me, calls);
-      const failed = simulated.findIndex((s) => !s.ok);
-      if (failed >= 0) throw refused(calls[failed]!.functionName, simulated[failed]!.error ?? "reverted");
-      const [gasPrice, ether] = await Promise.all([chain.gasPrice(), chain.ether(me, p.head.number)]);
-      const gas = simulated.reduce((sum, s) => sum + s.gas, 0n);
-      const fee = gas * gasPrice;
+      const { calls, results, gasPrice, ether, fee } = await simulated(p);
       const blocked =
         p.moves === 0n ? null : spend.limit === null || spend.limit === 0n ? "the spend limit lets this server move none of this wallet's USDG" : p.moves > left() ? `it moves ${usdg(p.moves)} USDG and ${usdg(left())} USDG of the limit is left` : null;
+      const undo = p.approves > 0n ? (p.undoesApproval ? `If the ${p.call.functionName === "create" ? "opening" : "funding"} fails after the approval lands, this server sends one more transaction to set the approval back to 0, for about ${formatEther(results[0]!.gas * gasPrice)} ETH more.` : "If the opening fails after the approval lands, the approval stays, and only this wallet's own calls to the registry can draw on it.") : null;
       return {
         sent: false,
         would: p.would,
-        transactions: calls.map((c, i) => ({ to: c.to, call: c.functionName, args: c.args.map((a) => (typeof a === "bigint" ? a.toString() : a)), simulated: "ok", gas: simulated[i]!.gas.toString() })),
-        cost: { usdg_from_wallet: usdg(p.moves), gas_fee_eth: formatEther(fee), wallet_eth: formatEther(ether), enough_eth: ether >= fee },
+        transactions: calls.map((c, i) => ({ to: c.to, call: c.functionName, args: c.args.map((a) => (typeof a === "bigint" ? a.toString() : a)), simulated: "ok", gas: results[i]!.gas.toString() })),
+        cost: { usdg_from_wallet: usdg(p.moves), gas_fee_eth: formatEther(fee), wallet_eth: formatEther(ether), enough_eth: ether >= fee, if_it_fails: undo },
         source: source(p.head),
         confirm: p.confirm,
         next: blocked ? `Nothing was sent, and ${name} would refuse this: ${blocked}.` : `Nothing was sent. To send it, call ${name} again with the same arguments and confirm: "${p.confirm}".`,
         spending: budget(),
       };
     }
-
-    const callsOf = (p: Plan) => (p.approves > 0n ? [approve(p.approves), p.call] : [p.call]);
 
     const ownJob = async (job_id: string, h: Head) => {
       const id = BigInt(job_id);
@@ -892,6 +896,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     const openOnly = (deed: Deed) => {
       if (deed.status !== OPEN) throw refused("", "NotOpen");
     };
+    /** The fields of a plan that moves none of the wallet's USDG. */
+    const withoutMoney = (h: Head, job: bigint | null, amounts: bigint[]) => ({ head: h, job, amounts, moves: 0n, approves: 0n, undoesApproval: false });
 
     writeTool(
       "open_job",
@@ -919,7 +925,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
         if (a.silence_returns_bond && bond === 0n) throw new ShippedError("bad_terms", "silence_returns_bond returns a bond, so name one in worker_bond_usdg.");
         if (a.bond_after_funding && bond === 0n) throw new ShippedError("bad_terms", "bond_after_funding posts a bond later, so name one in worker_bond_usdg.");
         const price = usdgToUnits(a.amount_usdg, "amount_usdg");
-        const terms = bondTerms({ title: a.title, brief: a.brief, client: a.client, amount: price, deadline: a.deadline, reviewer: a.reviewer, reviewWindow: a.review_window_hours === undefined ? undefined : a.review_window_hours * 3_600, reviewerFee: units(a.reviewer_fee_usdg, "reviewer_fee_usdg"), workerBond: bond, bondAfterFunding: a.bond_after_funding, silenceReturnsBond: a.silence_returns_bond }, { worker: me, now: Number(h.timestamp) });
+        const input = { title: a.title, brief: a.brief, client: a.client, amount: price, deadline: a.deadline, reviewer: a.reviewer, reviewWindow: a.review_window_hours === undefined ? undefined : a.review_window_hours * 3_600, reviewerFee: units(a.reviewer_fee_usdg, "reviewer_fee_usdg"), workerBond: bond, bondAfterFunding: a.bond_after_funding, silenceReturnsBond: a.silence_returns_bond };
+        const terms = jobTerms(input, { worker: me, now: Number(h.timestamp) });
         const deposit = a.bond_after_funding ? 0n : bond;
         const approves = deposit > 0n ? await funding(deposit, h, "the bond") : 0n;
         const reviewer = same(terms.verifier, COUNCIL) ? "Shipped's AI council" : terms.verifier;
@@ -930,7 +937,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
           amounts: [price, deposit],
           moves: deposit,
           approves,
+          undoesApproval: false,
           call: registryCall("create", [terms, deposit]),
+          send: (maxFund) => jobs.open(input, { maxFund }),
           confirm: `open a job for ${usdg(price)} USDG and lock ${usdg(deposit)} USDG now`,
           would: `Opens a job for ${terms.refundTo} to fund with ${usdg(price)} USDG, reviewed by ${reviewer}, due ${at(terms.deadline)}. ${bondLine} ${silence(terms.defaultRemainderBps, price, bond, await read<number>(registryCall("feeBps"), h)).says}`,
         };
@@ -947,7 +956,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       },
       async (a: AgreementArgs & { job_id: string }, h) => {
         const { id, deed, tag } = await ownJob(a.job_id, h);
-        const problems = checkBondJob(deed, agreementOf(a, me), { client: me, now: Number(h.timestamp) });
+        const agreement = agreementOf(a, me);
+        const problems = checkJob(deed, agreement, { client: me, now: Number(h.timestamp) });
         if (problems.length) throw new ShippedError("job_mismatch", `Job ${id} does not match the terms given: ${problems.map((p) => p.message).join(" ")}`);
         const amount = fundingOf(deed, tag, a.bond_after_funding === true);
         if (amount <= 0n || amount > tag.amount) throw new ShippedError("job_mismatch", `Job ${id} would take ${usdg(amount)} USDG to fund, and its price is ${usdg(tag.amount)} USDG.`);
@@ -957,7 +967,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
           amounts: [amount],
           moves: amount,
           approves: await funding(amount, h, `funding job ${id}`),
+          undoesApproval: true,
           call: registryCall("fund", [id, amount]),
+          send: (maxFund) => jobs.fund(id.toString(), agreement, { maxFund }),
           confirm: `fund job ${id} with ${usdg(amount)} USDG`,
           would: `Locks ${usdg(amount)} USDG of this wallet's money in job ${id}. The reviewer's acceptance pays it to the worker; a rejection, or silence past ${at(BigInt(deed.terms.deadline) + BigInt(deed.terms.verifierGrace))}, returns it to this wallet under the job's split.`,
         };
@@ -986,7 +998,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
           amounts: [tag.bond],
           moves: tag.bond,
           approves: await funding(tag.bond, h, "the bond"),
+          undoesApproval: true,
           call: registryCall("fund", [id, tag.bond]),
+          send: (maxFund) => jobs.postBond(id.toString(), { maxFund }),
           confirm: `post a bond of ${usdg(tag.bond)} USDG on job ${id}`,
           would: `Locks this wallet's bond of ${usdg(tag.bond)} USDG in job ${id}, beside the client's ${usdg(tag.amount)} USDG.`,
         };
@@ -1004,7 +1018,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       async (a: { job_id: string; uri: string; content_hash?: `0x${string}` }, h) => {
         const { id, deed } = await ownJob(a.job_id, h);
         if (deed.status === SETTLED) throw refused("postEvidence", "NotOpen");
-        return { head: h, job: id, amounts: [], moves: 0n, approves: 0n, call: registryCall("postEvidence", [id, a.uri, a.content_hash ?? zeroHash]), confirm: `post evidence on job ${id}`, would: `Posts ${a.uri} as evidence on job ${id}, for good.` };
+        const hash = a.content_hash ?? zeroHash;
+        return { ...withoutMoney(h, id, []), call: registryCall("postEvidence", [id, a.uri, hash]), send: () => jobs.evidence(id.toString(), a.uri, hash), confirm: `post evidence on job ${id}`, would: `Posts ${a.uri} as evidence on job ${id}, for good.` };
       },
     );
 
@@ -1022,12 +1037,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
         const accept = a.decision === "accept";
         const paid = payout(deed, accept ? BPS : 0n, true);
         return {
-          head: h,
-          job: id,
-          amounts: [deed.balance],
-          moves: 0n,
-          approves: 0n,
+          ...withoutMoney(h, id, [deed.balance]),
           call: registryCall("rule", [id, accept ? Number(BPS) : 0, a.reason]),
+          send: () => (accept ? jobs.accept(id.toString(), a.reason) : jobs.reject(id.toString(), a.reason)),
           confirm: `${a.decision} job ${id}, settling ${usdg(deed.balance)} USDG`,
           would: `${accept ? "Accepts" : "Rejects"} job ${id} and settles the ${usdg(deed.balance)} USDG it holds: ${usdg(paid.worker)} USDG to the worker, ${usdg(paid.client)} USDG to the client, ${usdg(paid.reviewer)} USDG to this wallet as the reviewer's fee and ${usdg(paid.shipped)} USDG to Shipped. Each withdraws its share with collect_job_money.`,
         };
@@ -1046,12 +1058,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
         const { id, deed } = await ownJob(a.job_id, h);
         openOnly(deed);
         return {
-          head: h,
-          job: id,
-          amounts: [deed.balance],
-          moves: 0n,
-          approves: 0n,
+          ...withoutMoney(h, id, [deed.balance]),
           call: registryCall("concede", [id, a.reason]),
+          send: () => jobs.concede(id.toString(), a.reason),
           confirm: `give up job ${id}, returning ${usdg(deed.balance)} USDG to the client`,
           would: `Gives up job ${id}: the ${usdg(deed.balance)} USDG it holds goes to the client, ${deed.terms.refundTo}, who withdraws it with collect_job_money.`,
         };
@@ -1072,12 +1081,9 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
         if (h.timestamp <= timeline[3]) throw new ShippedError("TooEarly", `The reviewer's window on job ${id} is open until ${at(timeline[3])}, so it cannot be settled before then.`);
         const paid = payout(deed, BigInt(deed.terms.defaultRemainderBps), false);
         return {
-          head: h,
-          job: id,
-          amounts: [deed.balance],
-          moves: 0n,
-          approves: 0n,
+          ...withoutMoney(h, id, [deed.balance]),
           call: registryCall("settleDefault", [id]),
+          send: () => jobs.refund(id.toString()),
           confirm: `settle job ${id}, settling ${usdg(deed.balance)} USDG`,
           would: `Settles job ${id} at its split for silence: of the ${usdg(deed.balance)} USDG it holds, ${usdg(paid.client)} USDG to the client and ${usdg(paid.worker)} USDG to the worker, after ${usdg(paid.shipped)} USDG to Shipped. Each withdraws its share with collect_job_money.`,
         };
@@ -1094,8 +1100,8 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       },
       async (_a: object, h) => {
         const owed = await read<bigint>(registryCall("owed", [me, USDG]), h);
-        if (owed === 0n) throw refused("withdraw", "NothingOwed");
-        return { head: h, job: null, amounts: [owed], moves: 0n, approves: 0n, call: registryCall("withdraw", [USDG]), confirm: `withdraw ${usdg(owed)} USDG`, would: `Withdraws the ${usdg(owed)} USDG the registry holds for ${me} to it.` };
+        if (owed === 0n) throw refused("withdrawFor", "NothingOwed");
+        return { ...withoutMoney(h, null, [owed]), call: registryCall("withdrawFor", [me, USDG]), send: () => jobs.collect(), confirm: `withdraw ${usdg(owed)} USDG`, would: `Withdraws the ${usdg(owed)} USDG the registry holds for ${me} to it.` };
       },
     );
 
@@ -1125,10 +1131,17 @@ interface Plan {
   moves: bigint;
   /** The allowance to give the registry first, exactly what `call` takes; 0 for none. */
   approves: bigint;
+  /** Whether a failure after the approval landed sets it back to 0, as the SDK's `fund` and `postBond` do. */
+  undoesApproval: boolean;
+  /** The registry call the dry run simulates, after the approval. */
   call: ChainCall;
+  /** Sends it through the SDK's jobs client, locking at most `maxFund`. */
+  send: (maxFund: bigint) => Promise<Sent>;
   confirm: string;
   would: string;
 }
+
+type Sent = { id?: string; tx: Tx };
 
 /** Whether a confirm text names the plan's job, and its USDG amounts in the same order. */
 export function restates(text: string, plan: Pick<Plan, "job" | "amounts">): boolean {
