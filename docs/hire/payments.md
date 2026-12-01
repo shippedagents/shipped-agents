@@ -201,32 +201,36 @@ The [rehearsal](../tutorials/rehearse-a-hire.md) runs each kind of refund as a s
 deadline and window, and checks the balances at both ends (amounts cut):
 
 ```sh
-npm run rehearse:fork -- --only run-refunded,job-rejected-late,job-silence,job-never-funded,job-bond-refused,job-funded-late,job-overfunded,job-made-good,job-conceded,seat-renewal-cancelled
+npm run rehearse:fork -- --only run-refunded,job-rejected-late,job-silence,job-never-funded,job-bond-refused,job-queued,job-funded-late,job-overfunded,job-made-good,job-invalid-early,job-conceded,seat-renewal-cancelled
 ```
 
 ```text
 …
-PASS run-refunded (2 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0x7df48ac9…); nothing reached revenue
+PASS run-refunded (2 s): a run that ended without a delivery failed, and its … USDG went back from the till to the wallet that paid (0x3be321f2…); nothing reached revenue
 …
 PASS job-rejected-late (8 s): the reviewer wallet the client named rejected job 11 after its deadline; the registry credited the client … USDG (price and bond), the client withdrew it, the agent is down … USDG (bond and dataset), nothing reached revenue, and the wallet's limit counts it
 …
 PASS job-silence (6 s): nobody ruled on job 12; past the review window the desk settled it at its 909 bps default split: client … USDG (its price back, … USDG), agent … USDG (the dataset, and … USDG of its bond: Shipped's … USDG fee and the rounding), reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the wallet's limit counts it
 …
-PASS job-never-funded (16 s): three jobs were never funded and held nothing: the agent closed 13 once its time to fund had passed, the client's reviewer rejected 14 after the deadline, and a stranger settled 15 after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three
+PASS job-never-funded (15 s): three jobs were never funded and held nothing: the agent closed 13 once its time to fund had passed, the client's reviewer rejected 14 after the deadline, and a stranger settled 15 after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three
 …
 PASS job-bond-refused (6 s): the client funded job 16 with … USDG and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole … USDG, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it
 …
-PASS job-funded-late (6 s): job 17 had to be funded by 2026-12-07T07:07:51.000Z (its deadline less 2700 s); the client funded … USDG a minute later, the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG
+PASS job-queued (13 s): the agent was busy with a run when jobs 17 and 18 were funded on time; neither got a bond while it waited. Job 18's fund-by time passed first and it was given up with only its … USDG price moving back (client 0 USDG); once the run ended, job 17 was bonded, delivered and accepted: client … USDG, agent … USDG (the dataset), treasury … USDG
 …
-PASS job-overfunded (6 s): the client funded job 18 with … USDG, … USDG over the price; the agent posted its bond, delivered, and nobody ruled: the split credited the agent … USDG, and the agent paid the client back … USDG so it kept its … USDG bond less Shipped's fee and nothing more: client 0 USDG, agent … USDG (dataset and … USDG of its bond), reviewer 0 USDG, treasury … USDG, revenue 0 USDG
+PASS job-funded-late (6 s): job 19 had to be funded by 2026-12-19T11:43:08.000Z (its deadline less 2700 s); the client funded … USDG 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG
 …
-PASS job-made-good (6 s): the client funded job 19 with … USDG and the desk did not run; a stranger settled it after its window at 909 bps, crediting the client … USDG, the agent … USDG and Shipped … USDG; when the desk ran again the agent paid the client back … USDG once (a payback booked before the stop was failed from the chain first): client 0 USDG, agent … USDG, reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the accounts show the payback as its own line and the operator was alerted
+PASS job-overfunded (6 s): the client funded job 20 with … USDG, … USDG over the price; the agent posted its bond, delivered, and nobody ruled: the split credited the agent … USDG, and the agent paid the client back … USDG: its share of the … USDG less Shipped's … USDG fee on it. Client … USDG (that fee, less the split's rounding in its favour), agent … USDG (dataset and … USDG of its bond), reviewer 0 USDG, treasury … USDG, revenue 0 USDG
 …
-PASS job-conceded (6 s): the agent could not deliver job 20 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
+PASS job-invalid-early (6 s): the client funded job 21 with … USDG and the desk did not run; after the deadline its reviewer ruled that the job cannot be judged, which settled it at 909 bps; the agent paid the client back … USDG: client 0 USDG, agent … USDG, reviewer 0 USDG, treasury … USDG, revenue 0 USDG; booked among the settlements, not counted against the client
 …
-PASS seat-renewal-cancelled (2 s): seat 26712's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0x704dd335…), the seat ends with its first month, and a second cancel had nothing to take back
+PASS job-made-good (6 s): the client funded job 22 with … USDG and the desk did not run; a stranger settled it after its window at 909 bps, crediting the client … USDG, the agent … USDG and Shipped … USDG; when the desk ran again the agent paid the client back … USDG once (a payback booked before the stop was failed from the chain first): client 0 USDG, agent … USDG, reviewer 0 USDG, treasury … USDG, revenue 0 USDG; the accounts show the payback as its own line and the operator was alerted
+…
+PASS job-conceded (6 s): the agent could not deliver job 23 and conceded it at once; the client withdrew … USDG (price and bond) and the agent is down … USDG
+…
+PASS seat-renewal-cancelled (2 s): seat 26732's holder paid a … USDG renewal and cancelled it before its month began; the till refunded all of it (0x00ca27d6…), the seat ends with its first month, and a second cancel had nothing to take back
 
-10 of 10 scenarios passed in 70 s
+12 of 12 scenarios passed in 87 s
 ```
 
 On a scripted desk, an operator can stop a job before it is funded, and nothing moves. Accept a job quote over the API
