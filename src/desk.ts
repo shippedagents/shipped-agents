@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
-import { MIN_GAS, type Agent, type AgentPool } from "./agents.ts";
+import { gasFee, JOB_GAS, OPEN_GAS, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
@@ -14,6 +14,7 @@ import { seconds, type Limiter } from "./limits.ts";
 import { scrub, silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
+import type { Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Verdict } from "./screen.ts";
@@ -34,8 +35,6 @@ export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "des
 const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
 const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
-/** Gas an agent needs before it opens a job: a little over one approve and one create. */
-const JOB_GAS = MIN_GAS / 5n;
 const DAY = 86_400;
 /**
  * A renewal before the end is signed to start at the current end, so it has to be recorded before then. It is not
@@ -76,6 +75,7 @@ export interface DeskDeps {
   store: Store;
   pool: Pool;
   books: Books;
+  policy: Policy;
   provider: Address;
   till: Till;
   limits: Limiter;
@@ -88,7 +88,7 @@ export interface DeskDeps {
   needsFunds?: () => void;
 }
 
-export function createDesk({ config, chains, store, pool, books, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -144,12 +144,13 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
   }
 
   /**
-   * Jobs a wallet left unfunded or unreviewed after delivery count, and so do jobs whose work a reviewer wallet it named
-   * rejected. A rejection by Shipped's council, an overturned ruling and a ruling that the job cannot be judged do not.
+   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named rejected or left unreviewed after
+   * delivery. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that the job cannot be judged, or
+   * a concession by the agent.
    */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, so the desk takes no new work from it.`);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
@@ -236,19 +237,24 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
     return agent;
   }
 
-  /** What the agent holds to open jobs with: ETH for gas, and USDG for a bond when there is one. */
+  /** What the agent holds to take jobs with: ETH for gas at what gas costs now, and USDG for the bonds. */
   async function balances(agent: Agent, bond: bigint) {
-    const [gas, held] = await Promise.all([
+    const [gas, held, fee] = await Promise.all([
       reads.getBalance({ address: agent.account.address }),
       bond > 0n ? reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] }) : Promise.resolve(0n),
+      gasFee(reads),
     ]);
-    return { gas, held };
+    return { gas, held, fee };
   }
 
-  /** Why the agent cannot open a job for each of these bonds from what it holds, or null when it can. */
-  function short(agent: Agent, { gas, held }: { gas: bigint; held: bigint }, bonds: bigint[]): string | null {
-    const total = bonds.reduce((sum, bond) => sum + bond, 0n);
-    if (gas < JOB_GAS * BigInt(bonds.length)) return `agent ${agent.id} holds too little ETH for gas`;
+  /**
+   * Why the agent cannot take on these jobs from what it holds, or null when it can: the gas each can still take of it
+   * (opening the ones not open yet, then the bond, the evidence and a concession), and their bonds.
+   */
+  function short(agent: Agent, { gas, held, fee }: { gas: bigint; held: bigint; fee: bigint }, jobs: { bond: bigint; open: boolean }[]): string | null {
+    const units = jobs.reduce((sum, j) => sum + JOB_GAS + (j.open ? 0n : OPEN_GAS), 0n);
+    const total = jobs.reduce((sum, j) => sum + j.bond, 0n);
+    if (gas < units * fee) return `agent ${agent.id} holds ${gas} wei of ETH for the ${units * fee} its jobs can take in gas`;
     if (held < total) return `agent ${agent.id} holds ${usdg(held)} for ${usdg(total)} in bonds`;
     return null;
   }
@@ -263,6 +269,9 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
     const others = waiting > 0n ? `, plus ${usdg(waiting)} for its jobs still waiting to be funded` : "";
     throw new DeskError(409, "insufficient_usdg", `This wallet holds ${usdg(held)}. Funding this job takes ${usdg(price)}${others}. Nothing was recorded: add USDG to the wallet and accept again before the quote expires.`);
   }
+
+  /** The bond a job's agent posts, as its ledger authorizes it. */
+  const bondAuth = (agent: Agent, taskId: string, client: string, bond: bigint) => ({ kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${taskId}`, client: getAddress(client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS });
 
   /** Whether the agent's bond is in the task's job, as its ledger records it. */
   const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
@@ -283,13 +292,24 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
       canFund(row.client, BigInt(terms.price.amount), wallet);
-      // The agent's jobs that are not bonded yet each still need their bond: accepts at the same moment must not count
-      // the same money twice.
+      // The agent's jobs that are not bonded yet each still need their bond and their gas: accepts at the same moment
+      // must not count the same money twice.
       const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && !bonded(t));
-      const why = short(agent, held, [bond, ...waiting.map((t) => BigInt(termsOf(t).review!.workerBond))]);
+      const owed = waiting.map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), open: t.job_id !== null }));
+      const why = short(agent, held, [{ bond, open: false }, ...owed]);
       if (why) {
         log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
         throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
+      }
+      // The bond meets the agent's spending caps when it is posted, so it is checked against them now, with the bonds
+      // still to come, and a client is never asked to fund a job its agent cannot bond.
+      if (bond > 0n) {
+        try {
+          books(agent.id).previewAhead(policy, agent.account.address, bondAuth(agent, id, row.client, bond), owed.reduce((sum, o) => sum + o.bond, 0n));
+        } catch (error) {
+          log.warn("desk: the agent's caps do not cover a job's bond", { agent: agent.row.agent_id, error });
+          throw new DeskError(503, "agent_unavailable", "The agent's spending limits do not cover this job's bond right now, so it cannot take the job. Nothing was recorded. Ask again later, or for a lower price.", 3_600);
+        }
       }
       takeUp(row.client);
       store.tasks.add({ id, product: "job", quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });
@@ -482,7 +502,6 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
     if (task.intent_block !== null) {
       const found = await findJob(agent, jobMilestone(brief, BigInt(terms.price.amount), bond), BigInt(task.intent_block));
       if (found) {
-        // Only a job opened by an earlier version of the desk locked its bond as it opened.
         if (task.bond_seq !== null) book.settle(task.bond_seq, found.tx);
         store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: found.id, bond_seq: null, intent_block: null });
         return;
@@ -492,12 +511,22 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
       if (task.bond_seq !== null) book.fail(task.bond_seq, "The job did not open; it is opened again.");
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
-    // The job opens with nothing locked and the agent posts its bond once the client has funded (src/worker.ts), so the
-    // agent has to be able to then.
-    const why = short(agent, await balances(agent, bond), [bond]);
+    // The job opens on the terms the client signed. Under today's terms nothing is locked, and the agent posts its bond
+    // once the client has funded (src/worker.ts), so it has to be able to then; terms signed before lock the bond now.
+    const later = terms.review!.bondAfterFunding === true;
+    const why = short(agent, await balances(agent, bond), [{ bond, open: false }]);
     if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
-    store.tasks.update(task.id, { intent_block: Number(block), bond_seq: null });
+    let seq: number | null = null;
+    if (!later && bond > 0n) {
+      try {
+        seq = book.authorize(policy, agent.account.address, bondAuth(agent, task.id, task.client, bond)).seq;
+      } catch (error) {
+        log.error("desk: the bond is refused by the agent's policy", { task: task.id, error });
+        throw new Permanent("The agent cannot post the bond for this job.");
+      }
+    }
+    store.tasks.update(task.id, { intent_block: Number(block), bond_seq: seq });
     let opened;
     try {
       opened = await sends("job", task, () => agent.shipped.jobs.open({
@@ -510,17 +539,19 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
         reviewWindow: terms.review!.window,
         reviewerFee: BigInt(terms.review!.reviewerFee),
         workerBond: bond,
-        bondAfterFunding: true,
-        silenceReturnsBond: true,
+        bondAfterFunding: later,
+        silenceReturnsBond: Boolean(terms.review!.silenceSplitBps),
       }));
     } catch (error) {
       // Refused before anything was sent: the next try starts clean.
       if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) {
-        store.tasks.update(task.id, { intent_block: null });
+        if (seq !== null) book.fail(seq, error.message.slice(0, 200));
+        store.tasks.update(task.id, { bond_seq: null, intent_block: null });
         if (!["insufficient_funds", "insufficient_usdg"].includes(error.code)) throw new Permanent(`Shipped would not open the job: ${error.message}`);
       }
       throw error;
     }
+    if (seq !== null) book.settle(seq, opened.tx.hash as Hash);
     store.tasks.move(task.id, "opening", "awaiting_funds", { job_id: opened.id, bond_seq: null, intent_block: null });
   }
 

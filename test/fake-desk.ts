@@ -117,7 +117,7 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
       if (step[2] === "accept") {
         const view = task(quote, "awaiting_funds");
         const review = quote.terms.review!;
-        const later = review.bondAfterFunding ? { bondAfterFunding: true, silenceReturnsBond: Boolean(review.silenceSplitBps) } : {};
+        const later = review.bondAfterFunding ? { bondAfterFunding: true, silenceReturnsBond: Boolean(review.silenceSplitBps), ...(review.fundBy ? { fundBy: review.fundBy } : {}) } : {};
         const fund = { jobId: "77", agreement: { amount: quote.terms.price.amount, reviewers: [review.reviewer], worker: quote.terms.agentWallet, notAfter: quote.terms.deadline!, maxReviewerFee: review.reviewerFee, minWorkerBond: review.workerBond, ...later }, how: "Check the job against the agreement and fund its price." };
         view.fund = tamper.fund ? tamper.fund(fund) : fund;
         return json({ task: view, fund: view.fund }, 201);

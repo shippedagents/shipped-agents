@@ -1,4 +1,4 @@
-import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type Transport } from "viem";
+import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type PublicClient, type Transport } from "viem";
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
 import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
@@ -27,6 +27,27 @@ export interface Agent {
 
 /** Enough for registering, naming the provider and opening a few jobs at Robinhood Chain's gas prices. */
 export const MIN_GAS = 50_000_000_000_000n;
+
+/**
+ * Gas units a job can take of its agent, as measured on a fork of Robinhood Chain, with the quarter every send adds to
+ * its estimate: opening it (425,221), then approving and funding the bond (57,976 and 75,343), posting the evidence
+ * (29,141, more for a longer link) and conceding it (195,981).
+ */
+export const OPEN_GAS = 540_000n;
+export const JOB_GAS = 450_000n;
+/** Of a job's gas, what giving it up takes. */
+export const CONCEDE_GAS = 250_000n;
+/** A USDG transfer (43,466 on the fork), such as paying a client back. */
+export const PAYBACK_GAS = 60_000n;
+
+/** What one unit of gas can cost the agent now: the most a send may pay, or the chain's price where it has no base fee. */
+export async function gasFee(reads: PublicClient): Promise<bigint> {
+  try {
+    return (await reads.estimateFeesPerGas()).maxFeePerGas;
+  } catch {
+    return reads.getGasPrice();
+  }
+}
 export const REATTEST_AFTER = 20 * 86_400;
 
 /**

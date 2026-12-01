@@ -14,6 +14,7 @@ import { createDesk, type Pool } from "../src/desk.ts";
 import { books as openBooks } from "../src/ledger.ts";
 import { limiter } from "../src/limits.ts";
 import { jobSuffix } from "../src/quote.ts";
+import { policyOf } from "../src/policy.ts";
 import { openStore } from "../src/store.ts";
 
 const deedAbi = parseAbi([
@@ -74,7 +75,7 @@ function cutShort() {
   const opened: unknown[] = [];
   const agent = { id: 1n, row: { agent_id: "1", wallet: account.address, key_name: "k1", kind: "pool", status: "active", evidence: null, created_at: 0 }, account, shipped: { jobs: { open: async (input: unknown) => (opened.push(input), { id: "99", tx: { hash: `0x${"99".repeat(32)}` } }) } } } as unknown as Agent;
   const pool = { get: () => agent, pick: () => agent, registry: zeroAddress, reader: {}, deskWrites: {}, attest: async () => `0x${"00".repeat(32)}` } as unknown as Pool;
-  const desk = createDesk({ config, chains, store, pool, books: openBooks(join(dir, "ledgers")), provider: zeroAddress, till: {} as never, limits: limiter(store.db), holdings: {} as never, usage: {} as never });
+  const desk = createDesk({ config, chains, store, pool, books: openBooks(join(dir, "ledgers")), policy: policyOf(config.caps), provider: zeroAddress, till: {} as never, limits: limiter(store.db), holdings: {} as never, usage: {} as never });
 
   const quoteId = randomUUID();
   const termsHash = keccak256(`0x${randomUUID().replace(/-/g, "")}`);

@@ -96,7 +96,7 @@ test("quotes a job and accepts it", async () => {
 
   const accepted = body(await call(mcp, "accept_job", { quoteId: quote.quoteId, signature: "0x1234" }));
   assert.equal(accepted.fund.jobId, "77");
-  assert.deepEqual(accepted.fund.agreement, { amount: "10000000", reviewers: ["council"], worker: agentWallet, notAfter: job.deadline, maxReviewerFee: "250000", minWorkerBond: "1000000", bondAfterFunding: true, silenceReturnsBond: true });
+  assert.deepEqual(accepted.fund.agreement, { amount: "10000000", reviewers: ["council"], worker: agentWallet, notAfter: job.deadline, maxReviewerFee: "250000", minWorkerBond: "1000000", bondAfterFunding: true, silenceReturnsBond: true, fundBy: job.deadline - 2_700 });
   const status = body(await call(mcp, "task_status", { taskId: accepted.task.id }));
   assert.equal(status.state, "awaiting_funds");
   assert.equal(status.summary, "The job is open. It waits for the client's payment, then for the agent's bond.");

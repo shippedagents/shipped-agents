@@ -10,9 +10,11 @@ import { after, before } from "node:test";
 import { createAdaptorServer } from "@hono/node-server";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { mountA2a } from "../src/a2a.ts";
+import { DEEDS, USDG } from "../src/chain.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
 import { mountMcp } from "../src/mcp.ts";
+import { policyOf } from "../src/policy.ts";
 import type { Outcome } from "../src/store.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
@@ -215,7 +217,7 @@ async function endedTwice(outcome: Outcome, reviewer: "wallet" | "council", ip: 
 test("rejections by a reviewer wallet the client named count toward its limit", async () => {
   const refused = await endedTwice("rejected", "wallet", 110);
   assert.equal(refused.status, 403);
-  assert.equal(((await refused.json()) as { detail: string }).detail, "This wallet has 2 jobs that it left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, so the desk takes no new work from it.");
+  assert.equal(((await refused.json()) as { detail: string }).detail, "This wallet has 2 jobs that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it.");
 });
 
 test("rejections by Shipped's council never count against the client", async () => {
@@ -228,6 +230,72 @@ test("rulings an appeal panel overturned do not count against the client", async
 
 test("rulings that a job cannot be judged do not count against the client", async () => {
   assert.equal((await endedTwice("invalid", "wallet", 140)).status, 201);
+});
+
+test("a silence under Shipped's council never counts against the client", async () => {
+  assert.equal((await endedTwice("silence", "council", 150)).status, 201);
+});
+
+test("a job the agent gave up never counts against the client", async () => {
+  assert.equal((await endedTwice("conceded", "wallet", 155)).status, 201);
+});
+
+const agentWallet = () => d.store.agents.get(poolId)!.wallet as `0x${string}`;
+const setEth = (wei: bigint) => fetch(d.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "anvil_setBalance", params: [agentWallet(), `0x${wei.toString(16)}`] }) });
+
+test("an agent takes a job only with the gas for everything the job can need of it: opening, the bond, the evidence and a concession", async () => {
+  const client = await d.client(20_000_000n);
+  const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.160");
+  // Enough for one opening and nothing after it, at one gwei.
+  await setEth(500_000n * 1_000_000_000n);
+  try {
+    const refused = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, "198.51.100.160");
+    assert.equal(refused.status, 503);
+    assert.equal(await errorOf(refused), "agent_unavailable");
+    assert.equal(d.store.tasks.forQuote(q.quoteId), undefined, "nothing recorded");
+  } finally {
+    await setEth(10n ** 18n);
+  }
+});
+
+test("a job whose bond the agent's spending caps would refuse is turned down at accept, before the client funds anything", async () => {
+  const book = d.books(BigInt(poolId));
+  const policy = policyOf(d.config.caps);
+  const agent = agentWallet();
+  const spent = [];
+  for (let i = 0; i < 10; i++) spent.push(book.authorize(policy, agent, { kind: "bond", agentId: poolId, scope: `task:cap-${i}`, client: null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: d.config.chainId, asset: USDG, amount: 5_000_000n, to: DEEDS }).seq);
+  try {
+    const client = await d.client(20_000_000n);
+    const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.161");
+    const refused = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, "198.51.100.161");
+    assert.equal(refused.status, 503);
+    assert.equal(((await refused.json()) as { detail: string }).detail, "The agent's spending limits do not cover this job's bond right now, so it cannot take the job. Nothing was recorded. Ask again later, or for a lower price.");
+  } finally {
+    for (const seq of spent) book.fail(seq, "A stand-in for a day of bonds.");
+  }
+});
+
+test("a quote signed under terms that lock the bond at opening opens that way, with the bond in the agent's ledger", async () => {
+  const opened: { bondAfterFunding?: boolean; silenceReturnsBond?: boolean }[] = [];
+  const prior = d.jobs.get(poolId)!;
+  d.jobs.set(poolId, { ...prior, open: async (input: never) => (opened.push(input), { id: "777", tx: { hash: `0x${"7e".repeat(32)}` } }) });
+  try {
+    const client = await d.client(20_000_000n);
+    const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.162");
+    const terms = JSON.parse(d.store.quotes.get(q.quoteId)!.terms) as { review: Record<string, unknown> };
+    delete terms.review.bondAfterFunding;
+    delete terms.review.silenceSplitBps;
+    delete terms.review.fundBy;
+    d.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify(terms), q.quoteId);
+    const accepted = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, "198.51.100.162");
+    assert.ok(accepted.status < 300, await accepted.clone().text());
+    const task = d.store.tasks.forQuote(q.quoteId)!;
+    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+    assert.deepEqual([opened[0]!.bondAfterFunding, opened[0]!.silenceReturnsBond], [false, false], "nothing a client already signed is changed");
+    assert.deepEqual(d.books(BigInt(poolId)).payments((e) => e.scope === `task:${task.id}`).map((e) => [e.kind, e.status, e.tx]), [["bond", "settled", `0x${"7e".repeat(32)}`]]);
+  } finally {
+    d.jobs.set(poolId, prior);
+  }
 });
 
 test("a wallet's own limit counts the quotes it takes up, and two accepts at the same moment cannot share one bond", async () => {
@@ -297,7 +365,7 @@ test("a wallet has to hold what its jobs still need to be funded, and jobs it le
   d.store.tasks.move(id, "awaiting_funds", "refunded", { outcome: "unfunded" });
   const refused = await d.post("/v1/quotes", run(client.address), {}, "198.51.100.94");
   assert.equal(refused.status, 403);
-  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs that it left unfunded or unreviewed after delivery/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery/);
 });
 
 test("a job whose agent stays short of what opening it takes fails and says the agent was short", async () => {

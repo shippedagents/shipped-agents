@@ -414,7 +414,7 @@ Errors come back as \`{ error, detail }\`. The detail says what to change.
 - \`401 signature_required\`: the report is for its parties. Sign the read request as shown under "Who reads the report".
 - \`409 replayed\`: that signed seat action was already used. Sign it again with the current time.
 - \`429 rate_limited\`, \`too_many_quotes\`, \`too_many_open_quotes\`: wait the seconds in \`Retry-After\`, or use a quote you already hold.
-- \`403 not_taking_work\`: this wallet has ${plural(config.limits.silences, "job")} that it left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, so the desk takes no new work from it. A rejection by Shipped's council, an overturned ruling and a ruling that the job cannot be judged never count.
+- \`403 not_taking_work\`: this wallet has ${plural(config.limits.silences, "job")} that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that the job cannot be judged, or a concession by the agent.
 
 ${labels}
 

@@ -38,8 +38,8 @@ function fundOf(task: TaskRow, terms: Terms): z.infer<typeof fundSchema> | null 
   if (!review.bondAfterFunding) return { jobId: task.job_id, agreement, how: "Check and fund the job with the Shipped SDK: jobs.check(jobId, agreement), then jobs.fund(jobId, agreement)." };
   return {
     jobId: task.job_id,
-    agreement: { ...agreement, bondAfterFunding: true, silenceReturnsBond: Boolean(review.silenceSplitBps) },
-    how: `Check the job on Shipped's job registry ${DEEDS} against the agreement, then fund its price alone: approve ${terms.price.amount} USDG units to the registry and call fund(jobId, ${terms.price.amount}). The agent posts its bond once your payment lands. The client library's hireJob and the CLI's hire job do both.`,
+    agreement: { ...agreement, bondAfterFunding: true, silenceReturnsBond: Boolean(review.silenceSplitBps), ...(review.fundBy ? { fundBy: review.fundBy } : {}) },
+    how: `Check the job on Shipped's job registry ${DEEDS} against the agreement, then fund its price alone: approve ${terms.price.amount} USDG units to the registry and call fund(jobId, ${terms.price.amount}). The agent posts its bond once your payment lands${review.fundBy ? `, if it lands by ${new Date(review.fundBy * 1000).toISOString()}; later, the agent gives the job up and your payment is credited back` : ""}. The client library's hireJob and the CLI's hire job do both.`,
   };
 }
 

@@ -3,7 +3,7 @@ import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "v
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
-import type { Config } from "./config.ts";
+import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { silenceSplit } from "./jobs.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
@@ -12,9 +12,10 @@ import type { Bill, TermsBill } from "./shapes.ts";
 
 export const QUOTE_TTL = 3_600;
 const DAY = 86_400;
-const MIN_LEAD = 3_600;
 const MAX_LEAD = 14 * DAY;
 export const SEAT_DAYS = 30;
+/** The least time a job quote leaves to accept it, open the job and fund it before its agent stops taking it. */
+const FUND_WINDOW = 600;
 
 export const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Expected an address: 0x and 40 hex characters.").transform((v) => getAddress(v));
 
@@ -78,11 +79,11 @@ export interface Terms {
   deadline: number | null;
   seatDays: number | null;
   /**
-   * A job's review. The agent posts `workerBond` once the client has funded the price (`bondAfterFunding`), and a
-   * reviewer who stays silent leaves the agent `silenceSplitBps` of the job, which returns the price to the client and
-   * the bond to the agent. Terms issued before either held carry neither.
+   * A job's review. The agent posts `workerBond` once the client has funded the price (`bondAfterFunding`), provided
+   * the price lands by `fundBy`; a reviewer who stays silent leaves the agent `silenceSplitBps` of the job, which returns
+   * the price to the client and the bond to the agent. Terms issued before these held carry none of them.
    */
-  review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string; bondAfterFunding?: boolean; silenceSplitBps?: number } | null;
+  review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string; bondAfterFunding?: boolean; silenceSplitBps?: number; fundBy?: number } | null;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
@@ -183,7 +184,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   let deadline: number | null = null;
   let end: number;
   if (request.product === "job") {
-    if (request.deadline < now + MIN_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
+    if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
+    if (request.deadline - config.minWorkSeconds < now + FUND_WINDOW) throw new QuoteError("bad_deadline", `A job is due at least ${Math.ceil((config.minWorkSeconds + FUND_WINDOW) / 60)} minutes from now, so it can be funded in time for the agent to take it.`);
     deadline = request.deadline;
     end = deadline + config.reviewWindow + DAY;
   } else if (request.product === "run") {
@@ -212,7 +214,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     skills: request.product === "seat" ? request.skills : [],
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
-    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond) } : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),

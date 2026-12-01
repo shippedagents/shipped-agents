@@ -36,7 +36,7 @@ export function outcomeOf(deed: { ruling: number; remainderBps: number; overturn
 export const MOVES = {
   paying: ["opening", "failed"],
   opening: ["awaiting_funds", "working", "failed"],
-  awaiting_funds: ["working", "refunded", "failed"],
+  awaiting_funds: ["working", "paid", "refunded", "failed"],
   working: ["delivered", "failed", "ended"],
   delivered: ["paid", "refunded"],
   paid: [],
@@ -380,11 +380,11 @@ export function openStore(dataDir: string) {
         return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.flatMap(([, v]) => v), limit);
       },
       /**
-       * The jobs that count toward this client's limit: those it left unfunded or unreviewed after delivery, and those
-       * whose work a reviewer wallet it named rejected. A rejection by Shipped's council, an overturned ruling and a
-       * ruling that the milestone cannot be judged never count.
+       * The jobs that count toward this client's limit: those it left unfunded, and those a reviewer wallet it named
+       * rejected or left unreviewed after delivery. Nothing Shipped's council does counts, nor an overturned ruling, a
+       * ruling that the milestone cannot be judged, or a concession by the agent.
        */
-      lapsed: (client: string) => Number(one<{ n: number }>("select count(*) as n from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and (t.outcome in ('silence', 'unfunded') or (t.outcome = 'rejected' and json_extract(q.terms, '$.review.reviewer') <> 'council'))", client)!.n),
+      lapsed: (client: string) => Number(one<{ n: number }>("select count(*) as n from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and (t.outcome = 'unfunded' or (t.outcome in ('rejected', 'silence') and json_extract(q.terms, '$.review.reviewer') <> 'council'))", client)!.n),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */

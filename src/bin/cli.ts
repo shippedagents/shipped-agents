@@ -205,6 +205,7 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Task", task.id],
     ["Product", task.product],
     ["State", state],
+    ["Fund by", task.state === "awaiting_funds" && task.fund?.agreement.fundBy ? `${time(task.fund.agreement.fundBy)}, or the agent does not take the job` : null],
     ["Notice", task.notice],
     ["Agent", task.agentId],
     ["Client", task.client],

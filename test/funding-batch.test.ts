@@ -10,7 +10,7 @@ import { createPublicClient, createTestClient, createWalletClient, erc20Abi, for
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { operatorAuth } from "../src/access.ts";
-import type { AgentPool } from "../src/agents.ts";
+import { gasFee, JOB_GAS, MIN_GAS, OPEN_GAS, type AgentPool } from "../src/agents.ts";
 import { chainOf, USDG, type Chains, type Network } from "../src/chain.ts";
 import { BASE, chainRegistry, USDC_BASE } from "../src/chains.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -138,6 +138,9 @@ test("the checksum is the Transaction Builder's own, on its published vector and
 });
 
 test("a batch per chain tops every wallet the desk runs up to its floor, and once the Safe runs it every need reads empty", async () => {
+  // The pool agent's gas floor is at least one job's gas at what gas costs on this chain now.
+  const job = (OPEN_GAS + JOB_GAS) * (await gasFee(chains.reads));
+  const poolGas = job > MIN_GAS ? job : MIN_GAS;
   const listed = await needs();
   assert.deepEqual(
     listed.map((n) => [n.address, n.token, n.chainId, n.amount, n.floor]),
@@ -145,7 +148,7 @@ test("a batch per chain tops every wallet the desk runs up to its floor, and onc
       [card.address, "USDC", BASE, "20", "25000000"],
       [desk.address, "ETH", HOME, "0.0001", "100000000000000"],
       [pending.address, "ETH", HOME, "0.00005", "50000000000000"],
-      [poolAgent.address, "ETH", HOME, "0.00005", "50000000000000"],
+      [poolAgent.address, "ETH", HOME, formatEther(poolGas), poolGas.toString()],
       [poolAgent.address, "USDG", HOME, "47", "50000000"],
       [poolAgent.address, "USDC", BASE, "4", "5000000"],
       [seatAgent.address, "ETH", HOME, "0.00005", "50000000000000"],
@@ -168,7 +171,8 @@ test("a batch per chain tops every wallet the desk runs up to its floor, and onc
   }
   const homeFile = batches[1]!.file;
   assert.equal(homeFile.meta.name, "Shipped Agents funding, chain 31337, 2026-11-30");
-  assert.match(homeFile.meta.description, /^Tops up 5 wallets the desk runs to their floors on chain 31337: 0\.00025 ETH, 47 USDG\. Computed by the desk at 2026-11-30T/);
+  const eth = formatEther(100_000_000_000_000n + 3n * MIN_GAS + poolGas - MIN_GAS);
+  assert.ok(homeFile.meta.description.startsWith(`Tops up 5 wallets the desk runs to their floors on chain 31337: ${eth} ETH, 47 USDG. Computed by the desk at 2026-11-30T`), homeFile.meta.description);
   assert.deepEqual(homeFile.transactions.find((t) => t.contractMethod)!.contractInputsValues, { to: poolAgent.address, value: "47000000" });
   assert.equal(homeFile.transactions.find((t) => t.contractMethod)!.to, USDG);
   assert.equal(homeFile.transactions[0]!.description, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till: 0.0001 ETH to " + desk.address + ", its floor 0.0001 ETH.");

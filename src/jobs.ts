@@ -82,14 +82,17 @@ export function bondTerms(input: BondOpenInput, ctx: { worker: string; now: numb
 /**
  * Every way a job differs from what the client agreed to, as the SDK's `checkJob` finds them, except that a job without
  * the worker's bond yet is fine when the bond follows the funding, and a default split up to the agreed bond's share
- * is fine when the client accepts that silence returns it.
+ * is fine when the client accepts that silence returns it. A job whose bond follows the funding has to name exactly the
+ * agreed bond: a bigger one would raise the share of the client's price a silent reviewer leaves the worker should the
+ * bond never come.
  */
 export function checkBondJob(deed: ChainDeed, agreement: BondAgreement, ctx: { client: string; now: number }): JobProblem[] {
   const tag = readJobTag(deed.terms.milestone);
   const found = checkJob(deed, agreement, ctx);
   if (!tag) return found;
   const later = agreement.bondAfterFunding === true;
-  const problems = found.filter((p) => p.code !== "pays_on_silence" && !(later && (p.code === "bond_missing" || p.code === "already_funded")));
+  const problems = found.filter((p) => p.code !== "pays_on_silence" && !(later && (p.code === "bond_missing" || p.code === "already_funded" || p.code === "bond_too_small")));
+  if (later && tag.bond !== (agreement.minWorkerBond ?? tag.bond)) problems.push({ code: "bond_not_agreed", message: `The job names a bond of ${usdg(tag.bond)}, not the ${usdg(agreement.minWorkerBond!)} agreed.` });
   const most = agreement.silenceReturnsBond ? silenceSplit(tag.amount, agreement.minWorkerBond ?? tag.bond) : 0;
   if (deed.terms.defaultRemainderBps > most) problems.push({ code: "pays_on_silence", message: agreement.silenceReturnsBond ? "The job pays the worker more than its bond if the reviewer stays silent." : "The job pays the worker if the reviewer stays silent. It has to refund you." });
   if (later && deed.balance >= tag.amount) problems.push({ code: "already_funded", message: "This job already holds its amount." });
@@ -186,6 +189,7 @@ function bondCalls({ reads, writes, chainId, maxFund, registry = DEEDS }: BondDe
     return { deed, tag };
   }
 
+  /** Approves the registry for `amount` when the allowance is short. Returns whether it sent an approval. */
   async function approveUpTo(amount: bigint) {
     const owner = wallet().address;
     const [balance, allowance] = await Promise.all([
@@ -193,7 +197,9 @@ function bondCalls({ reads, writes, chainId, maxFund, registry = DEEDS }: BondDe
       reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [owner, registry] }),
     ]);
     if (balance < amount) throw new CallsError(`This wallet holds ${usdg(balance)}, and this needs ${usdg(amount)}.`, "insufficient_usdg");
-    if (allowance < amount) await send({ address: USDG, abi: erc20Abi as Abi, functionName: "approve", args: [registry, amount] });
+    if (allowance >= amount) return false;
+    await send({ address: USDG, abi: erc20Abi as Abi, functionName: "approve", args: [registry, amount] });
+    return true;
   }
 
   const cap = (amount: bigint, limit: bigint) => {
@@ -277,8 +283,14 @@ function bondCalls({ reads, writes, chainId, maxFund, registry = DEEDS }: BondDe
         if (deed.balance < tag.amount) throw new CallsError("The client has not funded the job's amount yet. Post the bond once it has.", "not_funded");
         if (deed.balance >= tag.amount + tag.bond) throw new CallsError("This job already holds its amount and the bond.", "already_funded");
         cap(tag.bond, limit);
-        await approveUpTo(tag.bond);
-        return { id: id.toString(), amount: tag.bond.toString(), tx: toTx(await write("fund", [id, tag.bond])) };
+        const approved = await approveUpTo(tag.bond);
+        try {
+          return { id: id.toString(), amount: tag.bond.toString(), tx: toTx(await write("fund", [id, tag.bond])) };
+        } catch (error) {
+          // The allowance this call gave is not left standing for a bond that did not go in.
+          if (approved) await send({ address: USDG, abi: erc20Abi as Abi, functionName: "approve", args: [registry, 0n] }).catch(() => {});
+          throw error;
+        }
       }),
   };
 }

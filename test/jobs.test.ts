@@ -58,6 +58,9 @@ test("a job whose bond follows the funding is fine to fund empty, and only up to
   assert.deepEqual(codes(deedOf(terms, 0n), plain).sort(), ["bond_missing", "pays_on_silence"], "an agreement without the options keeps the SDK's refusals");
   const bigger = bondTerms({ ...input, workerBond: 5_000_000n, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
   assert.ok(codes(deedOf(bigger, 0n)).includes("pays_on_silence"), "a bigger bond in the tag cannot raise the split past the agreed bond's share");
+  assert.ok(codes(deedOf(bigger, 0n)).includes("bond_not_agreed"), "a job whose bond follows the funding names exactly the agreed bond");
+  const smaller = bondTerms({ ...input, workerBond: 500_000n, bondAfterFunding: true, silenceReturnsBond: true }, { worker, now: NOW });
+  assert.ok(codes(deedOf(smaller, 0n)).includes("bond_not_agreed"), "and never a smaller one");
   assert.deepEqual(codes(deedOf({ ...terms, refundTo: getAddress(reviewer) }, 0n)), ["refund_elsewhere"]);
   assert.deepEqual(codes(deedOf({ ...terms, asset: zeroAddress }, 0n)), ["wrong_asset"]);
   assert.equal(terms.asset, USDG);

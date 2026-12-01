@@ -23,6 +23,11 @@ export interface Config {
   treasury: Address | null;
   prices: { jobMin: bigint; jobMax: bigint; run: bigint; seat: bigint };
   workerBondBps: number;
+  /**
+   * The least time to a job's deadline at which its agent still takes it: the client funds it by the deadline less
+   * this, or the agent posts no bond and gives the job up.
+   */
+  minWorkSeconds: number;
   reviewWindow: number;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
@@ -102,8 +107,8 @@ export interface Limits {
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
   /**
-   * Jobs a wallet left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, after
-   * which it gets no new quotes.
+   * Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery,
+   * after which it gets no new quotes.
    */
   silences: number;
 }
@@ -141,6 +146,26 @@ function int(env: NodeJS.ProcessEnv, key: string, fallback: number, min = 0, max
   if (raw === undefined || raw === "") return fallback;
   if (!/^\d+$/.test(raw) || Number(raw) < min || (max !== undefined && Number(raw) > max)) throw new Error(max === undefined ? `${key} is a whole number of at least ${min}.` : `${key} is a whole number from ${min} to ${max}.`);
   return Number(raw);
+}
+
+/** The bond is at most a fifth of the price, so a bond never posted can leave the agent at most that share of it. */
+export const MAX_WORKER_BOND_BPS = 2_000;
+
+function bondBps(env: NodeJS.ProcessEnv): number {
+  const bps = int(env, "SA_WORKER_BOND_BPS", 1000);
+  if (bps > MAX_WORKER_BOND_BPS) throw new Error(`SA_WORKER_BOND_BPS is at most ${MAX_WORKER_BOND_BPS}, a fifth of the price.`);
+  return bps;
+}
+
+/** The shortest time to a deadline the desk quotes a job for. */
+export const MIN_JOB_LEAD = 3_600;
+
+/** By default the time left on the shortest job the desk quotes once its run's margin is taken off. */
+function minWork(env: NodeJS.ProcessEnv): number {
+  const margin = int(env, "SA_DEADLINE_MARGIN_SECONDS", 900, 60);
+  const seconds = int(env, "SA_MIN_WORK_SECONDS", MIN_JOB_LEAD - margin, 1);
+  if (seconds <= margin) throw new Error("SA_MIN_WORK_SECONDS has to be more than SA_DEADLINE_MARGIN_SECONDS, so a job its agent takes leaves time to work.");
+  return seconds;
 }
 
 function proxies(value: string | undefined): string[] {
@@ -295,7 +320,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     revenueWallet: address(env, "SA_REVENUE_WALLET"),
     treasury: address(env, "SA_TREASURY"),
     prices: prices(env, dev),
-    workerBondBps: int(env, "SA_WORKER_BOND_BPS", 1000),
+    workerBondBps: bondBps(env),
+    minWorkSeconds: minWork(env),
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
@@ -354,6 +380,7 @@ export function publicView(config: Config) {
     treasury: config.treasury,
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
     workerBondBps: config.workerBondBps,
+    minWorkSeconds: config.minWorkSeconds,
     reviewWindow: config.reviewWindow,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,

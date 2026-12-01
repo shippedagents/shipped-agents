@@ -122,6 +122,8 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
   assert.equal(bonding.line, "The job is open. It waits for your payment, then for the agent's bond.");
   assert.match(bonding.next!, /^Fund it with 10 USDG, and the agent then posts its 1 USDG bond, usually within a minute\. If it cannot, it gives the job up and the payment is credited back\./);
   assert.match(phaseOf(task({ state: "delivered" }), { terms: later, viewer: "client" }).next!, /If nobody rules in time, the price goes back to the client and the agent's bond to the agent\.$/);
+  const timed = { ...(later as object), review: { ...(later as { review: object }).review, fundBy: NOW + 900 } } as never;
+  assert.match(phaseOf(task({ state: "awaiting_funds" }), { terms: timed, viewer: "client" }).next!, /^Fund it with 10 USDG by .+, and the agent then posts its 1 USDG bond, usually within a minute\. If the payment lands later, or the agent cannot post its bond, it gives the job up and the payment is credited back\./);
   assert.deepEqual(funding.steps.map((s) => s.state), ["done", "done", "now", "todo", "todo"]);
   const delivered = phaseOf(task({ state: "delivered" }), { terms, viewer: "reviewer" });
   assert.equal(delivered.who, "You, as the reviewer");

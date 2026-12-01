@@ -91,6 +91,8 @@ const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, (
   ["another reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: "0x00000000000000000000000000000000000000bb" } }))],
   ["a lower worker bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "1" } }))],
   ["a silence that pays the agent more than its bond", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, silenceSplitBps: 910 } }))],
+  ["a bond above the published share", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "9000000", silenceSplitBps: 4736 } }))],
+  ["a time to fund it by that is not the desk's", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, fundBy: v.terms.review!.fundBy! - 600 } }))],
   ["another title", "request", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: "Something else" }))],
   ["the client as its own reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: v.terms.client } }))],
   ["a price in another asset", "price", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { price: { ...v.terms.price, asset: "eip155:4663:0x0000000000000000000000000000000000000bad" } }))],
@@ -172,6 +174,21 @@ test("refuses a funding agreement that differs from the signed terms, and a job 
   await assert.rejects(second.client.hireJob(jobOf(second.signer.address)), (e: unknown) => e instanceof CheckFailed && e.check === "job" && /another reviewer/.test(e.message));
   assert.deepEqual(bad.calls, ["check 77 10000000"], "checked, never funded");
   assert.equal(second.client.spent(), 0n);
+});
+
+test("a job is never funded after the time its terms give for funding it", async () => {
+  const failing = fakeJobs({ fails: { fund: new CallsError("This wallet holds 1 USDG, and this needs 10 USDG.", "insufficient_usdg") } });
+  const desk = fakeDesk();
+  const { client, signer } = setup({ jobs: failing.jobs }, desk);
+  let saved: Hire | undefined;
+  await client.hireJob(jobOf(signer.address), { onProgress: (p) => void (p.hire && (saved = p.hire)) }).catch(() => null);
+  const fundBy = saved!.quote.terms.review!.fundBy!;
+  const late = fakeJobs();
+  const resumed = setup({ jobs: late.jobs, now: () => fundBy + 1, wallet: signer.wallet }, desk);
+  const error = await resumed.client.hireJob(jobOf(signer.address), { resume: saved }).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof ShippedError && error.code === "too_late", String(error));
+  assert.equal(error.message, `Job 77 had to be funded by ${new Date(fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
+  assert.deepEqual(late.calls, [], "nothing checked, nothing funded");
 });
 
 test("a job already funded on chain is not funded again", async () => {

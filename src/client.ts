@@ -378,6 +378,7 @@ export function createClient(options: ClientOptions = {}) {
       served.minWorkerBond !== agreement.minWorkerBond!.toString() && "bond",
       (served.bondAfterFunding ?? false) !== agreement.bondAfterFunding && "when the bond is posted",
       (served.silenceReturnsBond ?? false) !== agreement.silenceReturnsBond && "what silence pays",
+      served.fundBy !== agreement.fundBy && "the time to fund it by",
     ].filter(Boolean);
     if (differs.length) throw new CheckFailed("agreement", `The desk asks you to fund a job that does not match the terms you signed (${differs.join(", ")}). Nothing was funded.`);
     if (!fund.jobId) throw new ShippedError("not_open", "The desk has not opened the job yet. Run the hire again to continue.");
@@ -388,6 +389,7 @@ export function createClient(options: ClientOptions = {}) {
       onProgress?.({ step: "funded", detail: onChain.state === "awaiting_bond" ? `Job ${fund.jobId} holds your payment. The agent posts its bond next.` : `Job ${fund.jobId} is already funded.`, hire });
       return { hire, task: await getTask(hire.taskId, signal) };
     }
+    if (agreement.fundBy !== undefined && now() > agreement.fundBy) throw new ShippedError("too_late", `Job ${fund.jobId} had to be funded by ${new Date(agreement.fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
     const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
     const refund = charge(price, price, `Funding job ${fund.jobId}`);
@@ -403,7 +405,7 @@ export function createClient(options: ClientOptions = {}) {
     return { hire, task: await getTask(hire.taskId, signal) };
   }
 
-  function agreementOf(terms: QuoteView["terms"]): BondAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint; bondAfterFunding: boolean; silenceReturnsBond: boolean } {
+  function agreementOf(terms: QuoteView["terms"]): BondAgreement & { worker: string; notAfter: number; maxReviewerFee: bigint; minWorkerBond: bigint; bondAfterFunding: boolean; silenceReturnsBond: boolean; fundBy?: number } {
     const review = terms.review!;
     return {
       amount: BigInt(terms.price.amount),
@@ -415,6 +417,7 @@ export function createClient(options: ClientOptions = {}) {
       minWorkerBond: BigInt(review.workerBond),
       bondAfterFunding: review.bondAfterFunding === true,
       silenceReturnsBond: Boolean(review.silenceSplitBps),
+      ...(review.fundBy !== undefined ? { fundBy: review.fundBy } : {}),
     };
   }
 

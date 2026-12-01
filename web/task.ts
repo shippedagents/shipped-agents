@@ -95,7 +95,8 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
         : { ...base, stamp: { word: "Recording", tone: "live" }, line: "The payment settled. The engagement is being recorded on chain.", next: task.product === "seat" ? "Your seat opens once it is recorded." : "The agent starts once it is recorded.", actor: "desk", who: "The desk" };
     case "awaiting_funds": {
       const later = terms?.review?.bondAfterFunding === true;
-      const bond = later ? `, and the agent then posts its ${usdg(terms!.review!.workerBond)} bond, usually within a minute. If it cannot, it gives the job up and the payment is credited back` : "";
+      const fundBy = terms?.review?.fundBy;
+      const bond = later ? `${fundBy ? ` by ${dateTime(fundBy)}` : ""}, and the agent then posts its ${usdg(terms!.review!.workerBond)} bond, usually within a minute. ${fundBy ? "If the payment lands later, or the agent cannot post its bond," : "If it cannot,"} it gives the job up and the payment is credited back` : "";
       return {
         ...base,
         stamp: { word: "Waiting for funds", tone: "live" },

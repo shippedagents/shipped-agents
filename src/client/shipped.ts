@@ -20,7 +20,7 @@ const AGAIN: Record<JobStep, string> = {
 };
 
 /** The SDK's codes for a job that no longer matches what the client agreed to, raised when funding checks it again. */
-const MISMATCH = new Set(["not_open", "no_reviewers", "reviewer_not_agreed", "backup_not_agreed", "panel_not_agreed", "refund_elsewhere", "wrong_worker", "pays_on_silence", "has_check", "allows_partial", "wrong_asset", "wrong_amount", "bond_too_small", "bond_missing", "fee_too_high", "deadline_too_soon", "deadline_too_late"]);
+const MISMATCH = new Set(["not_open", "no_reviewers", "reviewer_not_agreed", "backup_not_agreed", "panel_not_agreed", "refund_elsewhere", "wrong_worker", "pays_on_silence", "has_check", "allows_partial", "wrong_asset", "wrong_amount", "bond_too_small", "bond_not_agreed", "bond_missing", "fee_too_high", "deadline_too_soon", "deadline_too_late"]);
 
 /** EIP-1193 codes a wallet answers with when it does not send: declined, not allowed, unsupported, disconnected, busy. */
 const WALLET_CODES = new Set([4001, 4100, 4200, 4900, 4901, -32002]);

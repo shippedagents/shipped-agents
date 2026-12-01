@@ -83,7 +83,8 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const fee = units(review.reviewerFee, "review", "The reviewer fee");
     if (fee !== (reviewer === "council" ? COUNCIL_MIN_FEE : 0n)) fail("review", `The quote sets a reviewer fee of ${usdg(fee)} USDG, which is not the published fee. Nothing was signed.`);
     const bond = units(review.workerBond, "review", "The worker bond");
-    if (bond < (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is below the desk's published ${facts.config.workerBondBps / 100}%. Nothing was signed.`);
+    if (bond !== (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price. Nothing was signed.`);
+    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds))) fail("review", `The quote asks for funding by ${new Date(review.fundBy * 1000).toISOString()}, which is not the desk's published time before the deadline. Nothing was signed.`);
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);
     if (review.window !== facts.config.reviewWindow) fail("review", "The review window in the quote is not the desk's published one. Nothing was signed.");
   } else {
