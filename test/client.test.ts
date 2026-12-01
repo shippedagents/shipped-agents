@@ -135,6 +135,28 @@ for (const [what, check, tamper] of quoteTampers) {
   });
 }
 
+test("a job's catalog skills are signed at the version and hash its terms name, and a quote naming others is refused before anything is signed", async () => {
+  const desk = fakeDesk();
+  const { client, signer } = setup({}, desk);
+  const quoted = await client.quote(jobOf(signer.address, { skills: ["tide-prices"] }));
+  assert.deepEqual(quoted.terms.catalog, [{ id: "tide-prices", version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }]);
+  const pin = quoted.terms.catalog![0]!;
+  const tampers: [string, Record<string, unknown>, RegExp][] = [
+    ["another skill", { skills: ["reef-ledger"], catalog: [{ ...pin, id: "reef-ledger" }] }, /^The skills in the quote are not the ones you picked\. Nothing was signed\.$/],
+    ["a version list for other skills", { catalog: [{ ...pin, id: "reef-ledger" }] }, /^The catalog skills the quote names at their versions are not the skills it lists\. Nothing was signed\.$/],
+    ["a skill without its hash", { catalog: [{ ...pin, hash: "latest" }] }, /^The quote names a catalog skill without a version and a skill hash\. Nothing was signed\.$/],
+  ];
+  for (const [what, change, message] of tampers) {
+    const d = fakeDesk();
+    const { client: c, signer: s } = setup({}, d);
+    d.tamper.view = (v, q) => withTerms(d, v, q, change);
+    const error = await c.hireJob(jobOf(s.address, { skills: ["tide-prices"] })).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, message, what);
+    assert.equal(s.signed.length, 0, what);
+  }
+});
+
 test("a seat quote whose own skills are not the ones asked for is refused before anything is signed", async () => {
   const hash = `0x${"ab".repeat(32)}`;
   for (const [what, uploads] of [["another hash", [{ name: "price-notes", hash: `0x${"cd".repeat(32)}` }]], ["one more skill", [{ name: "price-notes", hash }, { name: "crm-notes", hash }]], ["none at all", undefined]] as const) {

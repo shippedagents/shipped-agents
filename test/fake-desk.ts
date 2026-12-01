@@ -94,7 +94,9 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
       if (!parsed.success) return refuse(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
       let quote: Quote;
       try {
-        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY });
+        // Every catalog skill this stand-in desk is asked for is listed at version 3.
+        const pins = parsed.data.product === "run" ? [] : parsed.data.skills.map((id) => ({ id, version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }));
+        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins });
       } catch (error) {
         if (error instanceof QuoteError) return refuse(400, error.code, error.message);
         throw error;
