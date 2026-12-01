@@ -214,6 +214,8 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Term
   const [log, setLog] = useState<string[]>([]);
 
   if (task.state === "awaiting_funds") {
+    // The desk saw the payment land: from here the agent posts its bond, and nothing is asked of the client.
+    if (task.fundedAt) return null;
     if (viewer !== "client") {
       if (!session) return <Button onClick={() => void connect()}>Connect the client's wallet to fund it</Button>;
       return null;

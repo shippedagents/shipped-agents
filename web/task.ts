@@ -57,13 +57,15 @@ const TRACKS: Record<TaskView["product"], { label: string; during: string[] }[]>
  * A stopped task does not say where it stopped, so its strip shows only what must have happened: the engagement of
  * a job, the payment of a run or seat once it settled.
  */
-function stepsOf(task: Pick<TaskView, "product" | "state" | "payment">): Step[] {
+function stepsOf(task: Pick<TaskView, "product" | "state" | "payment" | "fundedAt">): Step[] {
   const track = TRACKS[task.product];
   if (task.state === "failed") {
     const done = task.product === "job" ? 1 : task.payment?.settledTx ? 1 : 0;
     return track.map((t, i) => ({ label: t.label, state: i < done ? "done" : i === done ? "stopped" : "todo" }));
   }
-  const under = track.findIndex((t) => t.during.includes(task.state));
+  // A job whose payment is in waits only for the agent's bond: its strip shows it funded.
+  const state = task.product === "job" && task.state === "awaiting_funds" && task.fundedAt ? "working" : task.state;
+  const under = track.findIndex((t) => t.during.includes(state));
   const at = under === -1 ? track.length : under;
   return track.map((t, i) => ({ label: t.label, state: i < at ? "done" : i === at ? "now" : "todo" }));
 }
@@ -94,17 +96,34 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
         ? { ...base, stamp: { word: "Opening", tone: "live" }, line: "The engagement is being recorded and the agent is opening the Shipped job.", next: you ? "When the job is open, you fund it from this page. Nothing is funded until you confirm." : "When the job is open, the client funds it.", actor: "agent", who: "The agent" }
         : { ...base, stamp: { word: "Recording", tone: "live" }, line: "The payment settled. The engagement is being recorded on chain.", next: task.product === "seat" ? "Your seat opens once it is recorded." : "The agent starts once it is recorded.", actor: "desk", who: "The desk" };
     case "awaiting_funds": {
-      const later = terms?.review?.bondAfterFunding === true;
-      const fundBy = terms?.review?.fundBy;
-      const bond = later ? `${fundBy ? ` by ${dateTime(fundBy)}` : ""}, and the agent then posts its ${usdg(terms!.review!.workerBond)} bond, usually within a minute. ${fundBy ? "If the payment lands later, or the agent cannot post its bond," : "If it cannot,"} it gives the job up and the payment is credited back` : "";
+      // A browser that did not hire has no terms until the report is out; the agreement the waiting task carries has them.
+      const agreement = task.fund?.agreement;
+      const later = terms?.review?.bondAfterFunding === true || agreement?.bondAfterFunding === true;
+      const fundBy = terms?.review?.fundBy ?? agreement?.fundBy;
+      const bondUnits = terms?.review?.workerBond ?? agreement?.minWorkerBond;
+      const bondOf = bondUnits ? `its ${usdg(bondUnits)} bond` : "its bond";
+      const amount = terms || !agreement ? price : usdg(agreement.amount);
+      const due = deadline ?? agreement?.notAfter ?? null;
+      if (later && task.fundedAt) {
+        return {
+          ...base,
+          stamp: { word: "Funded", tone: "live" },
+          line: `${you ? "Your" : "The client's"} payment is in. The agent posts ${bondOf} when it starts, usually within a minute.`,
+          next: `If the agent cannot start${fundBy ? ` by ${dateTime(fundBy)}` : " in time"}, it gives the job up and Shipped's registry credits the whole payment back to ${you ? "you" : "the client"}, to withdraw from this page.`,
+          actor: "agent",
+          who: "The agent",
+          due: due ? { at: due, what: "Work due" } : null,
+        };
+      }
+      const bond = later ? `${fundBy ? ` by ${dateTime(fundBy)}` : ""}, and the agent then posts ${bondOf}, usually within a minute. ${fundBy ? "If the payment lands later, or the agent cannot post its bond," : "If it cannot,"} it gives the job up and the payment is credited back` : "";
       return {
         ...base,
         stamp: { word: "Waiting for funds", tone: "live" },
         line: later ? `The job is open. It waits for ${you ? "your" : "the client's"} payment, then for the agent's bond.` : you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
-        next: `${you ? "Fund it with" : "The client funds it with"} ${price}${bond}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and ${later ? "the payment comes" : "comes"} back to the client if nobody does.`,
+        next: `${you ? "Fund it with" : "The client funds it with"} ${amount}${bond}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and ${later ? "the payment comes" : "comes"} back to the client if nobody does.`,
         actor: you ? "you" : null,
         who: you ? "You" : "The client",
-        due: deadline ? { at: deadline, what: "Work due" } : null,
+        due: due ? { at: due, what: "Work due" } : null,
       };
     }
     case "working": {
@@ -137,7 +156,19 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? `${council ? "Shipped's council" : "The reviewer"} accepted the work and the agent was paid.` : "The work is done and paid for.", next: null, actor: null, who: null };
     case "refunded":
       if (task.product !== "job") return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The payment went back to the wallet that paid.", next: null, actor: null, who: null };
-      return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client through Shipped's registry.", next: you ? "The registry holds it for your wallet until you withdraw it." : "The registry holds it for the client's wallet until the client withdraws it.", actor: you ? "you" : null, who: you ? "You" : null };
+      if (task.outcome === "unfunded") {
+        return {
+          ...base,
+          stamp: { word: "Closed", tone: "plain" },
+          line: task.error ?? "The job was not funded in time for the agent to take it, so the agent closed it.",
+          next: you ? "Anything that had landed in the job is credited to your wallet on Shipped's registry. Your refund, below, shows what it holds." : "Anything that had landed in the job is credited to the client's wallet on Shipped's registry.",
+          actor: null,
+          who: null,
+        };
+      }
+      const holds = you ? "The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet." : "The registry holds it for the client's wallet until the client withdraws it, from this page with that wallet connected.";
+      if (task.outcome === "conceded") return { ...base, stamp: { word: "Given up", tone: "plain" }, line: task.error ?? "The agent gave the job up, and Shipped's registry credited the client's whole payment back.", next: holds, actor: you ? "you" : null, who: you ? "You" : "The client" };
+      return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client through Shipped's registry.", next: holds, actor: you ? "you" : null, who: you ? "You" : null };
     case "ended":
       return { ...base, stamp: { word: "Ended", tone: "plain" }, line: "The seat ended before its month ran out.", next: refundedPayment ? "The unused part of the month went back to the wallet that paid." : null, actor: null, who: null };
     default: {
