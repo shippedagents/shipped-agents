@@ -16,6 +16,8 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
+import { drawable, recipeOf, type FigureRef } from "./figure/claim.ts";
+import type { Kit } from "./figure/kit.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
@@ -94,9 +96,14 @@ export interface DeskDeps {
   needsFunds?: () => void;
   /** What bounds a run: `SA_TASK_MAX_SECONDS` and `SA_DEADLINE_MARGIN_SECONDS`, as the worker reads them. */
   run?: { maxSeconds: number; margin: number };
+  /** The parts kit agents' figures are drawn from, to tell one order's agent from another's; none without a web build. */
+  kit?: () => Kit | null;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings() }: DeskDeps) {
+/** Said when the agent a quote's figure draws belongs to another order already. */
+const FIGURE_TAKEN = "Another hire already has this agent, and no two orders share one. Nothing was recorded or charged. Draw a new agent for this order and ask again.";
+
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), kit = () => null }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -211,16 +218,48 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const agent = agentFor(request);
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
+    // A renewal keeps its seat's agent. Any other figure has to draw an agent no recorded hire holds.
+    const own = seat ? seatFigure(agent.row.agent_id) : null;
+    const recipe = !own && request.figure ? claimable(request.figure) : null;
     try {
-      const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins });
+      const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
-      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, expires_at: q.terms.validUntil });
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, figure: recipe, expires_at: q.terms.validUntil });
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
       throw error;
     }
+  }
+
+  /** The recipe a figure draws, when this desk can draw it and no recorded hire holds that agent. */
+  function claimable(figure: FigureRef): string {
+    const k = kit();
+    if (!k || !drawable(k, figure)) throw new DeskError(422, "figure_unknown", k ? `This desk draws agents from versions 1 to ${k.version} of its parts kit, not version ${figure.kit}. Ask again with a figure it can draw, or with none.` : "This desk draws no agents' figures. Ask again without a figure.");
+    const recipe = recipeOf(k, figure);
+    if (store.figures.holder(recipe)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
+    return recipe;
+  }
+
+  /** Whether a recorded hire holds the agent `figure` draws; null when this desk cannot draw it. */
+  function figureTaken(figure: FigureRef): boolean | null {
+    const k = kit();
+    return k && drawable(k, figure) ? Boolean(store.figures.holder(recipeOf(k, figure))) : null;
+  }
+
+  /** The figure of the seat an agent works now, from its latest month's terms; null for a seat hired without one. */
+  function seatFigure(agentId: string): FigureRef | null {
+    const h = holdings.live(agentId);
+    const last = h ? store.seats.periods(h.id).at(-1) : undefined;
+    const task = last ? store.tasks.get(last.task_id) : undefined;
+    const row = task ? store.quotes.get(task.quote_id) : undefined;
+    return row ? ((JSON.parse(row.terms) as Terms).figure ?? null) : null;
+  }
+
+  /** A hire takes its agent as it is recorded, in the same transaction; one whose agent another hire took records nothing. */
+  function claim(row: QuoteRow, taskId: string) {
+    if (row.figure && !store.figures.claim({ recipe: row.figure, quote_id: row.id, task_id: taskId, agent_id: row.agent_id })) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
   }
 
   /**
@@ -356,6 +395,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
+      claim(row, id);
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The agent posts a job's bond only when it can start the job at once, and gives up one it cannot start by the
       // time the terms name; so it takes no job that the work it already took on could keep waiting past that time.
@@ -409,6 +449,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const stale = renewalFits(row);
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
     } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
+    if (row.figure && store.figures.holder(row.figure)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
     await screened(JSON.parse(row.terms) as Terms);
     return null;
   }
@@ -432,6 +473,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = row.product === "seat" && !renewing;
     store.tx(() => {
       if (!store.quotes.accept(quoteId)) throw new DeskError(409, "quote_used", "That quote has already been used. Nothing was charged. Ask for a new one.");
+      claim(row, id);
       if (seat && !store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
       const stale = renewing ? renewalFits(row) : null;
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
@@ -455,7 +497,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function unpaid(task: TaskRow) {
-    if (store.tasks.move(task.id, "paying", "failed", { error: "The payment did not go through, and nothing was charged. Ask for a new quote." })) releaseSeat(task);
+    if (!store.tasks.move(task.id, "paying", "failed", { error: "The payment did not go through, and nothing was charged. Ask for a new quote." })) return;
+    releaseSeat(task);
+    store.figures.release(task.id);
   }
 
   const topupOf = (payment: PaymentRow) => (payment.task_id.startsWith("topup:") ? payment.task_id.slice(6) : null);
@@ -905,7 +949,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, quote, figureTaken, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

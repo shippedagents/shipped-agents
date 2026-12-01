@@ -5,7 +5,7 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, withFigure, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, draftId, withFigure, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -20,6 +20,7 @@ import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPub
 import { changeLine, figureOf, fittingWords, PARTS, partWords, type Figure, type PartStatus } from "../figure.ts";
 import { AgentFigure, lookOf } from "../agent.tsx";
 import type { Piece } from "../../src/figure/layout.ts";
+import { KIT_VERSION } from "../../src/figure/version.ts";
 import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
@@ -86,7 +87,7 @@ const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} 
 const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
 
 export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
-  const { config, session, saved, navigate, anon } = useApp();
+  const { config, session, saved, navigate, anon, origin } = useApp();
   const now = useNow(30_000);
   const [arrived] = useState(() => startBuild(renew, fragment));
   const [build, setBuild] = useState<Build>(arrived.build);
@@ -95,7 +96,9 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const [phase, setPhase] = useState<Phase>("terms");
   const quote = useQuote((kept) => {
     setHire(kept);
-    update({ quoteId: kept.quote.quoteId });
+    // A renewal's terms carry its seat's agent, whatever this build drew.
+    const seat = kept.quote.terms.figure;
+    update({ quoteId: kept.quote.quoteId, ...(build.renew && seat ? { figure: draftFigureOf({ id: seat.seed, kit: seat.kit }) } : {}) });
     focusStep("review");
   });
   const skilled = takesSkills(build.product);
@@ -240,6 +243,51 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   // A brief the desk declines at signing is kept as its answer: the hire is dropped and step 02 shows why, in the same
   // words the check before signing uses, with the build open to change.
+  /**
+   * Another order has this build's agent: the build draws a new one, says so in one line, and asks again for the quote
+   * it was asking for, if any.
+   */
+  const [redrawn, setRedrawn] = useState(false);
+  const [askAgain, setAskAgain] = useState(false);
+  const redraw = (ask: boolean) => {
+    setBuild((b) => ({ ...b, figure: { id: draftId(), kit: KIT_VERSION }, quoteId: null }));
+    setRedrawn(true);
+    setAskAgain(ask);
+  };
+  useEffect(() => {
+    if (quote.error && problemOf(quote.error).code === "figure_taken") {
+      quote.retry();
+      redraw(true);
+    }
+  }, [quote.error]);
+  useEffect(() => {
+    if (!askAgain) return;
+    setAskAgain(false);
+    void askQuote();
+  }, [build.figure?.id]);
+  // A build opened from a link, or kept from before, may draw an agent another order has hired since.
+  useEffect(() => {
+    const f = build.figure;
+    if (!f || build.quoteId || build.seat || build.renew) return;
+    let live = true;
+    fetch(`${origin}/v1/figures/${f.id}?kit=${f.kit}`)
+      .then((r) => (r.ok ? (r.json() as Promise<{ taken: boolean }>) : null))
+      .then((answer) => {
+        if (live && answer?.taken) redraw(false);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [build.figure?.id]);
+  const retaken = (h: Hire) => {
+    saved.forget(h.quote.quoteId);
+    setHire(null);
+    setPhase("terms");
+    redraw(true);
+    focusStep("review");
+  };
+
   const declined = (h: Hire, detail: string) => {
     saved.forget(h.quote.quoteId);
     setHire(null);
@@ -293,6 +341,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     book().drop(build);
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
     setBuild(withFigure(emptyBuild()));
+    setRedrawn(false);
     setHire(null);
     setPhase("terms");
     setOffer(null);
@@ -377,7 +426,16 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     arms: figure.fittings.map((f) => (f.source === "catalog" ? named(f.skill) : f.skill)),
     leg: build.product === "job" && build.job.deadline ? `Due ${date(build.job.deadline)}` : build.product === "seat" ? "One month" : undefined,
   };
-  const agent = <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />;
+  const agent = (
+    <>
+      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />
+      {redrawn && (
+        <p class="agent-note" role="status">
+          This agent has already been hired, so a new one was built for this order.
+        </p>
+      )}
+    </>
+  );
 
   const step = (key: StepKey, body: ComponentChildren) => {
     const meta = STEPS.find((s) => s.key === key)!;
@@ -477,6 +535,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                     focusStep("review");
                   }} onGoTo={goTo} onChange={(h, p, e) => {
                     if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
+                    if (e instanceof DeskRefusal && e.code === "figure_taken") return retaken(h);
                     setHire(h);
                     setPhase(p);
                   }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />

@@ -578,3 +578,4 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .console-page .page-head:has(> .agent) > * { grid-column: 1; }
 .console-page .page-head:has(> .agent) > :is(.caps, h1) { grid-column: 1 / -1; }
 .console-page .page-head > .agent { grid-column: 2; grid-row: 3 / span 3; align-self: start; }
+.agent-note { font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }

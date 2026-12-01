@@ -91,9 +91,20 @@ export interface QuoteRow {
   price: string;
   /** A seat's bill, itemised, as JSON: read by its holder only, while the terms are public. */
   bill: string | null;
+  /** The recipe hash of the agent the terms' figure draws, which the hire claims when it is recorded; null when none is claimed. */
+  figure: string | null;
   expires_at: number;
   status: "open" | "accepted" | "expired";
   created_at: number;
+}
+
+/** An agent's figure taken by a recorded hire: no other order may draw the same agent. */
+export interface FigureRow {
+  recipe: string;
+  quote_id: string;
+  task_id: string;
+  agent_id: string;
+  at: number;
 }
 
 export interface TaskRow {
@@ -238,6 +249,9 @@ create table if not exists seat_periods (
 );
 create index if not exists seat_periods_holding on seat_periods(holding_id, start_at);
 create table if not exists seat_notices (holding_id text not null, key text not null, at integer not null, text text not null, primary key (holding_id, key));
+create table if not exists figures (
+  recipe text primary key, quote_id text not null, task_id text not null unique, agent_id text not null, at integer not null
+);
 `;
 
 // Columns added after the first schema shipped. A data directory from an older build gains them on open.
@@ -248,6 +262,7 @@ const ADDED: Record<string, Record<string, string>> = {
   quotes: {
     caller: "text",
     bill: "text",
+    figure: "text",
   },
   tasks: {
     envelope: "text",
@@ -342,6 +357,14 @@ export function openStore(dataDir: string) {
       /** After a wallet rotation: the agent's new key and address. The rotation records evidence for the new wallet itself. */
       rekey: (agentId: string, wallet: string, keyName: string) => Number(run("update agents set wallet = ?, key_name = ? where agent_id = ?", wallet, keyName, agentId).changes) === 1,
     },
+    figures: {
+      /** The hire that holds this agent, if one does. */
+      holder: (recipe: string) => one<FigureRow>("select * from figures where recipe = ?", recipe),
+      /** Claims the agent for a hire being recorded; false when another hire holds it already. */
+      claim: (row: Omit<FigureRow, "at">) => Number(run("insert or ignore into figures (recipe, quote_id, task_id, agent_id, at) values (?, ?, ?, ?, ?)", row.recipe, row.quote_id, row.task_id, row.agent_id, now()).changes) === 1,
+      /** Frees the agent of a hire that was never recorded, such as one whose payment did not go through. */
+      release: (taskId: string) => run("delete from figures where task_id = ?", taskId),
+    },
     pending: {
       add: (keyName: string, wallet: string, kind: AgentKind) => run("insert into pending (key_name, wallet, kind, created_at) values (?, ?, ?, ?)", keyName, wallet, kind, now()),
       list: () => all<PendingRow>("select * from pending order by created_at"),
@@ -349,8 +372,8 @@ export function openStore(dataDir: string) {
       remove: (keyName: string) => run("delete from pending where key_name = ?", keyName),
     },
     quotes: {
-      add: (row: Omit<QuoteRow, "created_at" | "status" | "bill"> & { bill?: string | null }) =>
-        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, bill, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.bill ?? null, row.expires_at, now()),
+      add: (row: Omit<QuoteRow, "created_at" | "status" | "bill" | "figure"> & { bill?: string | null; figure?: string | null }) =>
+        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, bill, figure, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.bill ?? null, row.figure ?? null, row.expires_at, now()),
       get: (id: string) => one<QuoteRow>("select * from quotes where id = ?", id),
       byTermsHash: (hash: string) => one<QuoteRow>("select * from quotes where terms_hash = ?", hash.toLowerCase()),
       /** Marks the quote accepted once; a second caller gets false. A quote is used once, whatever happens next. */

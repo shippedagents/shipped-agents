@@ -81,7 +81,7 @@ export const ROUTES: Route[] = [
     summary: "Ask for a quote: a job, a commissioned run or a monthly seat.",
     tag: "hire",
     body: quoteRequest,
-    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes. detail says when."), ...limited, 503: problem("No agent is free. Ask again in a few minutes.") },
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when. Or figure_taken: a recorded hire already has the agent the figure draws; draw a new one and ask again."), 422: problem("figure_unknown: this desk cannot draw the figure's kit version."), ...limited, 503: problem("No agent is free. Ask again in a few minutes.") },
   },
   {
     method: "post",
@@ -102,6 +102,15 @@ export const ROUTES: Route[] = [
     responses: { 200: { description: "The wallet's hires, newest first, and its seats. Empty lists for a wallet with none.", schema: hiresSchema }, 400: problem("The cursor or the read proof is malformed."), 401: problem("Not signed, signed at a time more than two minutes off, not the wallet's signature over this list, or a nonce already used."), ...limited, ...unchecked },
   },
   { method: "get", path: "/v1/quotes/:id", summary: "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The quote.", schema: quoteLookupSchema }, 404: problem("No quote has that id.") } },
+  {
+    method: "get",
+    path: "/v1/figures/:seed",
+    summary: "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version; once a hire is recorded with it, no other order gets that agent, and a quote naming it is refused with figure_taken.",
+    tag: "hire",
+    params: { seed: uuid },
+    query: z.strictObject({ kit: z.coerce.number().int().min(1).describe("The parts kit version the figure is drawn at.") }),
+    responses: { 200: { description: "Taken by a recorded hire, or free.", schema: z.strictObject({ seed: z.string(), kit: z.number().int(), taken: z.boolean() }) }, 404: problem("This desk cannot draw that figure: not a lowercase UUID, or a kit version it does not hold."), ...limited },
+  },
   { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },
   {
     method: "post",
@@ -110,7 +119,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, or the client's wallet holds less USDG than this job and its other unfunded jobs need."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or another hire took the agent its figure draws first (figure_taken). Nothing was recorded."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
   },
   {
     method: "post",
@@ -128,7 +137,7 @@ export const ROUTES: Route[] = [
       402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
-      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, or another client took the seat first. Nothing was charged."),
+      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken). Nothing was charged."),
       410: problem("The quote expired."),
       ...takenUp,
       422: problem("The brief was declined. Nothing was charged."),
