@@ -22,7 +22,7 @@ import { DEEDS } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
-import { createJobsServer, REFUSALS, session, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
+import { createJobsServer, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
 import { RATE_LIMITED } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
@@ -92,7 +92,7 @@ interface Setting {
   secret: boolean;
 }
 
-const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME", "INIT_CWD"]);
+const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME", "INIT_CWD", "XDG_CONFIG_HOME"]);
 
 /** Sections are comment lines with a blank line on each side; a variable's description is the comments right above it. */
 function settingsOf(): Setting[] {
@@ -481,7 +481,7 @@ async function mcpBlocks(): Promise<[string, string]> {
   return [toolTable(hosted), toolTable(added)];
 }
 
-const JOBS_SETTINGS = ["SHIPPED_AGENTS_KEY", "SHIPPED_AGENTS_KEYSTORE", "SHIPPED_AGENTS_PASSPHRASE", "SHIPPED_AGENTS_MAX_SPEND", "SHIPPED_AGENTS_RPC", "SHIPPED_AGENTS_JOB_REGISTRY", "SHIPPED_AGENTS_BONDS_API"];
+const JOBS_SETTINGS = ["SHIPPED_AGENTS_KEY", "SHIPPED_AGENTS_KEYSTORE", "SHIPPED_AGENTS_PASSPHRASE", "SHIPPED_AGENTS_MAX_SPEND", "SHIPPED_AGENTS_MAX_GAS", "SHIPPED_AGENTS_JOBS_STATE", "SHIPPED_AGENTS_RPC", "SHIPPED_AGENTS_JOB_REGISTRY", "SHIPPED_AGENTS_BONDS_API"];
 
 /** The settings src/bin/jobs-mcp.ts reads, as .env.example describes them. */
 function jobsSettingsBlock(): string {
@@ -538,7 +538,7 @@ async function jobsBlocks() {
   // Listing tools reads nothing from the chain and sends nothing through the SDK.
   const chain = { registry: DEEDS } as unknown as JobsChain;
   const reader = await listed(createJobsServer({ chain }));
-  const writer = await listed(createJobsServer({ chain, jobs: {} as JobWrites, wallet: privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").address, session: session(25_000_000n) }));
+  const writer = await listed(createJobsServer({ chain, jobs: {} as JobWrites, wallet: privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").address, limits: { usdg: 25_000_000n, gas: 10n ** 16n } }));
   const writes = writer.tools.filter((t) => !reader.tools.some((r) => r.name === t.name));
   return { instructions: `\`\`\`text\n${reader.instructions}\n\`\`\``, reads: toolTable(reader.tools), writes: toolTable(writes) };
 }

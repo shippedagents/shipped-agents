@@ -106,6 +106,8 @@ checkout as `jobs-on-a-fork.ts`:
 
 ```ts
 // jobs-on-a-fork.ts: a worker opens a job and a client checks and funds it, each through its own jobs MCP server.
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
@@ -113,7 +115,9 @@ const fork = process.env.FORK ?? "http://127.0.0.1:8641";
 
 async function server(key: string) {
   const mcp = new Client({ name: "fork-example", version: "1" });
-  const env = { PATH: process.env.PATH!, SHIPPED_AGENTS_RPC: fork, SHIPPED_AGENTS_KEY: key, SHIPPED_AGENTS_MAX_SPEND: "12" };
+  // The fork's wallets are throwaway, so what they move is counted in a temporary folder, not your config folder.
+  const state = join(tmpdir(), "jobs-on-a-fork");
+  const env = { PATH: process.env.PATH!, SHIPPED_AGENTS_RPC: fork, SHIPPED_AGENTS_KEY: key, SHIPPED_AGENTS_MAX_SPEND: "12", SHIPPED_AGENTS_JOBS_STATE: state };
   await mcp.connect(new StdioClientTransport({ command: process.execPath, args: ["src/bin/jobs-mcp.ts"], env }));
   return mcp;
 }
@@ -125,7 +129,7 @@ async function call(mcp: Client, name: string, args: Record<string, unknown>) {
   return JSON.parse(text);
 }
 
-// The dry run, then the same call with the confirm sentence the dry run answered.
+// The dry run, then the same call with the sentence it answered, which ends in a digest of exactly what it would send.
 async function write(mcp: Client, name: string, args: Record<string, unknown>) {
   const dry = await call(mcp, name, args);
   console.log(`${name}: ${dry.would}\n  confirm: "${dry.confirm}", gas about ${dry.cost.gas_fee_eth} ETH`);
@@ -164,19 +168,20 @@ await client.close();
 
 ```text
 $ FORK=$FORK node jobs-on-a-fork.ts
-open_job: Opens a job for <client> to fund with 10 USDG, reviewed by Shipped's AI council, due 2026-12-03T10:31:59.000Z. This wallet posts its bond of 1 USDG with post_job_bond once the client has funded. If nobody rules, the worker gets 0.989901 USDG of a full 11 USDG, after Shipped's fee, and the client the rest.
-  confirm: "open a job for 10 USDG and lock 0 USDG now", gas about 0.00047435718590384 ETH
+open_job: Opens a job for <client> to fund with 10 USDG, reviewed by Shipped's AI council, due 2026-12-03T12:29:49.000Z. This wallet posts its bond of 1 USDG with post_job_bond once the client has funded. If nobody rules, the worker gets 0.989901 USDG of a full 11 USDG, after Shipped's fee, and the client the rest.
+  confirm: "open a job for 10 USDG and lock 0 USDG now, digest ec6d448f", gas about 0.00047435154132712 ETH
   sent create; job 11 is awaiting_funds, holding 0 USDG
 check_job: ok true, 0 problems; the client signs approve and fund
-fund_job: Locks 10 USDG of this wallet's money in job 11. The reviewer's acceptance pays it to the worker; a rejection, or silence past 2026-12-06T10:31:59.000Z, returns it to this wallet under the job's split.
-  confirm: "fund job 11 with 10 USDG", gas about 0.000181929029592334 ETH
+fund_job: Locks 10 USDG of this wallet's money in job 11. The reviewer's acceptance pays it to the worker; a rejection, or silence past 2026-12-06T12:29:49.000Z, returns it to this wallet under the job's split.
+  confirm: "fund job 11 with 10 USDG, digest 36d7f6b3", gas about 0.000181927132322065 ETH
   sent an approval, then fund; job 11 is awaiting_bond, holding 10 USDG
 post_job_bond: Locks this wallet's bond of 1 USDG in job 11, beside the client's 10 USDG.
-  confirm: "post a bond of 1 USDG on job 11", gas about 0.000129673613025253 ETH
+  confirm: "post a bond of 1 USDG on job 11, digest f84a104f", gas about 0.000129672574848771 ETH
   sent an approval, then fund; job 11 is in_progress, holding 11 USDG
 ```
 
-`<client>` stands for the client's wallet. The job's id, its dates and the gas figures depend on when you fork.
+`<client>` stands for the client's wallet. The job's id, its dates, the digests and the gas figures depend on when you
+fork.
 
 What the run shows:
 
@@ -185,8 +190,9 @@ What the run shows:
   worker more than its bond on silence is refused with `job_mismatch`, and nothing is sent.
 - **The approval is exact.** Each approval lets the registry take the amount the next call moves, 10 USDG for the price
   and 1 USDG for the bond, and nothing stays approved after it.
-- **The limit holds across calls.** Each server here may move at most 12 USDG of its wallet's money in the session.
-  After funding, the client's server has 2 USDG of it left, and it sends no write that would move more.
+- **The limit holds across calls and restarts.** Each server here may move at most 12 USDG of its wallet's money, and
+  counts it in a file per wallet. After funding, the client's wallet has 2 USDG of it left, and a server started again
+  with the same key sends no write that would move more.
 
 From here the worker posts evidence with `post_job_evidence`, and the reviewer, the council in this job, rules. On a fork
 the council never rules, so the job stays `in_progress` until its deadline and then waits for a ruling until its review
@@ -195,7 +201,7 @@ it is gone with it.
 
 ## With your own agent
 
-To let your agent write, put the key and the limit in the server's environment, in the client configuration above:
+To let your agent write, put the key and the limits in the server's environment, in the client configuration above:
 
 ```json
 {
@@ -205,13 +211,27 @@ To let your agent write, put the key and the limit in the server's environment, 
       "args": ["<checkout>/src/bin/jobs-mcp.ts"],
       "env": {
         "SHIPPED_AGENTS_KEY": "0x...",
-        "SHIPPED_AGENTS_MAX_SPEND": "25"
+        "SHIPPED_AGENTS_MAX_SPEND": "25",
+        "SHIPPED_AGENTS_MAX_GAS": "0.01"
       }
     }
   }
 }
 ```
 
-Without `SHIPPED_AGENTS_RPC` the server works on Robinhood Chain mainnet, with real USDG. `SHIPPED_AGENTS_MAX_SPEND` is
-the most USDG of the wallet's money the server moves in one session; left out or 0, it moves none, and only the writes
-that move no USDG run. Use a wallet that holds only what the agent's jobs need.
+Without `SHIPPED_AGENTS_RPC` the server works on Robinhood Chain mainnet, with real USDG. The spend limit is the most
+USDG this wallet moves through this server, and the gas limit the most ETH it spends on gas here, counted across
+restarts and processes until the user raises `SHIPPED_AGENTS_MAX_SPEND` or `SHIPPED_AGENTS_MAX_GAS` or deletes the
+wallet's state file. Left out or 0, the spend limit lets it move none of the wallet's USDG, and only the writes that
+move none run.
+
+- **Raise a limit.** Set the setting higher in the configuration above and restart the server. In Claude Code, run
+  `claude mcp remove shipped-agents-jobs`, then add it again with the new value, such as
+  `claude mcp add shipped-agents-jobs -e SHIPPED_AGENTS_KEY=0x... -e SHIPPED_AGENTS_MAX_SPEND=50 -- node "$PWD/src/bin/jobs-mcp.ts"`.
+- **Count from zero.** Delete the wallet's state file:
+  `rm ~/.config/shipped-agents/jobs-mcp/<wallet address in lower case>.json`. The server names the file in what it tells
+  the agent on connect.
+
+The confirm rule makes sure nothing is sent without a dry run first, and that nothing different from that dry run is
+sent. It is not the user's approval: the user's control is the spend limit and what the host lets the model call. Use a
+wallet that holds only what the agent's jobs need.
