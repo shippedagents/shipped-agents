@@ -22,6 +22,7 @@ import { isSecretSetting } from "../src/evidence.ts";
 import { RATE_LIMITED } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
+import { RULES } from "../src/skills/rules.ts";
 import { DESK } from "./api-docs.ts";
 
 export const ROOT = join(import.meta.dirname, "..");
@@ -466,6 +467,12 @@ async function mcpBlocks(): Promise<[string, string]> {
   return [toolTable(hosted), toolTable(added)];
 }
 
+/** Every rule code the skill checker uses, with whether it refuses the skill and what it checks. */
+function rulesBlock(): string {
+  const rows = Object.entries(RULES).map(([code, [kind, check]]) => `| \`${code}\` | ${kind === "problem" ? "Problem" : "Warning"} | ${cell(check)} |`);
+  return ["| Rule | Finding | What it checks |", "| --- | --- | --- |", ...rows].join("\n");
+}
+
 export async function outputs(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   out.set("docs/openapi.json", `${JSON.stringify(openapi({ publicUrl: DESK }), null, 2)}\n`);
@@ -473,6 +480,7 @@ export async function outputs(): Promise<Map<string, string>> {
   page("docs/reference/cli.md", [["cli", cliBlock()]]);
   page("docs/reference/configuration.md", [["configuration", configBlock()]]);
   page("docs/reference/errors.md", [["errors", errorsBlock()]]);
+  page("docs/skills.md", [["skill-rules", rulesBlock()]]);
   const [hosted, local] = await mcpBlocks();
   page("docs/reference/mcp.md", [["mcp-hosted", hosted], ["mcp-local", local]]);
   return out;

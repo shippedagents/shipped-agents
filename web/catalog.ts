@@ -93,7 +93,7 @@ const add = <T extends { skills: string[] }>(map: Map<string, T>, key: string, s
  * skill's spend limits, the secrets it will ask for and the tool servers it connects. `client` decides the labels: a
  * payment to a product the client publishes is Commissioned, any other Earned.
  */
-export function reachOf(loadout: readonly Listing[], bundled: ReadonlyMap<string, Bundled>, client: Address | null): Reach {
+export function reachOf(loadout: readonly Listing[], bundled: ReadonlyMap<string, Bundled>, client: Address | null, own: readonly { name: string; manifest: Manifest }[] = []): Reach {
   const hosts = new Map<string, { host: string; skills: string[] }>();
   const payees = new Map<string, { address: Address; skills: string[]; mark: Mark }>();
   const secrets = new Map<string, { name: string; skills: string[] }>();
@@ -118,6 +118,18 @@ export function reachOf(loadout: readonly Listing[], bundled: ReadonlyMap<string
     for (const s of m.spend) spend.push({ skill: l.id, chainId: s.chainId, asset: s.asset, perCall: BigInt(s.perCall), perJob: BigInt(s.perJob), perDay: s.perDay === null ? null : BigInt(s.perDay) });
     for (const name of m.secrets) add(secrets, name, l.id, () => ({ name, skills: [] }));
     for (const server of m.mcp) servers.push({ skill: l.id, name: server.name, host: new URL(server.url).host, tools: server.tools });
+  }
+  for (const u of own) {
+    const m = u.manifest;
+    for (const host of m.hosts) add(hosts, host, u.name, () => ({ host, skills: [] }));
+    for (const payee of m.payees) {
+      const address = getAddress(payee);
+      const mark = markOf(address, client ? { client: getAddress(client), own: [] } : null, products).mark;
+      add(payees, address, u.name, () => ({ address, skills: [], mark }));
+    }
+    for (const s of m.spend) spend.push({ skill: u.name, chainId: s.chainId, asset: s.asset, perCall: BigInt(s.perCall), perJob: BigInt(s.perJob), perDay: s.perDay === null ? null : BigInt(s.perDay) });
+    for (const name of m.secrets) add(secrets, name, u.name, () => ({ name, skills: [] }));
+    for (const server of m.mcp) servers.push({ skill: u.name, name: server.name, host: new URL(server.url).host, tools: server.tools });
   }
   const byKey = <T>(map: Map<string, T>) => [...map.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v);
   return { hosts: byKey(hosts), payees: byKey(payees), spend, secrets: byKey(secrets), servers, unread };
