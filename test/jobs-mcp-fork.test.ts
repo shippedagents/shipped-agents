@@ -184,7 +184,7 @@ test("a job opened, checked, funded, bonded, evidenced, accepted and withdrawn, 
   const gasAfter = await ether();
   const price = await pub().getGasPrice();
   t.diagnostic(`gas for the whole job at ${formatGwei(price)} gwei: worker ${formatEther(gasBefore.worker - gasAfter.worker)} ETH (open, approve and bond, evidence, collect), client ${formatEther(gasBefore.client - gasAfter.client)} ETH (approve and fund), reviewer ${formatEther(gasBefore.reviewer - gasAfter.reviewer)} ETH (accept)`);
-  const record = JSON.parse(readFileSync(join(state, `${worker.address.toLowerCase()}.json`), "utf8"));
+  const record = JSON.parse(readFileSync(join(state, `4663-${worker.address.toLowerCase()}.json`), "utf8"));
   assert.equal(record.usdg_moved, "1000000", "the worker's bond, counted in its state file");
   assert.ok(BigInt(record.eth_spent) > 0n && BigInt(record.eth_spent) <= gasBefore.worker - gasAfter.worker + 10n ** 12n, "and the gas it paid, booked close to what it cost");
 });
@@ -313,7 +313,7 @@ async function lossyProxy() {
   return { url: `http://127.0.0.1:${port}`, lose: (on: boolean) => void (losing = on), lost: () => lost, close: () => new Promise<void>((resolve) => proxy.close(() => resolve())) };
 }
 
-test("a funding the node took and whose answer was lost stays counted: a retry cannot fund the job twice, and a second job cannot use its room", { skip }, async (t) => {
+test("a funding the node took and whose answer was lost stays counted, marks its job until the chain shows the result, and leaves no room for a second job", { skip }, async (t) => {
   const proxy = await lossyProxy();
   try {
     const [worker, client, reviewer] = [fresh(), fresh(), fresh()];
@@ -335,14 +335,17 @@ test("a funding the node took and whose answer was lost stays counted: a retry c
     const landed = await call(c, "get_job", { job_id: first });
     assert.deepEqual([landed.job.state, landed.job.escrow_usdg], ["in_progress", "10"], "the node took it: the job holds the price");
     assert.equal((await call(c, "wallet_status", {})).left_usdg, "5", "and the 10 USDG stays counted");
+    const record = () => JSON.parse(readFileSync(join(state, `4663-${client.address.toLowerCase()}.json`), "utf8"));
+    assert.deepEqual(Object.keys(record().unsettled), [first], "the job is marked as having a send with an unknown outcome");
 
     const retry = await refusalOf(c, "fund_job", agreed(first));
     assert.equal(retry, `job_mismatch: Job ${first} does not match the terms given: This job already holds its full amount.`);
+    assert.deepEqual(record().unsettled, {}, "the chain shows the result, so the mark is gone");
     const other = await refusalOf(c, "fund_job", { ...agreed(second), confirm: (await call(c, "fund_job", agreed(second))).confirm });
     assert.match(other, /^over_limit: This moves 10 USDG, and 5 of the 15 USDG spend limit is left\./);
     assert.equal(before - (await usdgOf(client.address)), 10_000_000n, "the client paid once, under its 15 USDG limit");
     assert.equal(await pub().readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [client.address, DEEDS] }), 0n, "and no approval stands");
-    t.diagnostic(`lost answer: job ${first} funded once (10 USDG), the retry refused (job_mismatch), job ${second} refused (over_limit); ${proxy.lost()} answers cut`);
+    t.diagnostic(`lost answer: job ${first} funded once (10 USDG), the mark cleared once the chain showed it, the retry refused (job_mismatch), job ${second} refused (over_limit); ${proxy.lost()} answers cut`);
   } finally {
     await proxy.close();
   }
