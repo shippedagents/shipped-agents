@@ -55,6 +55,12 @@ export const quoteRequest = z.discriminatedUnion("product", [
     skills: z.array(z.string().max(64)).max(20, "Pick at most 20 skills.").default([]),
     visibility,
     ownPayees,
+    /** The seat's own skills, each by name and skill hash: staged on the desk before the seat is recorded, loaded when it is. */
+    uploads: z
+      .array(z.strictObject({ name: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Name each skill as its manifest does."), hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "Give each skill's hash as 0x and 64 hex characters.") }))
+      .max(20, "Bring at most 20 skills of your own.")
+      .refine((list) => new Set(list.map((u) => u.name)).size === list.length, "Name each skill of your own once.")
+      .default([]),
     /** Renews a seat the client already holds. */
     agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
   }),
@@ -92,6 +98,8 @@ export interface Terms {
   bill?: TermsBill | null;
   /** A renewal: the engagement of the seat month it continues. */
   renews?: string | null;
+  /** A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded. Absent when it brings none. */
+  uploads?: { name: string; hash: string }[];
   issuedAt: number;
   validUntil: number;
 }
@@ -218,6 +226,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
+    ...(request.product === "seat" && request.uploads.length ? { uploads: request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
   };

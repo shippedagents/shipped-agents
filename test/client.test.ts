@@ -135,6 +135,19 @@ for (const [what, check, tamper] of quoteTampers) {
   });
 }
 
+test("a seat quote whose own skills are not the ones asked for is refused before anything is signed", async () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  for (const [what, uploads] of [["another hash", [{ name: "price-notes", hash: `0x${"cd".repeat(32)}` }]], ["one more skill", [{ name: "price-notes", hash }, { name: "crm-notes", hash }]], ["none at all", undefined]] as const) {
+    const desk = fakeDesk();
+    const { client, signer } = setup({}, desk);
+    desk.tamper.view = (v, q) => withTerms(desk, v, q, { uploads });
+    const error = await client.takeSeat({ ...seatOf(signer.address), uploads: [{ name: "price-notes", hash }] }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, /^The skills of your own in the quote are not the ones you checked\. Nothing was signed\.$/);
+    assert.equal(signer.signed.length, 0, what);
+  }
+});
+
 test("a malformed amount throws a ShippedError, like every error the client throws", async () => {
   assert.throws(() => setup({ limit: "ten" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount" && e.message === "The limit has to be a USDG amount with up to six decimals, such as 25 or 0.25.");
   const { client, signer } = setup();
