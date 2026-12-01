@@ -231,6 +231,9 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
 | Silences per wallet | Jobs left unfunded, or delivered jobs left without a ruling | 2, then `not_taking_work` |
 | Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
+| Brief checks per network address | Model reviews at `POST /v1/briefs/check`, before any quote | A burst of 6, then one every five minutes; past it the fixed rules answer alone |
+| Brief checks per wallet | The same, for the wallet a check names, from anywhere | A burst of 6, then one every five minutes |
+| Brief checks for the desk | The same, for every client together | A burst of 60, then one a minute |
 
 A desk may set other limits; these are the defaults. A sixth quote from one address for a wallet it already holds
 five open quotes for answers 429 with `Retry-After: 600` and this body:

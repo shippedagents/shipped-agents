@@ -30,7 +30,13 @@ The build's state, its checks, the request it becomes and the order line's figur
 
 - **Engagement**: a job, a commissioned run or a monthly seat, each with the desk's published price. A product the desk
   cannot take says why, and a renewal fixes the seat.
-- **Brief**: the brief, with a job's title or a run's docs address.
+- **Brief**: the brief, with a job's title or a run's docs address. **Continue** or **Check the brief** sends what is
+  written to `POST /v1/briefs/check` (with the wallet, once one is connected), and the step shows the desk's answer: a
+  decline under the brief with what to change, an acceptance with what the agent would deliver, or the fixed rules'
+  answer when the model did not read it, with why. The answer holds only for the brief as it was checked: a new word in
+  the brief, the title or the docs address sets it aside until the next check. **Get a quote** checks the brief first
+  when it has not been, and a brief the desk declines stops the quote here. The desk reads the brief again when you
+  sign, and that reading decides.
 - **Skills**: a seat's catalog picks, up to 20, from one line per product (name, publisher, description, and what it
   reaches, spends, pays and needs), with search over name, publisher, description and hosts, filters that keep the
   catalog's name order, a sheet per product read from its public bundle (`/v1/catalog/<id>/bundle`, read once per
@@ -50,7 +56,9 @@ The build's state, its checks, the request it becomes and the order line's figur
 - **Review and sign**: the problems still in the way, each a link to its field, then **Get a quote**. The quote opens in
   the step, its terms in the order the wallet asks for them (the engagement's typed data, then the money, then the rest
   of the terms), and the hire runs from there exactly as on the quote page. A build changed after its quote says so and
-  asks for a new one; a signed build is fixed until its hire finishes. A seat with skills of the client's own stays on
+  asks for a new one; a signed build is fixed until its hire finishes. A brief the desk declines when you sign drops
+  the quote and opens the Brief step, where the reason and what to change read exactly as the check before signing
+  words them. A seat with skills of the client's own stays on
   the step after signing: Pending until the chain records the seat, then Active, then each skill signed, uploaded and
   confirmed from the seat's record, then a form for the secrets its skills name.
 
@@ -72,9 +80,10 @@ Beside the build sheet (above it on a phone), a strip shows the agent as built s
 (frame, head, arms, skill plates, legs, core and stand), each fitted or not and solid, hollow or struck, with the labels
 pinned to it (skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the hire's state (not
 signed, Pending or Active). A part shows no more than the form: a blocked step leaves its part hollow, the head stays
-hollow until the desk accepts the brief at signing, a skill of your own stays hollow until it is uploaded, a refused
-folder's plate is struck, and the core stays hollow until the money is in. A polite live line says what changed, such
-as "Head fitted: brief written, hollow until the desk reviews it at signing". The strip is drawn from `web/figure.ts`,
+hollow until the desk accepts the brief (solid once the check before signing accepts it after every check, struck when
+it declines), a skill of your own stays hollow until it is uploaded, a refused folder's plate is struck, and the core
+stays hollow until the money is in. A polite live line says what changed, such as "Head solid: the desk accepted the
+brief". The strip is drawn from `web/figure.ts`,
 a pure function of the build that a 3D figure can draw from too; the form never waits on it.
 
 `web/routes.ts` is the one table of these paths. The router uses it, and the build writes its Hono patterns into
@@ -184,7 +193,8 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
   another browser's task page says so.
 - `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
 - `localStorage` `sa:build:console` (and `sa:build:console:renew:<agentId>` for a renewal): the build sheet being
-  filled in, with the id of its quote and the names, versions and hashes of a seat's own skills. It is dropped once the
+  filled in, with the id of its quote, the desk's last answer on the brief and the names, versions and hashes of a
+  seat's own skills. It is dropped once the
   hire has its task, or, for a seat with skills of its own, once the client opens the seat console.
 - `sessionStorage` `sa:upload:<hash>`: a checked skill folder's files until they are uploaded, while they fit in the
   tab's storage. Never sent anywhere before the seat is signed.
@@ -238,7 +248,9 @@ of the build it serves.
   blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
   brief, a job's title and a run's docs address never do.
 - `test/web-console.test.ts`: the build sheet: where each check lands, when a step shows its problems, the request a
-  build becomes, a quote going stale, engagements that keep each other's answers, and the order line's two figures.
+  build becomes, a quote going stale, engagements that keep each other's answers, the desk's answer on the brief
+  holding only while the brief is unchanged, a decline at signing read as the one before it, and the order line's two
+  figures.
 - `test/webapp.test.ts`: the build is byte for byte reproducible and carries nothing from the machine that built it,
   `index.html` has no inline code and pins its files, the policy forbids inline script, eval and foreign origins, the
   mount serves the right paths with the right headers and leaves the desk's own alone.
