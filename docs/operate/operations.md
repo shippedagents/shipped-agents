@@ -721,7 +721,7 @@ npm run cli -- ops end-seat 26699 The client asked to stop the seat.
 …
     ],
 …
-    "next": "Renew before 2026-12-07 to keep this seat and its data."
+    "next": "This seat was ended early and cannot be renewed. Take what you need from it before 2026-12-07, when its data is wiped."
   }
 }
 ```
@@ -729,8 +729,12 @@ npm run cli -- ops end-seat 26699 The client asked to stop the seat.
 The seat's months are cut now and the seat's engagements end on chain. The till then releases the fee for the time
 the seat ran and refunds the rest to the wallet that paid, one movement after the other on its next passes, each about
 15 seconds apart; each period's `released` and `refunded` in `ops seat` show them as they land. The client keeps
-reading the seat's data through the grace period (7 days by default), then the desk wipes it. Add `--now` to skip the
-grace period and start the wipe at once.
+reading the seat's data through the grace period (7 days by default), then the desk wipes it, and cannot renew the
+seat. Add `--now` to skip the grace period and start the wipe at once.
+
+A seat already in grace has no month left to cut or refund. Ending it keeps the day its data is wiped and stops it
+from being renewed; with `--now` the wipe starts at once. `ops retire` on an agent whose seat is in grace does the
+same as ending it without `--now`.
 
 ### Retry a release
 

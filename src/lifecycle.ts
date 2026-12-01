@@ -418,7 +418,8 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     /**
      * An operator ends a seat now. Its months are cut, so the till releases the fee for the time used and refunds the
      * rest; its engagements end on chain. With `grace`, the client keeps reading its data until the grace period ends;
-     * without, the release starts at once. `retire` keeps the agent from being offered again after it.
+     * without, the release starts at once. `retire` keeps the agent from being offered again after it. A seat already
+     * in grace has no month left to cut: with `grace` it keeps the day its data is wiped and takes no renewal.
      */
     async end(agentId: string, { reason, grace = true, retire = false }: { reason: string; grace?: boolean; retire?: boolean }) {
       const h = holdingOf(agentId);
@@ -429,7 +430,9 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         const tasks = cut(h, at, () => true, message);
         // Its messages stop with it: the worker ends a run whose task is no longer working.
         for (const task of live(h)) store.tasks.move(task.id, "working", "failed", { error: message });
-        move(h, grace ? "grace" : "releasing", { ends_at: Math.min(h.ends_at, at), grace_until: grace ? at + settings.grace : null, ended_by: "operator", reason, retire: retire ? 1 : h.retire });
+        const ending = { ended_by: "operator" as const, reason, retire: retire ? 1 : h.retire };
+        if (grace && h.state === "grace") store.seats.set(h.id, ending, "grace");
+        else move(h, grace ? "grace" : "releasing", { ends_at: Math.min(h.ends_at, at), grace_until: grace ? at + settings.grace : null, ...ending });
         store.quotes.expireFor(agentId);
         status(agentId, "reserved");
         return tasks;

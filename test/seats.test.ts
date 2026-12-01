@@ -501,6 +501,41 @@ test("an operator ends a seat early: the fee for the time used moves to revenue 
   assert.match(refused.detail, /^This seat was ended early on \d{4}-\d\d-\d\d and cannot be renewed\. Its data is kept until \d{4}-\d\d-\d\d, then wiped\. To continue, take a new seat\.$/);
 });
 
+test("an operator ends or retires a seat already in grace: it takes no renewal and keeps the day its data is wiped", async () => {
+  const ops = async (path: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    return d.request(path, { method: "POST", headers: { "content-type": "application/json", ...(await d.opsHeaders("POST", path, text)) }, body: text });
+  };
+  const inGrace = async () => {
+    const seat = await buy();
+    await d.travel(seat.holding().ends_at - now() + 3_600);
+    await d.holdings.tick();
+    assert.equal(seat.holding().state, "grace");
+    return { ...seat, wipedAfter: seat.holding().grace_until };
+  };
+
+  const ended = await inGrace();
+  const res = await ops(`/v1/ops/seats/${ended.agentId}/end`, { reason: "The client asked us to stop.", grace: true });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(ended.holding().state, "grace");
+  assert.equal(ended.holding().ended_by, "operator");
+  assert.equal(ended.holding().grace_until, ended.wipedAfter, "ending it does not move the day its data is wiped");
+  const renewal = await d.post("/v1/quotes", { product: "seat", client: ended.client.address, brief, agentId: ended.agentId });
+  assert.equal(((await renewal.json()) as { error: string }).error, "seat_closed");
+  assert.match(seatViewSchema.parse(await (await read(ended.client, ended.agentId, `/v1/seats/${ended.agentId}`)).json()).next!, /^This seat was ended early and cannot be renewed\./);
+  const wipe = await ops(`/v1/ops/seats/${ended.agentId}/end`, { reason: "The client asked for the data to go now.", grace: false });
+  assert.equal(wipe.status, 200, await wipe.clone().text());
+  assert.equal(ended.holding().state, "releasing");
+
+  const retired = await inGrace();
+  const retiring = await ops(`/v1/ops/agents/${retired.agentId}/retire`, { reason: "The agent is being replaced." });
+  assert.equal(retiring.status, 200, await retiring.clone().text());
+  assert.equal(d.store.agents.get(retired.agentId)!.status, "retired");
+  assert.equal(retired.holding().state, "grace");
+  assert.equal(retired.holding().retire, 1);
+  assert.equal(retired.holding().grace_until, retired.wipedAfter);
+});
+
 test("an operator ending a seat early stops the messages it is running", async () => {
   const { client, agentId } = await buy();
   const sent = sentSchema.parse(await (await send(client, agentId, "Summarise the partner thread from Monday.")).json());
