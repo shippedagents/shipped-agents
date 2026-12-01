@@ -5,6 +5,7 @@ import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, 
 import type { ProductDetail } from "./catalog.ts";
 import { openRecord, type CheckpointRow, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
 import { chainRegistry, type Registry } from "./chains.ts";
+import { undirected } from "./client/text.ts";
 import type { Config } from "./config.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
@@ -882,9 +883,10 @@ export function productDocument(
   txCell: (p: PaymentView) => string = (p) => (p.status === "paid" ? "Paid" : "Pending"),
 ) {
   const listing = d.listing;
+  const name = undirected(d.name);
   const site = listing ? webUrl(listing.site) : null;
   const notes: Record<Mark, string> = { earned: "This is the figure that counts as demand.", commissioned: "Paid for by the product's own team; never counted as demand." };
-  let totals = `<p>What Shipped agents have paid ${escape(d.name)}, by label, is on <a href="/products/${escape(d.id)}">its record page</a>.</p>`;
+  let totals = `<p>What Shipped agents have paid ${escape(name)}, by label, is on <a href="/products/${escape(d.id)}">its record page</a>.</p>`;
   let sections = "";
   if (d.totals && d.payments) {
     const t = d.totals;
@@ -923,10 +925,10 @@ export function productDocument(
           : ""
       }`
     : `<h2>Listing</h2><p>This product is not listed in the catalog. Payments to its declared wallets are labelled all the same.</p>`;
-  const lede = listing ? escape(listing.description) : `What Shipped agents paid ${escape(d.name)}, by the reason for each payment.`;
+  const lede = listing ? escape(undirected(listing.description)) : `What Shipped agents paid ${escape(name)}, by the reason for each payment.`;
   return layout(
-    `${d.name} · Shipped Agents`,
-    `<h1>${escape(d.name)}</h1><p class="lede">${lede}</p>${totals}<h2>How payments to it are labelled</h2>${legendOf(MARKS)}${sections}${listed}
+    `${name} · Shipped Agents`,
+    `<h1>${escape(name)}</h1><p class="lede">${lede}</p>${totals}<h2>How payments to it are labelled</h2>${legendOf(MARKS)}${sections}${listed}
 <footer class="muted"><a href="/products/${escape(d.id)}/data.json">This page as JSON</a> · <a href="/catalog">Catalog</a></footer>`,
   );
 }

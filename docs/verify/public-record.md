@@ -226,6 +226,8 @@ placement is never sold, so products appear in order of name." `/catalog/<produc
 desk's API serves the same data at `/v1/catalog` and `/v1/catalog/<productId>`. Each listing links **Hire an agent with
 this skill**, which opens the web app's build sheet on a monthly seat with that product already chosen
 (`/hire#product=seat&skills=<productId>`). How a product gets there is in [List your product](../products/list.md).
+These pages and `/products/<productId>` show a product's name and description without Unicode direction controls,
+so a submitted name cannot reorder the text around it; the API serves them as submitted.
 
 ## The numbers page
 

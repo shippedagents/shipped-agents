@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { getAddress, type Address, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
-import type { ProductDetail } from "../src/catalog.ts";
+import { catalogPage, productPage, type ProductDetail } from "../src/catalog.ts";
 import { openRecord, type PublicRecord } from "../src/checkpoints.ts";
 import { USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
@@ -210,6 +210,14 @@ test("while Intel's collateral cannot be fetched, the quote is shown as not chec
   assert.ok(page.includes("Not checked Intel's certificates confirm the hardware quote."));
   assert.ok(!page.includes("What this evidence shows") && !page.includes("Attested by Intel"));
   store.db.exec("delete from quote_verdicts");
+});
+
+test("the catalog and product pages show a product's name and description without direction controls", async () => {
+  const reordered = { ...listing, name: "Shop\u202E 0x1234\u202C", description: "Sells\u2066 data\u2069 for\u200F research.\u061C" };
+  for (const html of [catalogPage([reordered]), productPage(reordered), (await build({ products: () => products.map((p) => (p.id === "shop" ? { ...p, name: reordered.name } : p)), listing: (id) => (id === "shop" ? reordered : null) }).productPage("shop"))!]) {
+    assert.doesNotMatch(html, /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u);
+    assert.ok(html.includes("Shop 0x1234") && html.includes("Sells data for research."));
+  }
 });
 
 test("Intel's verdict stands for a day: after that the quote is checked again, so a change in Intel's TCB data reaches the page", async () => {
