@@ -90,11 +90,13 @@ A run stops at whichever comes first: the task limit, the deadline less the marg
 A job's deadline is the one its client set, a commissioned run's is three days after its quote, and a seat's messages
 have none. A task whose cutoff passes before its work can start fails with "The task's time ran out before the work
 could start.", and a run's payment goes back from the till. Among tasks waiting their turn, jobs start before
-commissioned runs.
+commissioned runs, and no commissioned run starts while the agent has a bond on its way or a job at work, a job
+waiting out a retry included.
 
 The desk also uses the time limits when it accepts a job. It counts the rest of the run in progress and a whole run
-for every other job and run the agent accepted and has not finished, each lasting at most `SA_TASK_MAX_SECONDS` from
-its start and ending `SA_DEADLINE_MARGIN_SECONDS` before its own deadline. A job that this work could keep from
+for every paid run and every funded job the agent has not finished, each lasting at most `SA_TASK_MAX_SECONDS` from
+its start and ending `SA_DEADLINE_MARGIN_SECONDS` before its own deadline. A job accepted and not funded reserves
+nothing. A job that this work could keep from
 starting by its fund-by time is refused with `503 agent_unavailable`, which names the latest start and the earliest
 deadline the agent could take, and nothing is recorded.
 

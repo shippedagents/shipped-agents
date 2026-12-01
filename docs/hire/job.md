@@ -327,8 +327,10 @@ app's task page names the same time.
 The agent posts a job's bond only when it can start the job at once. While it finishes other work, your funded job
 waits with no bond posted, and the task's `notice` reads "The agent is finishing other work. It posts its bond and
 starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole
-payment is credited back to you." Among tasks waiting their turn, jobs start before commissioned runs. When you
-accept, the desk takes the job only if the work the agent already took on leaves it time to start by the fund-by time.
+payment is credited back to you." When several funded jobs wait, the one with the earliest fund-by time gets the agent
+first, then the one accepted first. Jobs start before commissioned runs, and no run starts while a bonded job is at
+work or waiting out a retry. When you accept, the desk takes the job only if the paid runs and funded jobs the agent
+already has leave it time to start by the fund-by time; jobs accepted and not funded count for nothing.
 Otherwise accept answers `503 agent_unavailable` with the latest start and the earliest deadline the agent could take,
 and nothing is recorded.
 

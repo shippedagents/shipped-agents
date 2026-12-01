@@ -42,7 +42,7 @@ detail in the task's status ([A2A](a2a.md#errors)).
 | --- | --- |
 | `429` | Wait the seconds in `Retry-After`, then send the same request. |
 | Any answer with `Retry-After`: `503 no_agent`, `screening_unavailable`, `chain_unavailable`, `agent_unavailable` while the agent cannot take a job (short of gas or of its bonds, or over its spending limits); `409 busy`, `renewal_not_open`, `renewal_closing` | Wait that long and send the same request. Nothing was charged. |
-| `503` without `Retry-After`: `agent_unavailable` for an agent that no longer takes work, or whose work already taken on could keep it from starting this job by its fund-by time; `not_opened`, `payments_off`, `mail_off` | Sending it again will not help: ask for a new quote (with the deadline the detail names, or a later one, when it names one), or work without that feature. |
+| `503` without `Retry-After`: `agent_unavailable` for an agent that no longer takes work, or whose paid runs and funded jobs could keep it from starting this job by its fund-by time; `not_opened`, `payments_off`, `mail_off` | Sending it again will not help: ask for a new quote (with the deadline the detail names, or a later one, when it names one), or work without that feature. |
 | `503 shutting_down`, `502`, `504` | The desk is restarting or behind a failing gateway. Try again in a few seconds. |
 | `500 internal` | Try again in a minute. If it repeats, report it with the `x-request-id`. |
 | `410 quote_expired`, `409 quote_used` | Ask for a new quote. |

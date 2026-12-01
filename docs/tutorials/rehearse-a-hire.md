@@ -1,6 +1,6 @@
 # Rehearse a whole hire
 
-Run thirty scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
+Run thirty-two scenarios of jobs, runs and seats on a local fork of Robinhood Chain, with a script in place of the model,
 and see each one checked end to end. The whole rehearsal takes about four minutes.
 
 ## What the rehearsal does
@@ -140,7 +140,7 @@ npm run rehearse:fork -- --list
 npm run rehearse:fork -- --only seat-topup,seat-lapsed
 ```
 
-## The thirty scenarios
+## The thirty-two scenarios
 
 | Scenario | What it asserts |
 | --- | --- |
@@ -158,6 +158,8 @@ npm run rehearse:fork -- --only seat-topup,seat-lapsed
 | `job-never-funded` | Three jobs never funded hold nothing, and none of their endings moves money: the agent closing one once its fund-by time has passed, the client's reviewer rejecting one after the deadline, and a stranger settling one after the review window. No bond is ever locked, and the wallet's limit counts all three. |
 | `job-bond-refused` | The client funds the price and the agent holds nothing for its bond: the agent concedes in the same pass, the client withdraws its whole price, nothing else moves, and the wallet's limit does not count it. |
 | `job-queued` | With the agent busy on a long run, two jobs are funded on time and neither gets a bond while it waits; the one whose fund-by time passes first is given up with only its price moving back, and the other is bonded once the agent is free, delivered and accepted. |
+| `job-not-overtaken` | A bonded job's first attempt fails and it waits out its retry while a commissioned run is paid; the run waits, and starts only after the job is delivered and paid. |
+| `jobs-never-funded-many` | Eight fresh wallets accept jobs and never fund them; none of them reserves the agent, so a job due in an hour is accepted after them, funded, bonded, delivered and paid. Reports what the unfunded jobs cost in gas to open and close. |
 | `job-funded-late` | The terms' `fundBy` is the deadline less the desk's `minWorkSeconds`; the client funds 30 s after it, in a block stamped after that time, and the agent posts no bond and concedes: every wallet ends where it started, no bond is booked, and the wallet's limit does not count it. |
 | `job-overfunded` | The client funds more than the price, the agent posts its bond and delivers, and nobody rules: the split credits the agent more than its bond, the agent pays the client back, once, its share of the overpayment less Shipped's fee on it, the client ends with its price and what it paid beyond it less that fee, and the agent keeps its bond less Shipped's fee and the rounding as float, none of it revenue. |
 | `job-overfunded-far` | The client pays 1,000 USDG beyond a 10 USDG price, far more than the agent holds, so the job holds more than its price and the bond and the work starts with no bond posted; nobody rules, and the agent pays back out of what the settlement credited it: its share of the price whole, and its share of the 1,000 less Shipped's fee on that part. |
