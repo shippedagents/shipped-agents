@@ -349,9 +349,21 @@ function accepted(hash: Hash) {
   wake(lane);
 }
 
-/** Every version this process signed at the same nonce as `known`, so a repriced copy that landed is still found. */
-const versionsOf = (known: Signed) =>
-  [...signed].filter(([, s]) => s.chainId === known.chainId && s.nonce === known.nonce && s.account.address === known.account.address).map(([hash]) => hash);
+/** What a transaction does, apart from its fees: the recipient or token, the value and the call. */
+const contentOf = (raw: Hex) => {
+  const tx = parseTransaction(raw);
+  return `${tx.to?.toLowerCase() ?? "create"}:${tx.value ?? 0n}:${tx.data ?? "0x"}`;
+};
+
+/**
+ * Every version this process signed of the same transaction as `known`: the same nonce and account, and the same
+ * recipient, value and call, so a repriced copy that landed is found. Another transaction that later took the nonce,
+ * once the node had dropped `known`, is not one of them.
+ */
+const versionsOf = (known: Signed) => {
+  const content = contentOf(known.raw);
+  return [...signed].filter(([, s]) => s.chainId === known.chainId && s.nonce === known.nonce && s.account.address === known.account.address && contentOf(s.raw) === content).map(([hash]) => hash);
+};
 
 /**
  * Puts a local account on its address's send queue, in place, so every holder of the object (a Shipped SDK client

@@ -232,6 +232,21 @@ test("a transaction whose nonce another one took is reported replaced", async ()
   });
 });
 
+test("another transaction this process signs at a dropped payment's nonce is never taken for the payment", async () => {
+  const account = await fresh();
+  const writes = chains.writer(account);
+  await withoutMining(async () => {
+    const payment = await submit(writes, account, { to: someone(), value: 1n });
+    const ours = await reads.getTransaction({ hash: payment });
+    await testClient.dropTransaction({ hash: payment });
+    // The node forgot the payment, so its nonce is free again; the next send from this key takes it and lands.
+    const unrelated = await account.signTransaction({ chainId: 31337, nonce: ours.nonce, to: someone(), value: 7n, gas: 21_000n, maxFeePerGas: ours.maxFeePerGas!, maxPriorityFeePerGas: ours.maxPriorityFeePerGas! });
+    await reads.sendRawTransaction({ serializedTransaction: unrelated });
+    await testClient.mine({ blocks: 1 });
+    await assert.rejects(confirm(reads, payment, { poll: 20, stuckAfter: 60_000, timeout: 5_000 }), (error: unknown) => error instanceof SendError && error.code === "replaced" && error.hash === payment);
+  });
+});
+
 test("the registry sender simulates first and names a revert", async () => {
   const account = await fresh();
   const reverter: Address = "0x00000000000000000000000000000000000c0de1";
