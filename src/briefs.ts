@@ -23,6 +23,7 @@ export const draftRequest = z.discriminatedUnion(
 );
 
 export type DraftRequest = z.infer<typeof draftRequest>;
+export type DraftInput = z.input<typeof draftRequest>;
 
 export const adviceSchema = z.strictObject({
   decision: z.enum(["accepted", "declined"]),

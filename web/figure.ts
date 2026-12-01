@@ -48,7 +48,12 @@ export interface FigureInput {
   /** The desk's caps in words, for the WALLET label: "up to 5 USDG a payment". */
   wallet: string;
   /** Where the hire is: nothing signed, signed and waiting for the chain, or active. */
-  hire: { signed: boolean; accepted: boolean; paid: boolean; active: boolean; declined: boolean };
+  hire: { signed: boolean; accepted: boolean; paid: boolean; active: boolean };
+  /**
+   * The desk's answer on the brief as it stands, before signing or at it: accepted after every check it runs, declined,
+   * or none yet (unchecked, changed since, or read by the fixed rules alone).
+   */
+  verdict: "accepted" | "declined" | null;
   /** The folder checked last, when it is refused: its plate shows struck until a corrected one replaces it. */
   refused: string | null;
   now: number;
@@ -61,12 +66,12 @@ const bad = (errors: Errors) => Object.keys(errors).length > 0;
 
 const plateOf = (u: Staged): Plate => ({ skill: u.name, source: "own", target: 1, status: u.state === "loaded" ? "solid" : u.state === "refused" ? "struck" : "hollow" });
 
-export function figureOf({ build, problems, limit, network, wallet, hire, refused, now }: FigureInput): Figure {
+export function figureOf({ build, problems, limit, network, wallet, hire, verdict, refused, now }: FigureInput): Figure {
   const chosen = build.product !== null;
   const confirmed = (step: StepKey) => build.confirmed.includes(step);
   const frame: Part = !chosen ? { target: 0, status: "absent" } : { target: 1, status: bad(problems.engagement) ? "hollow" : "solid" };
-  // The desk reviews a brief when the engagement is accepted, so the head stays hollow until then.
-  const head: Part = bad(problems.brief) ? (confirmed("brief") ? { target: 1, status: "hollow" } : { target: 0, status: "absent" }) : { target: 1, status: hire.declined ? "struck" : hire.accepted ? "solid" : "hollow" };
+  // The head stays hollow until the desk accepts the brief, at step 02 or when the hire is recorded.
+  const head: Part = verdict === "declined" ? { target: 1, status: "struck" } : bad(problems.brief) ? (confirmed("brief") ? { target: 1, status: "hollow" } : { target: 0, status: "absent" }) : { target: 1, status: verdict === "accepted" || hire.accepted ? "solid" : "hollow" };
   const seat = build.product === "seat";
   const arms: Part = !chosen ? { target: 0, status: "absent" } : seat && bad(problems.skills) ? { target: 1, status: "hollow" } : { target: 1, status: "solid" };
   const legs: Part = !chosen ? { target: 0, status: "absent" } : bad(problems.terms) ? (confirmed("terms") ? { target: 1, status: "hollow" } : { target: 0, status: "absent" }) : { target: 1, status: "solid" };
@@ -126,7 +131,7 @@ export function changeLine(before: Figure, after: Figure): string | null {
   const now = after.parts;
   if (was.frame.target !== now.frame.target || was.frame.status !== now.frame.status) said.push(now.frame.target ? `Frame fitted${after.labels.deliverable ? `: ${after.dial.mode === "month" ? "a monthly seat" : after.dial.mode === "single" ? "a run" : "a job"}` : ""}` : "Frame removed");
   if (was.head.status !== now.head.status || was.head.target !== now.head.target) {
-    said.push(now.head.status === "solid" ? "Head solid: the desk accepted the brief" : now.head.status === "struck" ? "Head struck: the desk declined the brief" : now.head.target ? "Head fitted: brief written, hollow until the desk reviews it at signing" : "Head removed: the brief needs a fix");
+    said.push(now.head.status === "solid" ? "Head solid: the desk accepted the brief" : now.head.status === "struck" ? "Head struck: the desk declined the brief" : now.head.target ? "Head fitted: brief written, hollow until the desk accepts it" : "Head removed: the brief needs a fix");
   }
   if (was.arms.status !== now.arms.status || was.arms.target !== now.arms.target) said.push(now.arms.status === "solid" ? "Arms fitted" : now.arms.target ? "Arms hollow: the skills need a fix" : "Arms removed");
   const plates = (f: Figure) => new Map(f.plates.map((p) => [p.skill, p.status]));

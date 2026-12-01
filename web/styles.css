@@ -376,6 +376,7 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width:
 .build-step-body { container: build / inline-size; }
 .console-page :is(.build-step-body p, .build-step-body .legend li, .build-step-body .field-hint, .order-line dd, .files .finding, .files .meta-line, .label-title p, .lede, .page-head .field-hint) { max-width: 54ch; }
 .console-page :is(.reach-sheet, .drop-zone, .skill-browser:not([data-sheet]) .skill-list) { max-width: 76ch; }
+.brief-answer { border-left: 2px solid var(--gold-line); padding-left: 14px; }
 .skill-browser { display: grid; gap: 24px; align-items: start; }
 @container build (min-width: 760px) {
   .skill-browser[data-sheet="true"] { grid-template-columns: minmax(0, 1fr) minmax(320px, 0.9fr); }

@@ -4,10 +4,12 @@ import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import type { DraftInput } from "./briefs.ts";
 import type { Envelope } from "./envelope.ts";
 import { plural } from "./plural.ts";
 import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
+import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
@@ -850,6 +852,12 @@ export function createClient(options: ClientOptions = {}) {
     },
   };
 
+  /**
+   * The desk's advice on a brief before any quote: accepted or declined, with the reason, what to change and what the
+   * agent would deliver. Nothing is signed, recorded or charged; the review when the client signs is the one that binds.
+   */
+  const checkBrief = (draft: DraftInput, signal?: AbortSignal) => api.post<Advice>("/v1/briefs/check", draft, { signal });
+
   /** The desk's agents and each one's public record: who runs it, its runtime state, who hired it, what it paid. */
   async function agents() {
     const listed = await api.get<{ registrations?: { agentId: number }[] }>("/.well-known/agent-registration.json");
@@ -869,6 +877,7 @@ export function createClient(options: ClientOptions = {}) {
     address: async () => (await wallet()).address,
     /** USDG, in base units, this client has signed to pay or fund so far. */
     spent: () => spent,
+    checkBrief,
     quote,
     hireJob,
     commissionRun,

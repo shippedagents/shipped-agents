@@ -9,9 +9,9 @@ const reviewer = privateKeyToAccount(generatePrivateKey()).address;
 const NOW = 1_800_000_000;
 const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1000000", jobMax: "10000000", run: "2000000", seat: "3000000" }, takesWork: true };
 const brief = "Find the five largest x402 sellers on Base and list each with a source.";
-const nothing = { signed: false, accepted: false, paid: false, active: false, declined: false };
+const nothing = { signed: false, accepted: false, paid: false, active: false };
 
-const input = (build: Build, over: Partial<FigureInput> = {}): FigureInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), limit: 20, network: "Robinhood Chain", wallet: "Up to 5 USDG a payment", hire: nothing, refused: null, now: NOW, ...over });
+const input = (build: Build, over: Partial<FigureInput> = {}): FigureInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), limit: 20, network: "Robinhood Chain", wallet: "Up to 5 USDG a payment", hire: nothing, verdict: null, refused: null, now: NOW, ...over });
 const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "5", deadline: NOW + 7 * 86_400, ...patch } });
 const statuses = (b: Build, over: Partial<FigureInput> = {}) => Object.fromEntries(PARTS.map((p) => [p.key, figureOf(input(b, over)).parts[p.key].status]));
 
@@ -29,8 +29,10 @@ test("figure: a ready job fits every part but the stand, and the head and the co
   const f = figureOf(input(job()));
   assert.deepEqual([f.labels.deliverable, f.dial.mode, f.dial.hand], ["Market scan", "deadline", 0.5]);
   assert.deepEqual(statuses(job(), { hire: { ...nothing, signed: true } }), { ...s, stand: "hollow" }, "signed is Pending: the stand fits hollow");
-  assert.deepEqual(statuses(job(), { hire: { signed: true, accepted: true, paid: true, active: false, declined: false } }), { ...s, head: "solid", core: "solid", stand: "hollow" });
-  assert.equal(statuses(job(), { hire: { ...nothing, signed: true, declined: true } }).head, "struck", "a declined brief strikes the head");
+  assert.deepEqual(statuses(job(), { hire: { signed: true, accepted: true, paid: true, active: false } }), { ...s, head: "solid", core: "solid", stand: "hollow" });
+  assert.deepEqual(statuses(job(), { verdict: "accepted" }), { ...s, head: "solid" }, "the desk accepting the brief before signing makes the head solid, and nothing else");
+  assert.equal(statuses(job(), { verdict: "declined" }).head, "struck", "a declined brief strikes the head");
+  assert.equal(statuses({ ...job(), brief: "short", confirmed: ["brief"] }, { verdict: "declined" }).head, "struck", "the desk's decline shows over the brief's own problems");
   assert.equal(figureOf(input(job(), { hire: { ...nothing, signed: true, active: true } })).state, "active");
 });
 
@@ -61,8 +63,10 @@ test("figure: the live line says what changed, once, and nothing when nothing di
   const b = figureOf(input({ ...emptyBuild(), product: "job" }));
   assert.match(changeLine(a, b)!, /^Frame fitted/);
   const c = figureOf(input(job()));
-  assert.match(changeLine(b, c)!, /Head fitted: brief written, hollow until the desk reviews it at signing/);
-  assert.match(changeLine(c, figureOf(input(job(), { hire: { signed: true, accepted: true, paid: true, active: false, declined: false } })))!, /Head solid: the desk accepted the brief\. .*Core filled: the money is in\. Stand fitted: signed, pending until the chain confirms/);
+  assert.match(changeLine(b, c)!, /Head fitted: brief written, hollow until the desk accepts it/);
+  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "accepted" }))), "Head solid: the desk accepted the brief");
+  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "declined" }))), "Head struck: the desk declined the brief");
+  assert.match(changeLine(c, figureOf(input(job(), { hire: { signed: true, accepted: true, paid: true, active: false } })))!, /Head solid: the desk accepted the brief\. .*Core filled: the money is in\. Stand fitted: signed, pending until the chain confirms/);
   assert.equal(changeLine(c, figureOf(input(job()))), null);
 });
 
