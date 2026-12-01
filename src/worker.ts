@@ -269,6 +269,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (now() > takeBy) {
       // A payment may have landed since the job was read: if it reads differently now, the next look decides.
       if (BigInt((await agent.shipped.jobs.get(task.job_id!)).escrow) !== escrow) return;
+      // Closing an empty job moves nothing, but it shuts the job on Shipped's registry, so a payment sent after the
+      // fund-by time is refused there rather than landing in a job the desk no longer watches. It costs one transaction.
       if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." });
       if (!priceIn) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the agent to take it, so the agent closed it and what it held was credited to the client." });
       if (bonded) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });

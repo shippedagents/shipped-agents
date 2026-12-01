@@ -657,6 +657,91 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     },
   },
   {
+    // A bonded job's first attempt fails, as an overloaded model API would make it, and it waits out its retry while a
+    // commissioned run is paid. The run does not take the agent: the job finishes and is paid, and the run starts after.
+    name: "job-not-overtaken",
+    async run() {
+      const [client, reviewer, runner] = [fresh(), fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await fund(runner.address, "0", "5");
+      await treasury();
+      attempts.length = 0;
+      const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, runner: runner.address, treasury: shippedTreasury };
+      const before = await moneyOf(wallets);
+      const job = await openJob(client, reviewer.address, { brief: `Collect the dataset and summarize it in one page. ${FAIL_ONCE}` });
+      await until(async () => {
+        await app.worker.tick();
+        return attempts.includes("job");
+      }, "the job's first attempt");
+      assert.equal(state(job.taskId), "working", "the job waits out its retry");
+      assert.deepEqual(ledgerOf(agent.id, job.taskId).filter((p) => p.kind === "bond").map((p) => p.status), ["settled"], "with its bond posted");
+      const commissioned = (await call("/v1/quotes", run(runner.address, `Sign up and make a first paid call using only the public docs. ${BEHIND}`))) as Quoted;
+      const runId = ((await (await payQuote(runner, commissioned, await sign(runner, commissioned))).json()) as { task: { id: string } }).task.id;
+      await until(async () => {
+        await app.desk.tick();
+        await app.worker.tick();
+        await app.till.push();
+        return state(runId) === "working";
+      }, "the run to be paid and ready");
+      for (let i = 0; i < 2; i++) await app.worker.tick();
+      assert.deepEqual(attempts, ["job"], "and does not start while the bonded job waits out its retry");
+      await travel(60);
+      await drive(job.taskId, "delivered", "the job's second attempt");
+      await shipped(reviewer).jobs.accept(job.jobId, "Rehearsal accepted.");
+      await drive(job.taskId, "paid", "the collection and the sweep");
+      await drive(runId, "delivered", "the run, after the job");
+      assert.deepEqual(attempts, ["job", "job", "run"], "the run started only after the job's work was done");
+      const change = moved(before, await moneyOf(wallets));
+      const fee = (11_000_000n * BigInt((await deed(job.jobId)).feeBps)) / 10_000n;
+      assert.deepEqual(change, { client: -10_000_000n, agent: -1_000_000n, reviewer: 0n, runner: -2_000_000n, treasury: fee });
+      return `job ${job.jobId}'s first attempt failed with its bond posted, and while it waited out the retry a commissioned run was paid; the run waited, the job was delivered on its second attempt and accepted, and the run started after it. Client ${usdg(change.client!)}, agent ${usdg(change.agent!)} (the dataset), runner ${usdg(change.runner!)}, treasury ${usdg(change.treasury!)}`;
+    },
+  },
+  {
+    // Fresh wallets accept jobs and never fund them. None of them reserves the agent: an honest client's job due in an
+    // hour is accepted after them, funded, bonded, done and paid. The unfunded jobs cost the gas to open and, at their
+    // fund-by time, to close them.
+    name: "jobs-never-funded-many",
+    async run() {
+      const reviewer = fresh();
+      await fund(reviewer.address, "1", "0");
+      const fakes = Array.from({ length: 8 }, () => fresh());
+      for (const fake of fakes) await fund(fake.address, "1", "10");
+      await treasury();
+      const unfunded = [];
+      for (const fake of fakes) unfunded.push(await openJob(fake, reviewer.address, { fundIt: false }));
+      for (const j of unfunded) await drive(j.taskId, "awaiting_funds", "the unfunded job to open");
+      const client = fresh();
+      await fund(client.address, "1", "20");
+      const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury };
+      const before = await moneyOf(wallets);
+      const honest = await openJob(client, reviewer.address, { seconds: 3_700 });
+      await drive(honest.taskId, "delivered", "the honest job's delivery");
+      await shipped(reviewer).jobs.accept(honest.jobId, "Rehearsal accepted.");
+      await drive(honest.taskId, "paid", "the collection and the sweep");
+      const change = moved(before, await moneyOf(wallets));
+      const fee = (11_000_000n * BigInt((await deed(honest.jobId)).feeBps)) / 10_000n;
+      assert.deepEqual(change, { client: -10_000_000n, agent: -1_000_000n, reviewer: 0n, treasury: fee });
+      const fundBy = (unfunded[0]!.quote.terms.review as unknown as { fundBy: number }).fundBy;
+      await travel(fundBy - nowS() + 30);
+      for (const j of unfunded) await drive(j.taskId, "refunded", "the unfunded job to be closed");
+      for (const j of unfunded) assert.equal(app.store.tasks.get(j.taskId)!.outcome, "unfunded");
+      // What the chain says each of their transactions cost, by sender.
+      const ids = unfunded.map((j) => j.taskId);
+      const rows = app.store.db.prepare(`select tx, wallet, purpose from gas where task_id in (${ids.map(() => "?").join(",")})`).all(...ids) as { tx: Hash; wallet: string; purpose: string }[];
+      const spent = new Map<string, { gas: bigint; wei: bigint; txs: number }>();
+      for (const r of rows) {
+        const receipt = await pub.getTransactionReceipt({ hash: r.tx });
+        const who = getAddress(r.wallet) === agentAddress ? "agent" : "desk";
+        const s = spent.get(who) ?? { gas: 0n, wei: 0n, txs: 0 };
+        spent.set(who, { gas: s.gas + receipt.gasUsed, wei: s.wei + receipt.gasUsed * receipt.effectiveGasPrice, txs: s.txs + 1 });
+      }
+      const a = spent.get("agent")!;
+      return `${fakes.length} jobs accepted from fresh wallets and never funded reserved nothing: a job due in an hour was accepted after them, funded, bonded, delivered and paid (client ${usdg(change.client!)}, agent ${usdg(change.agent!)}, treasury ${usdg(change.treasury!)}). The ${fakes.length} unfunded jobs cost the agent ${a.gas} gas in ${a.txs} transactions to open and close (${formatUnits(a.wei, 18)} ETH at the fork's price, ${formatUnits(a.gas * 2n, 11)} ETH at 0.02 gwei); their engagements cost the desk ${spent.get("desk")?.gas ?? 0n} gas`;
+    },
+  },
+  {
     // The client funds the price after the time its terms give for funding: the agent posts nothing and gives the job up.
     name: "job-funded-late",
     async run() {
@@ -1345,10 +1430,18 @@ const hold = () => {
   holding.gate = new Promise((resolve) => (holding.letGo = resolve));
   holding.held = false;
 };
+/** A run whose brief carries FAIL_ONCE fails its first attempt, as an overloaded model API would make it. */
+const FAIL_ONCE = "Fail the first attempt.";
+/** Briefs marked with FAIL_ONCE or BEHIND, in the order their attempts started. */
+const attempts: string[] = [];
+const BEHIND = "Wait behind the job.";
 const scripted = scriptedDriver(script);
 const driver: Driver = {
   ...scripted,
   async run(run) {
+    const mark = run.prompt.includes(FAIL_ONCE) ? "job" : run.prompt.includes(BEHIND) ? "run" : null;
+    if (mark) attempts.push(mark);
+    if (mark === "job" && attempts.filter((a) => a === "job").length === 1) throw new Error("The model API is overloaded.");
     if (run.prompt.includes(HOLD)) {
       holding.held = true;
       await holding.gate;
