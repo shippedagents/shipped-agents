@@ -2,6 +2,8 @@
 // the desk serves it, the terms when known, and who is looking.
 
 import type { TaskView } from "../src/client.ts";
+import { moneyIn } from "../src/figure/svg.ts";
+import type { Look } from "./compositor.ts";
 import type { Terms } from "./types.ts";
 import { dateTime, relative, span, usdg } from "./format.ts";
 
@@ -191,4 +193,17 @@ export const dueLine = (due: { at: number; what: string }, now: number) => `${du
 export function quoteLeft(validUntil: number, now: number, margin = 150) {
   const left = validUntil - now;
   return { left, open: left > margin, words: left > 0 ? `Open for ${span(left)}` : "Expired" };
+}
+
+/**
+ * The hire's agent as its task shows it: whole, since the desk took the brief and the hire is recorded, with a fitting
+ * per skill its terms name, and its core lit while the money is in: dark once the job is rejected or given up.
+ */
+export function taskLook(task: Pick<TaskView, "product" | "state" | "outcome" | "fundedAt" | "payment">, terms: Pick<Terms, "skills" | "uploads">): Look {
+  const lit = moneyIn({ product: task.product, state: task.state, outcome: task.outcome ?? null, fundedAt: task.fundedAt ?? null, payment: task.payment?.state ?? null });
+  return {
+    pieces: { head: "solid", torso: "solid", arms: "solid", shoulders: "solid", hips: "solid", legs: "solid" },
+    fittings: Array.from({ length: terms.skills.length + (terms.uploads?.length ?? 0) }, () => "solid"),
+    core: lit ? "solid" : "hollow",
+  };
 }

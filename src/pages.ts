@@ -10,6 +10,8 @@ import type { Config } from "./config.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
 import type { Books } from "./ledger.ts";
+import { agentSvg, moneyIn } from "./figure/svg.ts";
+import type { Kit } from "./figure/kit.ts";
 import { markSvg } from "./mark.ts";
 import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
@@ -25,6 +27,8 @@ const QUOTE_RETRY = 600_000;
 export const VERDICT_TTL = 86_400;
 const FETCH_RETRY = 600_000;
 const PRODUCT_ROWS = 25;
+/** The most hires an agent's page draws an agent beside: the most recent ones. */
+const FIGURES = 12;
 /** Evidence older than this fails its age check, as `verify` does by default. */
 const MAX_AGE_DAYS = 30;
 const DAY = 86_400;
@@ -201,6 +205,9 @@ p.totals strong{font:500 22px/1.3 var(--mono);overflow-wrap:anywhere}
 .pager a:hover{border-color:var(--ink);background:var(--paper-2);color:var(--ink)}
 .hirer{margin:0;padding:14px 0;border-bottom:1px solid var(--line)}
 .hirer p{margin:2px 0}
+.hire{display:flex;align-items:center;gap:16px}
+.hire .agent-figure{flex:none;display:block;background:var(--paper)}
+.agent-core{mix-blend-mode:plus-lighter}
 footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line-strong);font-size:14px}
 @media (max-width:560px){
 dl{grid-template-columns:1fr}
@@ -232,8 +239,8 @@ export function webUrl(value: string): string | null {
  * so the policy allows that stylesheet by its hash and the web app's fonts from this origin, and nothing else: no
  * script, no inline handlers, no frames.
  */
-export const headersFor = (css: string): Readonly<Record<string, string>> => ({
-  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(css).digest("base64")}'`, "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
+export const headersFor = (css: string, { images = false } = {}): Readonly<Record<string, string>> => ({
+  "content-security-policy": ["default-src 'none'", `style-src 'sha256-${createHash("sha256").update(css).digest("base64")}'`, ...(images ? ["img-src 'self'"] : []), "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; "),
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
@@ -241,6 +248,8 @@ export const headersFor = (css: string): Readonly<Record<string, string>> => ({
 
 /** Headers on every record page, styled with the stylesheet above. */
 export const RECORD_HEADERS = headersFor(CSS);
+/** An agent's page also draws each hire's agent from the web app's own image files, on this origin. */
+export const AGENT_HEADERS = headersFor(CSS, { images: true });
 
 export const dateOf = (seconds: number | bigint) =>
   new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(Number(seconds) * 1000));
@@ -322,6 +331,8 @@ export interface PagesOptions {
   /** Fetches another provider's evidence document. Guarded against private addresses and large answers by default. */
   fetchEvidence?: (url: string) => Promise<string>;
   chains?: Registry;
+  /** The parts kit the web build serves, to draw each hire's agent beside it; none without a web build. */
+  kit?: () => Kit | null;
   /** Rows per page of agents and payments. */
   pageSize?: number;
   now?: () => number;
@@ -480,7 +491,19 @@ export function pages(options: PagesOptions) {
       termsURI: e.termsURI,
       termsHash: e.termsHash,
       openedAt: e.openedAt,
+      figure: figureOf(e.termsHash),
     };
+  }
+
+  /** The agent a hire's client watched being built, from the terms this desk issued for it, and whether its money is in. */
+  function figureOf(termsHash: string): { seed: string; kit: number; fittings: number; lit: boolean } | null {
+    const row = termsHash ? store.quotes.byTermsHash(termsHash) : null;
+    if (!row) return null;
+    const terms = JSON.parse(row.terms) as { figure?: { seed: string; kit: number }; skills?: string[]; uploads?: unknown[] };
+    if (!terms.figure) return null;
+    const task = store.tasks.forQuote(row.id);
+    const lit = Boolean(task && moneyIn({ product: task.product, state: task.state, outcome: task.outcome, fundedAt: task.funded_at }));
+    return { seed: terms.figure.seed, kit: terms.figure.kit, fittings: (terms.skills?.length ?? 0) + (terms.uploads?.length ?? 0), lit };
   }
 
   function hirersOf(agentId: string, transfers: IndexedEvent[]) {
@@ -650,6 +673,17 @@ export function pages(options: PagesOptions) {
 
   function hirersSection(d: AgentData) {
     if (d.hirers.length === 0) return `<p>No one has hired this agent yet.</p>`;
+    // The hire's own agent, as its client watched it being built, beside the most recent hires.
+    const kit = options.kit?.() ?? null;
+    const drawn = new Set(
+      d.hirers
+        .flatMap((h) => h.engagements)
+        .filter((e) => e.figure)
+        .sort((a, b) => b.openedAt - a.openedAt)
+        .slice(0, FIGURES)
+        .map((e) => e.id),
+    );
+    const figure = (e: AgentData["hirers"][number]["engagements"][number]) => (kit && e.figure && drawn.has(e.id) ? agentSvg(kit, { seed: e.figure.seed, version: e.figure.kit, fittings: e.figure.fittings, lit: e.figure.lit }) : null);
     const blocks = d.hirers.map(({ client, engagements }) => {
       const lines = engagements.map((e) => {
         const from = `From ${dateOf(e.start)}`;
@@ -661,7 +695,9 @@ export function pages(options: PagesOptions) {
               ? `${from} until it was ended on ${dateOf(e.end)}.`
               : `${from} to ${dateOf(e.end)}.`;
         const terms = webUrl(e.termsURI);
-        return `<p>${escape(period)}${e.active ? ` <span class="pass">Active</span>` : ""} ${terms ? `<a class="muted" href="${escape(terms)}" rel="nofollow">Terms</a>` : `<span class="muted">Terms at an address that is not a web address</span>`}</p>`;
+        const line = `${escape(period)}${e.active ? ` <span class="pass">Active</span>` : ""} ${terms ? `<a class="muted" href="${escape(terms)}" rel="nofollow">Terms</a>` : `<span class="muted">Terms at an address that is not a web address</span>`}`;
+        const svg = figure(e);
+        return svg ? `<div class="hire">${svg}<p>${line}</p></div>` : `<p>${line}</p>`;
       });
       return `<div class="hirer"><p>${addressLink(client, client)}</p>${lines.join("")}</div>`;
     });
@@ -1021,7 +1057,7 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
   });
   app.get("/agents/:id", async (c) => {
     const html = await site.agentPage(c.req.param("id"), query(c));
-    return html ? send(c, html, HTML, 60) : missing(c, false, `No agent ${c.req.param("id")} is on the record: no desk on this Engagement Registry runs it.`);
+    return html ? send(c, html, HTML, 60, AGENT_HEADERS) : missing(c, false, `No agent ${c.req.param("id")} is on the record: no desk on this Engagement Registry runs it.`);
   });
   app.get("/products/:id/data.json", (c) => {
     const data = site.productData(c.req.param("id"), query(c));
