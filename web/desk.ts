@@ -1,6 +1,6 @@
 import type { Address } from "viem";
 import { RPC_URLS } from "@shippedcalls/sdk";
-import { createClient, type DeskConfig, type Eip1193, type ShippedAgents, type Step } from "../src/client.ts";
+import { createClient, type DeskConfig, type Eip1193, type SeatSession, type SessionStore, type ShippedAgents, type Step } from "../src/client.ts";
 import { refusal } from "../src/client/http.ts";
 import { jobs } from "./jobs.ts";
 
@@ -63,6 +63,40 @@ function readerWallet(provider: Eip1193) {
   };
 }
 
+/** Read sessions on seats, kept in this tab only: a closed tab forgets them, and no other tab or site reads them. */
+export function tabSessions(store: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null = (() => {
+  try {
+    return sessionStorage;
+  } catch {
+    return null;
+  }
+})()): SessionStore {
+  const memory = new Map<string, SeatSession>();
+  const KEY = (key: string) => `sa:seat-session:${key}`;
+  return {
+    get(key) {
+      if (memory.has(key)) return memory.get(key)!;
+      try {
+        const raw = store?.getItem(KEY(key));
+        const kept = raw ? (JSON.parse(raw) as SeatSession) : null;
+        return kept && typeof kept.token === "string" && Number.isInteger(kept.expiresAt) ? kept : null;
+      } catch {
+        return null;
+      }
+    },
+    set(key, session) {
+      if (session) memory.set(key, session);
+      else memory.delete(key);
+      try {
+        if (session) store?.setItem(KEY(key), JSON.stringify(session));
+        else store?.removeItem(KEY(key));
+      } catch {
+        // A tab that cannot keep it keeps it in memory until the page closes.
+      }
+    },
+  };
+}
+
 export interface Session {
   account: Address;
   /** Signs and pays, after the `confirm` the page holds. */
@@ -72,7 +106,9 @@ export interface Session {
   /** Forgets the cached read proof, after the desk refused it. */
   expireReads: () => void;
   /** True while seat reads need no new signature. Background refreshes wait for it rather than open the wallet. */
-  readsFresh: () => boolean;
+  readsFresh: (agentId?: string) => boolean;
+  /** The read session kept in this tab for a seat, while it lasts. */
+  sessionFor: (agentId: string) => SeatSession | null;
 }
 
 export type Confirm = (step: Step) => boolean | Promise<boolean>;
@@ -84,12 +120,18 @@ export function anonymous(origin: string, config: DeskConfig, settings: Settings
 export function session({ origin, config, settings, provider, account, confirm }: { origin: string; config: DeskConfig; settings: Settings; provider: Eip1193; account: Address; confirm: Confirm }): Session {
   const rpc = settings.rpc.length ? settings.rpc : undefined;
   const reads = readerWallet(provider);
+  const sessions = tabSessions();
+  const sessionFor = (agentId: string) => {
+    const kept = sessions.get(`${agentId}:${account}`);
+    return kept && kept.expiresAt > Math.floor(Date.now() / 1000) + 60 ? kept : null;
+  };
   return {
     account,
     client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, ...(jobs ? { jobs } : {}) }),
-    reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30 }),
+    reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30, seatSessions: sessions }),
     expireReads: reads.expire,
-    readsFresh: reads.fresh,
+    readsFresh: (agentId) => reads.fresh() || (agentId !== undefined && sessionFor(agentId) !== null),
+    sessionFor,
   };
 }
 

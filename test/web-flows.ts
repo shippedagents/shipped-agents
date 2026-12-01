@@ -106,6 +106,11 @@ export async function openSeat(world: WebWorld, page: Page, form?: Parameters<ty
   return { id, seatId: world.store.tasks.get(id)!.agent_id };
 }
 
+/** Opens the seat console again in a tab that read it before: its read session opens it without the button. */
+export async function reopenConsole(page: Page) {
+  await page.getByRole("button", { name: "Sign and open the console" }).click({ timeout: 3_000 }).catch(() => undefined);
+}
+
 export async function seatTab(page: Page, name: string) {
   const tab = page.getByRole("navigation", { name: "Seat console" }).getByRole("link", { name, exact: true });
   await tab.click();
