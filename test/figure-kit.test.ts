@@ -193,7 +193,7 @@ test("the record pages' drawing: one image per part shown, from the web build, p
   assert.equal(dark.match(/<image /g)?.length, a.layout.items.length - FITTINGS + 1);
   assert.equal(lit.match(/<image /g)?.length, a.layout.items.length + 1);
   assert.doesNotMatch(dark, /agent-core/);
-  assert.match(lit, new RegExp(`class="agent-core" href="/web/${a.layout.core.file!.replace(/\./g, "\\.")}"`));
+  assert.ok(lit.includes(`<image class="agent-core" href="/web/${a.layout.core.file}"`), "the core's gold layer from the web build");
   assert.doesNotMatch(lit, /style=|<script|on[a-z]+=/i, "nothing the record pages' policy refuses");
   assert.match(lit, /aria-hidden="true"/);
   assert.equal(agentSvg(kit, { seed, version: kit.version + 1, fittings: 0, lit: false }), null, "a version this kit does not hold draws nothing");
