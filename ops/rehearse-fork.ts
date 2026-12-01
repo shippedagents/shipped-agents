@@ -39,7 +39,7 @@ import { checkReport } from "../src/envelope.ts";
 import { silenceSplit, withBondAfterFunding } from "../src/jobs.ts";
 import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
-import { scriptedDriver, type Step } from "../src/model.ts";
+import { scriptedDriver, type Driver, type Step } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { engagementTypedData, readRegistry } from "../src/registry.ts";
 import { messageHash, seatMessage } from "../src/seats.ts";
@@ -295,7 +295,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     },
   },
   {
-    // The desk keeps one pool agent (src/agents.ts `keep`): two jobs at once share its float.
+    // The desk keeps one pool agent (src/agents.ts `keep`): two jobs at once share its float, and it bonds and works one at a time.
     name: "jobs-at-once",
     async run() {
       const pairs = [[fresh(), fresh()], [fresh(), fresh()]] as const;
@@ -315,18 +315,19 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       for (const j of jobs) assert.equal((await deed(j.jobId)).balance, 0n);
       for (const [i, j] of jobs.entries()) await shipped(pairs[i]![0]).jobs.fund(j.jobId, agreementOf(j.accepted));
       await app.worker.tick();
-      for (const j of jobs) {
-        assert.deepEqual(ledgerOf(agent.id, j.taskId).filter((p) => p.kind === "bond").map((p) => [p.amount, p.status]), [["1000000", "settled"]], "each bond came out of the one float once its client funded");
-        assert.equal((await deed(j.jobId)).balance, 11_000_000n);
-      }
-      assert.equal(await floorNeed(), Number(formatUnits(float - (await usdgOf(agentAddress)), 6)), "the funding list asks for the two locked bonds and what the runs spent");
+      const bonded = jobs.map((j) => ledgerOf(agent.id, j.taskId).filter((p) => p.kind === "bond").map((p) => [p.amount, p.status]));
+      assert.deepEqual(bonded, [[["1000000", "settled"]], []], "the agent bonds the job it can start at once, and the other waits unbonded");
+      assert.deepEqual(await Promise.all(jobs.map(async (j) => (await deed(j.jobId)).balance)), [11_000_000n, 10_000_000n]);
+      assert.ok(app.store.tasks.get(jobs[1]!.taskId)!.notice?.startsWith("The agent is finishing other work."), "the waiting client is told why");
+      assert.equal(await floorNeed(), Number(formatUnits(float - (await usdgOf(agentAddress)), 6)), "the funding list asks for the locked bond and what the run spent");
       let together = 0;
       await until(async () => {
         await app.worker.tick();
-        together = Math.max(together, jobs.filter((j) => ["working", "delivered"].includes(state(j.taskId))).length);
+        together = Math.max(together, jobs.filter((j) => state(j.taskId) === "working").length);
         return jobs.every((j) => state(j.taskId) === "delivered");
       }, "both jobs' deliveries");
-      assert.equal(together, 2, "both jobs were in flight together");
+      assert.ok(together <= 1, "one job at work at a time, each bonded as it started");
+      assert.deepEqual(jobs.map((j) => ledgerOf(agent.id, j.taskId).filter((p) => p.kind === "bond").length), [1, 1]);
       for (const [i, j] of jobs.entries()) await shipped(pairs[i]![1]).jobs.accept(j.jobId, "Rehearsal accepted.");
       for (const j of jobs) await drive(j.taskId, "paid", "both collections and sweeps");
       const feeBps = BigInt((await deed(jobs[0]!.jobId)).feeBps);
@@ -346,7 +347,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       }
       assert.deepEqual(reverted, [], "none of the agent's transactions reverted");
       await publicHolds(agent.id, jobs.flatMap((j) => ledgerOf(agent.id, j.taskId).map((p) => p.tx)));
-      return `two jobs opened on agent ${agent.id} at once with nothing locked; once both were funded, both bonds (${usdg(2_000_000n)}) came out of one float and the funding list asked for them back; in flight together, delivered and accepted; one withdrawal from Shipped and one sweep each, ${usdg(20_000_000n - 2n * ((11_000_000n * feeBps) / 10_000n))} to revenue, no transaction reverted`;
+      return `two jobs opened on agent ${agent.id} at once with nothing locked; once both were funded, the agent bonded the first and the second waited unbonded until the first was delivered, then took its bond (${usdg(1_000_000n)} each from one float, the funding list asking for the locked one back); both delivered and accepted; one withdrawal from Shipped and one sweep each, ${usdg(20_000_000n - 2n * ((11_000_000n * feeBps) / 10_000n))} to revenue, no transaction reverted`;
     },
   },
   {
@@ -538,9 +539,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       await treasury();
       const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury };
       const before = await moneyOf(wallets);
-      const closed = await openJob(client, reviewer.address, { fundIt: false, seconds: 3_740 });
-      const rejected = await openJob(client, reviewer.address, { fundIt: false, seconds: 4_400 });
-      const lapsed = await openJob(client, reviewer.address, { fundIt: false, seconds: 4_400 });
+      const closed = await openJob(client, reviewer.address, { fundIt: false });
+      const rejected = await openJob(client, reviewer.address, { fundIt: false, seconds: 3 * 86_400 + 660 });
+      const lapsed = await openJob(client, reviewer.address, { fundIt: false, seconds: 3 * 86_400 + 660 });
       for (const j of [closed, rejected, lapsed]) assert.equal((await deed(j.jobId)).balance, 0n, "the job holds nothing");
       await app.worker.tick();
       assert.equal(state(closed.taskId), "awaiting_funds", "with time left for the work, the job waits");
@@ -596,6 +597,66 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     },
   },
   {
+    // The agent is busy with a long run when two jobs are funded on time. Neither gets a bond while it waits. The one
+    // whose fund-by time passes first is given up with only its price moving back; the other is bonded once the agent
+    // is free, and done.
+    name: "job-queued",
+    async run() {
+      const [runner, early, late, reviewer] = [fresh(), fresh(), fresh(), fresh()];
+      await fund(runner.address, "0", "5");
+      await fund(early.address, "1", "20");
+      await fund(late.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      hold();
+      try {
+        const commissioned = (await call("/v1/quotes", run(runner.address, `Sign up and make a first paid call using only the public docs. ${HOLD}`))) as Quoted;
+        const runId = ((await (await payQuote(runner, commissioned, await sign(runner, commissioned))).json()) as { task: { id: string } }).task.id;
+        await until(() => {
+          void app.worker.tick();
+          return holding.held;
+        }, "the long run to start");
+        const wallets = { early: early.address, late: late.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury };
+        const before = await moneyOf(wallets);
+        // The desk takes both: the run's two hours and the first job's leave the second time to start before its fund-by.
+        const first = await openJob(early, reviewer.address);
+        const second = await openJob(late, reviewer.address, { seconds: 18_000 });
+        await until(async () => {
+          await app.worker.tick();
+          return [first, second].every((j) => app.store.tasks.get(j.taskId)!.notice?.startsWith("The agent is finishing other work.") ?? false);
+        }, "both jobs to wait for the agent");
+        for (const j of [first, second]) {
+          assert.deepEqual(ledgerOf(agent.id, j.taskId), [], "no bond while the job waits");
+          assert.equal((await deed(j.jobId)).balance, 10_000_000n, "the job holds the client's price alone");
+        }
+        const fundBy = (second.quote.terms.review as unknown as { fundBy: number }).fundBy;
+        await travel(fundBy - nowS() + 120);
+        await drive(second.taskId, "refunded", "the agent to give up the job it could not start in time");
+        const given = app.store.tasks.get(second.taskId)!;
+        assert.equal(given.outcome, "conceded");
+        assert.match(given.error!, /^The agent was still finishing other work by the time it takes the job, so it posted no bond and gave the job up\./);
+        assert.deepEqual([(await deed(second.jobId)).ruling, (await deed(second.jobId)).balance], [RULING.conceded, 10_000_000n], "conceded with the price alone in it");
+        holding.letGo();
+        await until(async () => {
+          await app.worker.tick();
+          return state(runId) !== "working";
+        }, "the long run to end");
+        await drive(first.taskId, "delivered", "the job bonded once the agent was free");
+        assert.deepEqual(ledgerOf(agent.id, first.taskId).filter((p) => p.kind === "bond").map((p) => [p.amount, p.status]), [["1000000", "settled"]]);
+        await shipped(reviewer).jobs.accept(first.jobId, "Rehearsal accepted.");
+        await drive(first.taskId, "paid", "the collection and the sweep");
+        await shipped(late).jobs.collect();
+        const change = moved(before, await moneyOf(wallets));
+        const fee = (11_000_000n * BigInt((await deed(first.jobId)).feeBps)) / 10_000n;
+        assert.deepEqual(change, { early: -10_000_000n, late: 0n, agent: -1_000_000n, reviewer: 0n, treasury: fee }, "the job given up moved nothing but its price back");
+        return `the agent was busy with a run when jobs ${first.jobId} and ${second.jobId} were funded on time; neither got a bond while it waited. Job ${second.jobId}'s fund-by time passed first and it was given up with only its 10 USDG price moving back (client ${usdg(change.late!)}); once the run ended, job ${first.jobId} was bonded, delivered and accepted: client ${usdg(change.early!)}, agent ${usdg(change.agent!)} (the dataset), treasury ${usdg(change.treasury!)}`;
+      } finally {
+        // A run left held would keep the agent busy for every scenario after this one.
+        holding.letGo();
+      }
+    },
+  },
+  {
     // The client funds the price after the time its terms give for funding: the agent posts nothing and gives the job up.
     name: "job-funded-late",
     async run() {
@@ -603,10 +664,11 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       await fund(client.address, "1", "20");
       await fund(reviewer.address, "1", "0");
       await treasury();
-      const { quote, accepted, taskId, jobId } = await openJob(client, reviewer.address, { fundIt: false, seconds: 3_740 });
+      const { quote, accepted, taskId, jobId } = await openJob(client, reviewer.address, { fundIt: false });
       const fundBy = (quote.terms.review as unknown as { fundBy: number }).fundBy;
       assert.equal(fundBy, quote.terms.deadline! - app.config.minWorkSeconds);
-      await travel(fundBy - nowS() + 60);
+      // Inside the minute in which the desk still looks at when a payment landed: the block decides.
+      await travel(fundBy - nowS() + 30);
       const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury };
       const before = await moneyOf(wallets);
       await shipped(client).jobs.fund(jobId, agreementOf(accepted));
@@ -619,7 +681,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(moved(before, await moneyOf(wallets)), { client: 0n, agent: 0n, reviewer: 0n, treasury: 0n }, "the client ends with exactly its price, the agent with exactly what it had");
       assert.deepEqual(ledgerOf(agent.id, taskId), [], "no bond was posted");
       assert.equal(app.store.tasks.lapsed(client.address), 0);
-      return `job ${jobId} had to be funded by ${new Date(fundBy * 1000).toISOString()} (its deadline less ${app.config.minWorkSeconds} s); the client funded ${usdg(10_000_000n)} a minute later, the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG`;
+      return `job ${jobId} had to be funded by ${new Date(fundBy * 1000).toISOString()} (its deadline less ${app.config.minWorkSeconds} s); the client funded ${usdg(10_000_000n)} 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG`;
     },
   },
   {
@@ -635,31 +697,123 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const before = await moneyOf(wallets);
       const { quote, taskId, jobId } = await openJob(client, reviewer.address, { fundIt: false });
       const paid = 10_500_000n;
-      const wallet = createWalletClient({ account: client, chain, transport: http(LOCAL) });
-      await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: USDG, abi: deedsAbi, functionName: "approve", args: [DEEDS, paid] }) });
-      await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: DEEDS, abi: deedsAbi, functionName: "fund", args: [BigInt(jobId), paid] }) });
+      await fundRaw(client, jobId, paid);
       await drive(taskId, "delivered", "the job's delivery");
       assert.equal((await deed(jobId)).balance, paid + 1_000_000n, "the agent posted its bond on top");
       await travel(quote.terms.deadline! + quote.terms.review!.window - nowS() + 120);
       await drive(taskId, "refunded", "the default settlement and the payback");
       const ruled = await deed(jobId);
       const split = defaultSplit(paid + 1_000_000n, ruled.remainderBps, ruled.feeBps);
-      const owe = split.worker + split.treasury - 1_000_000n;
+      const back = paybackFor(paid + 1_000_000n, 10_000_000n, 1_000_000n, ruled.remainderBps, ruled.feeBps);
       const task = app.store.tasks.get(taskId)!;
       assert.equal(task.outcome, "silence");
-      assert.match(task.error!, new RegExp(`The agent paid you back the difference, ${formatUnits(owe, 6).replace(".", "\\.")} USDG, in 0x[0-9a-f]{64}\\.$`));
+      assert.match(task.error!, new RegExp(`The agent paid you back the difference, less Shipped's fee on what you paid beyond the price, ${formatUnits(back.owe, 6).replace(".", "\\.")} USDG, in 0x[0-9a-f]{64}\\.$`));
       const book = ledgerOf(agent.id, taskId);
-      assert.deepEqual(book.filter((p) => p.kind === "refund").map((p) => [p.amount, p.status, p.to]), [[owe.toString(), "settled", client.address]]);
+      assert.deepEqual(book.filter((p) => p.kind === "refund").map((p) => [p.amount, p.status, p.to]), [[back.owe.toString(), "settled", client.address]]);
       assert.equal(settlementOf(taskId)!.revenue, "0");
-      assert.equal(settlementOf(taskId)!.bond_back, (split.worker - owe).toString(), "the agent kept its bond less Shipped's fee");
+      assert.equal(settlementOf(taskId)!.bond_back, (back.core - back.coreFee).toString(), "the agent kept its bond less Shipped's fee and the split's rounding");
       const report = accountsOf({ config: app.config, store: app.store, books: app.books }).report(periodOf({}), { task: taskId });
       const line = (item: string, label: string | null = null) => report.tasks[0]!.lines.find((l) => l.item === item && l.label === label)?.amount ?? null;
-      assert.deepEqual([line("refunded", "made_good"), line("made_good"), line("bond_lost"), line("revenue")], [formatUnits(owe, 6), null, formatUnits(split.treasury, 6), null], "the payback comes out of the credit; the agent's cost is Shipped's fee on its bond");
+      assert.deepEqual([line("refunded", "made_good"), line("made_good"), line("bond_lost"), line("revenue")], [formatUnits(back.owe, 6), null, formatUnits(1_000_000n - back.core + back.coreFee, 6), null], "the payback comes out of the credit; the agent's cost is Shipped's fee on its bond and the rounding");
       await shipped(client).jobs.collect();
       const change = moved(before, await moneyOf(wallets));
-      assert.deepEqual(change, { client: 0n, agent: -1_000_000n - (1_000_000n - (split.worker - owe)), reviewer: 0n, treasury: split.treasury, revenue: 0n }, "the client ends with everything it paid");
+      assert.deepEqual(change, { client: 1_000_000n - back.core - back.extraFee, agent: -1_000_000n - (1_000_000n - back.core + back.coreFee), reviewer: 0n, treasury: split.treasury, revenue: 0n }, "the client ends with its price, and what it paid beyond it less Shipped's fee on that part");
       assert.equal(app.store.tasks.lapsed(client.address), 1);
-      return `the client funded job ${jobId} with ${usdg(paid)}, ${usdg(paid - 10_000_000n)} over the price; the agent posted its bond, delivered, and nobody ruled: the split credited the agent ${usdg(split.worker)}, and the agent paid the client back ${usdg(owe)} so it kept its ${usdg(1_000_000n)} bond less Shipped's fee and nothing more: client ${usdg(change.client!)}, agent ${usdg(change.agent!)} (dataset and ${usdg(1_000_000n - (split.worker - owe))} of its bond), reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}`;
+      return `the client funded job ${jobId} with ${usdg(paid)}, ${usdg(paid - 10_000_000n)} over the price; the agent posted its bond, delivered, and nobody ruled: the split credited the agent ${usdg(split.worker)}, and the agent paid the client back ${usdg(back.owe)}: its share of the ${usdg(paid - 10_000_000n)} less Shipped's ${usdg(back.extraFee)} fee on it. Client ${usdg(change.client!)} (that fee, less the split's rounding in its favour), agent ${usdg(change.agent!)} (dataset and ${usdg(1_000_000n - back.core + back.coreFee)} of its bond), reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}`;
+    },
+  },
+  {
+    // The client pays 1,000 USDG beyond a 10 USDG price, far more than the agent holds. The job holds its price and more
+    // than the bond, so the work starts with no bond posted. Nobody rules. The agent pays back out of what the settlement
+    // credited it: the price's share whole, and the share of the 1,000 less Shipped's fee on that part.
+    name: "job-overfunded-far",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "1010");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury, revenue };
+      const before = await moneyOf(wallets);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address, { fundIt: false });
+      const paid = 1_010_000_000n;
+      await fundRaw(client, jobId, paid);
+      await drive(taskId, "delivered", "the job's delivery");
+      assert.deepEqual(ledgerOf(agent.id, taskId).filter((p) => p.kind === "bond"), [], "no bond posted");
+      const float = await usdgOf(agentAddress);
+      assert.ok(float < paid - 10_000_000n, "the agent holds less than the client paid beyond the price");
+      await travel(quote.terms.deadline! + quote.terms.review!.window - nowS() + 120);
+      await drive(taskId, "refunded", "the default settlement and the payback");
+      const ruled = await deed(jobId);
+      const split = defaultSplit(paid, ruled.remainderBps, ruled.feeBps);
+      const back = paybackFor(paid, 10_000_000n, 0n, ruled.remainderBps, ruled.feeBps);
+      assert.ok(back.owe > float, "the payback is more than the agent held before the settlement");
+      assert.deepEqual(ledgerOf(agent.id, taskId).filter((p) => p.kind === "refund").map((p) => [p.amount, p.status]), [[back.owe.toString(), "settled"]]);
+      await shipped(client).jobs.collect();
+      const change = moved(before, await moneyOf(wallets));
+      assert.deepEqual(change, { client: -back.extraFee, agent: -1_000_000n - back.coreFee, reviewer: 0n, treasury: split.treasury, revenue: 0n }, "the agent is down the dataset and Shipped's fee on the price's share, nothing more");
+      return `the client funded job ${jobId} with ${usdg(paid)} against a 10 USDG price while the agent held ${usdg(float)}; nobody ruled, the split credited the agent ${usdg(split.worker)}, and it paid the client back ${usdg(back.owe)} out of that: client ${usdg(change.client!)} (Shipped's fee on the share of the 1,000), agent ${usdg(change.agent!)} (dataset and ${usdg(back.coreFee)}, Shipped's fee on the price's share), reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}`;
+    },
+  },
+  {
+    // As job-overfunded-far, with the agent's float taken down to 0.05 USDG before the settlement: the payback still
+    // completes, paid from what the settlement credited the agent.
+    name: "job-overfunded-dry",
+    async run() {
+      const [client, reviewer, sink] = [fresh(), fresh(), fresh()];
+      await fund(client.address, "1", "210");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address, { fundIt: false });
+      const paid = 210_000_000n;
+      await fundRaw(client, jobId, paid);
+      await drive(taskId, "delivered", "the job's delivery");
+      const asAgent = createWalletClient({ account: agentAddress, chain, transport: http(LOCAL) });
+      await pub.waitForTransactionReceipt({ hash: await asAgent.writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [sink.address, (await usdgOf(agentAddress)) - 50_000n] }) });
+      const wallets = { client: client.address, agent: agentAddress, treasury: shippedTreasury, revenue };
+      const before = await moneyOf(wallets);
+      assert.equal(before.agent, 50_000n);
+      await travel(quote.terms.deadline! + quote.terms.review!.window - nowS() + 120);
+      await drive(taskId, "refunded", "the default settlement and the payback");
+      const ruled = await deed(jobId);
+      const split = defaultSplit(paid, ruled.remainderBps, ruled.feeBps);
+      const back = paybackFor(paid, 10_000_000n, 0n, ruled.remainderBps, ruled.feeBps);
+      assert.deepEqual(ledgerOf(agent.id, taskId).filter((p) => p.kind === "refund").map((p) => [p.amount, p.status]), [[back.owe.toString(), "settled"]]);
+      await shipped(client).jobs.collect();
+      const change = moved(before, await moneyOf(wallets));
+      assert.deepEqual(change, { client: split.client + back.owe, agent: -back.coreFee, treasury: split.treasury, revenue: 0n });
+      assert.equal(await usdgOf(agentAddress), 50_000n - back.coreFee);
+      return `with ${usdg(paid - 10_000_000n)} paid beyond the price and the agent holding ${usdg(50_000n)}, the settlement credited the agent ${usdg(split.worker)} and it paid the client back ${usdg(back.owe)} from that; the agent ends with ${usdg(50_000n - back.coreFee)}, down Shipped's ${usdg(back.coreFee)} fee on the price's share, and the client gets ${usdg(split.client + back.owe)} of its ${usdg(paid)}`;
+    },
+  },
+  {
+    // The client funds the price and the desk does not run. After the deadline its reviewer rules that the job cannot be
+    // judged, which settles it at its default split. When the desk runs again the agent pays its share back, as after a
+    // silence, and the settlement is booked.
+    name: "job-invalid-early",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury, revenue };
+      const before = await moneyOf(wallets);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address);
+      await travel(quote.terms.deadline! - nowS() + 120);
+      await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: reviewer, chain, transport: http(LOCAL) }).writeContract({ address: DEEDS, abi: deedsAbi, functionName: "ruleInvalid", args: [BigInt(jobId), "Nothing was delivered to judge."] }) });
+      const ruled = await deed(jobId);
+      assert.deepEqual([ruled.ruling, ruled.remainderBps, ruled.balance], [RULING.invalid, 909, 10_000_000n]);
+      await drive(taskId, "refunded", "the agent to pay the client back");
+      const task = app.store.tasks.get(taskId)!;
+      assert.equal(task.outcome, "invalid");
+      const back = paybackFor(10_000_000n, 10_000_000n, 0n, ruled.remainderBps, ruled.feeBps);
+      assert.match(task.error!, new RegExp(`^The reviewer ruled that the job cannot be judged before the agent posted its bond, .* ${formatUnits(back.owe, 6).replace(".", "\\.")} USDG, in 0x[0-9a-f]{64}`));
+      assert.deepEqual(ledgerOf(agent.id, taskId).filter((p) => p.kind === "refund").map((p) => [p.amount, p.status]), [[back.owe.toString(), "settled"]]);
+      assert.deepEqual([settlementOf(taskId)!.bond, settlementOf(taskId)!.credit, settlementOf(taskId)!.revenue], ["0", (back.owe - back.coreFee).toString(), "0"], "booked among the settlements");
+      await shipped(client).jobs.collect();
+      const change = moved(before, await moneyOf(wallets));
+      assert.deepEqual(change, { client: 0n, agent: -back.coreFee, reviewer: 0n, treasury: back.coreFee, revenue: 0n });
+      assert.equal(app.store.tasks.lapsed(client.address), 0);
+      return `the client funded job ${jobId} with ${usdg(10_000_000n)} and the desk did not run; after the deadline its reviewer ruled that the job cannot be judged, which settled it at 909 bps; the agent paid the client back ${usdg(back.owe)}: client ${usdg(change.client!)}, agent ${usdg(change.agent!)}, reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}; booked among the settlements, not counted against the client`;
     },
   },
   {
@@ -1184,7 +1338,25 @@ const quiet = (): Logger => {
   return self;
 };
 
-const desk = await openDesk(config, { webDir: join(dataDir, "no-web"), logger: quiet(), scripted: { driver: scriptedDriver(script), screen: ({ policy }) => rulesOnly(policy), net: () => partner } });
+/** A run whose brief carries HOLD waits until the scenario lets it go, and keeps the agent busy meanwhile. */
+const HOLD = "Hold the agent on this run.";
+const holding = { gate: Promise.resolve(), letGo: () => {}, held: false };
+const hold = () => {
+  holding.gate = new Promise((resolve) => (holding.letGo = resolve));
+  holding.held = false;
+};
+const scripted = scriptedDriver(script);
+const driver: Driver = {
+  ...scripted,
+  async run(run) {
+    if (run.prompt.includes(HOLD)) {
+      holding.held = true;
+      await holding.gate;
+    }
+    return scripted.run(run);
+  },
+};
+const desk = await openDesk(config, { webDir: join(dataDir, "no-web"), logger: quiet(), scripted: { driver, screen: ({ policy }) => rulesOnly(policy), net: () => partner } });
 const app = desk.booted;
 const server = serve({ fetch: app.app.fetch, port: API_PORT });
 const reader = readRegistry(pub, registry);
@@ -1286,7 +1458,8 @@ const movesOf = async (taskId: string) => {
 };
 
 const run = (client: Address, brief = "Sign up and make a first paid call using only the public docs.") => ({ product: "run", client, docsUrl: "https://docs.example.com/start", brief });
-const job = (client: Address, reviewer: Address, { brief = "Collect the dataset and summarize it in one page.", seconds = 7_200, amount = "10" } = {}) => ({ product: "job", client, title: "Rehearsal job", brief, amount, deadline: nowS() + seconds, reviewer });
+// Three days away by default: the desk takes a job only if the agent's other accepted work leaves time to start it.
+const job = (client: Address, reviewer: Address, { brief = "Collect the dataset and summarize it in one page.", seconds = 3 * 86_400, amount = "10" } = {}) => ({ product: "job", client, title: "Rehearsal job", brief, amount, deadline: nowS() + seconds, reviewer });
 type Accepted = { task: { id: string; engagementId: string }; fund: { jobId: string; agreement: { amount: string; reviewers: string[]; worker: string; notAfter: number; maxReviewerFee: string; minWorkerBond: string; bondAfterFunding?: boolean; silenceReturnsBond?: boolean } } };
 const agreementOf = (accepted: Accepted) => ({ ...accepted.fund.agreement, amount: BigInt(accepted.fund.agreement.amount), maxReviewerFee: BigInt(accepted.fund.agreement.maxReviewerFee), minWorkerBond: BigInt(accepted.fund.agreement.minWorkerBond) });
 
@@ -1338,6 +1511,20 @@ const defaultSplit = (escrow: bigint, bps: number, feeBps: number) => {
   const share = (escrow * BigInt(bps)) / 10_000n;
   const fee = (share * BigInt(feeBps)) / 10_000n;
   return { client: escrow - share, worker: share - fee, treasury: fee };
+};
+/** The payback a default split leaves owed, worked out here apart from the desk's code: the share of the price and the posted bond beyond that bond, and the share of anything beyond them less Shipped's fee on that part. */
+const paybackFor = (escrow: bigint, price: bigint, posted: bigint, bps: number, feeBps: number) => {
+  const share = (escrow * BigInt(bps)) / 10_000n;
+  const core = ((escrow < price + posted ? escrow : price + posted) * BigInt(bps)) / 10_000n;
+  const fee = (share * BigInt(feeBps)) / 10_000n;
+  const coreFee = (core * BigInt(feeBps)) / 10_000n;
+  return { owe: (core > posted ? core - posted : 0n) + (share - core) - (fee - coreFee), core, coreFee, extraFee: fee - coreFee };
+};
+/** Pays `amount` into a job straight on the registry, with no check, as a client that skips the library can. */
+const fundRaw = async (client: PrivateKeyAccount, jobId: string, amount: bigint) => {
+  const wallet = createWalletClient({ account: client, chain, transport: http(LOCAL) });
+  await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: USDG, abi: deedsAbi, functionName: "approve", args: [DEEDS, amount] }) });
+  await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: DEEDS, abi: deedsAbi, functionName: "fund", args: [BigInt(jobId), amount] }) });
 };
 /** The job's split as the operator's accounts booked it. */
 const settlementOf = (taskId: string) => app.store.db.prepare("select * from job_settlements where task_id = ?").get(taskId) as Record<string, string> | undefined;
