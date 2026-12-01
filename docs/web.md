@@ -18,7 +18,7 @@ the reader's own wallet.
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
-| `/work` | The hires, seats and listings this browser started or opened |
+| `/work` | What the connected wallet holds on the desk, read with one signature when you ask (`GET /v1/hires`), then the hires, seats and listings this browser remembers that the desk did not list. Every item the desk lists is added to the browser's list, so the next visit shows it without signing |
 
 ## The build sheet
 
@@ -272,6 +272,8 @@ of the build it serves.
 - `test/web-figure.test.ts`: the figure's parts, plates, labels, dial and state for each kind of build and hire, a
   blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
   brief, a job's title and a run's docs address never do.
+- `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
+  starting again clears the kept builds and keeps every saved hire.
 - `test/web-drafts.test.ts`: links read per product and held to range, an empty build told what a link set and a
   full one asked, a stored build held to what the page can show, each tab's own build and the copy kept for later,
   a signed or hired build never quoted twice, and starting again keeping every saved hire.

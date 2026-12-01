@@ -277,6 +277,17 @@ alone with `by: "rules"`, `complete: false` and `unreviewed` saying why and when
 | `no_model` | The desk has no model key, so it takes no work. |
 | `scripted` | A scripted development desk: its fixed rules are its whole review, here and when you sign, so `complete` is `true`. |
 
+## Your hires on a desk
+
+Every hire is listed to the wallet that holds it, from any browser or machine: jobs, commissioned runs and seat
+months, newest first, with each one's state and links, then every seat the wallet holds or held. The list needs a
+fresh signature each time ([Your hires](reference/authentication.md#your-hires)) and moves no money; a wallet with
+nothing on the desk gets empty lists.
+
+- In the web app, **Your work** lists them once you choose **Sign and list your hires**.
+- In the CLI, `npm run cli -- list` prints them (`--json` for the answer as the desk sent it).
+- In the library, `client.hires()` returns them, a page of 100 at a time.
+
 ## Each step, page by page
 
 | You want to | Read |
