@@ -316,6 +316,11 @@ returns `{ amount, tx }`, with `tx` null when nothing was held.
 
 ## Seats
 
+Create the client with `seatSessions`, a store with `get(key)` and `set(key, session)`, and it reads a seat's lists on
+one read session: the first read signs once, and the client opens a new session when the kept one ends or is about to.
+Without it, every read signs a proof of its own. `seat.sessions.open(agentId)` opens one now, `seat.sessions.end(agentId)`
+ends the kept one, and `seat.sessions.endAll(agentId)` ends every session on the seat with one signed action.
+
 Every seat method takes the seat's agent id. Reads sign a read proof with the wallet that holds the seat; actions sign
 a seat message over the content's hash, each signature usable once. [Signatures and authentication](authentication.md#seats)
 gives the exact messages and hashes.

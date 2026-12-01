@@ -346,6 +346,31 @@ as `?wallet=…&at=…&signature=…`. The window is five minutes and a proof ca
 hold the seat gets `403 not_the_holder`, and a seat that is being released, or has been, `404 no_seat`; the other
 refusals are as for a report.
 
+### Read sessions
+
+One signature opens a read session on a seat for the wallet that holds it. `POST /v1/seats/{agentId}/sessions` with
+`{ at, nonce, signature }`, signed over five lines:
+
+```text
+Shipped Agents
+Read seat <agentId> for 8 hours
+Desk <publicUrl>
+At <unix seconds>
+Nonce <16 to 64 letters, digits, - or _>
+```
+
+The answer is `{ token, expiresAt, agentId, wallet, hours }`. Send the token as `X-Seat-Session` in place of a read
+proof on `GET /v1/seats/{agentId}`, `/messages`, `/messages/{taskId}`, `/contacts`, `/schedules`, `/usage` and
+`/notes`. It never opens a note's text, the notebook export or anything that acts. It reads until `expiresAt`, eight
+hours after the signed time, unless it is ended first:
+
+- `POST /v1/seats/{agentId}/sessions/end` with the token in `X-Seat-Session` ends that session.
+- `POST /v1/seats/{agentId}/sessions/end-all`, a seat action over `hashJson({ action: "sessions.end" })`, ends every one.
+- A seat that changes hands ends them all.
+
+A refused session answers `401` with `session_expired`, `session_ended` or `session_unknown`
+([Who can read what](../hire/privacy.md#read-sessions-on-a-seat)).
+
 ### Act on a seat
 
 Every change to a seat is one signed action: three lines naming the seat, the time and a hash of exactly what is asked.
@@ -624,6 +649,7 @@ smart account before it signs a quote. In the `X-Wallet` headers, a signature sh
 | x402 authorization | Until its `validBefore`, at most 300 seconds after signing | Once: USDG consumes its nonce, and a paid quote returns its task |
 | Report or seat read | While `At` is within five minutes of the desk's clock | Any number of times in that window |
 | A wallet's list of its hires | While `At` is within two minutes of the desk's clock | Once per nonce |
+| Opening a read session on a seat | While `At` is within ten minutes of the desk's clock | Once; the session then reads for eight hours, until it is ended, or until the seat changes hands |
 | Seat action, catalog submission or withdrawal | While the time is within ten minutes of the desk's clock | Once |
 | Catalog payee statement | Until its `deadline`, at most seven days ahead | Once |
 | Operator request | While `At` is within a minute of the desk's clock | Once per nonce |
