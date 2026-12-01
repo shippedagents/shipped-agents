@@ -686,7 +686,8 @@ it("the build sheet: steps in any order, answers kept across engagements, proble
   await openStep(page, "terms");
   assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "10", "another engagement resets nothing");
   await openStep(page, "skills");
-  await page.getByText("takes no skills of your choosing").waitFor();
+  await page.getByText("The job loads exactly the skills you pick, at the version shown, and no others.", { exact: false }).waitFor();
+  await page.getByText(/^0 of 20 catalog skills chosen\.$/).waitFor();
 
   const first = await getQuote(page);
   await openStep(page, "terms");
