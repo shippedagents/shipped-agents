@@ -778,6 +778,92 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await context.close();
 });
 
+it("a link changes the build only when the client chooses: an empty build shows what the link set, a build with anything in it is asked, and a link sets only its own product's terms", async () => {
+  const stranger = privateKeyToAccount(generatePrivateKey()).address;
+  const { page, problems, context } = await world.open();
+  const arrive = async (fragment: string) => {
+    await page.goto("about:blank");
+    await page.goto(`${DESK}/hire#${fragment}`);
+    await page.locator("#step-engagement").waitFor();
+  };
+  await arrive("product=job&amount=10&reviewer=council");
+  const told = page.getByRole("status").filter({ hasText: "This link set your build" });
+  assert.match((await told.textContent()) ?? "", /EngagementA job.*Price10 USDG/);
+  await told.getByRole("button", { name: "Done" }).click();
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Market scan of x402 sellers");
+  await page.getByLabel("Brief", { exact: true }).fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
+
+  const changing = `product=job&reviewer=${stranger}&report=public&amount=500`;
+  await arrive(changing);
+  const ask = page.getByRole("alert").filter({ hasText: "This link would change your build" });
+  const said = (await ask.textContent()) ?? "";
+  assert.match(said, /Price500 USDG \(now 10 USDG\)/);
+  assert.match(said, new RegExp(`Reviewer${stranger} \\(now Shipped's council\\)`));
+  await ask.getByRole("button", { name: "Keep my build" }).click();
+  await openStep(page, "terms");
+  assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "10", "kept as it was");
+
+  await arrive(changing);
+  await page.getByRole("alert").getByRole("button", { name: "Use this link" }).click();
+  await openStep(page, "terms");
+  assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "500");
+  assert.equal(await page.getByLabel("Reviewer wallet").inputValue(), stranger);
+  await openStep(page, "brief");
+  assert.match(await page.getByLabel("Brief", { exact: true }).inputValue(), /five largest/, "what the client wrote stays");
+
+  await arrive(`product=seat&reviewer=${stranger}&amount=900&payees=${stranger}`);
+  const seatOffer = page.getByRole("alert").filter({ hasText: "This link would change your build" });
+  assert.deepEqual(await seatOffer.locator("dt").allTextContents(), ["Engagement"], "a seat link sets no job or run terms");
+  await seatOffer.getByRole("button", { name: "Use this link" }).click();
+  await openStep(page, "engagement");
+  await page.getByRole("radio", { name: /^A job / }).check();
+  await openStep(page, "terms");
+  assert.equal(await page.getByLabel("Price", { exact: true }).inputValue(), "500", "the seat link's price was never read");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("two tabs never sign or pay for the same build twice, and a signed hire is reachable from the build sheet in either", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const a = await world.open({ wallet: client });
+  await fillRun(a.page);
+  const b = await world.open({ wallet: client, tab: a.context });
+  await b.page.goto(`${DESK}/hire`);
+  await heading(b.page, "Commission a run");
+  const quotes = () => Number((world.store.db.prepare("select count(*) as n from quotes where client = ?").get(client.account.address) as { n: number }).n);
+
+  await getQuote(a.page);
+  // The desk cannot be reached while tab A pays, after its wallet signed: a signed hire with nothing recorded.
+  const cut = (route: { abort: (code: string) => Promise<void> }) => route.abort("failed");
+  await a.page.route("http://desk.test/v1/quotes/*/pay", cut);
+  await reviewAndSign(a.page);
+  await a.page.getByRole("button", { name: "Try again" }).waitFor({ timeout: 60_000 });
+  await a.page.unroute("http://desk.test/v1/quotes/*/pay", cut);
+  assert.equal(quotes(), 1);
+
+  await b.page.reload();
+  await heading(b.page, "Commission a run");
+  const waiting = b.page.getByRole("status").filter({ hasText: "Signed and not finished" });
+  await waiting.getByRole("link", { name: /^Commissioned run of docs\.example\.com$/ }).waitFor();
+  await openStep(b.page, "review");
+  await b.page.getByRole("button", { name: "Get a quote" }).click();
+  await b.page.getByRole("alert").filter({ hasText: "You signed this build already" }).waitFor();
+  assert.equal(quotes(), 1, "no second quote for a build signed in the other tab");
+
+  await a.page.getByRole("button", { name: "Try again" }).click();
+  await taskId(a.page);
+  await b.page.getByRole("button", { name: "Get a quote" }).click();
+  const hired = b.page.getByRole("alert").filter({ hasText: "You hired this build already" });
+  await hired.waitFor();
+  assert.equal(quotes(), 1);
+  await hired.getByRole("button", { name: "Hire it again" }).click();
+  await b.page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
+  assert.equal(quotes(), 2, "a second hire only when the client asks for one");
+  assert.deepEqual([...a.problems, ...b.problems], []);
+  await a.context.close();
+});
+
 it("a desk that takes no work says so on entry and asks for no quote, and the build sheet still fills in", async () => {
   const { page, problems, context } = await world.open();
   await page.route(`${DESK}/v1/config`, async (route) => {

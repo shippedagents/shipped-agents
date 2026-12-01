@@ -109,6 +109,14 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const heads = useRef<Partial<Record<StepKey, HTMLButtonElement | null>>>({});
 
   useEffect(() => keepDraft(build), [build]);
+  // The last keystroke is kept even when the tab is left before the effect above runs.
+  const latest = useRef(build);
+  latest.current = build;
+  useEffect(() => {
+    const keep = () => keepDraft(latest.current);
+    addEventListener("pagehide", keep);
+    return () => removeEventListener("pagehide", keep);
+  }, []);
   const first = useRef(true);
   // The address bar always holds the link that reopens this build, and an earlier form's address becomes it.
   const link = `/hire${build.renew ? `?renew=${build.renew}` : ""}${linkFor(build) ? `#${linkFor(build)}` : ""}`;

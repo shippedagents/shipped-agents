@@ -190,8 +190,9 @@ export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: B
   }
 
   /** A page on the desk, with `wallet` injected when given. */
-  async function open({ wallet, width = 1440, height = 1000 }: { wallet?: TestWallet; width?: number; height?: number } = {}) {
-    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: "reduce" });
+  /** A page wired to the desk, in a new browser context, or as another tab of `tab`'s context. */
+  async function open({ wallet, width = 1440, height = 1000, tab }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>> } = {}) {
+    const context = tab ?? (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: "reduce" }));
     const page = await context.newPage();
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
