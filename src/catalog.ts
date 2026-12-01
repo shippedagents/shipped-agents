@@ -212,6 +212,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
   const approvedOf = (id: string) => all<SubmissionRow>("select * from catalog_submissions where product = ? and state = 'approved' order by version", id);
   const liveRow = (p: ProductRow) => (p.live === null ? undefined : one<SubmissionRow>("select * from catalog_submissions where product = ? and version = ?", p.id, p.live));
   const dirOf = (id: string, version: number) => join(root, id, `v${version}`, id);
+  const secretsRead = new Map<string, string[]>();
 
   const lastStatement = (product: string, payee: string) => one<{ owner: string | null }>("select owner from catalog_payee_statements where product = ? and payee = ? order by rowid desc limit 1", product, getAddress(payee));
 
@@ -533,6 +534,17 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const row = one<SubmissionRow>("select * from catalog_submissions where product = ? and version = ? and state = 'approved'", id, version);
       if (!row) return null;
       return { product: { id, name: row.name, version, site: row.site, owner: getAddress(p.owner) }, skillVersion: row.skill_version, hash: row.skill_hash as Hex, dir: dirOf(id, version) };
+    },
+
+    /** The seat secrets an approved version's skill names: a job has no vault to hold them. Read once per version. */
+    secretsOf(id: string, version: number): string[] {
+      const key = `${id}@${version}`;
+      const known = secretsRead.get(key);
+      if (known) return known;
+      const at = catalog.skillAt(id, version);
+      const secrets = at ? (checkSkill(readDir(at.dir)).manifest?.secrets ?? []) : [];
+      secretsRead.set(key, secrets);
+      return secrets;
     },
 
     /** Splits names (a seat quote's `skills`) into listed products and names nothing is listed under. */

@@ -133,6 +133,54 @@ test("catalog skills in the seat's quote are picked once, when it opens", async 
   assert.deepEqual(skills.list("7").catalog, []);
 });
 
+const pinOf = (catalog: ReturnType<typeof openCatalog>, id: string, version: number) => {
+  const at = catalog.skillAt(id, version)!;
+  return { id, version, skillVersion: at.skillVersion, hash: at.hash.toLowerCase() };
+};
+
+test("a job loads exactly the catalog skills its terms name, at their versions and whole, and nothing else from the catalog", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  const spend = [{ chainId: 4663, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", perCall: "1", perJob: "2" }];
+  await listed(catalog, owner, "acme", { body: "ACME-ONE", payees: [P2], manifest: { spend } });
+  await listed(catalog, owner, "zeta", { body: "ZETA-BODY" });
+  const terms = { catalog: [pinOf(catalog, "acme", 1)] };
+  await listed(catalog, owner, "acme", { body: "ACME-TWO", version: "2.0.0", payees: [P2], manifest: { spend } });
+
+  const loaded = skills.load(job, terms);
+  assert.match(loaded.prompt, /ACME-ONE/, "the version the terms name, though a newer one is listed");
+  assert.doesNotMatch(loaded.prompt, /ACME-TWO|ZETA-BODY|catalog-index/);
+  const acme = loaded.active.filter((s) => !s.builtIn);
+  assert.deepEqual(acme.map((s) => [s.name, s.source, s.mode, s.product?.version]), [["acme", "catalog", "full", 1]]);
+  assert.deepEqual(acme[0]!.spend.map((x) => [x.perCall, x.perJob]), [[1n, 2n]], "its own spend limits come with it, as on a seat");
+  assert.deepEqual(loaded.hosts, ["acme.example.com"], "a job reaches the hosts of its own skills only");
+  assert.deepEqual(skills.record("3").history.filter((r) => r.action === "used").map((r) => [r.name, r.productVersion]), [["acme", 1]], "the agent's record shows the version it used");
+  assert.equal(skills.gone(terms), null);
+
+  assert.deepEqual(skills.load(job, { catalog: [] }).active.filter((s) => !s.builtIn), [], "a job that names none loads none");
+  assert.deepEqual(skills.load(job).active.filter((s) => !s.builtIn).map((s) => s.mode), ["index", "index"], "terms from before jobs named skills read the index as before");
+
+  clock += 1;
+  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
+  assert.deepEqual(skills.load(job, terms).skipped, [{ name: "acme", reason: "The catalog no longer offers it at version 1, the version this job's terms name." }]);
+  assert.match(skills.gone(terms)!, /^This job names the catalog skill acme at version 1, which is no longer offered, so the agent posted no bond and gave the job up\. .+ It was withdrawn from the catalog\.$/);
+  assert.match(skills.gone({ catalog: [{ ...pinOf(catalog, "zeta", 1), hash: `0x${"0".repeat(64)}` }] })!, /Version 1 is listed now: read it in the catalog, then ask for a new quote\.$/, "a hash other than the version's is not that version");
+});
+
+test("a seat opens with its catalog skills at the versions its quote named", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme", { body: "ACME-ONE" });
+  const pin = pinOf(catalog, "acme", 1);
+  await listed(catalog, owner, "acme", { body: "ACME-TWO", version: "2.0.0" });
+  skills.adopt("7", [pin]);
+  assert.deepEqual(skills.list("7").catalog.map((c) => [c.name, c.version, c.latest]), [["acme", 1, 2]]);
+  assert.match(skills.load(seat).prompt, /ACME-ONE/);
+  skills.remove("7", "acme");
+  assert.equal(skills.select("7", "acme", pin).version, 1, "a renewal adds it back at the version its quote named");
+  assert.throws(() => skills.select("7", "acme", { ...pin, version: 9 }), /no longer offers acme at version 9/);
+});
+
 test("the record shows every skill's hash and version with the time, and what loads now", async () => {
   const owner = privateKeyToAccount(generatePrivateKey());
   const { catalog, skills, secrets } = setup();
