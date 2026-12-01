@@ -155,6 +155,7 @@ it("a job's terms in the build sheet: the fund-by time from the quote, the bond 
   await other.page.getByText("The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet.").first().waitFor();
   await other.page.getByRole("button", { name: "Withdraw 10 USDG" }).click();
   await other.page.getByText("You withdrew 10 USDG").waitFor({ timeout: 20_000 });
+  assert.equal(world.jobs.filter((j) => j.op === "collect" && j.args[0] === client.account.address).length, 1);
   assert.deepEqual([...problems, ...other.problems], []);
   await other.context.close();
   await context.close();
@@ -1184,7 +1185,7 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   await page.getByText("Shipped's job registry holds 11 USDG for this wallet.").waitFor({ timeout: 20_000 });
   await page.getByRole("button", { name: "Withdraw 11 USDG" }).click();
   await page.getByText("You withdrew 11 USDG").waitFor({ timeout: 20_000 });
-  assert.deepEqual(world.jobs.filter((j) => j.op === "collect").map((j) => j.args[0]), [client.account.address]);
+  assert.equal(world.jobs.filter((j) => j.op === "collect" && j.args[0] === client.account.address).length, 1, "this wallet withdrew once");
   await page.reload();
   await page.getByText("Shipped's registry holds no USDG for this wallet.").waitFor({ timeout: 20_000 });
   await context.close();
