@@ -1,4 +1,5 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+import { isAbsolute } from "node:path";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { getAddress, isAddress, parseEther, type Address } from "viem";
 import { CallsError, createClient, DEEDS, usdgToUnits } from "@shippedcalls/sdk";
@@ -15,7 +16,7 @@ import { BONDS_API, createJobsServer, DEFAULT_MAX_GAS, PUBLIC_RPC, viemChain } f
  *   SHIPPED_AGENTS_KEY or SHIPPED_AGENTS_KEYSTORE with SHIPPED_AGENTS_PASSPHRASE   the wallet it signs with
  *   SHIPPED_AGENTS_MAX_SPEND      the most USDG of that wallet's money it moves; unset or 0, none
  *   SHIPPED_AGENTS_MAX_GAS        the most ETH that wallet spends on gas through it; 0.01 by default
- *   SHIPPED_AGENTS_JOBS_STATE     the folder where what each wallet moved is counted, across restarts and processes
+ *   SHIPPED_AGENTS_JOBS_STATE     the folder, an absolute path on a local disk, where what each wallet moved is counted
  *   SHIPPED_AGENTS_RPC            Robinhood Chain RPC endpoints, comma-separated; the public endpoint by default
  *   SHIPPED_AGENTS_JOB_REGISTRY   pins the job registry: Shipped's live one, the only one the SDK writes to
  *   SHIPPED_AGENTS_BONDS_API      the Bonds API the listings come from; https://api.shippedagents.com by default
@@ -43,6 +44,13 @@ function gasOf(): bigint {
   return parseEther(value);
 }
 
+function stateOf(): string {
+  const value = env.SHIPPED_AGENTS_JOBS_STATE?.trim();
+  if (!value) return defaultStateFolder(env);
+  if (!isAbsolute(value)) throw new ShippedError("bad_setting", "SHIPPED_AGENTS_JOBS_STATE must be an absolute path.");
+  return value;
+}
+
 async function start() {
   const account = await loadAccount({
     env,
@@ -57,7 +65,10 @@ async function start() {
   const api = apiOf();
   // The SDK's own cap per call is 0; each write passes the amount its confirm text named, no more.
   const jobs = account ? createClient({ account, chainId: CHAIN_ID, rpc: urls, maxJobFund: 0n }).jobs : null;
-  const ledger = account ? fileLedger(env.SHIPPED_AGENTS_JOBS_STATE?.trim() || defaultStateFolder(env), account.address) : undefined;
+  const state = stateOf();
+  const ledger = account ? fileLedger(state, account.address, CHAIN_ID) : undefined;
+  // The one place the state file is named: for the user, on the host's log. The agent is never told where it is.
+  if (ledger) process.stderr.write(`npm run mcp:jobs: ${ledger.problem ? `cannot count what ${account!.address} moves in ${ledger.path}: ${ledger.problem}` : `counting what ${account!.address} moves in ${ledger.path}`}\n`);
   serveStdio(() => createJobsServer({ chain, jobs, wallet: account?.address ?? null, limits, ledger, api }));
 }
 
