@@ -125,7 +125,7 @@ it("a job's terms in the build sheet: the fund-by time from the quote, the bond 
     const label = (await set.textContent())!.replace("Set the deadline to ", "");
     await set.click();
     await openStep(page, "terms");
-    await page.getByText(new RegExp(`That is ${label.replace(/[()]/g, "\\$&")},`)).waitFor();
+    await page.getByText(`That is ${label},`).waitFor();
   } finally {
     world.store.tasks.move(busy, "working", "failed", { error: "Test." });
   }
