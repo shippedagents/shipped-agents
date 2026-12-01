@@ -4,6 +4,7 @@ checkpointed
 dcap
 DMARC
 dstack
+finalizable
 Futuro
 IPFS
 keccak
