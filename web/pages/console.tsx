@@ -249,6 +249,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
    */
   const [redrawn, setRedrawn] = useState(false);
   const [askAgain, setAskAgain] = useState(false);
+  // Whether the quote asked last was "Hire it again", so asking again for a new agent asks the same way.
+  const again = useRef(false);
   const redraw = (ask: boolean) => {
     setBuild((b) => ({ ...b, figure: { id: draftId(), kit: KIT_VERSION }, quoteId: null }));
     setRedrawn(true);
@@ -263,7 +265,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   useEffect(() => {
     if (!askAgain) return;
     setAskAgain(false);
-    void askQuote();
+    void askQuote(again.current);
   }, [build.figure?.id]);
   // A build opened from a link, or kept from before, may draw an agent another order has hired since.
   useEffect(() => {
@@ -296,7 +298,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     goTo("brief", "brief");
   };
 
-  const askQuote = async (again = false) => {
+  const askQuote = async (anew = false) => {
+    again.current = anew;
     update({ confirmed: STEPS.map((s) => s.key) });
     if (!readyToQuote(problems)) return;
     // The listing is read again as the quote is asked for: a skill updated since it was chosen is read before it is signed.
@@ -316,7 +319,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
       const request = requestOf(build, client);
       // The same build signed in another tab, or hired before, is never quoted again without the client saying so.
       const same = twinOf(saved.hires(), request);
-      if (same && !(same.taskId && again)) {
+      if (same && !(same.taskId && anew)) {
         setTwin(same);
         return null;
       }

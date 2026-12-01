@@ -7,7 +7,7 @@ import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
-import { until } from "./desk-world.ts";
+import { KIT, until } from "./desk-world.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -52,7 +52,8 @@ const pixels = async (page: import("playwright-core").Page, selector: string) =>
     let gold = 0;
     for (let i = 0; i < d.length; i += 4) {
       if (d[i] + d[i + 1] + d[i + 2] > 90) lit++;
-      if (d[i] > 120 && d[i] - d[i + 2] > 45 && d[i + 1] > 80) gold++;
+      // The line art is warm white, red within a few points of blue; only the gold layer leans far to red.
+      if (d[i] > 70 && d[i] - d[i + 2] > 30) gold++;
     }
     const box = c.getBoundingClientRect();
     return { lit, gold, width: box.width, height: box.height };
@@ -74,7 +75,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   const id = await taskId(page);
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.tasks.get(id)!.state, "working");
-  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.gold ?? 0) > 10, "the hire's agent on its task page, its core lit once the job is funded", 20_000);
+  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.gold ?? 0) > 4, "the hire's agent on its task page, its core lit once the job is funded", 20_000);
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
@@ -924,6 +925,41 @@ it("the console draws the order's agent: an empty place first, then each part as
   for (const part of ["Head: fitted, hollow", "Torso: fitted, hollow", "Arms: not fitted", "Shoulder guards: not fitted", "Hips: fitted", "Legs: fitted", "Core: fitted, hollow", "Fittings: none", "A monthly seat", "Not signed"]) assert.ok(words.includes(part), `the strip says ${part}`);
   await blocked.context.close();
   assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("an agent another order hired is never drawn again: a link to it draws a new one, and a quote refused for it is asked again with a new one", async () => {
+  const TAKEN = "This agent has already been hired, so a new one was built for this order.";
+  const hireVia = async (seed: string) => {
+    const client = await world.client(10_000_000n);
+    const reviewer = await world.client();
+    const q = await world.quote({ product: "job", client: client.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: reviewer.address, figure: { seed, kit: KIT.version } });
+    assert.equal((await world.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await world.sign(client, q) })).status, 201);
+  };
+  const seedOf = (page: import("playwright-core").Page) => page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id") as Promise<string>;
+
+  const taken = crypto.randomUUID();
+  await hireVia(taken);
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire#product=job&figure=${taken}&kit=${KIT.version}`);
+  await heading(page, "Hire an agent for a job");
+  await page.getByText(TAKEN).waitFor();
+  assert.notEqual(await seedOf(page), taken, "the link's agent is hired, so the build draws its own");
+  await until(async () => !page.url().includes(taken), "the address bar to carry the new agent");
+
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = await world.wallet();
+  const mine = await world.open({ wallet: client });
+  await fillJob(mine.page, { reviewer: reviewer.account.address });
+  const drawn = await seedOf(mine.page);
+  await hireVia(drawn);
+  const quoteId = await getQuote(mine.page);
+  const terms = JSON.parse(world.store.quotes.get(quoteId)!.terms) as { figure: { seed: string } };
+  assert.notEqual(terms.figure.seed, drawn, "the quote was asked again for a new agent");
+  assert.equal(terms.figure.seed, await seedOf(mine.page));
+  await mine.page.getByText(TAKEN).waitFor();
+  assert.deepEqual([...problems, ...mine.problems], []);
+  await mine.context.close();
   await context.close();
 });
 

@@ -106,11 +106,19 @@ the deadline (or the month, for a seat) down a leg. A blocked step leaves its pa
 head and the torso, and the core stays dark until the money is in: gold is drawn only then. Before anything is written
 there is only the empty place where the agent will stand.
 
-Every build draws its own agent. Its seed is the draft's id, a random UUID the build takes on its first visit, kept with
-the build in the browser and pinned to the parts kit version of that moment (`figure` in `sa:build:console`). The quote
-request carries both, the desk copies them into the terms, whose hash the engagement signs, and the task page and the
-agent's record page draw the hire's agent from the terms. A renewal keeps the agent of the seat it renews when this
-browser hired that seat. **Start a new build** draws a new agent.
+Every build draws its own agent, and no two orders ever share one. Its seed is the draft's id, a random UUID the build
+takes on its first visit, kept with the build in the browser and pinned to the parts kit version of that moment
+(`figure` in `sa:build:console`). The quote request carries both, the desk copies them into the terms, whose hash the
+engagement signs, and the task page and the agent's record page draw the hire's agent from the terms. When a hire is
+recorded, the desk stores the hash of the agent's resolved recipe (the kit version, the build, every part and every
+fitting), in the same transaction that records the hire. A quote whose figure resolves to a recipe already held is
+refused with `figure_taken`, and so is the second of two quotes racing for one agent when it is recorded; the build
+sheet then draws a new agent for the order, its parts forming again, says "This agent has already been hired, so a new
+one was built for this order.", and asks again. A build opened from a link shows the sender's agent while no hire holds
+it (`GET /v1/figures/<seed>?kit=<version>` answers whether one does), and a new one once a hire does. A renewal keeps
+the agent of the seat it renews: the desk copies the seat's figure into the renewal's terms, whatever the request names.
+**Start a new build** draws a new agent. Every agent wears shoulder guards: where the kit's draw has none, the seed picks
+a pair.
 
 The drawing is a 2D canvas, hidden from screen readers, drawn by `web/compositor.ts` from the layout in `src/figure/`
 (the parts kit's assembler, layout and rules, ported from the kit). Its images are the kit's own image files under
@@ -197,8 +205,8 @@ the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-stat
 own answers and the packed bundle to the CLI's.
 
 The script is about 1.26 MB minified and 290 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
-parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The agent's drawing adds about 25 KB of
-it (9.5 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
+parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The agent's drawing adds about 27 KB of
+it (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
 images, 2 MB in all, of which one agent loads about 180 KB (225 KB at most) after `kit/kit.json` (57 KB, 13 KB brotli).
 
 The parts kit lives in `web/kit/`: `kit.json` lists every part with its file, slot, build, sockets, side, silhouette and
@@ -337,7 +345,12 @@ of the build it serves.
   set), the kit's rules (hands, hips, proportions, fit, fittings on their mounts) on the first 2,000 orders and on 2,000
   draft ids, the same agent for the same draft at a later kit version, no two of 10,000 pairs of drafts alike and every
   build drawn, each agent under 250 KB, the canvas placing each part where the layout puts it with gold only once the
-  money is in, and the record pages' drawing.
+  money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly,
+  with the recipe hash each one's hire claims.
+- `test/figures.test.ts`: two hires from one shared link get different agents, two quotes racing for one agent record
+  one hire and charge the other nothing, two seeds that resolve to the same parts count as one agent, a figure the
+  desk cannot draw is refused, and a run paid over x402 takes its agent as it is recorded. `test/seats.test.ts` holds a
+  renewal to its seat's agent.
 - `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
   starting again clears the kept builds and keeps every saved hire.
 - `test/web-drafts.test.ts`: links read per product and held to range, an empty build told what a link set and a

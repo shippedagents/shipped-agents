@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { agentOf } from "../src/figure/agent.ts";
 import { recipeOf } from "../src/figure/claim.ts";
 import type { Kit } from "../src/figure/kit.ts";
-import { deskWorld, KIT, type DeskWorld, type Jobs } from "./desk-world.ts";
+import { deskWorld, KIT, until, type DeskWorld, type Jobs } from "./desk-world.ts";
 
 let d: DeskWorld;
 let kit: Kit = KIT;
@@ -115,14 +115,18 @@ test("a figure the desk cannot draw is refused at the quote, and its availabilit
   assert.equal((await d.request(`/v1/figures/not-a-seed?kit=${KIT.version}`)).status, 404);
 });
 
-test("a run paid over x402 takes its agent as it is recorded, and a second payment for the same agent is refused before anything is charged", async () => {
+test("a seat paid over x402 takes its agent as it is recorded, and a second payment for the same agent is refused before anything is charged", async () => {
   const contested = figure();
-  const run = (client: string) => ({ product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call, noting every step.", figure: contested });
-  const [a, b] = [await d.client(10_000_000n), await d.client(10_000_000n)];
-  const [qa, qb] = [await d.quote(run(a.address)), await d.quote(run(b.address))];
+  const seat = (client: string) => ({ product: "seat", client, brief: "Answer our partner inbox and keep notes on every thread.", figure: contested });
+  await d.addAgent("seat");
+  await d.addAgent("seat");
+  const [a, b] = [await d.client(20_000_000n), await d.client(20_000_000n)];
+  const [qa, qb] = [await d.quote(seat(a.address)), await d.quote(seat(b.address))];
   const pay = async (account: typeof a, quote: typeof qa) => d.payer(account)(`http://desk.test/v1/quotes/${quote.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(account, quote) }) });
   const first = await pay(a, qa);
   assert.equal(first.status, 202);
+  const paid = ((await first.json()) as { task: { id: string } }).task.id;
+  await until(() => d.store.tasks.get(paid)!.state === "working", "the first seat to start");
   const before = await d.balance(b.address);
   const second = await pay(b, qb);
   assert.equal(second.status, 409);
