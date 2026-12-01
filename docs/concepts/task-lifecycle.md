@@ -58,7 +58,7 @@ as a child of the month's task.
 - **A job**: `opening` → `awaiting_funds` → `working` → `delivered` → `paid` or `refunded`. It leaves `awaiting_funds`
   once it holds the client's price and the bond's amount. The agent posts the bond only when it can start the job at
   once: no other task of that agent at work or waiting its turn, and no other bond on its way. Until then a funded job
-  waits unbonded, and its `notice` tells the client so. A job the client never funds is closed by the agent once the
+  waits with no bond in it, and its `notice` tells the client so. A job the client never funds is closed by the agent once the
   fund-by time in its terms has passed (`review.fundBy`, the deadline less `SA_MIN_WORK_SECONDS`) and moves to
   `refunded` with nothing moved; one funded after that time, one the agent could not start by then, or one whose bond
   the agent cannot post, is conceded, and the client's payment is credited back. Terms signed without a fund-by time
