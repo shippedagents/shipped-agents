@@ -18,6 +18,7 @@ import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { createDesk, type Pool, type Screening } from "../src/desk.ts";
 import type { Advise } from "../src/briefs.ts";
 import { createScreen } from "../src/screen.ts";
+import { stagedSkills } from "../src/skills/staged.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { keystore } from "../src/keystore.ts";
 import { books as openBooks } from "../src/ledger.ts";
@@ -149,10 +150,11 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(w.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId, blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
   const seatSkills = openSeatSkills({ db: store.db, dataDir, catalog, vault, sealer: enclave.sealer, policy });
+  const staged = stagedSkills({ db: store.db, dataDir, sealer: enclave.sealer, store, skills: seatSkills });
   const runUsage = openUsage(store.db);
   const usage = seatUsage({ store, books, runs: runUsage, till, settings: config.seats, log });
   const wipers: Wiper[] = [];
-  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: w.reads, reader: w.reader, endEngagement: (id) => w.deskWrites.endEngagement(id), skills: seatSkills, wipers, log });
+  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: w.reads, reader: w.reader, endEngagement: (id) => w.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
   const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
@@ -191,6 +193,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     catalog,
     vault,
     seatSkills,
+    staged,
     mail,
     facilitator: localFacilitator(chains, desk),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
@@ -263,6 +266,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     catalog,
     vault,
     seatSkills,
+    staged,
     runUsage,
     notes,
     enclave,

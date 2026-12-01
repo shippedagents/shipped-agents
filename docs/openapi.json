@@ -739,6 +739,30 @@
                           "pattern": "^0x[0-9a-fA-F]{40}$"
                         }
                       },
+                      "uploads": {
+                        "default": [],
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "maxLength": 64,
+                              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                            },
+                            "hash": {
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{64}$"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "hash"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
                       "agentId": {
                         "type": "string",
                         "pattern": "^\\d+$"
@@ -997,6 +1021,26 @@
                             "string",
                             "null"
                           ]
+                        },
+                        "uploads": {
+                          "description": "A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded.",
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "hash": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "hash"
+                            ],
+                            "additionalProperties": false
+                          }
                         },
                         "issuedAt": {
                           "type": "integer",
@@ -2094,6 +2138,26 @@
                                 "null"
                               ]
                             },
+                            "uploads": {
+                              "description": "A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded.",
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "hash": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "name",
+                                  "hash"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "issuedAt": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -2817,6 +2881,26 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "uploads": {
+                      "description": "A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "hash": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "hash"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "issuedAt": {
                       "type": "integer",
@@ -10296,6 +10380,371 @@
         }
       }
     },
+    "/v1/quotes/{id}/skills": {
+      "post": {
+        "summary": "Stage one of a seat's own skills against the unpaid seat quote whose terms name it by its skill hash, before the seat exists. The desk takes only those exact files, checks them as at any upload (200 files, 256 KB a file, 2 MB in all, text only, paths of at most 512 characters), keeps them sealed, serves them back to nobody, loads them when the seat is recorded, and drops them if the quote lapses or the seat never opens. No signature of its own: the client's signature on the terms covers the hash.",
+        "tags": [
+          "hire"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "bundle": {
+                    "description": "{ files: [{ path, content }] } with each file in base64, as npm run cli -- skills pack writes it."
+                  }
+                },
+                "required": [
+                  "bundle"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Staged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "hash": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "const": "staged"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "hash",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a seat quote, or the bundle is not one the desk reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No quote has that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The terms name no skill of that name (not_in_terms), the files hash to something other than the terms name (hash_mismatch), or the quote is paid (quote_paid).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The quote lapsed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is over 3 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The skill check refused the bundle; problems lists each one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/skills/status": {
+      "get": {
+        "summary": "Each of your seat's skills, loaded or not and why: its own, those staged at hire, and its catalog picks.",
+        "tags": [
+          "seats"
+        ],
+        "security": [
+          {
+            "seat": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One entry per skill.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "skills": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "upload",
+                              "catalog"
+                            ]
+                          },
+                          "hash": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "missing",
+                              "staged",
+                              "loading",
+                              "loaded",
+                              "refused"
+                            ]
+                          },
+                          "reason": {
+                            "description": "Why it did not load, in words the holder can act on.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "problems": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "path": {
+                                  "type": "string"
+                                },
+                                "message": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "message"
+                              ],
+                              "additionalProperties": {}
+                            },
+                            "description": "The checker's findings, for a skill refused by the check."
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "source",
+                          "hash",
+                          "state",
+                          "reason",
+                          "problems"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "skills"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "That wallet does not hold the seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/seats/{agentId}/skills": {
       "get": {
         "summary": "The skills the seat loads now, with their hashes.",
@@ -17116,6 +17565,26 @@
                   "null"
                 ]
               },
+              "uploads": {
+                "description": "A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "hash": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "hash"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               "issuedAt": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -17402,6 +17871,30 @@
                 "items": {
                   "type": "string",
                   "pattern": "^0x[0-9a-fA-F]{40}$"
+                }
+              },
+              "uploads": {
+                "default": [],
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "maxLength": 64,
+                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                    },
+                    "hash": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-fA-F]{64}$"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "hash"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "agentId": {

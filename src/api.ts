@@ -30,6 +30,7 @@ import type { Seats } from "./seats.ts";
 import { mountSecrets, type Vault } from "./secrets.ts";
 import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
+import { mountStaged, type StagedSkills } from "./skills/staged.ts";
 import { HttpError } from "./skills/signed.ts";
 import { IllegalMove, type Store, type TaskRow } from "./store.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
@@ -99,6 +100,8 @@ export interface ApiDeps {
   catalog: Catalog;
   vault: Vault;
   seatSkills: SeatSkills;
+  /** A seat's own skills staged against its quote, loaded when the seat is recorded. */
+  staged: StagedSkills;
   /** Seat mail: the inbound webhook and one-click unsubscribes. Null when no provider is configured. */
   mail: Pick<Mail, "receive" | "unsubscribe"> | null;
   facilitator: FacilitatorClient | null;
@@ -117,7 +120,7 @@ export interface ApiDeps {
   work?: Work;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -421,6 +424,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.route("/v1/seats", seats.routes());
   const verify = verifier(reads);
   mountSeatSkills(app, { skills: seatSkills, db: store.db, seatClient: seats.seatClient, verify });
+  mountStaged(app, { staged, reader: seats.reader });
   mountSecrets(app, { vault, db: store.db, seatClient: seats.seatClient, verify });
   // The one-click link in every message's List-Unsubscribe header (RFC 8058): the recipient is never mailed again.
   app.post("/v1/mail/unsubscribe/:token", (c) => {

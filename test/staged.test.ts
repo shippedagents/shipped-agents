@@ -1,0 +1,145 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { signSeatRead } from "../src/access.ts";
+import { checkSkill, readDir, toBundle, type Bundle } from "../src/skills/check.ts";
+import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { skillFolder } from "./web-flows.ts";
+
+/**
+ * A seat's own skills staged against its quote before the seat exists: taken only as the terms name them, sealed,
+ * never served back, loaded when the seat is recorded, and dropped when the quote lapses or the seat never opens.
+ */
+let d: DeskWorld;
+before(async () => {
+  d = await deskWorld({ env: { SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 500, perMinute: 500 }, quoteClient: { burst: 500, perMinute: 500 }, openQuotes: 50 }) } });
+  await d.addAgent("pool");
+});
+after(() => d.stop());
+
+const DESK = "http://desk.test";
+const brief = "Answer our partner inbox and keep notes on every thread.";
+const b64 = (text: string) => Buffer.from(text).toString("base64");
+
+function folder(client: PrivateKeyAccount, name: string) {
+  const { dir } = skillFolder(client.address, name);
+  const bundle = toBundle(readDir(dir));
+  return { bundle, hash: checkSkill(readDir(dir)).hash! };
+}
+
+async function seatQuote(client: PrivateKeyAccount, uploads: { name: string; hash: string }[]) {
+  await d.addAgent("seat");
+  return d.quote({ product: "seat", client: client.address, brief, uploads });
+}
+const stage = async (quoteId: string, bundle: unknown) => {
+  const res = await d.post(`/v1/quotes/${quoteId}/skills`, { bundle });
+  return { status: res.status, body: (await res.json()) as { error?: string; detail?: string; name?: string; state?: string; problems?: { message: string; rule?: string }[] } };
+};
+async function pay(client: PrivateKeyAccount, q: Awaited<ReturnType<typeof seatQuote>>) {
+  const res = await d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
+  const body = (await res.json()) as { task: { id: string } };
+  assert.equal(res.status, 202, JSON.stringify(body));
+  await until(() => d.store.tasks.get(body.task.id)!.state === "working", "the seat to start");
+  return { taskId: body.task.id, agentId: (q.terms as { agentId: string }).agentId };
+}
+const stagedFiles = (quoteId: string) => (existsSync(join(d.config.dataDir, "staged", quoteId)) ? readdirSync(join(d.config.dataDir, "staged", quoteId)) : []);
+
+test("the terms name each skill of the client's own by its hash, and staging takes those files, sealed", async () => {
+  const client = await d.client(20_000_000n);
+  const notes = folder(client, "price-notes");
+  const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  assert.deepEqual((q.terms as { uploads: unknown }).uploads, [{ name: "price-notes", hash: notes.hash }]);
+  const staged = await stage(q.quoteId, notes.bundle);
+  assert.deepEqual([staged.status, staged.body], [201, { name: "price-notes", hash: notes.hash, state: "staged" }]);
+  const [file] = stagedFiles(q.quoteId);
+  assert.equal(file, "price-notes.sealed");
+  const sealed = readFileSync(join(d.config.dataDir, "staged", q.quoteId, file!), "utf8");
+  const skillMd = Buffer.from(notes.bundle.files.find((f) => f.path === "SKILL.md")!.content, "base64").toString();
+  assert.ok(!sealed.includes(skillMd.slice(0, 40)) && !notes.bundle.files.some((f) => sealed.includes(f.content)), "the files are sealed on the desk");
+  assert.equal((await d.request(`/v1/quotes/${q.quoteId}/skills`)).status, 404, "nothing staged is served back");
+  const seatQuoteNoUploads = await seatQuote(client, []);
+  assert.equal((seatQuoteNoUploads.terms as { uploads?: unknown }).uploads, undefined, "a seat with none has terms as before");
+});
+
+test("staging is refused for files the terms do not name, for a paid or lapsed quote, and past every limit the page holds to", async () => {
+  const client = await d.client(20_000_000n);
+  const notes = folder(client, "price-notes");
+  const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  const refused = async (quoteId: string, bundle: unknown) => {
+    const { status, body } = await stage(quoteId, bundle);
+    return [status, body.error];
+  };
+  const changed: Bundle = { files: notes.bundle.files.map((f) => (f.path === "SKILL.md" ? { ...f, content: b64(`${Buffer.from(f.content, "base64").toString()}\nOne more line.\n`) } : f)) };
+  assert.deepEqual(await refused(q.quoteId, changed), [409, "hash_mismatch"]);
+  assert.deepEqual(await refused(q.quoteId, folder(client, "crm-notes").bundle), [409, "not_in_terms"]);
+  assert.deepEqual(await refused(randomUUID(), notes.bundle), [404, "unknown_quote"]);
+  const run = await d.quote({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  assert.deepEqual(await refused(run.quoteId, notes.bundle), [400, "wrong_product"]);
+  assert.deepEqual(await refused(q.quoteId, "not a bundle"), [400, "bad_bundle"]);
+  assert.equal((await d.post(`/v1/quotes/${q.quoteId}/skills`, {})).status, 400);
+
+  const add = (files: { path: string; content: string }[]): Bundle => ({ files: [...notes.bundle.files, ...files] });
+  const limits: [string, Bundle, number, string][] = [
+    ["201 files", add(Array.from({ length: 201 - notes.bundle.files.length }, (_, i) => ({ path: `refs/${i}.md`, content: b64("x\n") }))), 422, "skill-file-count"],
+    ["a file over 256 KB", add([{ path: "refs/big.md", content: b64("x".repeat(256 * 1024 + 1)) }]), 422, "file-too-large"],
+    ["a binary", add([{ path: "refs/tool.md", content: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 1]).toString("base64") }]), 422, "file-binary"],
+    ["code", add([{ path: "run.sh", content: b64("#!/bin/sh\n") }]), 422, "file-type"],
+  ];
+  for (const [what, bundle, status, rule] of limits) {
+    const { status: got, body } = await stage(q.quoteId, bundle);
+    assert.equal(got, status, what);
+    assert.ok(body.problems?.some((p) => p.rule === rule), `${what}: ${JSON.stringify(body.problems)}`);
+  }
+  assert.deepEqual(await refused(q.quoteId, add([{ path: `${"deep/".repeat(110)}x.md`, content: b64("x\n") }])), [400, "bad_bundle"], "a path longer than a desk takes");
+  assert.deepEqual(await refused(q.quoteId, add(Array.from({ length: 202 - notes.bundle.files.length }, (_, i) => ({ path: `refs/${i}.md`, content: b64("x\n") })))), [400, "bad_bundle"], "past 201 files the bundle is not read at all");
+  const total = add(Array.from({ length: 9 }, (_, i) => ({ path: `refs/part-${i}.md`, content: b64("y".repeat(250 * 1024)) })));
+  const tooMuch = await d.post(`/v1/quotes/${q.quoteId}/skills`, { bundle: total });
+  assert.ok(tooMuch.status === 413 || tooMuch.status === 422, `over 2 MB in all: ${tooMuch.status}`);
+  assert.deepEqual(stagedFiles(q.quoteId), [], "nothing refused is kept");
+
+  await pay(client, q);
+  assert.deepEqual(await refused(q.quoteId, notes.bundle), [409, "quote_paid"]);
+  const lapsing = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  await d.travel(3_700);
+  assert.deepEqual(await refused(lapsing.quoteId, notes.bundle), [410, "quote_expired"]);
+});
+
+test("what was staged loads when the seat is recorded, is shown to its holder only, and a skill that never arrived says so", async () => {
+  const client = await d.client(20_000_000n);
+  const notes = folder(client, "price-notes");
+  const other = folder(client, "crm-notes");
+  const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }, { name: "crm-notes", hash: other.hash }]);
+  assert.equal((await stage(q.quoteId, notes.bundle)).status, 201);
+  const { agentId } = await pay(client, q);
+  assert.deepEqual(stagedFiles(q.quoteId), [], "loaded, the sealed copy is dropped");
+  const res = await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(client, agentId) });
+  const { skills } = (await res.json()) as { skills: { name: string; source: string; hash: string; state: string; reason: string | null }[] };
+  assert.deepEqual(skills.map((s) => [s.name, s.source, s.state]), [["price-notes", "upload", "loaded"], ["crm-notes", "upload", "refused"]]);
+  assert.equal(skills[0]!.hash, notes.hash);
+  assert.match(skills[1]!.reason!, /never reached the desk before the seat was recorded\. Upload the folder from the seat console's Skills tab\./);
+  assert.equal(res.headers.get("cache-control"), "private, no-store");
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(stranger, agentId) })).status, 403, "only the holder reads it");
+  assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`)).status, 401);
+  assert.deepEqual(((await (await d.request(`/v1/seats/${agentId}/skills`)).json()) as { skills: { name: string }[] }).skills.filter((s) => s.name === "price-notes").length, 1, "the public record shows the loaded skill, as for any upload");
+});
+
+test("what was staged is dropped when the quote lapses unpaid, or when its seat never opens", async () => {
+  const client = await d.client(20_000_000n);
+  const notes = folder(client, "price-notes");
+  const lapses = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  assert.equal((await stage(lapses.quoteId, notes.bundle)).status, 201);
+  const fails = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  assert.equal((await stage(fails.quoteId, notes.bundle)).status, 201);
+  d.store.tasks.add({ id: randomUUID(), product: "seat", quote_id: fails.quoteId, engagement_id: null, agent_id: (fails.terms as { agentId: string }).agentId, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "failed" as never });
+  assert.ok(d.staged.sweep() >= 1);
+  assert.deepEqual(stagedFiles(fails.quoteId), [], "a seat that never opened drops its staged skills at once");
+  assert.deepEqual(stagedFiles(lapses.quoteId), ["price-notes.sealed"], "an open quote keeps them");
+  await d.travel(3_700);
+  assert.ok(d.staged.sweep() >= 1);
+  assert.deepEqual(stagedFiles(lapses.quoteId), [], "a lapsed quote drops them");
+  assert.equal(Number((d.store.db.prepare("select count(*) as n from staged_skills where quote_id in (?, ?)").get(lapses.quoteId, fails.quoteId) as { n: number }).n), 0);
+});

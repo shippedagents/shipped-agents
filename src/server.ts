@@ -33,6 +33,7 @@ import { vault as openVault, type Vault } from "./secrets.ts";
 import { createTill, type Submit, type Till } from "./settlement.ts";
 import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { createScreen, screenApi } from "./screen.ts";
+import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SkillSource, type Worker } from "./worker.ts";
@@ -57,6 +58,7 @@ export interface Parts {
   catalog: Catalog;
   vault: Vault;
   seatSkills: SeatSkills;
+  staged: StagedSkills;
   usage: SeatUsage;
   holdings: Holdings;
   gas: GasBook;
@@ -151,11 +153,12 @@ export async function boot(config: Config, options: BootOptions) {
   const vault = openVault(config.dataDir, enclave.sealer);
   const cards: CardDesk | null = cardSettings().seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer }) : null;
   const seatSkills = openSeatSkills({ db: store.db, dataDir: config.dataDir, catalog, vault, sealer: enclave.sealer, policy });
+  const staged = stagedSkills({ db: store.db, dataDir: config.dataDir, sealer: enclave.sealer, store, skills: seatSkills });
   const usage = seatUsage({ store, books, runs: openUsage(store.db), till, settings: config.seats, log });
   const wipers: Wiper[] = [];
-  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: seatSkills, wipers, log });
+  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
-  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, usage, holdings, gas };
+  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas };
   const { margin, maxSeconds } = workerSettings();
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
   const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
@@ -286,6 +289,7 @@ export async function boot(config: Config, options: BootOptions) {
     catalog,
     vault,
     seatSkills,
+    staged,
     mail,
     facilitator,
     advise: screening.advise,
@@ -312,7 +316,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -345,6 +349,7 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
       ["seats", async () => {
         booted.seats?.fire();
         await booted.holdings?.tick();
+        booted.staged?.sweep();
       }],
       ["pool", () => booted.pool.keep()],
       ...(booted.gas && booted.chains ? [["gas", () => booted.gas!.reconcile(booted.chains!)] as [string, () => Promise<unknown>]] : []),
