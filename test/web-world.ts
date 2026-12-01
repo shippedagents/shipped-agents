@@ -1,9 +1,13 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createWalletClient, getAddress, hexToString, http, isHex, numberToHex, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { buildWeb } from "../ops/build-web.ts";
+import { policyOf } from "../src/policy.ts";
+import { createScreen, worded, type Screen } from "../src/screen.ts";
 import { mountWebapp } from "../src/webapp.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
@@ -76,8 +80,27 @@ const bigintsOf = (types: Record<string, { name: string; type: string }[]>, prim
   return out;
 };
 
+/**
+ * The model the brief review reads with, as a stub: it takes every brief but one that asks for every chain, which it
+ * finds too broad. The review at signing takes every brief but one that says "(declined at signing)", as a review that
+ * reads the price and the terms may decline what the check before signing took.
+ */
+const reply = (content: string) => {
+  const broad = /every chain/i.test(content);
+  const answer = broad
+    ? { decision: "decline", category: "too_broad", reason: "Ranking every seller on every chain is too broad for one run.", deliverable: "A ranked list of every seller.", caps: "cover" }
+    : { decision: "take", category: "fits", reason: "The brief asks for a short list with sources, which a reviewer can check.", deliverable: "A list of five sellers, each with its price, what it sells and a source.", caps: "cover" };
+  return { content: [{ type: "text", text: JSON.stringify(answer) }], stop_reason: "end_turn" } as unknown as BetaMessage;
+};
+
 export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: Browser; jobs?: JobCall[] }) {
-  const h: HireWorld = await hireWorld({ env: { SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 } }) } });
+  let screen: Screen | null = null;
+  const h: HireWorld = await hireWorld({
+    env: { SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 }, briefIp: { burst: 500, perMinute: 500 }, briefClient: { burst: 500, perMinute: 500 } }) },
+    advise: (draft, admit) => screen!.advise(draft, admit),
+    screen: async (terms) => (terms.brief.includes("(declined at signing)") ? worded({ decision: "decline", code: "not_checkable", reason: "No reviewer could check this result against the price.", deliverable: null, caps: null, by: "model", retryAfter: null }) : { decision: "take" as const, code: "taken", reason: "Taken.", retryAfter: null }),
+  });
+  screen = createScreen({ db: new DatabaseSync(":memory:"), api: { create: async (params) => reply(String(params.messages[0]!.content)) }, policy: policyOf(h.config.caps, []) });
   const dir = mkdtempSync(join(tmpdir(), "sa-web-"));
   await buildWeb({ out: dir, jobs: "test/web-jobs.ts" });
   // Chromium keeps a page on a public origin from reaching loopback, so the page reads anvil through a stand-in host.

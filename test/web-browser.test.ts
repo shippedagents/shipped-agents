@@ -690,7 +690,7 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("A title that stays here");
   await page.getByLabel("Brief", { exact: true }).fill("A brief that stays in this browser and never goes into a link anyone can copy.");
-  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk reviews it at signing/).waitFor();
+  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk accepts it/).waitFor();
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("7");
   await page.getByRole("button", { name: "In a week" }).click();
@@ -719,6 +719,61 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await page.goto(`${DESK}/hire/seat?renew=12`);
   await heading(page, "Renew seat 12");
   await page.waitForURL(/\/hire\?renew=12/);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("the desk checks the brief before the signature: a decline under the field with what to change, an acceptance with what the agent would deliver, the head and the live line following, and a decline at signing in the same words", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/hire#product=job`);
+  await heading(page, "Hire an agent for a job");
+  const strip = page.getByRole("region", { name: /^The agent so far/ });
+  const brief = page.getByLabel("Brief", { exact: true });
+  const fieldError = page.locator("#c-brief-error");
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Seller prices");
+  await page.getByText("Before you ask for a quote, the desk reads the brief and says whether it takes it. Nothing is recorded or charged.").waitFor();
+  await brief.fill("Call the support line of each x402 seller on Base and list the prices they quote.");
+  await page.locator("#step-brief-body").getByRole("button", { name: "Continue" }).click();
+  await page.locator("#step-brief").getByText("Declined by the desk").waitFor();
+  await strip.getByRole("status").getByText("Head struck: the desk declined the brief").waitFor();
+  await openStep(page, "brief");
+  await fieldError.getByText("The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.").waitFor();
+  assert.equal(await brief.getAttribute("aria-invalid"), "true");
+
+  await brief.fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
+  await page.getByText("The desk checked an earlier version of this brief. Check this one before you ask for a quote.").waitFor();
+  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk accepts it/).waitFor();
+  await page.getByRole("button", { name: "Check the brief" }).click();
+  await page.getByText("The desk takes this brief.").waitFor();
+  await page.getByText("What the agent would deliver: A list of five sellers, each with its price, what it sells and a source.").waitFor();
+  await strip.getByRole("status").getByText("Head solid: the desk accepted the brief").waitFor();
+  await until(async () => /· accepted by the desk$/.test((await page.locator("#step-brief .build-step-summary").textContent()) ?? ""), "the closed line to say the desk accepted");
+
+  await brief.fill("Rank every x402 seller on every chain by price and uptime, with a source for each one.");
+  await page.getByRole("button", { name: "Check the brief" }).click();
+  const broad = "Ranking every seller on every chain is too broad for one run. Narrow it to one result the agent can finish in one run.";
+  await fieldError.getByText(broad).waitFor();
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("10");
+  await page.getByRole("button", { name: "In 3 days" }).click();
+  await openStep(page, "review");
+  const quotes = () => Number((world.store.db.prepare("select count(*) as n from quotes where client = ?").get(client.account.address) as { n: number }).n);
+  await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+  await page.locator("#step-review-body").getByText(`: ${broad}`).waitFor();
+  assert.equal(quotes(), 0, "no quote is asked for a declined brief");
+
+  await openStep(page, "brief");
+  await brief.fill("Find the five largest x402 sellers on Base and list each with its price and a source (declined at signing).");
+  await getQuote(page);
+  await reviewAndSign(page);
+  await fieldError.getByText("No reviewer could check this result against the price. Say what the agent hands over and how a reviewer can check it.").waitFor({ timeout: 20_000 });
+  await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-brief", "focus on the brief");
+  await strip.getByRole("status").getByText("Head struck: the desk declined the brief").waitFor();
+  const kept = JSON.parse(String(await page.evaluate("localStorage.getItem('sa:build:console')"))) as { quoteId: string | null };
+  assert.equal(kept.quoteId, null, "the declined quote is dropped, so the build can change");
+  assert.equal(await brief.isDisabled(), false);
   assert.deepEqual(problems, []);
   await context.close();
 });
