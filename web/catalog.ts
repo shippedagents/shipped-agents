@@ -148,9 +148,14 @@ export interface Conflict {
 }
 
 /** What a loadout runs into, said at the skills that cause it. */
-export function conflictsOf(loadout: readonly string[], reach: Reach, limit: number): Conflict[] {
+export function conflictsOf(loadout: readonly string[], reach: Reach, limit: number, product: "job" | "seat" = "seat"): Conflict[] {
   const out: Conflict[] = [];
-  if (loadout.length > limit) out.push({ kind: "blocking", skills: loadout.slice(limit), message: `A seat takes at most ${limit} skills, and this one would have ${loadout.length}. Removing any ${loadout.length - limit === 1 ? "one" : loadout.length - limit} of them lets you ask for a quote.` });
+  if (loadout.length > limit) out.push({ kind: "blocking", skills: loadout.slice(limit), message: `A ${product} takes at most ${limit} skills, and this one would have ${loadout.length}. Removing any ${loadout.length - limit === 1 ? "one" : loadout.length - limit} of them lets you ask for a quote.` });
+  // A job has no vault: a skill that asks for a secret cannot work on one.
+  if (product === "job") {
+    for (const id of loadout.filter((id) => reach.secrets.some((s) => s.skills.includes(id)))) out.push({ kind: "blocking", skills: [id], message: `${id} needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick another skill for the job.` });
+    return out;
+  }
   for (const s of reach.secrets) {
     if (s.skills.length < 2) continue;
     out.push({ kind: "advice", skills: s.skills, message: `${listOf(s.skills)} each ask for a secret named ${s.name}. Each skill keeps its own copy, so you store it once for each of them after the seat opens; removing one of them leaves one copy fewer to store.` });

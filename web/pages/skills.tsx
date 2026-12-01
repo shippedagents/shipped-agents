@@ -27,12 +27,16 @@ export function useCatalog(enabled: boolean) {
   const [bundled, setBundled] = useState<ReadonlyMap<string, Bundled>>(new Map());
   const [unreadable, setUnreadable] = useState<ReadonlySet<string>>(new Set());
 
+  const fetchListings = () => anon.catalog.list().then((c) => (c.products as Listing[]).map((l) => ({ ...l, name: undirected(l.name), description: undirected(l.description) })));
   const load = () => {
     setError(null);
-    anon.catalog
-      .list()
-      .then((c) => setListings((c.products as Listing[]).map((l) => ({ ...l, name: undirected(l.name), description: undirected(l.description) }))))
-      .catch(setError);
+    fetchListings().then(setListings).catch(setError);
+  };
+  /** Reads the listing again now, as a quote is asked for, and answers with it. */
+  const refresh = async () => {
+    const fresh = await fetchListings();
+    setListings(fresh);
+    return fresh;
   };
   useEffect(() => {
     if (enabled && listings === null) load();
@@ -97,7 +101,7 @@ export function useCatalog(enabled: boolean) {
     return read(l);
   };
 
-  return { listings, error, reload: load, bundled, unreadable, detail, retry };
+  return { listings, error, reload: load, refresh, bundled, unreadable, detail, retry };
 }
 
 export type Catalog = ReturnType<typeof useCatalog>;
