@@ -154,7 +154,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
   const logs: string[] = [];
   const worker = createWorker({
@@ -170,7 +170,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; skills?: 
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
-    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
+    settings: { ...workerSettings({}), workers: extra.workers ?? 4, ...(extra.seenLate === undefined ? {} : { seenLate: extra.seenLate }) },
     net: extra.net,
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
@@ -370,6 +370,30 @@ test("a pass waits for at most four of one agent's closings however many are due
   for (let pass = 0; conceded.length < 30 && pass < 10; pass++) await worker.tick();
   assert.equal(new Set(conceded).size, 30, "every job is closed, a few on each pass");
   assert.equal(w.store.tasks.inState("awaiting_funds").length, 0);
+});
+
+test("a funded job waiting for a busy agent is given up once SA_FUND_BY_GRACE_SECONDS has passed after its fund-by time, not before", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  stampOf = (n) => (n <= 0x0cn ? now - 300 : now);
+  try {
+    const outcome = async (seenLate: number) => {
+      const w = await world();
+      const conceded: string[] = [];
+      agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), concede: async (id: string) => void conceded.push(id) });
+      fundings.set("71", [{ block: 0x08n, amount: 10_000_000n }]);
+      deeds.set("71", { status: 1, ruling: 0, remainderBps: 0, balance: 10_000_000n });
+      taskIn(w, "1", { product: "run", state: "working" });
+      const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "71", deadline: now + 86_400, bond: 1_000_000n, fundBy: now - 120 });
+      await workerIn(w, { run: async () => new Promise(() => {}) }, { seenLate, workers: 0 }).worker.tick();
+      return [w.store.tasks.get(id)!.state, conceded.length];
+    };
+    assert.deepEqual(await outcome(60), ["refunded", 1], "two minutes past the fund-by time, past the default grace");
+    assert.deepEqual(await outcome(300), ["awaiting_funds", 0], "inside a grace of five minutes it keeps waiting");
+  } finally {
+    stampOf = () => Math.floor(Date.now() / 1000);
+    fundings.delete("71");
+    deeds.delete("71");
+  }
 });
 
 test("a payment landing in the block that closes a job the agent found empty is recorded as given up, not counted against the client", async () => {

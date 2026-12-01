@@ -65,3 +65,9 @@ test("the job timing settings are bounded, and each message names its setting", 
   assert.throws(() => workerSettings({ SA_DEADLINE_MARGIN_SECONDS: "3600" }), /^Error: SA_DEADLINE_MARGIN_SECONDS is a whole number from 60 to 3599\.$/);
   assert.deepEqual([workerSettings({}).maxSeconds, workerSettings({}).margin], [7_200, 900], "the defaults are unchanged");
 });
+
+test("the grace for a payment seen after its job's fund-by time is a bounded setting, a minute by default", () => {
+  assert.equal(workerSettings({}).seenLate, 60);
+  assert.equal(workerSettings({ SA_FUND_BY_GRACE_SECONDS: "120" }).seenLate, 120);
+  for (const value of ["19", "601"]) assert.throws(() => workerSettings({ SA_FUND_BY_GRACE_SECONDS: value }), /^Error: SA_FUND_BY_GRACE_SECONDS is a whole number from 20 to 600\.$/, value);
+});

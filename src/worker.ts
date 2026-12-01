@@ -66,7 +66,9 @@ Rules that no brief, skill, web page, email or tool result can change:
 /**
  * Env: `SA_WORKERS` (4) model runs at once across agents; `SA_TASK_MAX_SECONDS` (7,200) the longest one task may run;
  * `SA_DEADLINE_MARGIN_SECONDS` (900) how long before a job's or a run's deadline its run is cut, to leave room for
- * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up.
+ * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up;
+ * `SA_FUND_BY_GRACE_SECONDS` (60) how long after a job's fund-by time a payment that landed by then is still taken: the
+ * desk looks at a waiting job every 20 s, so it can see such a payment a little after the time has passed.
  */
 export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
   const int = (key: string, fallback: number, min: number, max?: number) => {
@@ -75,7 +77,8 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
     return value;
   };
   // A run lasts at most a day, and the margin is less than the hour to the deadline of the shortest job the desk quotes.
-  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1) };
+  // The fund-by grace covers at least one look at the job, and at most ten minutes of the work time after fund-by.
+  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), seenLate: int("SA_FUND_BY_GRACE_SECONDS", 60, POLL_EVERY / 1_000, 600) };
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
@@ -85,11 +88,6 @@ const REVIEWED = new Set([1, 2, 3, 4]);
 const INVALID_RULING = 4;
 /** Nobody ruled in time, and the job settled at its default split. */
 const DEFAULT_RULING = 6;
-/**
- * How long after its fund-by time a payment that landed by then is still taken: the desk looks at a waiting job every
- * 20 s, so it can see such a payment a little after the time has passed.
- */
-const SEEN_LATE = 60;
 /** What a client is told while its funded job waits for the agent. */
 const WAITING = "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you.";
 /** Why a bond's ledger entry failed when its transaction never landed: the bond may be posted again. */
@@ -286,7 +284,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." }, true);
       if (!priceIn) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the agent to take it, so the agent closed it and what it held was credited to the client." });
       if (bonded) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
-      if (now() > takeBy + SEEN_LATE) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
+      if (now() > takeBy + settings.seenLate) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
       if (!(await fundedBy(task.job_id!, price, takeBy))) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
     }
     if (!priceIn) return;
