@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { join } from "node:path";
 import { getAddress, isAddress, type Address } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
@@ -47,6 +48,8 @@ export interface Config {
   shutdownGrace: number;
   /** With an empty data directory, wait for an operator to send a backup before making any key. */
   restore: boolean;
+  /** Seconds between scheduled backups, 0 for none, and the folder they are kept in. */
+  backups: { every: number; dir: string };
   /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
   alerts: { webhook: string | null; secret: string | null };
   seats: SeatSettings;
@@ -270,11 +273,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   const publicUrl = (env.SA_PUBLIC_URL ?? "http://localhost:8080").replace(/\/$/, "");
   if (env.SA_PUBLIC_URL !== undefined && !(URL.canParse(publicUrl) && (publicUrl.startsWith("https://") || (dev && publicUrl.startsWith("http://"))))) throw new Error(dev ? "SA_PUBLIC_URL is the desk's address, an http or https URL such as http://127.0.0.1:8642." : "SA_PUBLIC_URL is the desk's https address, such as https://desk.shippedagents.com. Plain http is for development mode only.");
+  const dataDir = env.SA_DATA_DIR ?? "./data";
+  const backupEvery = int(env, "SA_BACKUP_EVERY", 0);
+  if (backupEvery > 0 && backupEvery < 3_600) throw new Error("SA_BACKUP_EVERY is a number of seconds of at least 3600, or 0 for no scheduled backups.");
   const topupMin = usdg(env, "SA_TOPUP_MIN", "1");
   const topupMax = usdg(env, "SA_TOPUP_MAX", "500");
   if (topupMin > topupMax) throw new Error("SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered.");
   return {
-    dataDir: env.SA_DATA_DIR ?? "./data",
+    dataDir,
     dev,
     host,
     port: int(env, "SA_PORT", 8080, 1),
@@ -305,6 +311,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     limits: limits(env.SA_LIMITS),
     shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),
     restore: restore === "1",
+    backups: { every: backupEvery, dir: env.SA_BACKUP_DIR || join(dataDir, "backups") },
     alerts: { webhook, secret: webhookSecret },
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600),

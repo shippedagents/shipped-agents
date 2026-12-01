@@ -14,7 +14,7 @@ import { openStore } from "../src/store.ts";
 const SECRET = "s".repeat(40);
 const NOW = 1_900_000_000;
 
-function setup({ webhook = "https://alerts.example/hook" as string | null } = {}) {
+function setup({ webhook = "https://alerts.example/hook" as string | null, backupEvery = 0 } = {}) {
   const store = openStore(mkdtempSync(join(tmpdir(), "sa-alerts-")));
   const lines: { level: string; msg: string; key?: string }[] = [];
   const sent: { body: string; signature: string }[] = [];
@@ -26,6 +26,7 @@ function setup({ webhook = "https://alerts.example/hook" as string | null } = {}
     needs: [] as Need[],
     indexer: { ok: true, detail: "20 blocks behind the head." },
     receiver: "up" as "up" | "down",
+    backup: null as number | null,
   };
   const alerts = attention({
     config: { publicUrl: "https://desk.test", alerts: { webhook, secret: webhook ? SECRET : null } },
@@ -35,6 +36,7 @@ function setup({ webhook = "https://alerts.example/hook" as string | null } = {}
     pool: { failing: () => state.failing },
     funding: async () => state.needs,
     indexer: async () => state.indexer,
+    backups: { every: backupEvery, dir: "/data/backups", newest: () => state.backup },
     log: logger({ write: (line) => void lines.push(JSON.parse(line)) }),
     send: (async (_url: string, init: RequestInit) => {
       if (state.receiver === "down") throw new Error("connection refused");
@@ -79,6 +81,42 @@ test("each condition that needs a person is raised once, logged, and cleared onc
   state.clock += 15;
   await alerts.pass();
   assert.deepEqual(lines.filter((l) => l.msg.startsWith("alert cleared: ")).map((l) => [l.level, l.msg]).sort(), [["info", "alert cleared: funding"], ["info", "alert cleared: indexer_lag"], ["info", "alert cleared: loop_failing"], ["info", "alert cleared: mail_paused"]], "a need met clears at the next pass");
+});
+
+test("checkpoints of one agent that keep failing need a person, and one that works clears it", async () => {
+  const { alerts } = setup({ webhook: null });
+  for (let i = 0; i < 2; i++) alerts.checkpoint("77", new Error("unreadable entry 3"));
+  alerts.checkpoint("78", new Error("timed out"));
+  alerts.checkpoint("78");
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "two failures in a row are not yet a pattern");
+  alerts.checkpoint("77", new Error("unreadable entry 3"));
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.map((a) => [a.kind, a.key, a.detail]), [["checkpoint_failing", "checkpoint:77", "Agent 77's checkpoint failed 3 times in a row: unreadable entry 3"]]);
+  alerts.checkpoint("77");
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, []);
+});
+
+test("with backups on a schedule, a newest backup older than twice the interval needs a person", async () => {
+  const off = setup({ webhook: null });
+  off.state.clock += 30 * 86_400;
+  await off.alerts.pass();
+  assert.deepEqual(off.alerts.list().alerts, [], "no schedule, no backup alert");
+
+  const { alerts, state } = setup({ webhook: null, backupEvery: 3_600 });
+  state.clock += 7_200;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "a desk that just started has twice the interval to keep its first");
+  state.clock += 1;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.map((a) => [a.kind, a.detail, a.since]), [["backup_stale", "No scheduled backup is in /data/backups, and one was due every 3600 seconds.", NOW + 7_200]]);
+  state.backup = state.clock - 60;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "a backup kept clears it");
+  state.clock += 7_200;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.map((a) => a.detail), [`The newest scheduled backup in /data/backups is from ${new Date(state.backup * 1000).toISOString()}, more than twice SA_BACKUP_EVERY (3600 seconds) ago.`]);
 });
 
 test("the webhook gets each event as JSON signed with the shared secret, and what it missed while down", async () => {

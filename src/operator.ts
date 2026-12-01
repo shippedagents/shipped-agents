@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { createReadStream, createWriteStream, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, renameSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
-import { finished } from "node:stream/promises";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { erc20Abi, formatEther, formatUnits, getAddress, isAddressEqual, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
+import { saveBackup } from "./backup.ts";
 import type { AgentPool } from "./agents.ts";
 import type { Attention } from "./alerts.ts";
 import { USDG, type Chains } from "./chain.ts";
@@ -22,7 +21,6 @@ import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
 import type { Logger } from "./log.ts";
 import type { Holdings } from "./lifecycle.ts";
-import { backupBlobs, isEnd } from "./seal.ts";
 import { paymentView, type Till } from "./settlement.ts";
 import { TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -537,31 +535,4 @@ async function fileDigest(path: string) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
   return hash.digest("hex");
-}
-
-/** Writes a backup as it arrives to `file`.part, and names it `file` only once its last frame is the archive's end. */
-async function saveBackup(body: ReadableStream<Uint8Array>, file: string): Promise<number> {
-  const part = `${file}.part`;
-  const sink = createWriteStream(part, { mode: 0o600 });
-  let bytes = 0;
-  let last: Buffer | null = null;
-  async function* written() {
-    for await (const chunk of body) {
-      if (!sink.write(chunk)) await once(sink, "drain");
-      bytes += chunk.length;
-      yield chunk;
-    }
-  }
-  try {
-    for await (const blob of backupBlobs(written())) last = blob;
-    if (!last || !isEnd(last)) throw new Error("The archive is cut short: it has no end.");
-    sink.end();
-    await finished(sink);
-  } catch (error) {
-    sink.destroy();
-    rmSync(part, { force: true });
-    throw error;
-  }
-  renameSync(part, file);
-  return bytes;
 }

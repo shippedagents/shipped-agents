@@ -206,6 +206,8 @@ dollars.
 | `SA_LIMITS` | Desk, measured | none | Rate limits as a JSON object; each field given replaces its default in DEFAULT_LIMITS (src/config.ts), and a field it does not have stops the desk. | `src/config.ts` |
 | `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
 | `SA_RESTORE` | Desk, measured | `0` | 1 makes a desk with an empty data directory wait for an operator to send a backup (ops restore) before it makes any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
+| `SA_BACKUP_EVERY` | Desk, measured | `0` | Seconds between scheduled backups, at least 3600; 0 takes none. Each is the sealed archive ops backup streams, and the newest three are kept. | `src/config.ts` |
+| `SA_BACKUP_DIR` | Desk, measured | `<SA_DATA_DIR>/backups` | The folder scheduled backups are kept in; one inside the data directory is left out of every backup. In a release it has to be on the volume mounted at /data. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_URL` | Desk, measured | none | Where each alert is also sent, as JSON signed with SA_ALERT_WEBHOOK_SECRET (https outside development). When it is unset, alerts go only to the log, /ready and ops alerts. | `src/config.ts` |
 | `SA_ALERT_WEBHOOK_SECRET` | Desk, secret | none | The shared secret, at least 32 characters, that signs each event sent to SA_ALERT_WEBHOOK_URL. | `src/config.ts`, `src/evidence.ts` |
 

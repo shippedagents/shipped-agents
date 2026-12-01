@@ -78,6 +78,8 @@ test("a release refuses names the desk does not read, a data directory off the v
   assert.throws(with_({ BLOCKED_PAYEES: "0x00000000000000000000000000000000000000ee" }), /BLOCKED_PAYEES is a secret/);
   for (const dir of ["/tmp/data", "./data", "/data/../tmp", "/database"]) assert.throws(with_({ SA_DATA_DIR: dir }), /SA_DATA_DIR must be on the volume mounted at \/data/, dir);
   assert.doesNotThrow(with_({ SA_DATA_DIR: "/data/desk" }));
+  assert.throws(with_({ SA_BACKUP_EVERY: "86400", SA_BACKUP_DIR: "/tmp/backups" }), /SA_BACKUP_DIR must be on the volume mounted at \/data/, "scheduled backups off the volume would be gone after a restart");
+  assert.doesNotThrow(with_({ SA_BACKUP_EVERY: "86400", SA_BACKUP_DIR: "/data/backups" }));
   assert.throws(with_({ SA_PORT: "9090" }), /SA_PORT must be 8080/);
   assert.doesNotThrow(with_({ SA_PORT: "" }), "an empty setting is left out and the desk listens on 8080");
   assert.throws(with_({ SA_HOST: "127.0.0.1" }), /SA_HOST is left out of a release/);

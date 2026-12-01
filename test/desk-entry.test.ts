@@ -139,6 +139,28 @@ test("a checkpoint that fails is logged as an error on the desk's own log", asyn
   assert.equal(failed?.level, "error");
   assert.equal(failed?.agentId, "77");
   assert.match(failed!.error!.message, /unreadable entry/);
+  await desk.record.tick();
+  await desk.record.tick();
+  await desk.booted.alerts.pass();
+  assert.match(desk.booted.alerts.list().alerts.find((a) => a.key === "checkpoint:77")?.detail ?? "", /^Agent 77's checkpoint failed 3 times in a row: .*unreadable entry/, "and three in a row need a person");
+});
+
+test("an indexer that keeps failing to sync needs a person, and one pass that works clears it", async () => {
+  const sync = desk.index.sync;
+  desk.index.sync = async () => {
+    throw new Error("The RPC answered HTTP 503.");
+  };
+  try {
+    for (let i = 0; i < 4; i++) await desk.syncIndex();
+    await desk.booted.alerts.pass();
+    assert.equal(desk.booted.alerts.list().alerts.find((a) => a.key === "loop:indexer")?.detail, "The indexer loop failed 4 passes in a row: The RPC answered HTTP 503.");
+    assert.equal(lines.filter((l) => l.msg === "indexer sync failed").length, 4);
+  } finally {
+    desk.index.sync = sync;
+  }
+  await desk.syncIndex();
+  await desk.booted.alerts.pass();
+  assert.equal(desk.booted.alerts.list().alerts.find((a) => a.key === "loop:indexer"), undefined);
 });
 
 test("a development desk hands the web app its own local node, also on a fork of Robinhood Chain, and listens on loopback", () => {

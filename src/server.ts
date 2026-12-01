@@ -6,7 +6,7 @@ import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access
 import { agentPool, type AgentPool } from "./agents.ts";
 import { attention, type Attention } from "./alerts.ts";
 import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type Work } from "./api.ts";
-import { archive, awaitRestore, tidy } from "./backup.ts";
+import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
@@ -65,7 +65,7 @@ export interface Parts {
 export interface BootOptions {
   driver?: Driver;
   transport?: Transport;
-  views: (parts: Parts & { worker: Worker; seats: Seats }) => Views;
+  views: (parts: Parts & { worker: Worker; seats: Seats; alerts: Attention }) => Views;
   /** The skills a task loads. By default: a seat's uploads and picks, and the catalog by name for the pool. */
   skills?: (parts: Parts) => SkillSource;
   /** Products for the payment labels. By default every product the catalog ever listed. */
@@ -225,7 +225,8 @@ export async function boot(config: Config, options: BootOptions) {
   const funding = async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, usage, extra: cards ? await cards.funding() : [] });
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), log });
+  const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, log });
 
   async function ready(): Promise<Readiness> {
     const checks: Readiness["checks"] = settingChecks(config);
@@ -270,7 +271,7 @@ export async function boot(config: Config, options: BootOptions) {
     ];
   }
 
-  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, work };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work };
   const views = options.views(booted);
   const app = createApi({
     config,
@@ -290,7 +291,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log }), mail, alerts },
+    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -366,8 +367,8 @@ export function loops(booted: { desk: Pick<Desk, "tick">; worker: Pick<Worker, "
 }
 
 /**
- * Serves the API and runs the loops until SIGTERM or SIGINT, then shuts down in order: stop taking requests, let the
- * requests and the loop pass in flight finish (up to SA_SHUTDOWN_GRACE seconds), close sqlite, exit.
+ * Serves the API, runs the loops and the backup schedule until SIGTERM or SIGINT, then shuts down in order: stop taking
+ * requests, let the requests and the loop pass in flight finish (up to SA_SHUTDOWN_GRACE seconds), close sqlite, exit.
  */
 export function run(booted: Booted, { background = [] as { stop: () => unknown }[] } = {}) {
   const { config, log, lifecycle } = booted;
@@ -375,6 +376,7 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
   server.listen(config.port, config.host);
   const running = loops(booted);
+  background = [...background, booted.backups.start()];
   let closing: Promise<void> | null = null;
 
   const shutdown = (signal: string) =>

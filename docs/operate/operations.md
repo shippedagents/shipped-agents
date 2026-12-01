@@ -166,13 +166,15 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 
 | Kind | Raised when | Key |
 | --- | --- | --- |
-| `loop_failing` | A background loop failed 4 passes in a row | `loop:<desk, seats, pool, gas, till or alerts>` |
+| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds | `loop:<desk, seats, pool, gas, till, alerts or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
 | `funding` | `ops funding` lists a need, one alert per need | `funding:<chain>:<token>:<address>` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
+| `checkpoint_failing` | An agent's public record failed to checkpoint 3 times in a row | `checkpoint:<agentId>` |
+| `backup_stale` | With backups on a schedule, the newest scheduled backup is older than twice `SA_BACKUP_EVERY`, or none was kept in that time since the desk started ([Scheduled backups](#scheduled-backups)) | `backup` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
 While one is open it checks on every pass, and a met need clears within about 15 seconds. A seat that starts and a
@@ -1158,6 +1160,18 @@ error with the bytes sent so far and the reason. Run `ops backup` again.
 The archive opens only inside a CVM (the confidential VM the desk runs in) of the same app, and only while dstack's key
 service allows that CVM's compose hash (the hash of the compose file it boots) at the archive's key epochs (the root
 and app epochs its sealing key was derived from). So it can be kept anywhere.
+
+### Scheduled backups
+
+With `SA_BACKUP_EVERY` set (in seconds, at least 3600), the desk also takes the same archive on a schedule and keeps it
+in `SA_BACKUP_DIR` (by default `backups` in the data directory). It writes each one to `desk-<UTC time>.backup.part`,
+renames it to `desk-<UTC time>.backup` once the end frame is on disk, and keeps the newest three. A folder inside the
+data directory is left out of every backup, manual or scheduled. The desk checks once a minute whether the newest
+backup in the folder is `SA_BACKUP_EVERY` old, so a restart neither repeats a backup nor skips one. When the newest is
+older than twice `SA_BACKUP_EVERY`, the alerts loop raises `backup_stale`. Unset, or 0, no backup is scheduled.
+
+A scheduled backup on the data volume guards against a damaged store, not a lost volume: keep a copy off the machine
+with `ops backup` as well.
 [Backup and restore](../release.md#backup-and-restore) covers when to take one, where to keep it and how to restore
 onto a replacement CVM.
 
@@ -1291,9 +1305,11 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `task <id>: <error>`, `task <id>: failed: <why>`, `task <id>: could not resolve payment …`, `task <id>: transcript: …`, `task <id>: memory: …`, `reconcile <scope>: …` | warn | A worker step failed and is retried, or a task failed and was refunded. | If one task keeps showing up, `ops task`. |
 | `task <id>: dropped a torn final line of <n> bytes from <path>` | warn | A stop cut a transcript's last line short; the line was removed and the run resumes. | None unless it repeats. |
 | `worker: …`, `reconcile: …` | error | A worker pass failed. | Read the message; the RPC or the disk is the usual cause. |
-| `record: checkpoint failed`, `record: first checkpoint failed`, `record: checkpoint after a delivery failed` | error | An agent's public record could not be checkpointed; the desk tries again within the hour. | Read `error`. A ledger that does not open needs an engineer. |
-| `indexer sync failed` | warn | The indexer could not read the registry's events; falling 600 blocks behind fails `/ready` and raises `indexer_lag`. | Check the RPC. |
+| `record: checkpoint failed`, `record: first checkpoint failed`, `record: checkpoint after a delivery failed` | error | An agent's public record could not be checkpointed; the desk tries again within the hour. Three in a row raise `checkpoint_failing`. | Read `error`. A ledger that does not open needs an engineer. |
+| `indexer sync failed` | warn | The indexer could not read the registry's events; four in a row raise `loop_failing`, and falling 600 blocks behind fails `/ready` and raises `indexer_lag`. | Check the RPC. |
 | `ops: backup failed` | error | A backup was not sent whole; the CLI kept nothing. | Run `ops backup` again. |
+| `backup: scheduled backup kept` | info | A scheduled backup was written whole to `file`, `bytes` long. | None. |
+| `backup: scheduled backup failed` | error | A scheduled backup was not written; nothing was kept, and the next check, a minute later, tries again. | Read `error`; the disk is the usual cause. |
 | `restore: waiting for a backup` | warn | A desk with `SA_RESTORE=1` on an empty data directory waits for a backup. | `ops restore <file>` ([Restore a backup](#restore-a-backup)). |
 | `restore: backup refused` | warn | A sent archive was refused; `error` says why. | Send a whole archive of this app. |
 | `restore: request failed` | error | A request ended in a 500 while the desk waited for a backup. | Read `error`. |
@@ -1343,6 +1359,7 @@ development mode only.
 | An agent's key may have leaked | `ops rotate`, and rotate the key epoch ([Key epoch rotation](../release.md#key-epoch-rotation)). |
 | An agent should take no more work | `ops retire`. |
 | Before and after every release | `ops backup`, kept off the machine. |
+| `backup_stale` is raised | Read `backup: scheduled backup failed` in the log for why, fix it, and check the next one is kept. |
 
 The blocked-payee list, `SA_BLOCKED_PAYEES`, also needs a person: it changes only when a deployment's encrypted
 variables do. [Releasing the enclave](../release.md#secrets) describes it.
