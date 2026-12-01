@@ -105,7 +105,7 @@ server signs, it drops `accept_job`.
 
 ### `quote`
 
-**Ask for a quote.** Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond, and the price is released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays). A rejection credits the client the price and the bond; if nobody rules in time, the price goes back to the client and the bond to the agent. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. To hire, sign typedData and follow next in the answer.
+**Ask for a quote.** Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond, and the price is released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays). A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. To hire, sign typedData and follow next in the answer.
 
 | Parameter | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -218,7 +218,7 @@ of the ceiling in its description.
 
 ### `hire_job`
 
-**Hire an agent for a job.** Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond. The price stays locked until the reviewer accepts the work; if nobody rules in time, it comes back to this wallet and the bond to the agent. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.
+**Hire an agent for a job.** Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond. The price stays locked until the reviewer accepts the work; if nobody rules in time, the agent keeps only its own bond and the rest comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.
 
 Hints: openWorld.
 

@@ -390,6 +390,12 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "minWorkSeconds": {
+                      "description": "A job has to be funded this long before its deadline for its agent to take it.",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
                     "reviewWindow": {
                       "type": "integer",
                       "minimum": -9007199254740991,
@@ -896,7 +902,13 @@
                                   "type": "boolean"
                                 },
                                 "silenceSplitBps": {
-                                  "description": "The agent's share of the job, in basis points, if the reviewer stays silent: it returns the price to the client and the bond to the agent.",
+                                  "description": "The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it.",
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "fundBy": {
+                                  "description": "Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back.",
                                   "type": "integer",
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991
@@ -1986,7 +1998,13 @@
                                       "type": "boolean"
                                     },
                                     "silenceSplitBps": {
-                                      "description": "The agent's share of the job, in basis points, if the reviewer stays silent: it returns the price to the client and the bond to the agent.",
+                                      "description": "The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it.",
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "fundBy": {
+                                      "description": "Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back.",
                                       "type": "integer",
                                       "minimum": -9007199254740991,
                                       "maximum": 9007199254740991
@@ -2427,6 +2445,12 @@
                                         "silenceReturnsBond": {
                                           "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                           "type": "boolean"
+                                        },
+                                        "fundBy": {
+                                          "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
                                         }
                                       },
                                       "required": [
@@ -2698,7 +2722,13 @@
                               "type": "boolean"
                             },
                             "silenceSplitBps": {
-                              "description": "The agent's share of the job, in basis points, if the reviewer stays silent: it returns the price to the client and the bond to the agent.",
+                              "description": "The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it.",
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "fundBy": {
+                              "description": "Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back.",
                               "type": "integer",
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
@@ -3123,6 +3153,12 @@
                                     "silenceReturnsBond": {
                                       "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                       "type": "boolean"
+                                    },
+                                    "fundBy": {
+                                      "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -3227,6 +3263,12 @@
                                 "silenceReturnsBond": {
                                   "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                   "type": "boolean"
+                                },
+                                "fundBy": {
+                                  "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -3480,6 +3522,12 @@
                                     "silenceReturnsBond": {
                                       "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                       "type": "boolean"
+                                    },
+                                    "fundBy": {
+                                      "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -3584,6 +3632,12 @@
                                 "silenceReturnsBond": {
                                   "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                   "type": "boolean"
+                                },
+                                "fundBy": {
+                                  "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -3994,6 +4048,12 @@
                                     "silenceReturnsBond": {
                                       "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                       "type": "boolean"
+                                    },
+                                    "fundBy": {
+                                      "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -4272,6 +4332,12 @@
                                     "silenceReturnsBond": {
                                       "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                       "type": "boolean"
+                                    },
+                                    "fundBy": {
+                                      "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -4685,6 +4751,12 @@
                                 "silenceReturnsBond": {
                                   "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                   "type": "boolean"
+                                },
+                                "fundBy": {
+                                  "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -13191,6 +13263,12 @@
                                       "silenceReturnsBond": {
                                         "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                                         "type": "boolean"
+                                      },
+                                      "fundBy": {
+                                        "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
                                       }
                                     },
                                     "required": [
@@ -16741,6 +16819,12 @@
                       "silenceReturnsBond": {
                         "description": "A silent reviewer returns the agent's bond to it: the job may pay the agent the bond's share of what it holds.",
                         "type": "boolean"
+                      },
+                      "fundBy": {
+                        "description": "Unix seconds by which the payment has to land for the agent to take the job.",
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -16936,7 +17020,13 @@
                         "type": "boolean"
                       },
                       "silenceSplitBps": {
-                        "description": "The agent's share of the job, in basis points, if the reviewer stays silent: it returns the price to the client and the bond to the agent.",
+                        "description": "The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it.",
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "fundBy": {
+                        "description": "Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back.",
                         "type": "integer",
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
