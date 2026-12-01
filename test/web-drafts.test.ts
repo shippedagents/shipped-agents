@@ -22,10 +22,10 @@ function memory(): Store & { map: Map<string, string> } {
 
 const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "50", deadline: NOW + 3 * DAY, reviewer: "wallet", reviewerWallet: wallet, visibility: "parties", ...patch } });
 
-test("link: job terms are read only for a job, run terms only for a run, skills only for a seat", () => {
+test("link: job terms are read only for a job, run terms only for a run, skills only for a job or a seat", () => {
   const everything = `reviewer=${attacker}&report=public&amount=500&due=${NOW + DAY}&payees=${attacker}&skills=a-skill,b-skill`;
   assert.deepEqual(linkOf(`product=seat&${everything}`, NOW), { product: "seat", skills: ["a-skill", "b-skill"], job: {}, run: {} });
-  assert.deepEqual(linkOf(`product=job&${everything}`, NOW), { product: "job", skills: [], job: { amount: "500", deadline: NOW + DAY, reviewer: "wallet", reviewerWallet: attacker, visibility: "public" }, run: {} });
+  assert.deepEqual(linkOf(`product=job&${everything}`, NOW), { product: "job", skills: ["a-skill", "b-skill"], job: { amount: "500", deadline: NOW + DAY, reviewer: "wallet", reviewerWallet: attacker, visibility: "public" }, run: {} });
   assert.deepEqual(linkOf(`product=run&${everything}`, NOW), { product: "run", skills: [], job: {}, run: { payees: attacker, visibility: "public" } });
   assert.deepEqual(linkOf(everything, NOW), { product: null, skills: [], job: {}, run: {} }, "no product, nothing");
 });
