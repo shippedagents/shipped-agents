@@ -207,7 +207,7 @@ Answers:
 - `422` The brief was declined. Nothing was recorded or charged.
 - `429` This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged.
+- `503` The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take. Fields: `error`, `detail`, `earliestDeadline`, `startBy`.
 
 ### `POST /v1/quotes/{id}/pay`
 
@@ -282,7 +282,7 @@ A task's state, links and payment.
 
 Answers:
 
-- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `payment`, `fund`, `updatedAt`.
+- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
 - `404` No task has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

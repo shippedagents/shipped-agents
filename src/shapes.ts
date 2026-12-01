@@ -119,6 +119,8 @@ export const taskViewSchema = z.strictObject({
   envelope: nullable(text).describe("The report's public envelope: its hashes and attestation, without the body."),
   payment: nullable(paymentSchema),
   fund: nullable(fundSchema),
+  fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
+  outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
   updatedAt: z.number().int(),
 });
 
@@ -245,6 +247,10 @@ export const quoteLookupSchema = z.strictObject({
   task: nullable(taskViewSchema).describe("The task the quote became, once accepted or paid."),
 });
 
+export const unavailableSchema = errorSchema.extend({
+  earliestDeadline: z.number().int().optional().describe("agent_unavailable, when work the agent already took on keeps it busy: the earliest deadline, in unix seconds, it could take this job with."),
+  startBy: z.number().int().optional().describe("agent_unavailable, with earliestDeadline: the latest time, in unix seconds, the agent would have had to start this job."),
+});
 export const replayedSchema = errorSchema.extend({ taskId: text.optional().describe("The task the first sending of this message made.") });
 
 export interface UsageBill {

@@ -499,11 +499,12 @@ test("the desk takes no job that the agent's funded jobs and paid runs could kee
   const soon = await d.quote({ ...job(client.address, reviewer.address), deadline: due }, "198.51.100.171");
   const refused = await accept(soon, "198.51.100.171");
   assert.equal(refused.status, 503);
-  const { error, detail } = (await refused.json()) as { error: string; detail: string };
+  const { error, detail, earliestDeadline, startBy } = (await refused.json()) as { error: string; detail: string; earliestDeadline: number; startBy: number };
   assert.equal(error, "agent_unavailable");
   const named = /^The agent has work it already took on that can last until (\S+), so it could not start this job by (\S+), the latest time it can\. Nothing was recorded\. Ask for a new quote with a deadline at (\S+) or later\.$/.exec(detail);
   assert.ok(named, detail);
   assert.equal(Date.parse(named[2]!) / 1000, due - 2_700, "the latest start is the job's fund-by time");
+  assert.deepEqual([startBy, earliestDeadline], [due - 2_700, Date.parse(named[3]!) / 1000], "the same figures beside the message, for a client to offer the later deadline");
   assert.equal(d.store.tasks.forQuote(soon.quoteId), undefined, "nothing recorded");
   const later = await d.quote({ ...job(client.address, reviewer.address), deadline: Date.parse(named[3]!) / 1000 }, "198.51.100.172");
   const taken = await accept(later, "198.51.100.172");

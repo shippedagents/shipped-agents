@@ -63,7 +63,8 @@ export function refusal(status: number, text: string, headers: Headers, base: st
   if (code === "quote_expired") return new QuoteExpired(code, detail);
   const retryAfter = retryAfterOf(headers);
   if (status === 429) return new RateLimited(status, code, detail, retryAfter);
-  return new DeskRefusal(status, code, detail, retryAfter);
+  const facts = Object.fromEntries(Object.entries(body ?? {}).filter((e): e is [string, number | string] => e[0] !== "error" && e[0] !== "detail" && (typeof e[1] === "number" || typeof e[1] === "string")));
+  return new DeskRefusal(status, code, detail, retryAfter, facts);
 }
 
 /**

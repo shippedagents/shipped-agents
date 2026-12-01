@@ -344,7 +344,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const free = at + workAhead(row.agent_id, at);
       if (free > startBy) {
         const earliest = Math.ceil((free + terms.deadline! - startBy) / 60) * 60;
-        throw new DeskError(503, "agent_unavailable", `The agent has work it already took on that can last until ${new Date(free * 1000).toISOString()}, so it could not start this job by ${new Date(startBy * 1000).toISOString()}, the latest time it can. Nothing was recorded. Ask for a new quote with a deadline at ${new Date(earliest * 1000).toISOString()} or later.`);
+        throw new DeskError(503, "agent_unavailable", `The agent has work it already took on that can last until ${new Date(free * 1000).toISOString()}, so it could not start this job by ${new Date(startBy * 1000).toISOString()}, the latest time it can. Nothing was recorded. Ask for a new quote with a deadline at ${new Date(earliest * 1000).toISOString()} or later.`, null, { earliestDeadline: earliest, startBy });
       }
       // This job and the agent's funded jobs still waiting for their bond each need the bond and its gas, so accepts at
       // the same moment do not count the same money twice. A job accepted and not funded reserves nothing: the worker

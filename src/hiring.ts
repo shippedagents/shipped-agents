@@ -64,6 +64,8 @@ export function taskView(task: TaskRow, { config, store, payments }: Sources): T
     envelope: task.report ? `${at}/envelope` : null,
     payment: payment ? paymentView(payment) : null,
     fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
+    fundedAt: task.product === "job" ? (task.funded_at ?? null) : null,
+    outcome: task.product === "job" ? (task.outcome ?? null) : null,
     updatedAt: task.updated_at,
   };
 }
