@@ -14275,7 +14275,7 @@
     },
     "/v1/ops/agents/{id}/rotate": {
       "post": {
-        "summary": "Move an agent to a fresh enclave key: identity, balances, agent wallet, provider and evidence. A rotation cut short carries on when asked again.",
+        "summary": "Move an agent to a fresh enclave key: identity, balances on every chain it pays on, agent wallet, provider and evidence. A rotation cut short carries on when asked again.",
         "tags": [
           "operator"
         ],
@@ -14385,7 +14385,7 @@
             }
           },
           "409": {
-            "description": "The agent has work in flight.",
+            "description": "The agent has work in flight (busy), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved.",
             "content": {
               "application/json": {
                 "schema": {

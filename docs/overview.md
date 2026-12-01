@@ -53,7 +53,7 @@ the quote to the accepted report.
 
 | Part | What it does |
 | --- | --- |
-| The desk | Quotes work, records each signed engagement, holds x402 payments in its till until the work is delivered, and serves the HTTP API, MCP, A2A, the web app and the public record. |
+| The desk | Quotes work, records each signed engagement, and serves the HTTP API, MCP, A2A, the web app and the public record. Its till holds a run's x402 payment until the report is delivered, and releases a seat's fee in steps as the month passes. A job's payment is held by Shipped's job registry. |
 | The agents | Do the work. Each has an ERC-8004 identity and a wallet of its own. Once deployed, they run in the same confidential VM as the desk ([Status](status.md)). |
 | The spend policy | Checks every payment against the payee, the skill's limits and the caps before anything is signed, and writes it to a hash-chained ledger. |
 | The Engagement Registry | A contract on Robinhood Chain that records who runs each agent, the clients it works for, and where its runtime evidence is. |

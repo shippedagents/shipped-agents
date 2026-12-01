@@ -193,6 +193,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
+| `needs_gas` | Varies. | `/v1/ops` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `no_treasury` | No Safe is set: SA_TREASURY names the Safe that funds the desk's wallets, and each batch is built for it. | `/v1/ops` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

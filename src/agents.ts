@@ -2,6 +2,7 @@ import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccoun
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
 import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
+import { specOf } from "./chains.ts";
 import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
@@ -11,7 +12,7 @@ import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
-import { rotateWallet, type Rotation } from "./wallets.ts";
+import { rotateWallet, type PayChain, type Rotation } from "./wallets.ts";
 
 const REGISTERED = getAbiItem({ abi: identityAbi, name: "Registered" });
 
@@ -156,6 +157,13 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
 
   store.db.exec("create table if not exists wallet_rotations (agent_id text primary key, from_key text not null, successor text not null, started_at integer not null)");
 
+  /** The tokens an agent may hold on a chain: the chain's own and any its spending caps cover. ETH is moved apart. */
+  const tokensOn = (chainId: number) => {
+    const listed = [...(chains.registry ? (specOf(chains.registry, chainId)?.assets ?? []) : []), ...config.caps.filter((r) => r.chainId === chainId).map((r) => ({ address: r.asset, symbol: r.symbol, decimals: r.decimals }))];
+    return listed.filter((t, i) => t.address !== zeroAddress && listed.findIndex((u) => u.address.toLowerCase() === t.address.toLowerCase()) === i).map(({ address, symbol, decimals }) => ({ address, symbol, decimals }));
+  };
+  const elsewhere = (): PayChain[] => [...(chains.networks ?? [])].filter(([id]) => id !== config.chainId).map(([id, net]) => ({ chainId: id, name: net.spec?.name ?? `chain ${id}`, reads: net.reads, writer: (account) => net.writer(account), tokens: tokensOn(id) }));
+
   /**
    * Moves an agent to a fresh enclave key (src/wallets.ts). The successor's name is recorded before anything moves, so
    * a rotation cut short finishes with the same key when it is asked for again. Refused while the agent has work in
@@ -169,7 +177,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const at = Math.floor(Date.now() / 1000);
     store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
     const pending = store.db.prepare("select from_key, successor from wallet_rotations where agent_id = ?").get(agentId) as { from_key: string; successor: string };
-    const rotation = await spending({ purpose: "rotation", agentId }, () => rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [USDG], attest }));
+    const rotation = await spending({ purpose: "rotation", agentId }, () => rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [...new Set([USDG, ...tokensOn(config.chainId).map((t) => t.address)])], elsewhere: elsewhere(), attest }));
     store.tx(() => {
       store.agents.rekey(agentId, rotation.to, rotation.keyName);
       store.db.prepare("delete from wallet_rotations where agent_id = ?").run(agentId);

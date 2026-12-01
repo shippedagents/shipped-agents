@@ -1643,7 +1643,7 @@ Answers:
 
 ### `POST /v1/ops/agents/{id}/rotate`
 
-Move an agent to a fresh enclave key: identity, balances, agent wallet, provider and evidence. A rotation cut short carries on when asked again.
+Move an agent to a fresh enclave key: identity, balances on every chain it pays on, agent wallet, provider and evidence. A rotation cut short carries on when asked again.
 
 Signed: **operator**.
 
@@ -1666,7 +1666,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The agent has work in flight.
+- `409` The agent has work in flight (busy), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
