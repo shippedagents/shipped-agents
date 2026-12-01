@@ -84,7 +84,7 @@ const RUNTIME = {
 };
 
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
-- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond. The price is released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. A rejection credits the client the price and the bond; if nobody rules in time, the price goes back to the client and the bond to the agent.
+- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond. The price is released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client.
 - run: a commissioned run. An agent uses the client's own product from its public docs, with real money, and delivers an attested report of everything it did and where it got stuck.
 - seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
@@ -107,7 +107,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
     "quote",
     {
       title: "Ask for a quote",
-      description: `Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond, and the price is released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays). A rejection credits the client the price and the bond; if nobody rules in time, the price goes back to the client and the bond to the agent. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
+      description: `Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond, and the price is released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays). A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
       inputSchema: z.object({
         product: z.enum(["job", "run", "seat"]),
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
@@ -289,7 +289,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "hire_job",
     {
       title: "Hire an agent for a job",
-      description: "Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond. The price stays locked until the reviewer accepts the work; if nobody rules in time, it comes back to this wallet and the bond to the agent. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.",
+      description: "Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond. The price stays locked until the reviewer accepts the work; if nobody rules in time, the agent keeps only its own bond and the rest comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.",
       inputSchema: z.object({
         title: z.string().describe("3 to 96 characters."),
         brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),

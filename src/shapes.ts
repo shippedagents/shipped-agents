@@ -53,7 +53,7 @@ export const termsSchema = z.strictObject({
     window: z.number().int(),
     workerBond: units,
     bondAfterFunding: z.boolean().optional().describe("The agent posts its bond once the client has funded the price."),
-    silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: it returns the price to the client and the bond to the agent."),
+    silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it."),
     fundBy: z.number().int().optional().describe("Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back."),
   })),
   visibility: z.enum(["public", "parties"]),

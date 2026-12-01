@@ -283,7 +283,7 @@ export function createClient(options: ClientOptions = {}) {
       const reviewer = review.reviewer === "council" ? "Shipped's council" : review.reviewer;
       lines.push(
         review.bondAfterFunding
-          ? `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it, and the agent then posts its ${formatUsdg(BigInt(review.workerBond))} USDG bond. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, your payment comes back to you and the bond to the agent. This sends transactions and needs a little ETH for gas.`
+          ? `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it, and the agent then posts its ${formatUsdg(BigInt(review.workerBond))} USDG bond. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you. This sends transactions and needs a little ETH for gas.`
           : `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it. It stays locked until ${reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`,
       );
     } else if (t.product === "run") {

@@ -125,7 +125,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       if (task.product !== "job") return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered.", next: task.product === "run" ? "Read it and check it in your browser. The payment moved from the till to the desk on delivery." : "Read it and check it in your browser.", actor: null, who: null };
       const window = terms?.review?.window ?? null;
       const closes = deadline && window ? deadline + window : null;
-      const silence = terms?.review?.bondAfterFunding ? "the price goes back to the client and the agent's bond to the agent" : "the money goes back to the client";
+      const silence = terms?.review?.bondAfterFunding ? "the agent keeps only its own bond and the rest goes back to the client" : "the money goes back to the client";
       const next = council
         ? `Shipped's council reviews the work. If nobody rules before the review window closes, ${silence}.`
         : viewer === "reviewer"

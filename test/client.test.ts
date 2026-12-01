@@ -78,7 +78,7 @@ test("shows the confirm callback what will be signed and paid, and stops when it
   assert.equal(seen[0]!.pays, 10_000_000n);
   assert.match(seen[0]!.lines.join("\n"), /Sign the engagement for the job "Weekly gas report" with agent 12/);
   assert.match(seen[0]!.lines.join("\n"), /Fund the Shipped job with 10 USDG once the agent opens it, and the agent then posts its 1 USDG bond\./);
-  assert.match(seen[0]!.lines.join("\n"), /A rejection credits you your payment and the agent's bond; if nobody rules in time, your payment comes back to you and the bond to the agent\./);
+  assert.match(seen[0]!.lines.join("\n"), /A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you\./);
   assert.match(seen[0]!.lines.join("\n"), /readable by you and your reviewer only\. The terms, brief included, are public at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64}$/m, "a private report does not make the brief private");
 });
 

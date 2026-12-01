@@ -677,9 +677,9 @@ const COMMANDS: Record<string, Command> = {
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
 usually within a minute, or gives the job up and your payment is credited back. Your payment stays locked until the
-reviewer accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, your
-payment comes back to you and the bond to the agent. Shipped's registry holds what comes back to you; send it to your
-wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
+reviewer accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the
+agent keeps only its own bond and the rest comes back to you. Shipped's registry holds what comes back to you; send it
+to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
