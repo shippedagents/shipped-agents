@@ -130,13 +130,33 @@ export function skillFolder(owner: Address, name = "price-history", payee = priv
   return { dir, payee };
 }
 
-/** Lists a product in the catalog the way its owner would, and approves it as the operator. */
-export async function listProduct(world: WebWorld, name = "price-history", paidAt?: Address) {
-  const owner = privateKeyToAccount(generatePrivateKey());
+/**
+ * Lists a product in the catalog the way its owner would, and approves it as the operator. With `owner` and `version`,
+ * the same owner lists an update, which becomes the product's next catalog version.
+ */
+export async function listProduct(world: WebWorld, name = "price-history", paidAt?: Address, { owner = privateKeyToAccount(generatePrivateKey()), version }: { owner?: ReturnType<typeof privateKeyToAccount>; version?: string } = {}) {
   const { dir, payee } = skillFolder(owner.address, name, paidAt);
+  if (version) {
+    writeFileSync(join(dir, "shipped.json"), readFileSync(join(dir, "shipped.json"), "utf8").replace(/"version": "[^"]+"/, `"version": "${version}"`));
+    writeFileSync(join(dir, "SKILL.md"), `${readFileSync(join(dir, "SKILL.md"), "utf8")}\nThis is version ${version}.\n`);
+  }
   const { readDir, toBundle } = await import("../src/skills/check.ts");
   const client = createClient({ desk: DESK, chainId: 31337, rpc: world.w.url, wallet: owner, fetch: world.fetcher() });
   const submission = (await client.catalog.submit({ id: name, name: "Example Prices", description: "Daily price history for tokens and listed stocks, paid per request.", site: "https://prices.example.com", owner: owner.address, payees: [payee] }, toBundle(readDir(dir)))) as { id: string };
   world.catalog.approve(submission.id);
   return { owner, submission: submission.id };
+}
+
+/** Lists a copy of the CRM example, a skill that asks for secrets, under `name`. */
+export async function listKeyed(world: WebWorld, name: string) {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const dir = join(mkdtempSync(join(scratch, "skill-")), name);
+  cpSync("examples/crm-lookup", dir, { recursive: true });
+  writeFileSync(join(dir, "shipped.json"), readFileSync(join(dir, "shipped.json"), "utf8").replace(/"name": "crm-lookup"/, `"name": "${name}"`).replace(/"publisher": "0x[0-9a-fA-F]{40}"/, `"publisher": "${owner.address}"`));
+  writeFileSync(join(dir, "SKILL.md"), readFileSync(join(dir, "SKILL.md"), "utf8").replace(/^name: crm-lookup$/m, `name: ${name}`));
+  const { readDir, toBundle } = await import("../src/skills/check.ts");
+  const client = createClient({ desk: DESK, chainId: 31337, rpc: world.w.url, wallet: owner, fetch: world.fetcher() });
+  const submission = (await client.catalog.submit({ id: name, name: "Example CRM", description: "Looks up contacts in the client's CRM through its API and its MCP server.", site: "https://crm.example.com", owner: owner.address, payees: [] }, toBundle(readDir(dir)))) as { id: string };
+  world.catalog.approve(submission.id);
+  return { owner };
 }
