@@ -673,9 +673,9 @@ export function pages(options: PagesOptions) {
     const { current, history } = d.skills;
     const rows = current.map((s) => [escape(s.name), escape(SKILL_SOURCES[s.source] ?? s.source), escape(s.productVersion ? `${s.version} (catalog version ${s.productVersion})` : s.version), `<code>${escape(s.hash)}</code>`, escape(dateOf(s.at))]);
     const now = rows.length ? table("Skills loaded now", ["Skill", "Source", "Version", "Hash", "Since"], rows) : `<p>This agent loads no skills right now.</p>`;
-    const changes = history.slice(0, 10).map((h) => [escape(dateOf(h.at)), escape(SKILL_ACTIONS[h.action] ?? h.action), escape(h.name || "All of the seat's skills"), escape(h.version), h.hash ? `<code>${escape(h.hash)}</code>` : ""]);
+    const changes = history.slice(0, 10).map((h) => [escape(dateOf(h.at)), escape(SKILL_ACTIONS[h.action] ?? h.action), escape(h.name || "All of the seat's skills"), escape(h.productVersion ? `${h.version} (catalog version ${h.productVersion})` : h.version), h.hash ? `<code>${escape(h.hash)}</code>` : ""]);
     const recent = changes.length ? table("Recent changes, newest first", ["Date", "Change", "Skill", "Version", "Hash"], changes) : "";
-    return `<h2>Skills</h2><p class="muted">The skills this agent loads, each with the hash of its files. A seat's client can upload skills or pick them from the catalog.</p>${now}${recent}<p class="muted"><a href="/v1/agents/${escape(d.agentId)}/skills">Every change, with hashes</a></p>`;
+    return `<h2>Skills</h2><p class="muted">The skills this agent loads, each with the hash of its files. A seat's client can upload skills or pick them from the catalog. A job loads the catalog skills its terms name, each at the version and hash named there.</p>${now}${recent}<p class="muted"><a href="/v1/agents/${escape(d.agentId)}/skills">Every change, with hashes</a></p>`;
   }
 
   function recordSection(record: ShippedRecord | null) {
