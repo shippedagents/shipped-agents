@@ -98,8 +98,8 @@ that kept the build but not the files) stops the quote until its folder is dropp
 Beside the build sheet, from the top of the page (on a phone, beside the title), the agent this build orders is drawn
 as it is built: each part appears when its step is answered. The brief brings the head and the torso, the skills the
 arms and the shoulder guards, the terms the hips and the legs, and money lights the core. A part forms from light that
-lifts off the side of the page its step is on and gathers into it over about 600 ms; it then seats a few pixels along
-its own axis and stops. With reduced motion it fades in. Each chosen skill adds a fitting at one of the agent's mounts,
+lifts off the field just answered and gathers into it over about 600 ms; it then seats a few pixels along its own axis
+and stops. With reduced motion it fades in. Each chosen skill adds a fitting at one of the agent's mounts,
 up to three; the rest are counted under Skills. Where the drawing is large enough to read, the words that ordered each
 part are written along it as it seats: the brief's first words across the collar, the first two skills down the arms,
 the deadline (or the month, for a seat) down a leg. A blocked step leaves its parts hollow, a declined brief strikes the

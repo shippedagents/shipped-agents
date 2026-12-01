@@ -90,6 +90,11 @@ interface Track {
 }
 
 const ease = (t: number) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
+/** Along a path: off slowly, quick in the middle, slow into the part. */
+const glide = (t: number) => {
+  const x = Math.min(1, Math.max(0, t));
+  return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2;
+};
 /** Out to the stop with a hair past it: 2% of the travel at most. */
 const settle = (t: number) => {
   const x = Math.min(1, Math.max(0, t)) - 1;
@@ -180,7 +185,7 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
   function alphaNow(t: Track, now: number) {
     const target = alphaOf(t.status);
     const age = now - t.since;
-    if (t.forming) return target * ease((age - (FORM - SEAT - 60)) / (SEAT + 60));
+    if (t.forming) return target * ease((age - (FORM - SEAT - 130)) / (SEAT + 130));
     return t.from + (target - t.from) * ease(age / (reducedMotion ? QUIET : FADE));
   }
 
@@ -363,11 +368,12 @@ export function createCompositor<I>(canvas: Canvas, { reducedMotion = false, sch
       const age = now - t.since;
       if (age > FORM) continue;
       for (const m of t.motes) {
-        const p = ease((age - m.delay) / m.span);
+        const p = glide((age - m.delay) / m.span);
         if (p <= 0 || p >= 1) continue;
         const [x, y] = along(m, p);
         const [tx, ty] = along(m, Math.max(0, p - 0.09));
-        const a = Math.sin(Math.PI * Math.min(1, p * 1.15));
+        // Bright from the moment it lifts off until it lands, dimming only in the last stretch into the part.
+        const a = Math.min(1, p * 6) * (p > 0.9 ? 0.35 + 6.5 * (1 - p) : 1);
         ctx.globalAlpha = 0.4 * a;
         ctx.beginPath();
         ctx.moveTo(tx, ty);
