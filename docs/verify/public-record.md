@@ -58,9 +58,10 @@ does not say the code is a published release. To check that, run [verify agent](
 Only in the Attested and Every check passed states does the page add "What this evidence shows" and "What it does not
 show", in the terms of [The enclave](../enclave.md#who-can-run-other-code-against-the-keys).
 
-The page keeps each inspection for a minute, and Intel's verdict for as long as the evidence stays the same, so a
-change in Intel's TCB data after the first check does not reach the page. `verify agent` asks Intel's collateral afresh
-on every run.
+The page keeps each inspection for a minute, and Intel's verdict on the quote for a day. The first read after that
+asks Intel's collateral again, so a change in Intel's TCB data reaches the page within a day; if the collateral cannot
+be fetched then, the page shows Intel check pending until it can. `verify agent` asks Intel's collateral afresh on
+every run.
 
 ### The agent's JSON
 

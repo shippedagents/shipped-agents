@@ -288,6 +288,48 @@ test("an RPC that fails is a check that could not run, never a missing agent", a
   assert.equal(await main(["agent", "999", "--registry", w.registry, "--rpc", w.url], { verifyQuote, fetchEvidence: plainFetch, env: {} }), EXIT.failed, "an agent the registry refuses is missing");
 });
 
+test("an RPC that fails while a ledger's transactions are read stops the check, naming the RPC, and never fails the ledger", async (t) => {
+  // Answers every call but transaction receipts, which it refuses with a 503.
+  const rpc = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if ([JSON.parse(body) as { method: string }].flat().some((c) => c.method === "eth_getTransactionReceipt")) return void res.writeHead(503).end("busy");
+    const upstream = await fetch(w.url, { method: "POST", headers: { "content-type": "application/json" }, body });
+    res.writeHead(upstream.status, { "content-type": "application/json" }).end(await upstream.text());
+  });
+  await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+  t.after(() => rpc.close());
+  const origin = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
+  const agentId = ids.dev.toString();
+  const ledger = (options: { rpc?: string; chainRpcs?: Record<number, string>; fetch?: typeof fetch }) => verifyLedger({ agentId, registry: w.registry, desk: DESK, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, ...options });
+  await assert.rejects(ledger({ rpc: origin }), (error: Error) => error instanceof HttpRequestError && error.status === 503);
+
+  const out: string[] = [];
+  t.mock.method(console, "log", (line: string) => out.push(line));
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const code = await main(["ledger", agentId, "--registry", w.registry, "--rpc", `${origin}/v1/secret-key`, "--desk", DESK, "--allow-unattested"], { fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, env: {} });
+  assert.equal(code, EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The RPC at ${origin} (from --rpc) answered HTTP 503. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC.`);
+  assert.doesNotMatch(out.join("\n"), /FAILED|transactions|secret-key/);
+
+  // The same for an entry on another chain, read through the endpoint --chain-rpc gave for it.
+  let prev = "";
+  const exported = (await (await app.request(`/agents/${agentId}/ledger.jsonl`)).text()).trim().split("\n").map((l) => JSON.parse(l) as PublicEntry);
+  const moved = exported.map((e, i) => {
+    const { hash: _old, ...rest } = e;
+    const draft = { ...rest, ...(e.type === "authorized" ? { chainId: 8453 } : {}), prev: i === 0 ? e.prev : prev };
+    prev = hashJson(draft);
+    return { ...draft, hash: prev };
+  });
+  const elsewhere = (async (url: string | URL | Request, init?: RequestInit) =>
+    String(url).endsWith(`/agents/${agentId}/ledger.jsonl`) ? new Response(moved.map((e) => `${canonical(e)}\n`).join("")) : deskFetch(url, init)) as typeof fetch;
+  await assert.rejects(ledger({ rpc: w.url, chainRpcs: { 8453: `${origin}/base-key` }, fetch: elsewhere }), (error: Error) => {
+    assert.match(error.message, new RegExp(`^The RPC for chain 8453 at ${origin} \\(from --chain-rpc\\) answered HTTP 503 while transaction 0x[0-9a-f]{64} was read\\. Name another with --chain-rpc 8453=<url>\\.$`));
+    assert.doesNotMatch(error.message, /base-key/);
+    return true;
+  });
+});
+
 test("a desk that cannot be reached is named, with where its address came from and how to set it", async (t) => {
   const out: string[] = [];
   t.mock.method(console, "error", (line: string) => out.push(line));

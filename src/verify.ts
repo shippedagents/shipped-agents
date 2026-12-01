@@ -57,8 +57,15 @@ export interface Verification {
 }
 
 type Fetch = typeof globalThis.fetch;
-/** The desk the reader named could not be reached: the check could not run, and the message names the address. */
+/** The desk the reader named, or an RPC, could not be reached: the check could not run, and the message names the address. */
 class Unreached extends Error {}
+
+/** How an RPC failed to answer, as opposed to a chain that answered, with only its origin: a key can sit in its path. */
+function rpcFailure(error: unknown): { origin: string; how: string } | null {
+  const failed = error instanceof BaseError ? error.walk((e) => e instanceof HttpRequestError || e instanceof TimeoutError) : null;
+  if (!(failed instanceof HttpRequestError || failed instanceof TimeoutError) || !URL.canParse(failed.url)) return null;
+  return { origin: new URL(failed.url).origin, how: failed instanceof TimeoutError ? "did not answer in time" : failed.status ? `answered HTTP ${failed.status}` : "could not be reached" };
+}
 /** Reads a document at a URL a provider wrote on chain. The default is `fetchDocument`, through the network guard. */
 type FetchEvidence = (url: string) => Promise<string>;
 type VerifyQuote = (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
@@ -508,6 +515,10 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     try {
       payments.push({ ...row, ...(await matchTransfer(chain, end.tx, e, used, async (from) => (e.via ? from === e.via : e.kind === "float" || (await isAgent(from))))) });
     } catch (error) {
+      // An RPC that does not answer says nothing about the ledger, so the check stops instead of failing the entry.
+      const failed = rpcFailure(error);
+      if (failed && e.chainId === agent.chainId) throw error;
+      if (failed) throw new Unreached(`The RPC for chain ${e.chainId} at ${failed.origin} (${chainRpcs[e.chainId] ? "from --chain-rpc" : "its public endpoint"}) ${failed.how} while transaction ${end.tx} was read. Name another with --chain-rpc ${e.chainId}=<url>.`);
       payments.push({ ...row, ok: false, detail: `The transaction could not be read: ${reasonOf(error)}` });
     }
   }
@@ -936,12 +947,9 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   };
   const rpc = values.rpc ?? (env.SHIPPED_AGENTS_RPC || env.SA_RPC_URL || undefined);
   const rpcFrom = values.rpc ? "from --rpc" : env.SHIPPED_AGENTS_RPC ? "from SHIPPED_AGENTS_RPC" : env.SA_RPC_URL ? "from SA_RPC_URL" : "Robinhood Chain's public endpoint, the default while --rpc and SHIPPED_AGENTS_RPC are not set";
-  // Only the RPC's origin is printed: a key can sit in its path.
   const unreadable = (error: unknown) => {
-    const failed = error instanceof BaseError ? error.walk((e) => e instanceof HttpRequestError || e instanceof TimeoutError) : null;
-    if (!(failed instanceof HttpRequestError || failed instanceof TimeoutError) || !URL.canParse(failed.url)) return null;
-    const how = failed instanceof TimeoutError ? "did not answer in time" : failed.status ? `answered HTTP ${failed.status}` : "could not be reached";
-    return `The RPC at ${new URL(failed.url).origin} (${rpcFrom}) ${how}. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC.`;
+    const failed = rpcFailure(error);
+    return failed && `The RPC at ${failed.origin} (${rpcFrom}) ${failed.how}. Name the RPC with --rpc <url> or SHIPPED_AGENTS_RPC.`;
   };
   const maxAgeDays = values["max-age"] === undefined ? undefined : Number(values["max-age"]);
   if (maxAgeDays !== undefined && !(maxAgeDays > 0)) {

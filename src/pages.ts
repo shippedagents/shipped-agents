@@ -20,6 +20,8 @@ import type { AgentRow, Store } from "./store.ts";
 
 const INSPECT_TTL = 60_000;
 const QUOTE_RETRY = 600_000;
+/** How long Intel's verdict on a quote stands, in seconds: its TCB data changes when Intel publishes new collateral. */
+export const VERDICT_TTL = 86_400;
 const FETCH_RETRY = 600_000;
 const PRODUCT_ROWS = 25;
 /** Evidence older than this fails its age check, as `verify` does by default. */
@@ -343,7 +345,7 @@ export function pages(options: PagesOptions) {
     options.record ??
     openRecord({ db: new DatabaseSync(":memory:"), books, key: randomBytes(32), agents: () => store.agents.list().map((a) => a.agent_id), enclave: { attest: async () => ({ type: "dev", quote: null, attestation: null }) }, chainId: config.chainId, identity: () => index.identity() });
   const reader = readRegistry(reads, config.engagementRegistry);
-  const verdicts = quoteVerdicts(store.db, verifyQuote, config.pccsUrl);
+  const verdicts = quoteVerdicts(store.db, verifyQuote, config.pccsUrl, now);
   const inspections = new Map<string, { value: Promise<Inspection>; until: number; state?: RuntimeState }>();
   const documents = new Map<Hash, { value: Promise<string | null>; failedAt?: number }>();
 
@@ -927,16 +929,18 @@ export function productDocument(
 }
 
 /**
- * Quote verdicts by evidence hash, kept in sqlite so a quote is checked against Intel's collateral once. When the
- * collateral cannot be reached, nothing is stored and the check is tried again after QUOTE_RETRY.
+ * Quote verdicts by evidence hash, kept in sqlite for VERDICT_TTL, so a quote is checked against Intel's collateral
+ * once a day and a later change in Intel's TCB data reaches the page. A verdict past that is not used: the quote is
+ * checked again, and when the collateral cannot be reached nothing is stored and the check is tried again after
+ * QUOTE_RETRY.
  */
-function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>, pccsUrl: string | undefined) {
+function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>, pccsUrl: string | undefined, now: () => number) {
   db.exec("create table if not exists quote_verdicts (evidence_hash text primary key, ok integer not null, status text not null, advisories text not null, checked_at integer not null)");
   const pending = new Map<Hash, Promise<QuoteVerdict | null>>();
   const failedAt = new Map<Hash, number>();
 
   return (quote: Hex, evidenceHash: Hash): Promise<QuoteVerdict | null> => {
-    const row = db.prepare("select ok, status, advisories from quote_verdicts where evidence_hash = ?").get(evidenceHash) as { ok: number; status: string; advisories: string } | undefined;
+    const row = db.prepare("select ok, status, advisories from quote_verdicts where evidence_hash = ? and checked_at > ?").get(evidenceHash, now() - VERDICT_TTL) as { ok: number; status: string; advisories: string } | undefined;
     if (row) return Promise.resolve({ ok: row.ok === 1, status: row.status, advisories: JSON.parse(row.advisories) as string[] });
     const inFlight = pending.get(evidenceHash);
     if (inFlight) return inFlight;
@@ -944,7 +948,7 @@ function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) 
 
     const run = verify(quote, pccsUrl)
       .then((verdict) => {
-        db.prepare("insert or replace into quote_verdicts (evidence_hash, ok, status, advisories, checked_at) values (?, ?, ?, ?, ?)").run(evidenceHash, verdict.ok ? 1 : 0, verdict.status, JSON.stringify(verdict.advisories), Math.floor(Date.now() / 1000));
+        db.prepare("insert or replace into quote_verdicts (evidence_hash, ok, status, advisories, checked_at) values (?, ?, ?, ?, ?)").run(evidenceHash, verdict.ok ? 1 : 0, verdict.status, JSON.stringify(verdict.advisories), now());
         return verdict;
       })
       .catch(() => {

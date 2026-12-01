@@ -15,7 +15,7 @@ import type { QuoteVerdict } from "../src/evidence.ts";
 import { indexer, shippedRecords, type Indexer, type RecordOf } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { LEGEND, type Product } from "../src/marks.ts";
-import { mountRecord, pages, type PagesOptions } from "../src/pages.ts";
+import { mountRecord, pages, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
 import { policyOf } from "../src/policy.ts";
 import type { SkillRecord } from "../src/skills/seat.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -209,6 +209,21 @@ test("while Intel's collateral cannot be fetched, the quote is shown as not chec
   assert.ok(page.includes("Intel's check has not run yet."));
   assert.ok(page.includes("Not checked Intel's certificates confirm the hardware quote."));
   assert.ok(!page.includes("What this evidence shows") && !page.includes("Attested by Intel"));
+  store.db.exec("delete from quote_verdicts");
+});
+
+test("Intel's verdict stands for a day: after that the quote is checked again, so a change in Intel's TCB data reaches the page", async () => {
+  const first = build();
+  store.db.exec("delete from quote_verdicts");
+  const outOfDate = async (): Promise<QuoteVerdict> => ({ ok: false, status: "OutOfDate", advisories: ["INTEL-SA-01404"] });
+  const at = (seconds: number) => () => Math.floor(Date.now() / 1000) + seconds;
+  const runtime = async (site: ReturnType<typeof build>) => (JSON.parse(JSON.stringify(await site.agentData(ids.tdx))) as { runtime: { state: string; quote: QuoteVerdict | null } }).runtime;
+  assert.equal((await runtime(first)).quote?.status, "UpToDate");
+  assert.equal((await runtime(build({ now: at(VERDICT_TTL - 3_600), verifyQuote: outOfDate }))).quote?.status, "UpToDate", "within the day the stored verdict stands");
+  const unreachable = await runtime(build({ now: at(VERDICT_TTL + 3_600), verifyQuote: async () => Promise.reject(new Error("PCCS unreachable")) }));
+  assert.deepEqual([unreachable.state, unreachable.quote], ["unchecked", null], "a verdict past its day is not shown while the collateral cannot be fetched");
+  const later = await runtime(build({ now: at(VERDICT_TTL + 3_600), verifyQuote: outOfDate }));
+  assert.deepEqual([later.state, later.quote?.status], ["failed", "OutOfDate"]);
   store.db.exec("delete from quote_verdicts");
 });
 
