@@ -139,7 +139,9 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     navigate(href.task(hire.taskId), { replace: true });
   }, [hire?.taskId, phase]);
 
-  const locked = Boolean(hire?.signature);
+  // Nothing in the build changes while the wallet is asked or the quote checked, so a signature is never left behind a
+  // quote the page has set aside.
+  const locked = Boolean(hire?.signature) || phase === "checking" || phase === "signing";
   // A quote stands for the build it was asked for: any change since, valid or not, makes it out of date.
   const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address))));
   const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
@@ -291,10 +293,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     done();
     navigate(href.task(result.task.id), { replace: true });
   };
+  const hostsOf = (skill: string) => build.uploads.find((u) => u.name === skill)?.manifest.hosts ?? catalog.bundled.get(skill)?.manifest?.hosts ?? [];
   const needed = secretsNeeded(
     build.uploads.filter((u) => u.state === "loaded"),
     loadout.map((l) => ({ skill: l.id, secrets: catalog.bundled.get(l.id)?.manifest?.secrets ?? [] })),
-  );
+  ).map((n) => ({ ...n, hosts: hostsOf(n.skill) }));
 
 
   const summary: Record<StepKey, string> = {
@@ -405,7 +408,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           {step(
             "review",
             build.seat ? (
-              <AfterSign seat={build.seat} uploads={build.uploads} secrets={needed} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} />
+              <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
             ) : (
               <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onGoTo={goTo} onChange={(h, p, e) => {
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
@@ -939,9 +942,10 @@ function ReviewStep({
   onDone: (result: HireResult) => void;
   reach: ComponentChildren;
 }) {
-  const { config, session } = useApp();
+  const { config, session, saved } = useApp();
   const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
   const closed = !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
+  const oldSigned = Boolean(hire && saved.hire(hire.quote.quoteId)?.signature);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
   if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} /></>;
@@ -951,7 +955,7 @@ function ReviewStep({
       {reach}
       {stale && (
         <Notice title="The build changed after this quote" role="status">
-          <p>The quote is for the build as it was. Ask for a new one to sign the build as it is now. Nothing was signed with the old one.</p>
+          <p>The quote is for the build as it was. Ask for a new one to sign the build as it is now. {oldSigned ? "Your wallet signed the old one, and the signature was not sent to the desk." : "Nothing was signed with the old one."} Nothing was charged.</p>
         </Notice>
       )}
       {build.confirmed.includes("review") && blockers.length > 0 && (

@@ -5,7 +5,7 @@ import type { Bundle } from "../../src/skills/check.ts";
 import type { DeskConfig } from "../../src/client/checks.ts";
 import { useApp } from "../app.tsx";
 import { publishers, readBundle, shown, type Bundled, type Conflict, type Filters, type Reach } from "../catalog.ts";
-import { chainName, date, plural, short } from "../format.ts";
+import { chainName, date, plural, short, undirected } from "../format.ts";
 import type { Listing } from "../types.ts";
 import { Addr, Button, Loading, Markdown, ProblemNotice } from "../ui.tsx";
 
@@ -31,7 +31,7 @@ export function useCatalog(enabled: boolean) {
     setError(null);
     anon.catalog
       .list()
-      .then((c) => setListings(c.products as Listing[]))
+      .then((c) => setListings((c.products as Listing[]).map((l) => ({ ...l, name: undirected(l.name), description: undirected(l.description) }))))
       .catch(setError);
   };
   useEffect(() => {

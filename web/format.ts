@@ -45,3 +45,6 @@ export const bytes = (n: number) => (n < 1024 ? plural(n, "byte") : n < 1024 * 1
 export const chainName = (chainId: number) => (chainId === 4663 ? "Robinhood Chain" : chainId === 31337 ? "Local test chain" : `Chain ${chainId}`);
 
 export const percent = (value: number) => `${Math.round(value)}%`;
+
+/** Text from outside the desk without direction controls, so it cannot reorder an address or a name shown beside it. */
+export const undirected = (text: string) => text.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");

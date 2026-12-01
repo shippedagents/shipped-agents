@@ -3,12 +3,15 @@ import type { TaskView } from "../../src/client.ts";
 import { skillNameProblem } from "../../src/skills/manifest.ts";
 import { manifestJsonc, skillMd } from "../../src/skills/template.ts";
 import { A, useApp } from "../app.tsx";
-import type { Conflict } from "../catalog.ts";
+import { readBundle, type Conflict } from "../catalog.ts";
+import { contentHash } from "../../src/client/messages.ts";
+import type { Address } from "viem";
 import { problemOf } from "../errors.ts";
 import { bytes, plural, short } from "../format.ts";
 import { href } from "../routes.ts";
+import { listOf } from "../verdict.ts";
 import { checkPicked, readPicked, type Report } from "../skills.ts";
-import { walkDropped, type DroppedEntry, type Staged } from "../uploads.ts";
+import { retryable, walkDropped, type DroppedEntry, type Staged } from "../uploads.ts";
 import { Addr, Button, described, download, Field, Loading, Notice, ProblemNotice, Stamp } from "../ui.tsx";
 import { FolderPick } from "./seat-tools.tsx";
 
@@ -230,7 +233,7 @@ type Step = "sign" | "uploading" | "confirming";
  * After a seat with skills of the client's own is signed: Pending until the chain records it, then Active; then each
  * skill signed and uploaded, confirmed from the seat's record, and the secrets the loadout needs.
  */
-export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActive }: { seat: { taskId: string; agentId: string }; uploads: readonly Staged[]; secrets: { skill: string; name: string }[]; onUploaded: (name: string, state: Staged["state"], reason: string | null) => void; onLeave: () => void; onActive: () => void }) {
+export function AfterSign({ seat, holder, uploads, secrets, unread, onUploaded, onLeave, onActive, onStartNew }: { seat: { taskId: string; agentId: string }; holder: Address | null; uploads: readonly Staged[]; secrets: { skill: string; name: string; hosts: string[] }[]; unread: readonly string[]; onUploaded: (name: string, state: Staged["state"], reason: string | null) => void; onLeave: () => void; onActive: () => void; onStartNew: () => void }) {
   const { anon, session, connect, navigate } = useApp();
   const [task, setTask] = useState<TaskView | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -261,8 +264,13 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
   const stopped = Boolean(task && !["paying", "opening", "working"].includes(task.state));
   const waiting = uploads.filter((u) => u.state === "waiting");
 
+  // The seat's record: a skill already there at the hash checked here is loaded, whatever became of the answer.
+  const recorded = async (u: Staged) => ((await anon.seat.skills.list(seat.agentId)).skills as { name: string; hash: string; source: string }[]).some((s) => s.source === "upload" && s.name === u.name && s.hash.toLowerCase() === u.hash.toLowerCase());
+  const wrongAccount = Boolean(session && holder && session.account.toLowerCase() !== holder.toLowerCase());
+
   const upload = async () => {
     if (!session) return void connect();
+    if (wrongAccount) return;
     setError(null);
     for (const u of waiting) {
       const bundle = filesOf(u.hash);
@@ -270,19 +278,27 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
         onUploaded(u.name, "refused", "Its files were not kept across a reload. Upload the folder from the seat console's Skills tab.");
         continue;
       }
+      if (readBundle(bundle).hash?.toLowerCase() !== u.hash.toLowerCase()) {
+        onUploaded(u.name, "refused", "The files kept in this tab are not the ones checked here. Upload the folder again from the seat console's Skills tab.");
+        continue;
+      }
       try {
+        setBusy({ name: u.name, step: "confirming" });
+        if (await recorded(u)) {
+          onUploaded(u.name, "loaded", null);
+          forgetFiles(u.hash);
+          continue;
+        }
         setBusy({ name: u.name, step: "sign" });
         const answer = await session.client.seat.skills.install(seat.agentId, bundle);
         setBusy({ name: u.name, step: "confirming" });
-        const record = (await anon.seat.skills.list(seat.agentId)).skills as { name: string; hash: string; source: string }[];
-        const there = record.some((s) => s.source === "upload" && s.name === u.name && s.hash.toLowerCase() === u.hash.toLowerCase());
-        if (answer.hash.toLowerCase() === u.hash.toLowerCase() && there) {
+        if (answer.hash.toLowerCase() === u.hash.toLowerCase() && (await recorded(u))) {
           onUploaded(u.name, "loaded", null);
           forgetFiles(u.hash);
         } else onUploaded(u.name, "refused", "The seat's record does not show this skill at the hash checked here. Upload it again from the seat console.");
       } catch (e) {
         const p = problemOf(e);
-        if (p.kind === "declined" || p.kind === "wallet") {
+        if (retryable(p.kind)) {
           setError(e);
           break;
         }
@@ -290,6 +306,10 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
       }
     }
     setBusy(null);
+  };
+  const signedHash = (u: Staged) => {
+    const bundle = filesOf(u.hash);
+    return bundle ? contentHash.bundle(bundle) : null;
   };
 
   return (
@@ -307,9 +327,21 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
             The task page says what happened and where the payment went.{" "}
             <A href={href.task(seat.taskId)}>Open the task</A>.
           </p>
+          <div class="btn-row">
+            <Button size="sm" onClick={onStartNew}>
+              Start a new build
+            </Button>
+          </div>
         </Notice>
       )}
-      {error !== null && <ProblemNotice error={error} />}
+      {wrongAccount && active && waiting.length > 0 && (
+        <Notice tone="ink" title="Switch to the seat's wallet" role="alert">
+          <p>
+            Seat {seat.agentId} is held by <Addr value={holder!} />, and your wallet is on <Addr value={session!.account} />. Switch accounts in your wallet to upload; nothing is signed until you do.
+          </p>
+        </Notice>
+      )}
+      {error !== null && <ProblemNotice error={error} onRetry={waiting.length ? () => void upload() : undefined} />}
       {active && (
         <>
           <ol class="sign-steps">
@@ -318,7 +350,7 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
                 <strong>
                   {u.state === "loaded" ? `${u.name} is loaded` : u.state === "refused" ? `${u.name} was not loaded` : busy?.name === u.name ? (busy.step === "sign" ? `Sign the upload of ${u.name} in your wallet` : `Checking the seat's record for ${u.name}`) : `Upload ${u.name}`}
                 </strong>
-                <p>{u.state === "loaded" ? `Version ${u.version} at ${short(u.hash)}, as the seat's record shows. It loads from the seat's next task.` : u.state === "refused" ? (u.reason ?? "The desk refused it.") : `A signature over the hash ${short(u.hash)}, then its ${plural(u.files, "file")} go to seat ${seat.agentId}, once. It moves no money.`}</p>
+                <p>{u.state === "loaded" ? `Version ${u.version} at ${short(u.hash)}, as the seat's record shows. It loads from the seat's next task.` : u.state === "refused" ? (u.reason ?? "The desk refused it.") : signedHash(u) ? `Your wallet signs ${short(signedHash(u)!)}, the hash of exactly these ${plural(u.files, "file")} as they are sent, then they go to seat ${seat.agentId}, once. It moves no money. On the seat's record the skill shows as ${short(u.hash)}.` : `Its files are not kept in this tab, so it cannot be sent from here.`}</p>
               </li>
             ))}
           </ol>
@@ -326,13 +358,13 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
             <div class="stack-sm">
               <WhatBecomesPublic />
               <div>
-                <Button kind="solid" busy={busy !== null} onClick={upload}>
+                <Button kind="solid" busy={busy !== null} disabled={wrongAccount} onClick={upload}>
                   {session ? `Sign and upload ${waiting.length === 1 ? waiting[0]!.name : plural(waiting.length, "skill")}` : "Connect the seat's wallet"}
                 </Button>
               </div>
             </div>
           )}
-          {waiting.length === 0 && <Secrets agentId={seat.agentId} needed={secrets} />}
+          {waiting.length === 0 && <Secrets agentId={seat.agentId} needed={secrets} unread={unread} />}
           <div class="btn-row">
             <Button
               onClick={() => {
@@ -350,13 +382,18 @@ export function AfterSign({ seat, uploads, secrets, onUploaded, onLeave, onActiv
 }
 
 /** The secrets the loadout's skills ask for, each stored with one signature, as on the seat console's Secrets tab. */
-function Secrets({ agentId, needed }: { agentId: string; needed: { skill: string; name: string }[] }) {
+function Secrets({ agentId, needed, unread }: { agentId: string; needed: { skill: string; name: string; hosts: string[] }[]; unread: readonly string[] }) {
   const { session } = useApp();
   const [values, setValues] = useState<Record<string, string>>({});
   const [stored, setStored] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  if (!needed.length) return <p class="muted">None of the seat's skills needs a secret.</p>;
+  const unknown = unread.length > 0 && (
+    <p class="field-hint">
+      This page has not read {unread.join(", ")}, so any secret {unread.length === 1 ? "it needs is" : "they need is"} not listed here. Store it from the seat console's Secrets tab.
+    </p>
+  );
+  if (!needed.length) return unknown || <p class="muted">None of the seat's skills needs a secret.</p>;
   const store = async (skill: string, name: string) => {
     const key = `${skill}/${name}`;
     if (!session) return;
@@ -377,7 +414,8 @@ function Secrets({ agentId, needed }: { agentId: string; needed: { skill: string
       <h4>Secrets the skills need</h4>
       <p class="muted">A value is sent once with your signature and sealed on the desk. This page can never show it again, and the agent's model never sees it.</p>
       {error !== null && <ProblemNotice error={error} />}
-      {needed.map(({ skill, name }) => {
+      {unknown}
+      {needed.map(({ skill, name, hosts }) => {
         const key = `${skill}/${name}`;
         const id = `c-secret-${skill}-${name}`;
         return stored.includes(key) ? (
@@ -386,7 +424,7 @@ function Secrets({ agentId, needed }: { agentId: string; needed: { skill: string
           </p>
         ) : (
           <div key={key} class="stack-sm">
-            <Field id={id} label={`${name} for ${skill}`} hint="8 bytes to 4 KB of printable text on one line.">
+            <Field id={id} label={`${name} for ${skill}`} hint={`${hosts.length ? `Sent only with requests to ${listOf(hosts)}, the ${hosts.length === 1 ? "host" : "hosts"} ${skill} declares.` : `${skill} declares no host, so the value is never sent anywhere.`} 8 bytes to 4 KB of printable text on one line.`}>
               <input type="password" class="mono" {...described(id, { hint: true })} value={values[key] ?? ""} onInput={(e) => setValues((v) => ({ ...v, [key]: e.currentTarget.value }))} autoComplete="new-password" spellcheck={false} maxLength={8192} />
             </Field>
             <div>
