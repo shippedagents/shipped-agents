@@ -964,13 +964,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     jobAlerts(at = now()): { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[] {
       const shown: { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
       for (const [taskId, o] of owing) shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split, crediting its agent more than its own bond. The agent owes the client ${usdg(o.amount)} and cannot pay it yet.`, since: o.since });
-      for (const agent of pool.all()) {
-        const book = books(agent.id);
+      // From the agents' rows and ledgers alone: reading an agent's key is not needed here, and a ledger that cannot be
+      // read raises its own alert when the agent's record fails to checkpoint.
+      for (const row of store.agents.list()) {
+        let book: Ledger;
+        try {
+          book = books(row.agent_id);
+        } catch {
+          continue;
+        }
         for (const e of book.payments((p) => p.kind === "refund" && p.at >= at - MADE_GOOD_SHOWN)) {
           const taskId = e.scope.replace(/^task:/, "");
           const task = store.tasks.get(taskId);
           if (e.status !== "settled" || !task || bondPosted(book, task) > 0n) continue;
-          shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split before agent ${agent.row.agent_id} posted its bond. The agent paid the client ${e.to} back ${usdg(BigInt(e.amount))} in ${e.tx}.`, since: e.at });
+          shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split before agent ${row.agent_id} posted its bond. The agent paid the client ${e.to} back ${usdg(BigInt(e.amount))} in ${e.tx}.`, since: e.at });
         }
       }
       return shown;
