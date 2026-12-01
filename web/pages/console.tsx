@@ -430,7 +430,13 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             build.seat ? (
               <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire?.quote.terms.uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
             ) : (
-              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onGoTo={goTo} onChange={(h, p, e) => {
+              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
+                  saved.forget(h.quote.quoteId);
+                  setHire(null);
+                  setPhase("terms");
+                  update({ job: { ...build.job, deadline }, quoteId: null });
+                  focusStep("review");
+                }} onGoTo={goTo} onChange={(h, p, e) => {
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                   setHire(h);
                   setPhase(p);
@@ -482,6 +488,27 @@ function walletSummary(caps: Cap[]) {
 }
 
 type StepProps = { build: Build; update: (patch: Partial<Build>) => void; locked: boolean; err: (field: string) => string | null | undefined };
+
+/** The agent could not take the job by its deadline: the earliest one it could take, and a way to ask for it. */
+function Later({ deadline, onUse, onRetry }: { deadline: number; onUse: () => void; onRetry: () => void }) {
+  return (
+    <Notice tone="gold" title="The agent can take this job with a later deadline" role="alert">
+      <p>Work the agent already took on keeps it busy past the time this job would have to start. It could take this job with a deadline of {dateTime(deadline)} or later. Nothing was recorded or charged.</p>
+      <div class="btn-row">
+        <Button size="sm" kind="solid" onClick={onUse}>
+          Set the deadline to {dateTime(deadline)}
+        </Button>
+        <Button size="sm" onClick={onRetry}>
+          Try again
+        </Button>
+      </div>
+      <p class="field-hint">Setting the deadline drops this quote, ready for a new one. Trying again keeps this deadline, and works once the agent is free in time.</p>
+    </Notice>
+  );
+}
+
+/** The earliest deadline the desk named when the agent could not take the job by this one, if it named one. */
+const laterOf = (error: unknown) => (error instanceof DeskRefusal && error.code === "agent_unavailable" && typeof error.facts.earliestDeadline === "number" ? error.facts.earliestDeadline : null);
 
 /** The same build already signed or hired from this browser: no second quote without the client saying so. */
 function Twin({ hire, onAgain }: { hire: Hire; onAgain: () => void }) {
@@ -846,6 +873,7 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
         {job.deadline && (
           <p class="field-hint">
             That is {dateTime(job.deadline)}, {relative(job.deadline, now)}.
+            {config.minWorkSeconds ? ` Fund it by ${dateTime(job.deadline - config.minWorkSeconds)}: the agent takes the job only if your payment lands by then, and posts its bond when it starts. The quote gives the exact time.` : ""}
           </p>
         )}
       </Field>
@@ -943,6 +971,7 @@ function ReviewStep({
   quoting,
   checking,
   twin,
+  onLater,
   onAsk,
   onGoTo,
   onChange,
@@ -957,6 +986,7 @@ function ReviewStep({
   quoting: ReturnType<typeof useQuote>;
   checking: boolean;
   twin: ComponentChildren;
+  onLater: (hire: Hire, deadline: number) => void;
   onAsk: () => void;
   onGoTo: (key: StepKey, field?: string) => void;
   onChange: (hire: Hire, phase: Phase, error: unknown) => void;
@@ -970,7 +1000,7 @@ function ReviewStep({
   const oldSigned = Boolean(hire && saved.hire(hire.quote.quoteId)?.signature);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
-  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} beforePay={beforePay} /></>;
+  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} beforePay={beforePay} onLater={onLater} /></>;
 
   return (
     <div class="stack">
@@ -1005,7 +1035,7 @@ function ReviewStep({
   );
 }
 
-function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, beforePay }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void; beforePay: (hire: Hire) => Promise<void> }) {
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, beforePay, onLater }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void; beforePay: (hire: Hire) => Promise<void>; onLater: (hire: Hire, deadline: number) => void }) {
   const flow = useHireFlow(initial, { onChange, onDone, beforePay });
   const { hire, phase, left } = flow;
   const terms = hire.quote.terms;
@@ -1028,7 +1058,16 @@ function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, befo
           </Fragment>
         ))}
       </dl>
-      <HireFlowBody flow={flow} onAskAgain={onAskAgain} onEdit={onEdit} headingLevel={3} />
+      <HireFlowBody
+        flow={flow}
+        onAskAgain={onAskAgain}
+        onEdit={onEdit}
+        headingLevel={3}
+        refusal={(error, retry) => {
+          const deadline = laterOf(error);
+          return deadline === null ? null : <Later deadline={deadline} onUse={() => onLater(hire, deadline)} onRetry={retry} />;
+        }}
+      />
     </div>
   );
 }
