@@ -273,7 +273,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (BigInt((await agent.shipped.jobs.get(task.job_id!)).escrow) !== escrow) return;
       // Closing an empty job moves nothing, but it shuts the job on Shipped's registry, so a payment sent after the
       // fund-by time is refused there rather than landing in a job the desk no longer watches. It costs one transaction.
-      if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." });
+      if (escrow === 0n) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job in time for the agent to take it, so the agent closed it. Nothing was locked in it." }, true);
       if (!priceIn) return giveUp(task, agent, "Not funded in time for the work.", { outcome: "unfunded", error: "The client did not fund the job's full price in time for the agent to take it, so the agent closed it and what it held was credited to the client." });
       if (bonded) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded too late for the work, so the agent gave it up and everything it held was credited to the client." });
       if (now() > takeBy + SEEN_LATE) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work" : "The agent could not start this job"} by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
@@ -312,11 +312,17 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return escrow - later.reduce((sum, l) => sum + (l.args.amount ?? 0n), 0n) >= price;
   }
 
-  /** The agent concedes the job, which credits the client everything it holds, and the task ends as `record` says. */
-  async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }) {
+  /**
+   * The agent concedes the job, which credits the client everything it holds, and the task ends as `record` says. A job
+   * closed `empty` can still take a payment in the same block: the registry credits it back to the client, which then
+   * paid, so the job is recorded as given up from what it held when it settled.
+   */
+  async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }, empty = false) {
     if (!(await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
     await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
-    store.tasks.move(task.id, "awaiting_funds", "refunded", { ...record, notice: null, intent_block: null, bond_seq: null });
+    const held = empty ? (await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] })).balance : 0n;
+    const ended = held > 0n ? { outcome: "conceded" as const, error: `A payment of ${usdg(held)} landed as the agent closed the job, which held nothing when it was looked at. Shipped's registry credited it back to the client, to withdraw from there.` } : record;
+    store.tasks.move(task.id, "awaiting_funds", "refunded", { ...ended, notice: null, intent_block: null, bond_seq: null });
   }
 
   const cannotBond = (task: TaskRow, agent: Agent) => giveUp(task, agent, "The agent could not post its bond.", { outcome: "conceded", error: "The agent could not post its bond, so it gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });

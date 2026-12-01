@@ -148,8 +148,9 @@ against the wallet that hired it, as do a job it left unfunded and a job whose w
 After two of them (the desk's `silences` limit) the desk takes no new work from that wallet: quotes, accepts and
 payments answer `403 not_taking_work`. Nothing Shipped's council does counts, since the client did not make that
 ruling or leave that silence, and neither does a ruling an appeal panel overturned, a ruling that the job cannot be
-judged, or a concession by the agent. A funded job refunded without a ruling also lowers the accepted-job rate on the
-desk's public numbers.
+judged, or a concession by the agent. A payment that lands in the same block as the agent closes a job it found
+unfunded is credited back to you and counts as such a concession. A funded job refunded without a ruling also lowers
+the accepted-job rate on the desk's public numbers.
 
 ## What each outcome pays
 

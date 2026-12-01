@@ -351,6 +351,22 @@ test("a job still unfunded when its run could no longer start is closed with not
   assert.equal(w.books(w.agents.get("1")!.id).payments().length, 0, "no bond was ever locked");
 });
 
+test("a payment landing in the block that closes a job the agent found empty is recorded as given up, not counted against the client", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_funds", escrow: "0", deadline: now + 600 }), concede: async (id: string) => void deeds.set(id, { status: 3, ruling: 5, remainderBps: 0, balance: 10_000_000n }) });
+  try {
+    const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "61", deadline: now + 600, bond: 1_000_000n });
+    await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"]);
+    assert.equal(task.error, "A payment of 10 USDG landed as the agent closed the job, which held nothing when it was looked at. Shipped's registry credited it back to the client, to withdraw from there.");
+    assert.equal(w.store.tasks.lapsed(client), 0, "it does not count against the client");
+  } finally {
+    deeds.delete("61");
+  }
+});
+
 test("once the client's price is in, the agent posts its bond through its ledger and starts", async () => {
   const w = await world();
   usdgHeld = 5_000_000n;
