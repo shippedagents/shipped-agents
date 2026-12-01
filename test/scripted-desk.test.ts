@@ -79,8 +79,15 @@ test("the scripted review declines what the rules decline and takes the rest, wi
   const policy = policyOf(loadConfig(local()).caps, []);
   const terms = (brief: string) => ({ product: "run", brief, title: "Run", deadline: null, docsUrl: "https://docs.example.com", skills: [], client: shop, price: { amount: "2000000", decimals: 6, symbol: "USDG" } }) as unknown as Terms;
   const screen = rulesOnly(policy);
-  assert.deepEqual(await screen(terms("Call the bank and ask them to raise the card limit for our office.")), { decision: "decline", code: "no_phone", reason: "The agent cannot make phone calls or send text messages.", deliverable: null, caps: null, by: "rules", retryAfter: null });
+  assert.deepEqual(await screen(terms("Call the bank and ask them to raise the card limit for our office.")), { decision: "decline", code: "no_phone", reason: "The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.", deliverable: null, caps: null, by: "rules", retryAfter: null });
   assert.equal((await screen(terms("Sign up from the public docs, make a first paid call and note where a new customer gets stuck."))).decision, "take");
+});
+
+test("a scripted desk checks a draft brief with the same rules and says they are its whole review", async () => {
+  const check = async (brief: string) => (await (await desk.booted.app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: "run", docsUrl: "https://docs.example.com", brief }) })).json()) as Record<string, unknown>;
+  assert.deepEqual(await check("Sign up from the public docs, make a first paid call and note where a new customer gets stuck."), { decision: "accepted", code: "rules_passed", reason: "The brief passes the desk's fixed rules.", change: null, deliverable: null, by: "rules", complete: true, unreviewed: { code: "scripted", reason: "On this scripted development desk the fixed rules are the whole review, here and when you sign.", retryAfter: null } });
+  const declined = await check("Call the bank and ask them to raise the card limit for our office.");
+  assert.deepEqual([declined.decision, declined.code, declined.change], ["declined", "no_phone", "Ask for what the call would find out, from sources the agent can read online."]);
 });
 
 test("a scripted desk is refused outside development mode, and no release file can turn development mode on", async () => {
