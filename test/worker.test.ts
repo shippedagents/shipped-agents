@@ -44,6 +44,8 @@ const deeds = new Map<string, { status: number; ruling: number; remainderBps: nu
 let usdgHeld = 0n;
 /** Every wallet's ETH on the fake chain; gas costs one gwei. */
 let ethHeld = 10n ** 18n;
+/** Transactions every wallet has sent that are not in a block yet. */
+let pendingTxs = 0;
 const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 /** Bond transactions the fake chain shows as `Funded` logs, by job id. */
 const bonds = new Map<string, { from: Address; tx: Hash }>();
@@ -93,7 +95,7 @@ function fakeChain(used: Set<string>): Chains {
         if (out) return { transactionHash: hash, status: "0x1", logs: [transferLog(hash, out)], blockNumber: numberToHex(out.block), blockHash: `0x${"00".repeat(32)}`, transactionIndex: "0x0", type: "0x2" };
         return shown.receipt(hash);
       }
-      if (method === "eth_getTransactionCount") return "0x0";
+      if (method === "eth_getTransactionCount") return numberToHex((params as [Address, string])[1] === "pending" ? pendingTxs : 0);
       if (method === "eth_getBalance") return `0x${ethHeld.toString(16)}`;
       if (method === "eth_gasPrice") return "0x3b9aca00";
       if (method === "eth_call") {
@@ -712,6 +714,51 @@ test("a paid run the desk is still opening holds the agent: a funded job waits u
   await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
   assert.match(w.store.tasks.get(id)!.notice!, /^The agent is finishing other work\./);
   assert.notEqual(w.store.tasks.get(id)!.funded_at, null, "marked funded, so it now reserves the agent");
+});
+
+test("a bond waits one pass while the agent has a transaction pending, and goes in on the next, with nothing booked meanwhile", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const posted: string[] = [];
+  const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"96".repeat(32)}` } }), concede: async () => assert.fail("a pending transaction is no reason to give the job up") });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "96", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  pendingTxs = 1;
+  try {
+    await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+    assert.deepEqual([posted, w.books(agent.id).payments(), w.store.tasks.get(id)!.state], [[], [], "awaiting_funds"], "not now, and nothing booked");
+  } finally {
+    pendingTxs = 0;
+  }
+  const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(posted, ["96"], "posted on the next pass");
+  assert.notEqual(w.store.tasks.get(id)!.state, "awaiting_funds");
+});
+
+test("a bond the SDK refuses because a transaction went pending meanwhile is posted on the next pass, and the job is kept", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  let calls = 0;
+  const agent = agentIn(w, "1", {
+    get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }),
+    postBond: async (id: string) => {
+      if (calls++ === 0) throw new CallsError("This wallet has a transaction still pending. Once it lands, read the job before posting the bond again.", "bond_pending");
+      return { id, amount: "1000000", tx: { hash: `0x${"97".repeat(32)}` } };
+    },
+    concede: async () => assert.fail("the job is kept"),
+  });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "97", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  await workerIn(w, { run: async () => assert.fail("no run starts") }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "awaiting_funds");
+  const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
+  await worker.tick();
+  await worker.stop();
+  assert.equal(calls, 2);
+  assert.deepEqual(w.books(agent.id).payments((e) => e.kind === "bond").map((b) => b.status), ["failed", "settled"], "the refused attempt never landed, the next one did");
+  assert.notEqual(w.store.tasks.get(id)!.state, "awaiting_funds");
 });
 
 test("of several funded jobs the bond goes to the earliest fund-by time, then the first accepted, whichever chain read answers first", async () => {

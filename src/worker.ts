@@ -482,6 +482,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return;
     }
     if (!(await hasGas(agent, JOB_GAS, task, `post the bond of job ${task.job_id} and see it through`))) return;
+    // The SDK posts no bond while a transaction of the agent's (evidence on another job, say) is still pending: the bond
+    // waits for the next pass, with nothing booked.
+    if (await pendingFrom(agent.account.address)) return;
     const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
     const auth = { kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS };
     let seq: number;
@@ -501,12 +504,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       // Refused before anything landed: the bond is not in.
       if (!(error instanceof CallsError) || ["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) throw error;
       store.tasks.update(task.id, { bond_seq: null });
-      if (error.code === "already_funded") return void book.fail(seq, DID_NOT_LAND);
+      // Nothing was sent: a bond already in is read from the chain next pass, and one refused because a transaction of
+      // the agent's went pending meanwhile is posted then.
+      if (error.code === "already_funded" || error.code === "bond_pending") return void book.fail(seq, DID_NOT_LAND);
       book.fail(seq, error.message.slice(0, 200));
       log(`task ${task.id}: the bond was not posted: ${error.code}: ${error.message.slice(0, 200)}`, "error");
       return cannotBond(task, agent);
     }
     store.tasks.move(task.id, "awaiting_funds", "working", { bond_seq: null, intent_block: null, notice: null });
+  }
+
+  /** Whether `address` has a transaction sent and not yet in a block. */
+  async function pendingFrom(address: Address) {
+    const [mined, pending] = await Promise.all([chains.reads.getTransactionCount({ address, blockTag: "latest" }), chains.reads.getTransactionCount({ address, blockTag: "pending" })]);
+    return pending > mined;
   }
 
   /**
