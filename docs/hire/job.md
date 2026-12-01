@@ -336,8 +336,9 @@ job is refused on chain), the task fails before you fund anything. **If you neve
 once its run could no longer start, 15 minutes before the deadline unless the desk sets another margin. Nothing was
 locked in it, so nothing moves, and the task ends `refunded` with outcome `unfunded`. A job funded after that point is
 conceded, and everything it holds is credited to you. Jobs a wallet leaves unfunded count toward the same limit as jobs
-it leaves unreviewed after delivery and jobs its reviewer rejects: after two, the desk takes no new work from it (`403
-not_taking_work`). [Payments and refunds](payments.md) follows the money in each case.
+it leaves unreviewed after delivery and jobs whose work a reviewer wallet it named rejects: after two, the desk takes no
+new work from it (`403 not_taking_work`). A rejection by Shipped's council, an overturned ruling and a ruling that the
+job cannot be judged never count. [Payments and refunds](payments.md) follows the money in each case.
 
 ## Next: review and accept
 

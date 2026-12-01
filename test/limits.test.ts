@@ -13,6 +13,7 @@ import { mountA2a } from "../src/a2a.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
 import { mountMcp } from "../src/mcp.ts";
+import type { Outcome } from "../src/store.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 // One chain per file: the send queue keeps each account's nonces for the life of the process.
@@ -195,18 +196,38 @@ test("quotes are limited per address and in how many one address holds for a wal
   const refused = await d.post("/v1/quotes", run(silent.address), {}, "198.51.100.50");
   assert.equal(refused.status, 403);
   assert.equal(((await refused.json()) as { error: string }).error, "not_taking_work");
+});
 
-  const rejecting = await d.client();
-  for (const [i, outcome] of (["rejected", "silence"] as const).entries()) {
-    const q = await d.quote({ product: "job", client: rejecting.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7200, reviewer: reviewer.address }, `198.51.100.${62 + i}`);
+/** A wallet whose two delivered jobs ended in `outcome`, reviewed by a wallet of its own or by Shipped's council. */
+async function endedTwice(outcome: Outcome, reviewer: "wallet" | "council", ip: number) {
+  const client = await d.client();
+  const named = reviewer === "council" ? "council" : (await d.client()).address;
+  for (let i = 0; i < 2; i++) {
+    const q = await d.quote(job(client.address, named), `198.51.100.${ip + i}`);
     const id = crypto.randomUUID();
-    d.store.tasks.add({ id, product: "job", quote_id: q.quoteId, engagement_id: "1", agent_id: "1", client: rejecting.address, job_id: String(200 + i), payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+    d.store.tasks.add({ id, product: "job", quote_id: q.quoteId, engagement_id: "1", agent_id: "1", client: client.address, job_id: String(300 + ip + i), payment_key: null, signature: null, parent: null, brief: null, state: "working" });
     d.store.tasks.update(id, { state: "delivered", report: "{}" });
     d.store.tasks.update(id, { state: "refunded", outcome });
   }
-  const rejected = await d.post("/v1/quotes", run(rejecting.address), {}, "198.51.100.65");
-  assert.equal(rejected.status, 403, "a rejection counts as a silence does");
-  assert.equal(((await rejected.json()) as { detail: string }).detail, "This wallet has 2 jobs that it left unfunded or unreviewed after delivery, or that its reviewer rejected, so the desk takes no new work from it.");
+  return d.post("/v1/quotes", run(client.address), {}, `198.51.100.${ip + 2}`);
+}
+
+test("rejections by a reviewer wallet the client named count toward its limit", async () => {
+  const refused = await endedTwice("rejected", "wallet", 110);
+  assert.equal(refused.status, 403);
+  assert.equal(((await refused.json()) as { detail: string }).detail, "This wallet has 2 jobs that it left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, so the desk takes no new work from it.");
+});
+
+test("rejections by Shipped's council never count against the client", async () => {
+  assert.equal((await endedTwice("rejected", "council", 120)).status, 201, "the client did not make the council's ruling");
+});
+
+test("rulings an appeal panel overturned do not count against the client", async () => {
+  assert.equal((await endedTwice("overturned", "wallet", 130)).status, 201);
+});
+
+test("rulings that a job cannot be judged do not count against the client", async () => {
+  assert.equal((await endedTwice("invalid", "wallet", 140)).status, 201);
 });
 
 test("a wallet's own limit counts the quotes it takes up, and two accepts at the same moment cannot share one bond", async () => {

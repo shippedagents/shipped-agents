@@ -208,7 +208,7 @@ export interface Filters {
 }
 
 const MARGIN: Partial<Record<Item, 1n | -1n>> = { revenue: 1n, spend: -1n, model: -1n, gas: -1n, bond_lost: -1n, made_good: -1n };
-const LOST = new Set(["rejected", "silence", "conceded", "unfunded"]);
+const LOST = new Set(["rejected", "silence", "conceded", "unfunded", "invalid", "overturned"]);
 
 const amount = (line: Pick<Line, "units" | "decimals">) => formatUnits(line.units, line.decimals);
 const iso = (unix: number) => new Date(unix * 1000).toISOString().replace(".000Z", "Z");

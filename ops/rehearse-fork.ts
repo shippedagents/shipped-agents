@@ -62,13 +62,14 @@ const FAIL = "Stop before delivering: this task is rehearsed as a failure.";
 const DATASET = "Buy the partner dataset for this week.";
 const ACME = "Look Acme up in the partner API and keep a note for next time.";
 const SETTLED = 4;
-const RULING = { accepted: 1, rejected: 2, conceded: 5, default: 6 } as const;
+const RULING = { accepted: 1, rejected: 2, invalid: 4, conceded: 5, default: 6 } as const;
 const deedsAbi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
   "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
   "function getDeed(uint256 deedId) view returns (Deed)",
   "function owed(address account, address asset) view returns (uint256)",
   "function rule(uint256 deedId, uint16 remainderBps, string reason)",
+  "function ruleInvalid(uint256 deedId, string reason)",
   "function settleDefault(uint256 deedId)",
   "function fund(uint256 deedId, uint256 amount)",
   "function treasury() view returns (address)",
@@ -404,7 +405,60 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const book = ledgerOf(agent.id, taskId);
       assert.deepEqual(book.map((p) => [p.kind, p.status]), [["bond", "settled"], ["payment", "settled"]]);
       await publicHolds(agent.id, book.map((p) => p.tx));
-      return `the reviewer rejected job ${jobId} after its deadline; the registry credited the client ${usdg(toClient)} (price and bond), the client withdrew it, the agent is down ${usdg(2_000_000n)} (bond and dataset) and nothing reached revenue`;
+      assert.equal(app.store.tasks.lapsed(client.address), 1, "a rejection by a reviewer wallet the client named counts");
+      return `the reviewer wallet the client named rejected job ${jobId} after its deadline; the registry credited the client ${usdg(toClient)} (price and bond), the client withdrew it, the agent is down ${usdg(2_000_000n)} (bond and dataset), nothing reached revenue, and the wallet's limit counts it`;
+    },
+  },
+  {
+    // Shipped's council rejects the work after the deadline: the client gets the price and the bond less the council's
+    // fee, and the rejection does not count against the client, which did not make that ruling.
+    name: "job-council-rejected",
+    async run() {
+      const client = fresh();
+      await fund(client.address, "1", "20");
+      await treasury();
+      const wallets = { client: client.address, agent: agentAddress, council: COUNCIL, treasury: shippedTreasury, revenue };
+      const before = await moneyOf(wallets);
+      const { quote, taskId, jobId } = await openJob(client, "council" as Address);
+      await drive(taskId, "delivered", "the job's delivery");
+      await travel(quote.terms.deadline! - nowS() + 120);
+      await test.setBalance({ address: COUNCIL, value: parseEther("1") });
+      await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: COUNCIL, chain, transport: http(LOCAL) }).writeContract({ address: DEEDS, abi: deedsAbi, functionName: "rule", args: [BigInt(jobId), 0, "Rehearsal rejected by the council."] }) });
+      await drive(taskId, "refunded", "the council's rejection");
+      assert.equal(app.store.tasks.get(taskId)!.outcome, "rejected");
+      assert.deepEqual([(await deed(jobId)).ruling], [RULING.rejected]);
+      await shipped(client).jobs.collect();
+      const change = moved(before, await moneyOf(wallets));
+      assert.deepEqual(change, { client: 1_000_000n - COUNCIL_MIN_FEE, agent: -2_000_000n, council: COUNCIL_MIN_FEE, treasury: 0n, revenue: 0n });
+      assert.equal(app.store.tasks.lapsed(client.address), 0, "a rejection by Shipped's council never counts against the client");
+      return `Shipped's council rejected job ${jobId} after its deadline: client ${usdg(change.client!)} (price and bond back, less the council's ${usdg(COUNCIL_MIN_FEE)}), agent ${usdg(change.agent!)} (bond and dataset), council ${usdg(change.council!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}; the wallet's limit does not count it`;
+    },
+  },
+  {
+    // The client's reviewer wallet rules after the deadline that the job cannot be judged: it settles at the default
+    // split, like silence, and the ruling does not count against the client.
+    name: "job-invalid",
+    async run() {
+      const [client, reviewer] = [fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await treasury();
+      const wallets = { client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury, revenue };
+      const before = await moneyOf(wallets);
+      const { quote, taskId, jobId } = await openJob(client, reviewer.address);
+      await drive(taskId, "delivered", "the job's delivery");
+      await travel(quote.terms.deadline! - nowS() + 120);
+      await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: reviewer, chain, transport: http(LOCAL) }).writeContract({ address: DEEDS, abi: deedsAbi, functionName: "ruleInvalid", args: [BigInt(jobId), "The milestone named a source that no longer exists."] }) });
+      await drive(taskId, "refunded", "the ruling to be recorded");
+      assert.equal(app.store.tasks.get(taskId)!.outcome, "invalid");
+      const ruled = await deed(jobId);
+      assert.deepEqual([ruled.ruling, ruled.remainderBps], [RULING.invalid, 909]);
+      const split = defaultSplit(11_000_000n, 909, ruled.feeBps);
+      await shipped(client).jobs.collect();
+      const change = moved(before, await moneyOf(wallets));
+      assert.deepEqual(change, { client: split.client - 10_000_000n, agent: -1_000_000n - (1_000_000n - split.worker), reviewer: 0n, treasury: split.treasury, revenue: 0n });
+      assert.equal(app.store.tasks.lapsed(client.address), 0, "a ruling that the job cannot be judged does not count against the client");
+      return `the client's reviewer ruled that job ${jobId} cannot be judged; it settled at its 909 bps split: client ${usdg(change.client!)} (its price back), agent ${usdg(change.agent!)} (dataset, Shipped's fee and the rounding on its bond), reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}; the wallet's limit does not count it`;
     },
   },
   {
@@ -434,7 +488,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const booked = settlementOf(taskId)!;
       assert.deepEqual([booked.revenue, booked.bond_back, booked.bond_fee, booked.registry_fee], ["0", split.worker.toString(), split.treasury.toString(), "0"], "the returned bond is float, never revenue");
       await shipped(client).jobs.collect();
-      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded", "rejected"), 1, "the wallet's limit counts it");
+      assert.equal(app.store.tasks.lapsed(client.address), 1, "the wallet's limit counts it");
       const change = moved(before, await moneyOf(wallets));
       assert.deepEqual(change, { client: split.client - 10_000_000n, agent: -1_000_000n - (1_000_000n - split.worker), reviewer: 0n, treasury: split.treasury, revenue: 0n });
       assert.equal(float - (await usdgOf(agentAddress)), 1_000_000n + 1_000_000n - split.worker, "the agent is down the dataset, Shipped's fee on its bond and the rounding");
@@ -505,7 +559,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(moved(before, await moneyOf(wallets)), { client: 0n, agent: 0n, reviewer: 0n, treasury: 0n }, "nothing moved in any ending");
       assert.deepEqual(await moneyOf({ stranger }).then((m) => m.stranger), 0n);
       for (const j of [closed, rejected, lapsed]) assert.deepEqual(ledgerOf(agent.id, j.taskId), [], "the agent never locked a bond");
-      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded", "rejected"), 3, "each counts against the wallet");
+      assert.equal(app.store.tasks.lapsed(client.address), 3, "each counts against the wallet");
       return `three jobs were never funded and held nothing: the agent closed ${closed.jobId} at the run's cutoff, the client's reviewer rejected ${rejected.jobId} after the deadline, and a stranger settled ${lapsed.jobId} after the review window; client, agent, reviewer and treasury each moved 0 USDG in all three, no bond was ever locked, and the wallet's limit counts all three`;
     },
   },
@@ -536,7 +590,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       await shipped(client).jobs.collect();
       assert.deepEqual(moved(before, await moneyOf(wallets)), { client: 0n, agent: 0n, reviewer: 0n, treasury: 0n }, "the client has its price back in full, and nothing else moved");
       assert.deepEqual(ledgerOf(agent.id, taskId).map((p) => [p.kind, p.status]), [["bond", "failed"]]);
-      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded", "rejected"), 0, "the agent's failure is not counted against the client");
+      assert.equal(app.store.tasks.lapsed(client.address), 0, "the agent's failure is not counted against the client");
       await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: sink.address, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [agentAddress, float] }) });
       return `the client funded job ${jobId} with ${usdg(10_000_000n)} and the agent held no USDG for its bond; it conceded in the same pass, the registry credited the client the whole ${usdg(10_000_000n)}, the client withdrew it, and client, agent, reviewer and treasury each moved 0 USDG; the wallet's limit does not count it`;
     },
@@ -580,7 +634,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const report = accountsOf({ config: app.config, store: app.store, books: app.books }).report(periodOf({}), { task: taskId });
       const line = (item: string, label: string | null = null) => report.tasks[0]!.lines.find((l) => l.item === item && l.label === label)?.amount ?? null;
       assert.deepEqual([line("refunded", "made_good"), line("made_good"), line("revenue")], [formatUnits(share, 6), formatUnits(fee, 6), null], "the payback is its own line, its cost is Shipped's fee, and nothing is revenue");
-      assert.equal(app.store.tasks.outcomes(client.address, "silence", "unfunded", "rejected"), 0, "the agent's failure is not counted against the client");
+      assert.equal(app.store.tasks.lapsed(client.address), 0, "the agent's failure is not counted against the client");
       return `the client funded job ${jobId} with ${usdg(10_000_000n)} and the desk did not run; a stranger settled it after its window at 909 bps, crediting the client ${usdg(10_000_000n - share)}, the agent ${usdg(share - fee)} and Shipped ${usdg(fee)}; when the desk ran again the agent paid the client back ${usdg(share)} once (a payback booked before the stop was failed from the chain first): client ${usdg(change.client!)}, agent ${usdg(change.agent!)}, reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}, revenue ${usdg(change.revenue!)}; the accounts show the payback as its own line and the operator was alerted`;
     },
   },

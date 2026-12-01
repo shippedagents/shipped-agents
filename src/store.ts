@@ -6,8 +6,20 @@ import { TASK_STATES, type TaskState } from "./shapes.ts";
 export { TASK_STATES, type TaskState };
 export type Product = "job" | "run" | "seat";
 export type AgentKind = "pool" | "seat";
-/** How a delivered or opened job ended on Shipped. `silence` is a delivery the reviewer never ruled on. */
-export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfunded";
+/**
+ * How a delivered or opened job ended on Shipped. `silence` is a delivery the reviewer never ruled on; `invalid` a ruling
+ * that the milestone cannot be judged; `overturned` a ruling an appeal panel reversed against the agent.
+ */
+export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfunded" | "invalid" | "overturned";
+
+/** Shipped's registry's rulings, as a job's outcome. */
+const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 4: "invalid", 5: "conceded", 6: "silence", 7: "accepted" };
+
+/** How a settled job ended, from its ruling on Shipped's registry. */
+export function outcomeOf(deed: { ruling: number; remainderBps: number; overturned: boolean; ruledBy: string }): Outcome {
+  if (deed.overturned && deed.remainderBps < 10_000) return "overturned";
+  return RULINGS[deed.ruling] ?? (/^0x0{40}$/i.test(deed.ruledBy) ? "silence" : "rejected");
+}
 
 /**
  * A task's lifecycle, written down once. `tasks.update` and `tasks.move` refuse any move not listed here.
@@ -367,8 +379,12 @@ export function openStore(dataDir: string) {
         const where = filters.length ? `where ${filters.map(([sql]) => sql).join(" and ")}` : "";
         return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.flatMap(([, v]) => v), limit);
       },
-      /** This client's jobs that ended in any of these ways. */
-      outcomes: (client: string, ...outcomes: Outcome[]) => Number(one<{ n: number }>(`select count(*) as n from tasks where lower(client) = lower(?) and product = 'job' and outcome in (${outcomes.map(() => "?").join(",")})`, client, ...outcomes)!.n),
+      /**
+       * The jobs that count toward this client's limit: those it left unfunded or unreviewed after delivery, and those
+       * whose work a reviewer wallet it named rejected. A rejection by Shipped's council, an overturned ruling and a
+       * ruling that the milestone cannot be judged never count.
+       */
+      lapsed: (client: string) => Number(one<{ n: number }>("select count(*) as n from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and (t.outcome in ('silence', 'unfunded') or (t.outcome = 'rejected' and json_extract(q.terms, '$.review.reviewer') <> 'council'))", client)!.n),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */

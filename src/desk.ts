@@ -19,7 +19,7 @@ import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, Quote
 import type { Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
-import { LIVE, type HoldingRow, type Outcome, type QuoteRow, type Store, type TaskRow } from "./store.ts";
+import { LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
@@ -43,8 +43,6 @@ const DAY = 86_400;
  */
 const RENEW_CLOSE = 900;
 
-// Ruling numbers of Shipped's job registry, and what each means for a job.
-const OUTCOMES: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
 const deedAbi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
   "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
@@ -145,10 +143,13 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
     throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
   }
 
-  /** Jobs a wallet left unfunded or unreviewed after delivery, and jobs its reviewer rejected, all count. */
+  /**
+   * Jobs a wallet left unfunded or unreviewed after delivery count, and so do jobs whose work a reviewer wallet it named
+   * rejected. A rejection by Shipped's council, an overturned ruling and a ruling that the job cannot be judged do not.
+   */
   function admit(client: Address) {
-    const lapsed = store.tasks.outcomes(client, "silence", "unfunded", "rejected");
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded or unreviewed after delivery, or that its reviewer rejected, so the desk takes no new work from it.`);
+    const lapsed = store.tasks.lapsed(client);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, so the desk takes no new work from it.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
@@ -625,7 +626,7 @@ export function createDesk({ config, chains, store, pool, books, provider, till,
           continue;
         }
         const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)] });
-        const outcome = task.report === null && task.state === "refunded" ? "unfunded" : (OUTCOMES[deed.ruling] ?? (task.state === "paid" ? "accepted" : "rejected"));
+        const outcome = task.report === null && task.state === "refunded" ? "unfunded" : outcomeOf(deed);
         store.tasks.update(task.id, { outcome });
       } catch (error) {
         log.warn("desk: job outcome not read", { task: task.id, error });

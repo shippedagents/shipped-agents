@@ -140,8 +140,10 @@ fee on it. Anyone may settle it with
 past their window, and Shipped runs a keeper that sends these calls too.
 
 Leaving work unreviewed has a cost. A delivered job refunded without a ruling counts against the wallet that hired it,
-as do a job it left unfunded and a job its reviewer rejected, and after two of them (the desk's `silences` limit) the
-desk takes no new work from that wallet: quotes, accepts and payments answer `403 not_taking_work`. A funded job
+as do a job it left unfunded and a job whose work a reviewer wallet it named rejected, and after two of them (the desk's
+`silences` limit) the desk takes no new work from that wallet: quotes, accepts and payments answer `403
+not_taking_work`. A rejection by Shipped's council never counts, since the client did not make that ruling, and
+neither does a ruling an appeal panel overturned or a ruling that the job cannot be judged. A funded job
 refunded without a ruling also lowers the accepted-job rate on the desk's public numbers.
 
 ## What each outcome pays

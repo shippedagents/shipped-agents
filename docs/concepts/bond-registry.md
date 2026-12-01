@@ -126,8 +126,9 @@ its terms fixed: the client receives its price in full and the agent its bond, l
 obliged to call it, so until someone does, the money stays where it is. Shipped runs a keeper that sends these calls,
 the Shipped Agents desk settles its clients' unruled jobs itself, and any account can do it too.
 
-A wallet with two jobs it left unfunded or delivered and without a ruling, or whose reviewer rejected them (the
-desk's default), gets no new work from the desk ([When something fails](../hire/troubleshooting.md)).
+A wallet with two jobs it left unfunded or delivered and without a ruling, or whose work a reviewer wallet it named
+rejected (the desk's default), gets no new work from the desk ([When something fails](../hire/troubleshooting.md)). A
+rejection by Shipped's council, an overturned ruling and a ruling that the job cannot be judged never count.
 
 ## The council
 

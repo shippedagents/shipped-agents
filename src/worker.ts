@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical } from "@shippedcalls/sdk";
 import type { Agent, AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -25,7 +25,7 @@ import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
-import type { Outcome, Store, TaskRow } from "./store.ts";
+import { outcomeOf, type Store, type TaskRow } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
@@ -78,8 +78,6 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
-/** How Shipped's registry records a ruling, as the desk reads it. */
-const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 5: "conceded", 6: "silence", 7: "accepted" };
 /** The rulings a reviewer is paid for when its ruling stands: accepted, rejected, partial and invalid. */
 const REVIEWED = new Set([1, 2, 3, 4]);
 /** Nobody ruled in time, and the job settled at its default split. */
@@ -599,7 +597,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (job.state !== "paid" && job.state !== "partly_paid" && job.state !== "refunded") return;
     const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] });
     if (job.state === "refunded") {
-      store.tasks.move(task.id, "delivered", "refunded", { outcome: RULINGS[deed.ruling] ?? (deed.ruledBy === zeroAddress ? "silence" : "rejected") });
+      store.tasks.move(task.id, "delivered", "refunded", { outcome: outcomeOf(deed) });
       return;
     }
     const book = books(agent.id);
@@ -609,7 +607,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const terms = termsOf(task);
       const bond = BigInt(terms.review?.workerBond ?? 0);
       gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...payoutOf(deed, bond) });
-      store.tasks.move(task.id, "delivered", "refunded", { outcome: RULINGS[deed.ruling] ?? "rejected" });
+      store.tasks.move(task.id, "delivered", "refunded", { outcome: outcomeOf(deed) });
       return;
     }
 

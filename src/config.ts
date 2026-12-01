@@ -101,7 +101,10 @@ export interface Limits {
   quoteClient: Bucket;
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
-  /** Jobs a wallet left unfunded, or left unreviewed after delivery, after which it gets no new quotes. */
+  /**
+   * Jobs a wallet left unfunded or unreviewed after delivery, or whose work a reviewer wallet it named rejected, after
+   * which it gets no new quotes.
+   */
   silences: number;
 }
 
