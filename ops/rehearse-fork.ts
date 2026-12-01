@@ -1179,7 +1179,7 @@ function script(prompt: string): Step[] {
 
 // Desk logs as one readable line each; request lines are left out.
 const quiet = (): Logger => {
-  const emit = (msg: string) => (/^(ops: )?request$/.test(msg) ? undefined : console.log(`  [desk] ${msg}`));
+  const emit = (msg: string, fields?: Record<string, unknown>) => (/^(ops: )?request$/.test(msg) ? undefined : console.log(`  [desk] ${msg}${fields?.why ? `: ${fields.why}` : ""}`));
   const self: Logger = { info: emit, warn: emit, error: emit, child: () => self };
   return self;
 };

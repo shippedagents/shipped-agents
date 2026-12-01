@@ -286,7 +286,7 @@ What each wallet needs:
 | --- | --- |
 | The desk | Gas, to open engagements, record evidence and submit the till's payments |
 | A new agent's wallet | Gas, before it can register itself; until then it waits under `waiting` in `ops agents` |
-| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. The pool agent's floor is at least the gas one job can take of it (opening it, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
+| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. The pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
 | The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as its daily USDG cap lets it open, at least one; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 | The pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |

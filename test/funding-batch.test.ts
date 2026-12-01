@@ -138,9 +138,10 @@ test("the checksum is the Transaction Builder's own, on its published vector and
 });
 
 test("a batch per chain tops every wallet the desk runs up to its floor, and once the Safe runs it every need reads empty", async () => {
-  // The pool agent's gas floor is at least one job's gas at what gas costs on this chain now.
-  const job = (OPEN_GAS + JOB_GAS) * (await gasFee(chains.reads));
-  const poolGas = job > MIN_GAS ? job : MIN_GAS;
+  // The pool agent's gas floor covers as many jobs as its bonds floor (a 50 USDG daily cap, fifty bonds of 1 USDG on
+  // the largest job), at what gas costs on this chain now.
+  const jobs = 50n * (OPEN_GAS + JOB_GAS) * (await gasFee(chains.reads));
+  const poolGas = jobs > MIN_GAS ? jobs : MIN_GAS;
   const listed = await needs();
   assert.deepEqual(
     listed.map((n) => [n.address, n.token, n.chainId, n.amount, n.floor]),
