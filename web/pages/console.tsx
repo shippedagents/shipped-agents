@@ -431,12 +431,12 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   };
   const agent = (
     <>
-      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />
       {redrawn && (
         <p class="agent-note" role="status">
           This agent has already been hired, so a new one was built for this order.
         </p>
       )}
+      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />
     </>
   );
 
