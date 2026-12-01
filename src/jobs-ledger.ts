@@ -133,7 +133,7 @@ export function fileLedger(folder: string, wallet: Address, chainId: number, { w
       renameSync(temporary, path);
     } catch (error) {
       rmSync(temporary, { force: true });
-      throw error instanceof ShippedError ? error : new ShippedError("state_unwritable", `This server could not write its count of what this wallet moved. ${REPAIR}`);
+      throw error instanceof ShippedError ? error : new ShippedError("state_unwritable", `This server could not write its count of what this wallet moved, so it sends nothing. ${REPAIR}`);
     }
   };
 
