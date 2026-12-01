@@ -97,6 +97,12 @@ test("catalog: conflicts are said at the skills that cause them, over the limit 
   const over = conflictsOf(many, reachOf([], read, null), 20);
   assert.deepEqual(over.map((c) => [c.kind, c.skills]), [["blocking", ["s20", "s21"]]]);
   assert.match(over[0]!.message, /at most 20 skills, and this one would have 22/);
+
+  // A job has no vault, so a skill that asks for a secret stops its quote, at that skill's line.
+  const forJob = conflictsOf(["crm-lookup", "crm-twin", "price-history"], reachOf([catalog[0]!, twin, catalog[2]!], new Map([...read, ["crm-twin", crm]]), null), 20, "job");
+  assert.deepEqual(forJob.map((c) => [c.kind, c.skills]), [["blocking", ["crm-lookup"]], ["blocking", ["crm-twin"]]]);
+  assert.equal(forJob[0]!.message, "crm-lookup needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick another skill for the job.");
+  assert.match(conflictsOf(many, reachOf([], read, null), 20, "job")[0]!.message, /^A job takes at most 20 skills/);
 });
 
 test("catalog: a chosen skill no longer listed stops the quote, and a link adds skills without replacing the loadout", () => {
