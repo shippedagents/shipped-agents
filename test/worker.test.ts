@@ -126,6 +126,8 @@ function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agen
   const account = privateKeyToAccount(generatePrivateKey());
   const agent = { id: BigInt(id), row: { agent_id: id, wallet: account.address, key_name: `k${id}`, kind: "pool" as const, status: "active" as const, evidence: null, created_at: 0 }, account, shipped: { jobs } } as unknown as Agent;
   w.agents.set(id, agent);
+  // The desk's own record of the agent, as the pool keeps it.
+  w.store.agents.add({ agent_id: id, wallet: account.address, key_name: `k${id}`, kind: "pool", status: "active" });
   return agent;
 }
 
