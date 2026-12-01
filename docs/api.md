@@ -124,6 +124,28 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `GET /v1/hires`
+
+The jobs, runs and seats the signing wallet holds on this desk, to that wallet alone. Sign the five lines of the hires message, with a nonce, in X-Wallet headers; the signed time must be within two minutes, and each nonce is taken once.
+
+Signed: **wallet**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `before` | query | string | no |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The wallet's hires, newest first, and its seats. Empty lists for a wallet with none. Fields: `wallet`, `hires`, `seats`, `next`.
+- `400` The cursor or the read proof is malformed.
+- `401` Not signed, signed at a time more than two minutes off, not the wallet's signature over this list, or a nonce already used.
+- `429` Too many requests. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
 ### `GET /v1/quotes/{id}`
 
 A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.

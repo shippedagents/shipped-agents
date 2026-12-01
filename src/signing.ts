@@ -4,6 +4,8 @@
  */
 export const readMessage = (taskId: string, at: number) => `Shipped Agents\nRead task ${taskId}\nAt ${at}`;
 export const seatReadMessage = (agentId: string, at: number) => `Shipped Agents\nRead seat ${agentId}\nAt ${at}`;
+/** A wallet's list of its own hires on one desk, named by its public address: each nonce is taken once. */
+export const hiresMessage = (wallet: string, desk: string, at: number, nonce: string) => `Shipped Agents\nRead the hires of ${wallet}\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
 /** An action on a seat: the seat, the unix time, and a hash of what the action asks for. */
 export const seatMessage = (agentId: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\n${at}\n${contentHash}`;
 /** A product owner's submission, update or withdrawal. */

@@ -2,6 +2,7 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Config } from "./config.ts";
 import { adviceSchema, draftRequest } from "./briefs.ts";
+import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
@@ -48,6 +49,8 @@ export interface Route {
   tag: "hire" | "tasks" | "seats" | "catalog" | "record" | "operations" | "operator";
   /** `seat`: the holder's read proof. Actions on a seat carry their signature in the body instead. */
   auth?: "wallet" | "seat" | "operator" | "x402" | "webhook";
+  /** The signature covers an X-Wallet-Nonce, which the desk takes once. */
+  nonce?: true;
   params?: Record<string, z.ZodType>;
   query?: z.ZodObject;
   body?: z.ZodType;
@@ -82,6 +85,16 @@ export const ROUTES: Route[] = [
     tag: "hire",
     body: draftRequest,
     responses: { 200: { description: "Accepted or declined, with the reason, what to change, and what the agent would deliver.", schema: adviceSchema }, 400: problem("A field needs changing; detail names it."), ...limited },
+  },
+  {
+    method: "get",
+    path: "/v1/hires",
+    summary: "The jobs, runs and seats the signing wallet holds on this desk, to that wallet alone. Sign the five lines of the hires message, with a nonce, in X-Wallet headers; the signed time must be within two minutes, and each nonce is taken once.",
+    tag: "hire",
+    auth: "wallet",
+    nonce: true,
+    query: hiresQuery,
+    responses: { 200: { description: "The wallet's hires, newest first, and its seats. Empty lists for a wallet with none.", schema: hiresSchema }, 400: problem("The cursor or the read proof is malformed."), 401: problem("Not signed, signed at a time more than two minutes off, not the wallet's signature over this list, or a nonce already used."), ...limited, ...unchecked },
   },
   { method: "get", path: "/v1/quotes/:id", summary: "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The quote.", schema: quoteLookupSchema }, 404: problem("No quote has that id.") } },
   { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },
@@ -280,7 +293,7 @@ export function openapi(config: Pick<Config, "publicUrl">) {
     const parameters = [
       ...Object.entries(route.params ?? {}).map(([name, schema]) => ({ name, in: "path", required: true, schema: schemaOf(schema, "input") })),
       ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: false, schema: schemaOf(schema as z.ZodType, "input") })),
-      ...(route.auth === "wallet" || route.auth === "seat" || route.auth === "operator" ? ["X-Wallet", "X-Wallet-At", ...(route.auth === "operator" ? ["X-Wallet-Nonce"] : [])].map((name) => ({ name, in: "header", required: route.auth === "operator", schema: { type: "string" } })) : []),
+      ...(route.auth === "wallet" || route.auth === "seat" || route.auth === "operator" ? ["X-Wallet", "X-Wallet-At", ...(route.auth === "operator" || route.nonce ? ["X-Wallet-Nonce"] : [])].map((name) => ({ name, in: "header", required: route.auth === "operator" || route.nonce === true, schema: { type: "string" } })) : []),
     ];
     paths[openapiPath(route.path)] = {
       ...paths[openapiPath(route.path)],
