@@ -6,6 +6,7 @@ import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./briefs.ts";
 import type { Envelope } from "./envelope.ts";
+import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
 import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
@@ -19,7 +20,7 @@ import { contentHash } from "./client/messages.ts";
 import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
+import { catalogMessage, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -858,6 +859,19 @@ export function createClient(options: ClientOptions = {}) {
    */
   const checkBrief = (draft: DraftInput, signal?: AbortSignal) => api.post<Advice>("/v1/briefs/check", draft, { signal });
 
+  /**
+   * The jobs, runs and seats this wallet holds on the desk, to this wallet alone. Each call signs afresh with a new nonce:
+   * the desk takes each once. `before` is the `next` of the page before.
+   */
+  async function hires(q: { before?: string } = {}) {
+    if (!options.wallet) throw new ShippedError("no_wallet", "A wallet's hires are listed to that wallet only. Create the client with it.");
+    const [s, f] = await Promise.all([wallet(), facts()]);
+    const at = now();
+    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-nonce": nonce, "x-wallet-signature": await s.signMessage(hiresMessage(s.address, f.publicUrl, at, nonce)) };
+    return api.get<Hires>(`/v1/hires${page(q)}`, { headers });
+  }
+
   /** The desk's agents and each one's public record: who runs it, its runtime state, who hired it, what it paid. */
   async function agents() {
     const listed = await api.get<{ registrations?: { agentId: number }[] }>("/.well-known/agent-registration.json");
@@ -878,6 +892,7 @@ export function createClient(options: ClientOptions = {}) {
     /** USDG, in base units, this client has signed to pay or fund so far. */
     spent: () => spent,
     checkBrief,
+    hires,
     quote,
     hireJob,
     commissionRun,
