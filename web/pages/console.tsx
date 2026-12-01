@@ -85,9 +85,15 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const catalog = useCatalog(build.product === "seat");
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
   const unkept = build.product === "seat" && !build.seat ? build.uploads.filter((u) => u.state === "waiting" && !filesOf(u.hash)).map((u) => u.name) : [];
-  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept }), [build, config, session?.account, now, listed, unkept.join()]);
   const loadout = useMemo(() => (catalog.listings ?? []).filter((l) => build.skills.includes(l.id)), [catalog.listings, build.skills]);
-  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : []), [loadout, catalog.bundled, session?.account, build.uploads, build.product]);
+  const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : [], build.product === "seat" ? build.skills : []), [loadout, catalog.bundled, session?.account, build.uploads, build.product, build.skills]);
+  const unread = build.product === "seat" && !build.seat ? reach.unread : [];
+  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept, unread }), [build, config, session?.account, now, listed, unkept.join(), unread.join()]);
+  // Reads the catalog again when it could not be read, or each chosen skill whose files did not arrive.
+  const reread = () => {
+    if (catalog.error !== null || !catalog.listings) return catalog.reload();
+    for (const l of catalog.listings) if (build.skills.includes(l.id) && !catalog.bundled.get(l.id)) void catalog.retry(l).catch(() => undefined);
+  };
   const conflicts = useMemo(() => [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)], [build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
   const [seatActive, setSeatActive] = useState(false);
@@ -393,7 +399,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
         <ol class="build-sheet" aria-label="Build sheet">
           {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
           {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
-          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
+          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
           {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
           {step("wallet", <WalletStep build={build} />)}
           {step(
@@ -405,7 +411,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                   setHire(h);
                   setPhase(p);
-                }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
+                }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
             ),
           )}
         </ol>
@@ -707,7 +713,7 @@ function BriefStep({ build, update, locked, err, answer }: StepProps & { answer:
   );
 }
 
-function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, uploads }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; uploads: ComponentChildren }) {
+function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, uploads, onReread }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; uploads: ComponentChildren; onReread: () => void }) {
   if (build.product !== "seat") {
     return (
       <div class="stack-sm">
@@ -745,7 +751,7 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
         )}
       </div>
       {uploads}
-      <ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="skills-reach" />
+      <ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="skills-reach" onRetry={onReread} />
     </div>
   );
 }

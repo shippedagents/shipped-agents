@@ -160,6 +160,8 @@ export interface Context {
   listed?: readonly string[] | null;
   /** A seat's own skills whose files this browser tab no longer holds, so they could not be uploaded. */
   unkept?: readonly string[];
+  /** Chosen catalog skills whose limits the page has not read: the quote waits for them. */
+  unread?: readonly string[];
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
@@ -175,7 +177,7 @@ const FIELDS: Record<StepKey, string[]> = {
 const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
 
 /** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
-export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [] }: Context): Record<StepKey, Errors> {
+export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [], unread = [] }: Context): Record<StepKey, Errors> {
   const all: Errors =
     build.product === "job"
       ? checkJob(jobForm(build), { config, client, now })
@@ -194,7 +196,9 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
           ? { skills: clash.message }
           : unkept.length
             ? { skills: `The files of ${unkept.join(", ")} are not kept in this browser tab. Drop ${unkept.length === 1 ? "its folder" : "their folders"} again, or remove ${unkept.length === 1 ? "it" : "them"}, to ask for a quote.` }
-            : pick(all, FIELDS.skills);
+            : unread.length
+              ? { skills: `This page has not read what ${unread.join(", ")} ${unread.length === 1 ? "lets" : "let"} the agent do. The quote waits until every chosen skill is read.` }
+              : pick(all, FIELDS.skills);
   const own = pick(all, FIELDS.brief);
   const advice = Object.keys(own).length ? null : adviceOf(build);
   return {
