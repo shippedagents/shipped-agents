@@ -37,6 +37,12 @@ export const SECTIONS = [
         description: "Jobs and bonds on Shipped from code, with the setup for the MCP server, the SDK, the Bonds API and llms.txt.",
         anchors: ["mcp", "sdk", "bonds-api", "plain-text", "partner-jobs", "brainchain"],
       },
+      {
+        source: "docs/bonds/jobs-mcp.md",
+        slug: "bonds/jobs-mcp",
+        kind: "How-to",
+        label: "The jobs MCP server",
+      },
     ],
   },
   {
@@ -106,6 +112,7 @@ export const SECTIONS = [
       { source: "docs/reference/cli.md", slug: "reference/cli", kind: "Reference", label: "CLI" },
       { source: "docs/reference/library.md", slug: "reference/library", kind: "Reference", label: "Client library" },
       { source: "docs/reference/mcp.md", slug: "reference/mcp", kind: "Reference", label: "MCP" },
+      { source: "docs/reference/jobs-mcp.md", slug: "reference/jobs-mcp", kind: "Reference", label: "Jobs MCP" },
       { source: "docs/reference/a2a.md", slug: "reference/a2a", kind: "Reference", label: "A2A" },
       { source: "docs/reference/llms-txt.md", slug: "reference/llms-txt", kind: "Reference", label: "llms.txt" },
     ],

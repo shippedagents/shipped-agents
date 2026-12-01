@@ -1,8 +1,8 @@
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, fallback, formatEther, formatLog, formatUnits, getAddress, http, isAddress, MethodNotFoundRpcError, pad, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash, type Abi, type Address, type Hash, type LocalAccount, type PublicClient, type RpcLog } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, fallback, formatEther, formatLog, formatUnits, getAddress, http, MethodNotFoundRpcError, pad, parseAbi, parseEventLogs, RpcRequestError, toHex, zeroAddress, zeroHash, type Abi, type Address, type Hash, type LocalAccount, type PublicClient, type RpcLog } from "viem";
 import { simulateCalls } from "viem/actions";
 import { z } from "zod";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
-import { CallsError, COUNCIL, DEEDS, EXPLORER, readJobTag, RPC_URLS, USDG, usdgToUnits, type ChainDeed } from "@shippedcalls/sdk";
+import { CallsError, COUNCIL, DEEDS, EXPLORER, readJobTag, RPC_URLS, USDG, usdgToUnits } from "@shippedcalls/sdk";
 import pkg from "../package.json" with { type: "json" };
 import { CHAIN_ID, chainOf, SendError, shortOfGas } from "./chain.ts";
 import { formatUsdg } from "./client/checks.ts";
@@ -223,7 +223,7 @@ export interface JobsChain {
 
 // One plain sentence per registry error, keyed by `function.Error` where an error means different things on different
 // calls. A refusal's code is the error's own name, as the registry and Shipped's SDK give it.
-const REFUSALS: Record<string, string> = {
+export const REFUSALS: Record<string, string> = {
   "rule.TooEarly": "Before the deadline the reviewer can only accept.",
   "rule.WindowClosed": "The reviewer's window has closed, so the job can now only be settled.",
   "settleDefault.TooEarly": "The reviewer's window is still open, so the job cannot be settled yet.",
@@ -267,12 +267,12 @@ export function viemChain({ urls, registry, account }: { urls: readonly string[]
   const transport = (batch: boolean) => (urls.length === 1 ? http(urls[0], { batch, timeout: 15_000 }) : fallback(urls.map((url) => http(url, { batch, timeout: 15_000 })), { retryCount: 0 }));
   const reads = createPublicClient({ chain, transport: transport(true), pollingInterval: 1_000 }) as PublicClient;
   const sends = account ? sender(reads, createWalletClient({ account, chain, transport: transport(false) }), account) : null;
-  const guard = async <T>(work: Promise<T>, functionName = "read"): Promise<T> => {
+  const guard = async <T>(work: Promise<T>): Promise<T> => {
     try {
       return await work;
     } catch (error) {
       const name = revertName(error);
-      throw name ? refused(functionName, name) : unavailable();
+      throw name ? refused("read", name) : unavailable();
     }
   };
   const decode = (logs: Parameters<typeof parseEventLogs>[0]["logs"]): RegistryEvent[] =>
@@ -289,8 +289,8 @@ export function viemChain({ urls, registry, account }: { urls: readonly string[]
     ether: (address, block) => guard(reads.getBalance({ address, blockNumber: block })),
     gasPrice: () => guard(reads.getGasPrice()),
 
-    // Providers cap the block range of one log query, the public endpoint at ten million blocks; a refused range is
-    // asked again in tenths.
+    // Providers cap the block range of one log query, the public endpoint at ten million blocks. A range the node
+    // answers with an error is asked again in tenths; a node that does not answer at all ends the read.
     async events(id, block) {
       const topics = [null, pad(toHex(id), { size: 32 })];
       const logs: RpcLog[] = [];
@@ -300,8 +300,8 @@ export function viemChain({ urls, registry, account }: { urls: readonly string[]
         try {
           logs.push(...((await reads.request({ method: "eth_getLogs", params: [{ address: registry, fromBlock: toHex(from), toBlock: toHex(to), topics }] } as never)) as RpcLog[]));
           from = to + 1n;
-        } catch {
-          if (span <= 10_000n) throw unavailable();
+        } catch (error) {
+          if (span <= 10_000n || !(error instanceof BaseError && error.walk((e) => e instanceof RpcRequestError))) throw unavailable();
           span /= 10n;
         }
       }
@@ -375,7 +375,7 @@ export interface JobsServerOptions {
 
 const ADDRESS = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
 const ID = z.string().regex(/^[1-9]\d{0,17}$/, "a positive whole number");
-const JOB_ID = ID.describe("The registry's id for the job, as open_job returns it. The app shows the job as number id minus 1.");
+const JOB_ID = ID.describe("The job's id on the registry, as open_job returns it. The number the app shows is this id minus 1.");
 const USDG_AMOUNT = z.string().regex(/^\d*\.?\d{1,6}$/, "a USDG amount with up to six decimals, such as 25 or 0.25");
 const REVIEWER = z.string().describe('An address, or "council" for Shipped\'s AI council');
 const CONFIRM = z.string().max(200).optional().describe("Leave out for a dry run. To send, the confirm sentence the dry run answered, naming the same job number and USDG amounts.");
@@ -426,7 +426,7 @@ async function answer(work: () => Promise<unknown>): Promise<CallToolResult> {
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const at = (seconds: bigint | number) => (BigInt(seconds) === 0n ? null : new Date(Number(seconds) * 1000).toISOString());
-const usdg = (units: bigint) => formatUsdg(units);
+const usdg = formatUsdg;
 const amountOf = (asset: Address, units: bigint) => {
   const token = TOKENS[asset.toLowerCase()];
   return token ? `${formatUnits(units, token.decimals)} ${token.symbol}` : `${units} units of ${asset}`;
@@ -494,7 +494,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     const { deed, timeline } = await deedAt(id, h);
     const tag = readJobTag(deed.terms.milestone);
     if (!tag) throw new ShippedError("not_a_job", `Bond ${id} is not a job: its milestone carries no job tag. Read it with get_bond.`);
-    const state = bondStateOf(deed as unknown as ChainDeed, Number(timeline[3]), Number(h.timestamp));
+    const state = bondStateOf(deed, Number(timeline[3]), Number(h.timestamp));
     return { deed, timeline, tag, state };
   }
 
@@ -562,7 +562,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
   }
 
   const server = new McpServer(
-    { name: "shipped-jobs", title: "Shipped jobs", version: pkg.version },
+    { name: "shipped-agents-jobs", title: "Jobs on Shipped", version: pkg.version },
     { instructions: instructions({ registry, wallet, limit: spend.limit }) },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
@@ -574,7 +574,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     {
       title: "Read a job",
       description: `One job as the chain has it: its state and what can happen next, the worker, client and reviewer, the price, the worker's bond, the reviewer's fee and what the job holds, the split if nobody rules, the deadline and the review window, every piece of evidence and its full history. Give job_id, or the number the app shows. ${JOB_TEXT}`,
-      inputSchema: z.object({ job_id: JOB_ID.optional(), number: ID.optional().describe("The job's number in the app, id minus 1.") }),
+      inputSchema: z.object({ job_id: JOB_ID.optional(), number: ID.optional().describe("The number the app shows for the job: its id minus 1.") }),
       annotations: READS,
     },
     async ({ job_id, number }: { job_id?: string; number?: string }) => {
@@ -589,7 +589,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     {
       title: "Read a bond",
       description: `Any bond on the registry, jobs included, as the chain has it: every term, its phase, status and ruling, what it holds, its timeline, its evidence and its history. Give bond_id, or the number the app shows. ${BOND_TEXT}`,
-      inputSchema: z.object({ bond_id: ID.optional().describe("The registry's id for the bond."), number: ID.optional().describe("The bond's number in the app, id minus 1.") }),
+      inputSchema: z.object({ bond_id: ID.optional().describe("The bond's id on the registry."), number: ID.optional().describe("The number the app shows for the bond: its id minus 1.") }),
       annotations: READS,
     },
     async ({ bond_id, number }: { bond_id?: string; number?: string }) => {
@@ -676,7 +676,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       const h = await head();
       const id = BigInt(job_id);
       const job = await jobAt(id, h);
-      const problems = checkBondJob(job.deed as unknown as ChainDeed, agreementOf(agreed, who), { client: who, now: Number(h.timestamp) });
+      const problems = checkBondJob(job.deed, agreementOf(agreed, who), { client: who, now: Number(h.timestamp) });
       const amount = fundingOf(job.deed, job.tag, agreed.bond_after_funding === true);
       const [balance, allowance] = await Promise.all([read<bigint>(tokenCall("balanceOf", [who]), h), read<bigint>(tokenCall("allowance", [who, registry]), h)]);
       return {
@@ -714,7 +714,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     {
       title: "List jobs",
       description: `Jobs on the registry from the Bonds API (${api}), newest first, with the filters it offers: phase, worker, reviewer and a search. Each item has the job's id for get_job, which reads it from the chain. The API indexes the chain and can trail it by a few blocks. ${JOB_TEXT}`,
-      inputSchema: z.object({ phase: PHASE, worker: ADDRESS.optional(), reviewer: ADDRESS.optional(), q: Q, limit: LIMIT, cursor: CURSOR }),
+      inputSchema: z.object({ phase: PHASE, worker: ADDRESS.optional().describe("Only jobs this wallet opened."), reviewer: ADDRESS.optional().describe("Only jobs this wallet reviews."), q: Q, limit: LIMIT, cursor: CURSOR }),
       annotations: READS,
     },
     async (a: { phase?: string[]; worker?: string; reviewer?: string; q?: string; limit?: number; cursor?: string }) => {
@@ -732,7 +732,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     {
       title: "List bonds",
       description: `Bonds on the registry, jobs among them, from the Bonds API (${api}), newest first, with the filters it offers: phase, creator, project, verifier and a search. Each item has the bond's id for get_bond. The API indexes the chain and can trail it by a few blocks. ${BOND_TEXT}`,
-      inputSchema: z.object({ phase: PHASE, creator: ADDRESS.optional(), project: ADDRESS.optional(), verifier: ADDRESS.optional(), q: Q, limit: LIMIT, cursor: CURSOR }),
+      inputSchema: z.object({ phase: PHASE, creator: ADDRESS.optional().describe("Only bonds this wallet posted."), project: ADDRESS.optional().describe("Only bonds on this token or collection."), verifier: ADDRESS.optional().describe("Only bonds this wallet judges."), q: Q, limit: LIMIT, cursor: CURSOR }),
       annotations: READS,
     },
     async (a: { phase?: string[]; creator?: string; project?: string; verifier?: string; q?: string; limit?: number; cursor?: string }) => {
@@ -747,7 +747,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
     {
       title: "What the registry owes a wallet",
       description: "What Shipped's registry holds for a wallet to withdraw, in each token it takes, from jobs and bonds that settled. This server's wallet by default. collect_job_money withdraws the USDG.",
-      inputSchema: z.object({ address: ADDRESS.optional() }),
+      inputSchema: z.object({ address: ADDRESS.optional().describe("The wallet. This server's wallet by default.") }),
       annotations: READS,
     },
     async ({ address }: { address?: string }) => {
@@ -899,7 +899,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
         title: "Open a job",
         description: "As the worker, opens a job on Shipped's registry for a client to fund: the client locks the price in USDG, the named reviewer accepts or rejects the work, and the price goes to this wallet on acceptance or back to the client otherwise. worker_bond_usdg names a bond of this wallet's own, which goes to the client if the job fails: locked now, or posted with post_job_bond once the client has funded when bond_after_funding is set. Locking it now counts against the spend limit.",
         inputSchema: z.object({
-          title: z.string().min(1).max(96),
+          title: z.string().min(1).max(96).describe("One line, up to 96 bytes."),
           brief: z.string().min(1).max(1_900).describe("What will be delivered and how anyone can tell. The reviewer judges against it, and it is public for good."),
           client: ADDRESS.describe("The wallet that funds the job and gets the money back if it fails."),
           amount_usdg: USDG_AMOUNT.describe("The price, in USDG."),
@@ -947,7 +947,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       },
       async (a: AgreementArgs & { job_id: string }, h) => {
         const { id, deed, tag } = await ownJob(a.job_id, h);
-        const problems = checkBondJob(deed as unknown as ChainDeed, agreementOf(a, me), { client: me, now: Number(h.timestamp) });
+        const problems = checkBondJob(deed, agreementOf(a, me), { client: me, now: Number(h.timestamp) });
         if (problems.length) throw new ShippedError("job_mismatch", `Job ${id} does not match the terms given: ${problems.map((p) => p.message).join(" ")}`);
         const amount = fundingOf(deed, tag, a.bond_after_funding === true);
         if (amount <= 0n || amount > tag.amount) throw new ShippedError("job_mismatch", `Job ${id} would take ${usdg(amount)} USDG to fund, and its price is ${usdg(tag.amount)} USDG.`);
@@ -1013,7 +1013,7 @@ export function createJobsServer({ chain, wallet = null, session: spend = sessio
       {
         title: "Accept or reject a job",
         description: "As the job's reviewer, accepts the work, which pays the worker at once, or rejects it, which returns the money to the client at once. Rejecting opens only after the deadline. The reason goes on chain for good, and the ruling cannot be undone. Moves no USDG of this wallet's own; the reviewer's fee is credited to it.",
-        inputSchema: z.object({ job_id: JOB_ID, decision: z.enum(["accept", "reject"]), reason: z.string().min(1).max(1_000).describe("Why, on the record for good."), confirm: CONFIRM }),
+        inputSchema: z.object({ job_id: JOB_ID, decision: z.enum(["accept", "reject"]).describe("accept pays the worker; reject returns the money to the client, and only after the deadline."), reason: z.string().min(1).max(1_000).describe("Why, on the record for good."), confirm: CONFIRM }),
         destructive: true,
       },
       async (a: { job_id: string; decision: "accept" | "reject"; reason: string }, h) => {
