@@ -9,7 +9,7 @@ import { loadDesk } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
-import { inline, parse, safeHref, type Block } from "../web/markdown.ts";
+import { foreign, inline, parse, safeHref, type Block } from "../web/markdown.ts";
 import { APP_PATHS, href, match } from "../web/routes.ts";
 import { posix as shim } from "../web/shims/path.ts";
 import { createHash as shimHash } from "../web/shims/crypto.ts";
@@ -200,6 +200,43 @@ test("markdown: a 100,000-character report of unclosed markers reads in time lin
     assert.equal(blocks.length, 1);
   }
   assert.deepEqual(inline("[a](x(y) [b](https://b.example/(c)) *e*"), [{ type: "text", text: "[a](x(y) " }, { type: "link", href: "https://b.example/(c)", children: [{ type: "text", text: "b" }] }, { type: "text", text: " " }, { type: "em", children: [{ type: "text", text: "e" }] }]);
+});
+
+test("markdown: a skill's 256 KB page reads in time proportional to its length, whatever it is made of", () => {
+  const SIZE = 256 * 1024;
+  const fill = (unit: string, size = SIZE) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const time = (text: string) => {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      parse(text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  };
+  for (const unit of ["h", "H", "hh ", "ah", "h/", "http", "a\n", "a  \n", "The agent reads the price from the seller and writes it down. "]) {
+    const half = time(fill(unit, SIZE / 2));
+    const whole = time(fill(unit));
+    assert.ok(whole < 1_000, `${JSON.stringify(unit)}: ${Math.round(whole)} ms`);
+    assert.ok(whole < 3 * Math.max(half, 15), `${JSON.stringify(unit)}: ${Math.round(half)} ms for half, ${Math.round(whole)} ms for all`);
+  }
+  assert.deepEqual(inline("xhttps://a.example, a/https://b.example and  \nhttps://c.example"), [{ type: "text", text: "xhttps://a.example, a/https://b.example and" }, { type: "br" }, { type: "link", href: "https://c.example/", children: [{ type: "text", text: "https://c.example" }] }], "an address straight after a letter or a slash stays text, and two spaces still break the line");
+});
+
+test("markdown: a skill's page keeps its links to the web and turns links into this site back into text", () => {
+  const blocks = foreign(parse("See [the quickstart](/hire#product=job&reviewer=0x01&amount=500), [top](#top) and [docs](https://docs.example.com).\n\n- [**seat**](/hire#product=seat&skills=a)\n\n> [q](/work)\n\n| a |\n|---|\n| [t](/seats/1) |"));
+  const links: string[] = [];
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === "object") {
+      if ((value as { type?: string }).type === "link") links.push((value as { href: string }).href);
+      Object.values(value).forEach(walk);
+    }
+  };
+  walk(blocks);
+  assert.deepEqual(links, ["https://docs.example.com/"]);
+  assert.deepEqual((blocks[0] as Extract<Block, { type: "paragraph" }>).children.slice(0, 3), [{ type: "text", text: "See " }, { type: "text", text: "the quickstart" }, { type: "text", text: ", " }]);
+  assert.equal(parse("[x](/hire#product=job)")[0]!.type, "paragraph", "the desk's own pages still link");
 });
 
 test("shims: the path and hash functions give node's answers for the paths a folder upload produces", () => {

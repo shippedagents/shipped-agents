@@ -392,7 +392,7 @@ export function SkillSheet({ listing, catalog, chosen, onToggle, onClose, locked
       {b?.page ? (
         <div class="skill-page">
           <h4 class="caps">Its page, SKILL.md</h4>
-          <Markdown source={b.page} />
+          <Markdown source={b.page} foreign />
         </div>
       ) : b ? null : (
         <Loading what="Reading its page" />

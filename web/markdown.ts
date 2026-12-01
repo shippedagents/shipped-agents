@@ -343,7 +343,8 @@ export function inline(text: string, depth = 0): Inline[] {
       continue;
     }
     if (c === "\n") {
-      if (buffer.endsWith("  ")) {
+      // Read from the text, never the buffer: reading a character of a string built by += flattens all of it.
+      if (buffer.length >= 2 && text[i - 1] === " " && text[i - 2] === " ") {
         buffer = buffer.replace(/ +$/, "");
         push({ type: "br" });
       } else buffer += "\n";
@@ -394,7 +395,7 @@ export function inline(text: string, depth = 0): Inline[] {
         continue;
       }
     }
-    if ((c === "h" || c === "H") && !/[\w/]$/.test(buffer)) {
+    if ((c === "h" || c === "H") && !/[\w/]/.test(buffer ? text[i - 1]! : " ")) {
       const run = rest.match(URL_RUN);
       if (run && !/[^\s<]/.test(text[i + run[0].length] ?? " ")) {
         const url = trimUrl(run[0]);
@@ -430,6 +431,34 @@ export function inline(text: string, depth = 0): Inline[] {
   }
   flush();
   return out;
+}
+
+/**
+ * A tree written by someone other than the desk, such as a skill's page, with every link into this site (a path or an
+ * anchor) turned back into its text: such a page can point the reader elsewhere on the web, never into the console.
+ */
+export function foreign(blocks: Block[]): Block[] {
+  const inlines = (nodes: Inline[]): Inline[] =>
+    nodes.flatMap((n): Inline[] => {
+      if (n.type === "link") return /^[/#]/.test(n.href) ? inlines(n.children) : [{ ...n, children: inlines(n.children) }];
+      if (n.type === "strong" || n.type === "em" || n.type === "del") return [{ ...n, children: inlines(n.children) }];
+      return [n];
+    });
+  return blocks.map((b): Block => {
+    switch (b.type) {
+      case "heading":
+      case "paragraph":
+        return { ...b, children: inlines(b.children) };
+      case "list":
+        return { ...b, items: b.items.map(foreign) };
+      case "quote":
+        return { ...b, children: foreign(b.children) };
+      case "table":
+        return { ...b, head: b.head.map(inlines), rows: b.rows.map((row) => row.map(inlines)) };
+      default:
+        return b;
+    }
+  });
 }
 
 /** The text of a tree, for titles and summaries. */
