@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { createWorker, paybackOf, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
+import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
 import { shownOn } from "./tool-world.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -349,6 +349,27 @@ test("a job still unfunded when its run could no longer start is closed with not
   assert.equal(w.store.tasks.get(waiting)!.state, "awaiting_funds", "a job with time left keeps waiting");
   assert.deepEqual([w.store.tasks.get(lapsed)!.state, w.store.tasks.get(lapsed)!.outcome], ["refunded", "unfunded"], "a job settled at its default split while it waited is recorded, not skipped");
   assert.equal(w.books(w.agents.get("1")!.id).payments().length, 0, "no bond was ever locked");
+});
+
+test("a pass waits for at most four of one agent's closings however many are due, and the next passes take the rest", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const SEND = 100;
+  const conceded: string[] = [];
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_funds", escrow: "0", deadline: now + 600 }), concede: async (id: string) => {
+    await new Promise((r) => setTimeout(r, SEND));
+    conceded.push(id);
+  } });
+  for (let i = 0; i < 30; i++) taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: String(200 + i), deadline: now + 600, bond: 1_000_000n });
+  const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
+  const started = Date.now();
+  await worker.tick();
+  const took = Date.now() - started;
+  assert.equal(conceded.length, FUNDING_PER_PASS);
+  assert.ok(took < (FUNDING_PER_PASS + 2) * SEND, `one pass took ${took} ms for ${FUNDING_PER_PASS} sends of ${SEND} ms`);
+  for (let pass = 0; conceded.length < 30 && pass < 10; pass++) await worker.tick();
+  assert.equal(new Set(conceded).size, 30, "every job is closed, a few on each pass");
+  assert.equal(w.store.tasks.inState("awaiting_funds").length, 0);
 });
 
 test("a payment landing in the block that closes a job the agent found empty is recorded as given up, not counted against the client", async () => {

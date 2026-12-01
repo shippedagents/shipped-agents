@@ -149,6 +149,11 @@ const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith
 const RECONCILE_EVERY = 60_000;
 /** How often the background loop looks at a job waiting for funds or for its reviewer. */
 const POLL_EVERY = 20_000;
+/**
+ * Of one agent's waiting jobs, how many one pass looks at, one after another. Each look can send one transaction, so a
+ * pass waits for at most this many of each agent's sends, and the next pass, five seconds on, takes the rest.
+ */
+export const FUNDING_PER_PASS = 4;
 
 /**
  * `chains` is every chain the agents pay on (`connect`). `vault` holds the seats' secrets: tools inject them, MCP
@@ -206,6 +211,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /** Agents holding too little ETH for the next step of a job, by agent. */
   const starved = new Map<string, { address: Address; need: bigint; since: number; what: string }>();
   const bonding = new Map<string, Promise<unknown>>();
+  /** Each agent's turn of funding watches still under way, from the pass that started it. */
+  const watching = new Map<string, Promise<void>>();
   let shutdown = new AbortController();
   let lastReconcile = 0;
   let timer: NodeJS.Timeout | null = null;
@@ -971,9 +978,23 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const waiting = store.tasks.inState("awaiting_funds").filter((t) => pollDue(t, eager));
     const order = new Map(waiting.map((t) => [t.id, t.product === "job" ? takeByOf(termsOf(t)) : 0]));
     waiting.sort((a, b) => order.get(a.id)! - order.get(b.id)! || a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
-    const turns = new Map<string, Promise<void>>();
-    for (const t of waiting) turns.set(t.agent_id, (turns.get(t.agent_id) ?? Promise.resolve()).then(() => launch(t, "fund", watchFunding) ?? undefined));
-    await Promise.all(turns.values());
+    // A pass looks at no more than FUNDING_PER_PASS of one agent's waiting jobs, and none of an agent whose turn from an
+    // earlier pass is still under way, so many closings coming due together never hold a pass up: the rest are looked
+    // at on the passes after it.
+    const turns = new Map<string, { turn: Promise<void>; taken: number }>();
+    for (const t of waiting) {
+      if (inflight.has(t.id) || (watching.has(t.agent_id) && !turns.has(t.agent_id))) continue;
+      const { turn, taken } = turns.get(t.agent_id) ?? { turn: Promise.resolve(), taken: 0 };
+      if (taken >= FUNDING_PER_PASS) continue;
+      turns.set(t.agent_id, { turn: turn.then(() => launch(t, "fund", watchFunding) ?? undefined), taken: taken + 1 });
+    }
+    for (const [agentId, { turn }] of turns) {
+      const done: Promise<void> = turn.finally(() => {
+        if (watching.get(agentId) === done) watching.delete(agentId);
+      });
+      watching.set(agentId, done);
+    }
+    await Promise.all([...turns.values()].map((t) => t.turn));
     const started: Promise<void>[] = [];
     for (const task of store.tasks.inState("delivered")) {
       const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));
