@@ -93,15 +93,16 @@ A build with a quote or a seat is never changed by a link. A skill's own page in
 this site as plain text. A seat's own skill whose files are not in the tab any more (another tab, or a browser
 that kept the build but not the files) stops the quote until its folder is dropped again or it is removed.
 
-Beside the build sheet (above it on a phone), a strip shows the agent as built so far: seven parts, one per step
-(frame, head, arms, skill plates, legs, core and stand), each fitted or not and solid, hollow or struck, with the labels
-pinned to it (skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the hire's state (not
-signed, Pending or Active). A part shows no more than the form: a blocked step leaves its part hollow, the head stays
-hollow until the desk accepts the brief (solid once the check before signing accepts it after every check, struck when
-it declines), a skill of your own stays hollow until it is uploaded, a refused folder's plate is struck, and the core
-stays hollow until the money is in. A polite live line says what changed, such as "Head solid: the desk accepted the
-brief". The strip is drawn from `web/figure.ts`,
-a pure function of the build that a 3D figure can draw from too; the form never waits on it.
+Beside the build sheet (above it on a phone), a strip shows the agent as built so far: seven parts, each ordered by one
+step (the brief orders the head and the torso, the skills the arms and the shoulder guards, the terms the hips and the
+legs, and money the core), each fitted or not and solid, hollow or struck, a fitting for each skill picked, the labels
+pinned to it (the engagement, skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the
+hire's state (not signed, Pending or Active). A part shows no more than the form: a blocked step leaves its parts
+hollow, the head and torso stay hollow until the desk accepts the brief (solid once the check before signing accepts
+it after every check, struck when it declines), a skill of your own stays hollow until it is uploaded, a refused
+folder's fitting is struck, and the core stays hollow until the money is in. A polite live line says what changed,
+such as "Head and torso solid: the desk accepted the brief". The strip is drawn from `web/figure.ts`, a pure function
+of the build; the form never waits on it.
 
 **Start a new build**, at the top of the page, clears this tab's build after one more click. A hire signed in this
 browser and not recorded yet, from any tab, is listed at the top as "Signed and not finished" with a link to its quote,
@@ -289,8 +290,8 @@ of the build it serves.
 - `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
   catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
   for after signing, and the template passing the check.
-- `test/web-figure.test.ts`: the figure's parts, plates, labels, dial and state for each kind of build and hire, a
-  blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
+- `test/web-figure.test.ts`: the figure's parts, fittings, labels and state for each kind of build and hire, every
+  step's state mapped to its parts, the core lit only when the money is in, a blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
   brief, a job's title and a run's docs address never do.
 - `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
   starting again clears the kept builds and keeps every saved hire.

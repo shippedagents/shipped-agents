@@ -17,7 +17,7 @@ import { useQuote } from "./hire.tsx";
 import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
 import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
-import { changeLine, figureOf, PARTS, partWords, type Figure } from "../figure.ts";
+import { changeLine, figureOf, fittingWords, PARTS, partWords, type Figure, type PartStatus } from "../figure.ts";
 import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
@@ -352,7 +352,6 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     hire: { signed: Boolean(hire?.signature), accepted: Boolean(hire?.taskId), paid: build.product === "job" ? Boolean(hire?.funded) : Boolean(hire?.taskId), active: seatActive },
     verdict: advice?.decision === "declined" ? "declined" : advice?.complete ? "accepted" : null,
     refused: checked && !checked.checked.ok ? checked.checked.name : null,
-    now,
   });
   const strip = <FigureStrip figure={figure} />;
 
@@ -1260,8 +1259,8 @@ const STATE_WORD: Record<Figure["state"], string> = { draft: "Not signed", pendi
 const TRACK_STATE = { absent: undefined, hollow: undefined, solid: "done", struck: "stopped" } as const;
 
 /**
- * The figure as a plain strip of its seven parts, with each one's state in words, the labels pinned to it, and a polite
- * line that says what changed. The form never waits on it.
+ * The figure as a plain strip of its seven parts and its fittings, with each one's state in words, the labels pinned to
+ * it, and a polite line that says what changed. The form never waits on it, and the drawing adds nothing to it.
  */
 function FigureStrip({ figure }: { figure: Figure }) {
   const before = useRef<Figure | null>(null);
@@ -1271,13 +1270,15 @@ function FigureStrip({ figure }: { figure: Figure }) {
     before.current = figure;
     if (said) setLine(said);
   }, [JSON.stringify(figure)]);
-  const { skills, wallet, network, deliverable } = figure.labels;
+  const { engagement, skills, wallet, network, deliverable } = figure.labels;
+  const fitted = figure.fittings.length;
+  const fitStatus: PartStatus = !fitted ? "absent" : figure.fittings.some((f) => f.status === "struck") ? "struck" : figure.fittings.some((f) => f.status === "hollow") ? "hollow" : "solid";
   return (
     <section class="figure-slot figure-strip stack-sm" aria-labelledby="figure-title">
       <h2 id="figure-title" class="caps">
         The agent so far · {STATE_WORD[figure.state]}
       </h2>
-      <ol class="track" aria-label="Its seven parts">
+      <ol class="track" aria-label="Its seven parts and its fittings">
         {PARTS.map((p) => {
           const part = figure.parts[p.key];
           return (
@@ -1287,13 +1288,22 @@ function FigureStrip({ figure }: { figure: Figure }) {
             </li>
           );
         })}
+        <li data-state={TRACK_STATE[fitStatus]} data-status={fitStatus}>
+          <span class="bar" aria-hidden="true" />
+          <span>{fittingWords(figure)}</span>
+        </li>
       </ol>
       <dl class="figure-labels">
+        <div>
+          <dt>Engagement</dt>
+          <dd>{engagement ? PRODUCT_WORD[engagement] : "Not chosen yet"}</dd>
+        </div>
         <div>
           <dt>Skills</dt>
           <dd>
             {skills.catalog} of {skills.limit}
             {skills.own ? `, ${skills.own} of your own` : ""}
+            {fitted > skills.shown ? `, ${skills.shown} on the agent` : ""}
           </dd>
         </div>
         <div>

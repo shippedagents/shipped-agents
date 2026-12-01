@@ -857,17 +857,18 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await heading(page, "Hire an agent for a job");
   await page.waitForURL(/\/hire#product=job/);
   const strip = page.getByRole("region", { name: /^The agent so far/ });
-  await strip.getByText("Frame: fitted").waitFor();
+  await strip.getByText("A job", { exact: true }).waitFor();
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("A title that stays here");
   await page.getByLabel("Brief", { exact: true }).fill("A brief that stays in this browser and never goes into a link anyone can copy.");
-  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk accepts it/).waitFor();
+  await strip.getByRole("status").getByText(/Head and torso fitted: brief written, hollow until the desk accepts it/).waitFor();
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("7");
   await page.getByRole("button", { name: "In a week" }).click();
   await page.getByText("A second wallet of yours").click();
   await page.getByLabel("Reviewer wallet").fill(reviewer);
   await strip.getByText("Legs: fitted").waitFor();
+  await strip.getByText("Hips: fitted").waitFor();
   await page.waitForURL(new RegExp(`amount=7.*reviewer=${reviewer}`));
   const link = page.url();
   assert.doesNotMatch(decodeURIComponent(link), /stays|brief that|title/i, "the brief and the title never go into the link");
@@ -908,18 +909,18 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await brief.fill("Call the support line of each x402 seller on Base and list the prices they quote.");
   await page.locator("#step-brief-body").getByRole("button", { name: "Continue" }).click();
   await page.locator("#step-brief").getByText("Declined by the desk").waitFor();
-  await strip.getByRole("status").getByText("Head struck: the desk declined the brief").waitFor();
+  await strip.getByRole("status").getByText("Head and torso struck: the desk declined the brief").waitFor();
   await openStep(page, "brief");
   await fieldError.getByText("The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.").waitFor();
   assert.equal(await brief.getAttribute("aria-invalid"), "true");
 
   await brief.fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
   await page.getByText("The desk checked an earlier version of this brief. Check this one before you ask for a quote.").waitFor();
-  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk accepts it/).waitFor();
+  await strip.getByRole("status").getByText(/Head and torso fitted: brief written, hollow until the desk accepts it/).waitFor();
   await page.getByRole("button", { name: "Check the brief" }).click();
   await page.getByText("The desk takes this brief.").waitFor();
   await page.getByText("What the agent would deliver: A list of five sellers, each with its price, what it sells and a source.").waitFor();
-  await strip.getByRole("status").getByText("Head solid: the desk accepted the brief").waitFor();
+  await strip.getByRole("status").getByText("Head and torso solid: the desk accepted the brief").waitFor();
   await until(async () => /· accepted by the desk$/.test((await page.locator("#step-brief .build-step-summary").textContent()) ?? ""), "the closed line to say the desk accepted");
 
   await brief.fill("Rank every x402 seller on every chain by price and uptime, with a source for each one.");
@@ -941,7 +942,7 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await reviewAndSign(page);
   await fieldError.getByText("No reviewer could check this result against the price. Say what the agent hands over and how a reviewer can check it.").waitFor({ timeout: 20_000 });
   await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-brief", "focus on the brief");
-  await strip.getByRole("status").getByText("Head struck: the desk declined the brief").waitFor();
+  await strip.getByRole("status").getByText("Head and torso struck: the desk declined the brief").waitFor();
   const kept = JSON.parse(String(await page.evaluate("localStorage.getItem('sa:build:console')"))) as { quoteId: string | null };
   assert.equal(kept.quoteId, null, "the declined quote is dropped, so the build can change");
   assert.equal(await brief.isDisabled(), false);
