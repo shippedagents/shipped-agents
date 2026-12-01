@@ -6,6 +6,7 @@ import { isDeclined, problemOf } from "../errors.ts";
 import { chainName, dateTime, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
 import { quoteLeft } from "../task.ts";
+import { listOf } from "../verdict.ts";
 import { Addr, Button, Disclosure, Notice, ProblemNotice, Raw, useNow, type LabelField } from "../ui.tsx";
 
 // One hire from its quote to the task: the terms in words, what the wallet will be asked, the checks, the review of
@@ -90,8 +91,10 @@ export function signSteps(terms: Terms, till: string | null, chain: string): { t
       { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas.${later ? ` The agent then posts its ${usdg(terms.review!.workerBond)} bond, usually within a minute, or gives the job up and your payment is credited back.` : ""} The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and ${later ? "your payment comes" : "comes"} back to you if nobody does.` },
     ];
   }
+  const own = (terms as { uploads?: { name: string }[] }).uploads ?? [];
   return [
     engagement,
+    ...(own.length ? [{ title: `Send your ${own.length === 1 ? "skill" : `${own.length} skills`}`, body: `${listOf(own.map((u) => u.name))} ${own.length === 1 ? "goes" : "go"} to the desk, sealed and kept for this quote alone. The terms you sign name each by its hash, so only those files are taken. They load when the seat is recorded, and are dropped if it never is. It moves no money and asks for no signature.` }] : []),
     { title: `Sign the payment of ${usdg(terms.price.amount)}`, body: `An EIP-3009 authorization that moves exactly ${usdg(terms.price.amount)} from your wallet to the desk's till${till ? ` ${short(till)}` : ""}, once, within five minutes. You send no transaction and pay no gas. ${terms.product === "run" ? "The till releases it to the desk when the report is delivered, and sends it back to you if the run fails." : "The till releases the month's fee to the desk in steps as the month passes. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does."}` },
   ];
 }
@@ -115,7 +118,7 @@ export interface Flow {
  * Runs the hire for a saved quote. `onDone` gets the finished hire and its task; without it the page hands over to the
  * task page, as it always has.
  */
-export function useHireFlow(initial: Hire, { onDone, onChange }: { onDone?: (result: HireResult) => void; onChange?: (hire: Hire, phase: Phase, error: unknown) => void } = {}): Flow {
+export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { onDone?: (result: HireResult) => void; onChange?: (hire: Hire, phase: Phase, error: unknown) => void; beforePay?: (hire: Hire) => Promise<void> } = {}): Flow {
   const { saved, session, onChain, connect, navigate, onConfirm } = useApp();
   const [hire, setHire] = useState<Hire>(initial);
   const [phase, setPhase] = useState<Phase>("terms");
@@ -180,7 +183,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange }: { onDone?: (res
           ? await session.client.hireJob(request, options)
           : request.product === "run"
             ? await session.client.commissionRun(request, { ...options, maxPrice: formatUsdg(BigInt(terms.price.amount)) })
-            : await session.client.takeSeat(request, { ...options, maxPrice: formatUsdg(BigInt(terms.price.amount)) });
+            : await session.client.takeSeat(request, { ...options, maxPrice: formatUsdg(BigInt(terms.price.amount)), ...(beforePay ? { beforePay } : {}) });
       saved.keep(result.hire);
       setHire({ ...result.hire });
       saved.note({ kind: "task", id: result.task.id, product: terms.product, title: terms.title, at: Math.floor(Date.now() / 1000) });

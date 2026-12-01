@@ -118,7 +118,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_amount` | A job's amount is USDG units, as a bigint above zero. (and 2 more) | `POST /v1/quotes` |
 | `bad_backup` | Varies. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `bad_brief` | The brief is too long for Shipped's registry once the link to its terms is added. Shorten it. | `POST /v1/quotes` |
-| `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it. (and 1 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills` |
+| `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it. (and 2 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_cursor` | That page cursor is not one this desk gave out. Start from the first page. | `/v1/seats` |
 | `bad_deadline` | The deadline is the last unix second the desk takes the statement: in the future and at most … days ahead. Sign again with a new one. (and 3 more) | `/v1/catalog`; `POST /v1/quotes` |
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
@@ -127,7 +127,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 17 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions |
+| `bad_request` | The body is not JSON. (and 18 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -144,6 +144,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `reviewer_is_worker` | The reviewer is the agent's own wallet. Name another wallet, or the council. | `POST /v1/quotes` |
 | `too_often` | Times in a schedule are at least … apart. | `/v1/seats` |
 | `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog, or upload your own once the seat is yours. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `wrong_product` | Only a seat takes skills of your own. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `wrong_route` | A … is paid over x402: POST …/v1/quotes/…/pay. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 
 ### 401 Unauthorized
@@ -180,7 +181,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_delivered` | The report is not ready yet. Follow the task until it is delivered. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope` |
 | `not_found` | Not found. (and 19 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `not_listed` | Nothing is listed in the catalog as …. | `/v1/seats/{agentId}/skills` |
-| `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `unknown_topup` | This seat has no top-up with that id. Ask for one first. (and 2 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
 
 ### 409 Conflict
@@ -192,6 +193,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `changed` | The stored bundle does not match its hash. | `/v1/catalog` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `hash_mismatch` | These files hash to …, and the quote lists … at …. Check the folder again and ask for a new quote. (and 1 more) | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
@@ -201,6 +203,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
 | `not_held` | The payment is …; only money still in the till can be refunded. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_in_terms` | The quote names no skill of your own called …. Ask for a new quote that lists it. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `not_paused` | Sending from this seat is not paused. | `/v1/ops` |
 | `not_pending` | This submission is …. | `/v1/catalog` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
@@ -210,6 +213,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `payee_taken` | Payments to … count toward …. Sign its release from … with that wallet first. | `/v1/catalog` |
 | `paying` | The payment is still settling. Wait for it to settle or lapse. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `payment_used` | That payment authorization was already used. Nothing more was charged. Pay again from your wallet. | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats/{agentId}/topups` |
+| `quote_paid` | This quote is paid, so nothing more is staged for it. Upload the folder from the seat console's Skills tab once the seat is recorded. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `quote_used` | That quote has already been used. Ask for a new one. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `releasing` | This seat is already being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `renewal_closing` | This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -229,7 +233,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `quote_expired` | That quote has expired. Ask for a new one. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `quote_expired` | That quote has expired. Ask for a new one. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `seat_ended` | This seat was ended early on … and cannot be renewed. Its data is kept until …, then wiped. To continue, take a new seat. (and 2 more) | `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats/{agentId}/topups` |
 | `seat_released` | This seat has ended and its data is being wiped. (and 1 more) | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `topup_expired` | This top-up can no longer be paid. Ask for a new one. Nothing was charged. (and 1 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
@@ -246,7 +250,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `declined` | … Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `refused` | The product was not queued: …. …: … (and 1 more) | `/v1/catalog` |
-| `skill_refused` | The skill was not installed: 1 problem. (and 1 more) | `/v1/seats/{agentId}/skills` |
+| `skill_refused` | The skill was not installed: 1 problem. (and 2 more) | `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 
 ### 429 Too many requests
 

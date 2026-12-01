@@ -102,7 +102,14 @@ arrive, or its files do not parse) is listed as not read yet, each row of the re
 every skill is read, and **Get a quote** waits for them, with **Read them again**. Catalog names and descriptions are
 shown without direction control characters.
 
-After signing a seat with skills of its own, the page checks the connected account is the seat's before it asks for a
+A seat's own skills go into its quote by name and skill hash. Once the wallet signs the engagement, and before the
+payment, the page sends each skill's kept files to the desk, staged against the quote (`POST /v1/quotes/<id>/skills`);
+a failure stops the payment and **Try again** resumes from the signature. After the seat is recorded, the step reads
+`GET /v1/seats/<agentId>/skills/status` and shows each skill as loaded, or not loaded with the reason, with no further
+signature for the upload. A seat hired on a quote from before skills were staged uploads them after signing, as
+below.
+
+After signing a seat with skills of its own on such a quote, the page checks the connected account is the seat's before it asks for a
 signature, keeps a skill waiting when the network, the desk or the wallet stopped its upload (and **Try again** sends it),
 and first reads the seat's record so a skill already installed is shown loaded. Each upload states the hash the wallet
 signs: the hash of exactly the files as sent, recomputed from the kept files before signing. Each secret field names the

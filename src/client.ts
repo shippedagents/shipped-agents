@@ -7,6 +7,7 @@ import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./briefs.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
+import type { SkillState } from "./skills/staged.ts";
 import { plural } from "./plural.ts";
 import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
@@ -448,6 +449,11 @@ export function createClient(options: ClientOptions = {}) {
   interface PayOptions extends HireOptions {
     /** The most this payment may be, in USDG, such as "20". Needed unless the client has a limit. */
     maxPrice?: string;
+    /**
+     * Runs after the engagement is signed and before anything is paid, such as staging a seat's own skills against
+     * the quote. When it throws, nothing is paid; the hire resumes from the signature.
+     */
+    beforePay?: (hire: Hire) => Promise<void>;
   }
 
   /** Commissions a run: quote, check, sign, and pay over x402 into the desk's till. */
@@ -455,7 +461,7 @@ export function createClient(options: ClientOptions = {}) {
   /** Takes a monthly seat: quote, check, sign, and pay over x402 into the desk's till. */
   const takeSeat = (request: Extract<QuoteInput, { product: "seat" }>, opts: PayOptions = {}) => paid(request, opts);
 
-  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -471,6 +477,7 @@ export function createClient(options: ClientOptions = {}) {
       await confirmed(hireStep(view, f, till));
     }
     const signature = await sign(hire, s, typedData, onProgress);
+    await beforePay?.(hire);
     const answer = await x402(`/v1/quotes/${view.quoteId}/pay`, { signature }, { amount: price, ceiling, what, s, f, till, signal, onPaying: (detail) => onProgress?.({ step: "paying", detail, hire }), onPaid: (detail) => onProgress?.({ step: "paid", detail, hire }) });
     const task = api.parse<{ task: TaskView }>(answer, "pay").task;
     hire.taskId = task.id;
@@ -876,6 +883,8 @@ export function createClient(options: ClientOptions = {}) {
     },
     skills: {
       list: (agentId: string) => api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`),
+      /** Each of the seat's skills, loaded or not and why: its own, those staged at hire, and its catalog picks. */
+      status: (agentId: string) => seatGet<{ skills: SkillState[] }>(agentId, "/skills/status"),
       async install(agentId: string, bundle: { files: { path: string; content: string }[] }) {
         const proof = await seatAction(agentId, contentHash.bundle(bundle), { title: `Install a skill on seat ${agentId}`, lines: [`Sign and upload a skill bundle of ${plural(bundle.files.length, "file")} to seat ${agentId}. The seat's public record shows its hash.`] });
         return api.post<{ name: string; version: string; hash: string; warnings: unknown[]; files: unknown[] }>(`/v1/seats/${agentId}/skills`, { bundle, ...proof });
@@ -963,6 +972,12 @@ export function createClient(options: ClientOptions = {}) {
     return api.get<Hires>(`/v1/hires${page(q)}`, { headers });
   }
 
+  /**
+   * Stages one of a seat's own skills against its quote, before the seat exists: the quote's terms name the skill by
+   * its hash, and only those exact files are taken. They load when the seat is recorded.
+   */
+  const stageSkill = (quoteId: string, bundle: { files: { path: string; content: string }[] }) => api.post<{ name: string; hash: string; state: "staged" }>(`/v1/quotes/${id(quoteId, "quote")}/skills`, { bundle });
+
   /** The desk's agents and each one's public record: who runs it, its runtime state, who hired it, what it paid. */
   async function agents() {
     const listed = await api.get<{ registrations?: { agentId: number }[] }>("/.well-known/agent-registration.json");
@@ -984,6 +999,7 @@ export function createClient(options: ClientOptions = {}) {
     spent: () => spent,
     checkBrief,
     hires,
+    stageSkill,
     quote,
     hireJob,
     commissionRun,

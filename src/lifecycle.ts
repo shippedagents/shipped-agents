@@ -155,7 +155,7 @@ export interface HoldingsDeps {
   reader: Pick<RegistryReader, "engagement">;
   /** Ends an engagement on chain from the desk, the provider. */
   endEngagement: (id: bigint) => Promise<unknown>;
-  skills?: Pick<SeatSkills, "adopt" | "select">;
+  skills?: Pick<SeatSkills, "adopt" | "select"> & { loadStaged?: (agentId: string, quoteId: string) => void };
   wipers: readonly Wiper[];
   log?: Logger;
   now?: () => number;
@@ -222,6 +222,8 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         }
       }
     }
+    // The seat's own skills staged against this quote load now that the seat is recorded.
+    skills?.loadStaged?.(task.agent_id, task.quote_id);
     return null;
   }
 

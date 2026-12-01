@@ -2,6 +2,7 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Config } from "./config.ts";
 import { adviceSchema, draftRequest } from "./briefs.ts";
+import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, wipeSchema } from "./hiring.ts";
@@ -216,6 +217,16 @@ export const ROUTES: Route[] = [
   { method: "get", path: "/v1/seats/:agentId/notes/:name", summary: "One note as Markdown.", tag: "seats", auth: "seat", params: { agentId, name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/) }, responses: { 200: { description: "The note.", media: "markdown" }, ...holderRead, 409: problem("The note's stored copy can no longer be opened (note_unreadable). Remove it; the agent can write it again.") } },
   { method: "post", path: "/v1/seats/:agentId/notes/:name/delete", summary: 'Remove one note from the notebook, such as one that can no longer be opened. Sign hashJson({ action: "note.delete", name }).', tag: "seats", params: { agentId, name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/) }, body: signedOnly, responses: { 200: { description: "Removed.", schema: z.strictObject({ deleted: z.string() }) }, ...holderAct } },
   { method: "get", path: "/v1/seats/:agentId/notebook", summary: "The whole notebook as one Markdown document.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "Every note.", media: "markdown" }, ...holderRead } },
+  {
+    method: "post",
+    path: "/v1/quotes/:id/skills",
+    summary: "Stage one of a seat's own skills against the unpaid seat quote whose terms name it by its skill hash, before the seat exists. The desk takes only those exact files, checks them as at any upload (200 files, 256 KB a file, 2 MB in all, text only, paths of at most 512 characters), keeps them sealed, serves them back to nobody, loads them when the seat is recorded, and drops them if the quote lapses or the seat never opens. No signature of its own: the client's signature on the terms covers the hash.",
+    tag: "hire",
+    params: { id: uuid },
+    body: z.strictObject({ bundle: z.unknown().describe("{ files: [{ path, content }] } with each file in base64, as npm run cli -- skills pack writes it.") }),
+    responses: { 201: { description: "Staged.", schema: z.strictObject({ name: z.string(), hash: z.string(), state: z.literal("staged") }) }, 400: problem("Not a seat quote, or the bundle is not one the desk reads."), 404: problem("No quote has that id."), 409: problem("The terms name no skill of that name (not_in_terms), the files hash to something other than the terms name (hash_mismatch), or the quote is paid (quote_paid)."), 410: problem("The quote lapsed."), 413: problem("The request is over 3 MB."), 422: problem("The skill check refused the bundle; problems lists each one.") },
+  },
+  { method: "get", path: "/v1/seats/:agentId/skills/status", summary: "Each of your seat's skills, loaded or not and why: its own, those staged at hire, and its catalog picks.", tag: "seats", auth: "seat", session: true, params: { agentId }, responses: { 200: { description: "One entry per skill.", schema: z.strictObject({ skills: z.array(skillStateSchema) }) }, ...sessionRead } },
   { method: "get", path: "/v1/seats/:agentId/skills", summary: "The skills the seat loads now, with their hashes.", tag: "seats", params: { agentId }, responses: { 200: { description: "Current skills.", schema: owned } } },
   { method: "post", path: "/v1/seats/:agentId/skills", summary: "Install or replace one of your seat's own skills.", tag: "seats", params: { agentId }, body: skillUpload, responses: { 201: { description: "Installed, with its hash.", schema: owned }, ...holderAct, 422: problem("The skill check refused the bundle; problems lists each one.") } },
   { method: "post", path: "/v1/seats/:agentId/skills/catalog", summary: "Pick a catalog skill for your seat, or move a pick to the version listed now.", tag: "seats", params: { agentId }, body: skillPick, responses: { 200: { description: "Picked.", schema: owned }, ...holderAct } },

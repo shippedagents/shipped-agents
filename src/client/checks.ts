@@ -102,6 +102,8 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
       if (terms.docsUrl !== request.docsUrl) fail("request", "The docs URL in the quote is not the one you sent. Nothing was signed.");
     } else {
       if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
+      const own = (list: readonly { name: string; hash: string }[] | undefined) => canonical((list ?? []).map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })));
+      if (own((terms as { uploads?: { name: string; hash: string }[] }).uploads) !== own(request.uploads)) fail("request", "The skills of your own in the quote are not the ones you checked. Nothing was signed.");
       if (request.agentId !== undefined && terms.agentId !== request.agentId) fail("request", `You asked to renew seat ${request.agentId} and the quote is for seat ${terms.agentId}. Nothing was signed.`);
       const bill = (terms as { bill?: TermsBill | null }).bill ?? { fee: terms.price.amount, usage: null, total: terms.price.amount };
       if (units(bill.fee, "price", "The seat's fee") !== BigInt(published!)) fail("price", `The seat's monthly fee in the quote (${usdg(BigInt(bill.fee))} USDG) is not the desk's published price. Nothing was signed.`);

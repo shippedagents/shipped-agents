@@ -127,14 +127,23 @@ When you take the seat, drop the skill's folder anywhere on **Skills** in the bu
 skills**. Zip files are not read. The page checks the folder with the desk's own checker before anything leaves the
 browser and shows its files, each problem and warning with its line where there is one and its rule code, and the
 skill's hash. Problems keep the skill out; warnings do not. Drop the corrected folder again and only that skill is
-replaced. A folder that passes is listed as **Uploads after you sign** and stays in the browser. Before you sign,
+replaced. A folder that passes is listed as **Goes to the desk when you sign** and stays in the browser. Before you sign,
 three lines say what becomes public (the name, version and hash, on the seat's record), what stays sealed (the files,
 for this seat only, wiped when the seat ends) and that the model provider reads a skill's text when the agent does.
 
-After you sign and pay, **Review and sign** follows the seat from Pending to Active, then **Sign and upload** sends each
-skill with its own signature and confirms it from the seat's record (`/v1/seats/<agentId>/skills`). It then asks for
-the secrets the seat's skills name, each stored with one signature. If the files did not survive a reload, the page says
-so: upload the folder from the seat console instead. **Start from a template** downloads the `SKILL.md` and
+The quote names each of your skills by its name and skill hash, so the terms you sign say exactly which files the
+seat loads. Right after you sign, and before the payment, **Send your skills** puts them on the desk, staged against
+that quote: the desk takes only files whose hash the terms name, checks them as at any upload, keeps them sealed and
+serves them back to nobody, and loads them onto the seat when it is recorded. If sending them fails, nothing is paid,
+and **Try again** sends them from the signature. **Review and sign** then follows the seat from Pending to Active and
+shows each skill as loaded, or not loaded with the reason, from the seat's own answer
+(`/v1/seats/<agentId>/skills/status`), with no further signature for the upload. It then asks for the secrets the
+seat's skills name, each stored with one signature. A skill whose files did not reach the desk is shown as not loaded:
+upload the folder from the seat console. What was staged for a quote that lapses unpaid, or for a seat that never
+opens, is dropped.
+
+A seat hired on a quote from before skills were staged works as it did: after you sign and pay, **Sign and upload**
+sends each skill with its own signature once the seat is active and confirms it from the seat's record. **Start from a template** downloads the `SKILL.md` and
 `shipped.json` that `skills init` writes.
 
 Once the seat is yours, on the **Skills** tab, under **Upload your own**, choose **Choose a skill folder**. The page
@@ -337,3 +346,11 @@ JSON (keys sorted, no whitespace).
 
 Two routes are public and unsigned: `GET /v1/seats/:agentId/skills` (the skills the seat's record lists now) and
 `GET /v1/agents/:agentId/skills` (the agent's whole skill record). The [HTTP API](../api.md) gives every answer.
+
+Skills staged at hire take no signature of their own: the quote names each by its skill hash, and your signature on
+the terms covers it.
+
+| Route | What it does |
+| --- | --- |
+| `POST /v1/quotes/:id/skills` `{ bundle }` | Stages one skill against an unpaid seat quote that names it, checked as at any upload. Refused with `409 hash_mismatch` for files whose hash is not the one the terms name, `409 not_in_terms` for a skill they do not name, `409 quote_paid` once the quote is paid, `410 quote_expired` once it lapsed, and `422 skill_refused` with each problem when the check refuses it. |
+| `GET /v1/seats/:agentId/skills/status` | Each of the seat's skills (its own, those staged at hire and its catalog picks), `loaded`, `staged`, `loading`, `missing` or `refused` with the reason, to the wallet that holds the seat, on a read proof or a read session. |

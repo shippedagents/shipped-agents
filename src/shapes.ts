@@ -60,6 +60,7 @@ export const termsSchema = z.strictObject({
   ownPayees: z.array(text),
   bill: nullable(billSchema).optional(),
   renews: nullable(text).optional().describe("For a renewal: the engagement of the seat month it continues."),
+  uploads: z.array(z.strictObject({ name: text, hash: text })).optional().describe("A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded."),
   issuedAt: z.number().int(),
   validUntil: z.number().int(),
 });

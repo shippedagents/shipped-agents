@@ -632,7 +632,7 @@ it("a seat's catalog skills chosen in the build sheet: a link, search, filters, 
   await context.close();
 });
 
-it("a seat's own skill from the build sheet: a folder refused in the page, the corrected one staged, the seat signed and active, the skill uploaded and confirmed, and its secret stored", async () => {
+it("a seat's own skill from the build sheet: a folder refused in the page, the corrected one staged, the seat signed and active, the skill sent with the hire and loaded, and its secret stored", async () => {
   await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
@@ -652,12 +652,14 @@ it("a seat's own skill from the build sheet: a folder refused in the page, the c
   await page.locator("#c-skill-folder").setInputFiles(fixed.dir);
   await page.getByText("price-notes passes the check").waitFor();
   const staged = page.getByRole("list", { name: "Your skills for this seat" }).getByRole("listitem").filter({ hasText: "price-notes" });
-  await staged.getByText("Uploads after you sign.").waitFor();
+  await staged.getByText("Goes to the desk when you sign.").waitFor();
   await page.getByText("Public: each skill's name, version and hash, on the seat's record.").first().waitFor();
   assert.match((await page.locator(".reach-sheet").first().textContent()) ?? "", /PRICES_KEY \(price-notes\)/);
 
   await getQuote(page);
   assert.match((await page.locator("#step-review-body").textContent()) ?? "", /Sealed: its files, stored for this seat only\./);
+  assert.match((await page.locator("#step-review-body .sign-steps").textContent()) ?? "", /Send your skillprice-notes goes to the desk, sealed and kept for this quote alone\./);
+  const quoteId = JSON.parse(String(await page.evaluate("sessionStorage.getItem('sa:build:console')"))).quoteId as string;
   await reviewAndSign(page);
   const active = page.getByRole("heading", { name: /^Seat \d+ is active$/ });
   await active.waitFor({ timeout: 30_000 });
@@ -665,9 +667,10 @@ it("a seat's own skill from the build sheet: a folder refused in the page, the c
   const seatId = /Seat (\d+)/.exec((await active.textContent()) ?? "")![1]!;
   await page.locator("#step-review .build-step-status").getByText("Active").waitFor();
   await page.locator(".aside .stamp").getByText("Active").waitFor();
-  await page.getByRole("button", { name: "Sign and upload price-notes" }).click();
   await page.getByText("price-notes is loaded").waitFor({ timeout: 20_000 });
+  assert.equal(await page.getByRole("button", { name: "Sign and upload price-notes" }).count(), 0, "staged with the hire, nothing more to sign for it");
   assert.deepEqual(world.seatSkills.list(seatId).uploads.map((u) => [u.name, u.loads]), [["price-notes", true]]);
+  assert.deepEqual(world.store.db.prepare("select name, state from staged_skills where quote_id = ?").all(quoteId).map((r) => ({ ...r })), [{ name: "price-notes", state: "loaded" }], "loaded from what was staged with the hire");
 
   await page.getByLabel("PRICES_KEY for price-notes").fill("sk-test-0001");
   await page.getByRole("button", { name: "Sign and store PRICES_KEY" }).click();
@@ -675,6 +678,42 @@ it("a seat's own skill from the build sheet: a folder refused in the page, the c
   assert.equal(world.vault.reveal(seatId, "price-notes", "PRICES_KEY"), "sk-test-0001");
   await page.getByRole("button", { name: "Open the seat console" }).click();
   await page.waitForURL(new RegExp(`/seats/${seatId}$`));
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a seat hired on a quote from before skills were staged still uploads them after signing, one signature each", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const brief = "Each week, find new x402 sellers on Base and keep notes on what each one charges.";
+  const quote = await world.quote({ product: "seat", client: client.account.address, brief });
+  assert.equal((quote.terms as { uploads?: unknown }).uploads, undefined, "a quote with no skills of the client's own, as quotes were before");
+  const paid = await world.payer(client.account)(`${DESK}/v1/quotes/${quote.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await world.sign(client.account, quote) }) });
+  const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+  await reaches(world, taskId, "working");
+  const seatId = world.store.tasks.get(taskId)!.agent_id;
+
+  const { dir } = skillFolder(client.account.address, "price-notes");
+  const { readDir, toBundle, checkSkill } = await import("../src/skills/check.ts");
+  const checked = checkSkill(readDir(dir));
+  const upload = { name: "price-notes", version: checked.manifest!.version, hash: checked.hash, files: checked.files.length, warnings: checked.warnings.length, manifest: checked.manifest, state: "waiting", reason: null };
+  const build = { product: "seat", brief, job: { title: "", amount: "", deadline: null, reviewer: "council", reviewerWallet: "", visibility: "parties" }, run: { docsUrl: "", payees: "", visibility: "public" }, skills: [], uploads: [upload], seat: { taskId, agentId: seatId }, renew: null, check: null, quoteId: quote.quoteId, confirmed: [] };
+  const hire = { product: "seat", request: { product: "seat", client: client.account.address, brief, skills: [] }, quote, signature: "0x01", taskId, jobId: null, funded: null };
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/work`);
+  await page.evaluate(([b, bundle, h, hash, id]) => {
+    sessionStorage.setItem("sa:build:console", b);
+    sessionStorage.setItem(`sa:upload:${hash}`, bundle);
+    localStorage.setItem(`sa:hire:${id}`, h);
+  }, [JSON.stringify(build), JSON.stringify(toBundle(readDir(dir))), JSON.stringify(hire), checked.hash!, quote.quoteId] as [string, string, string, string, string]);
+  await page.goto(`${DESK}/hire`);
+  await page.getByRole("heading", { name: `Seat ${seatId} is active` }).waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Connect the seat's wallet" }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign and upload price-notes" }).click();
+  await page.getByText("price-notes is loaded").waitFor({ timeout: 20_000 });
+  assert.deepEqual(world.seatSkills.list(seatId).uploads.map((u) => [u.name, u.loads]), [["price-notes", true]]);
+  assert.equal(Number((world.store.db.prepare("select count(*) as n from staged_skills where quote_id = ?").get(quote.quoteId) as { n: number }).n), 0, "nothing was staged for it");
   assert.deepEqual(problems, []);
   await context.close();
 });

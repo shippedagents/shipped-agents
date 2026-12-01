@@ -129,7 +129,7 @@ function Template() {
   );
 }
 
-const STATE_WORD: Record<Staged["state"], string> = { waiting: "Uploads after you sign", loaded: "Loaded on the seat", refused: "Not loaded" };
+const STATE_WORD: Record<Staged["state"], string> = { waiting: "Goes to the desk when you sign", loaded: "Loaded on the seat", refused: "Not loaded" };
 
 /** The drop zone, the folder picker, the check, the staged skills and the template, on a seat's Skills step. */
 export function UploadPanel({ uploads, checked, onChecked, onRemove, locked, conflicts }: { uploads: readonly Staged[]; checked: Report | null; onChecked: (report: Report) => void; onRemove: (name: string) => void; locked: boolean; conflicts: Conflict[] }) {
@@ -233,7 +233,7 @@ type Step = "sign" | "uploading" | "confirming";
  * After a seat with skills of the client's own is signed: Pending until the chain records it, then Active; then each
  * skill signed and uploaded, confirmed from the seat's record, and the secrets the loadout needs.
  */
-export function AfterSign({ seat, holder, uploads, secrets, unread, onUploaded, onLeave, onActive, onStartNew }: { seat: { taskId: string; agentId: string }; holder: Address | null; uploads: readonly Staged[]; secrets: { skill: string; name: string; hosts: string[] }[]; unread: readonly string[]; onUploaded: (name: string, state: Staged["state"], reason: string | null) => void; onLeave: () => void; onActive: () => void; onStartNew: () => void }) {
+export function AfterSign({ seat, holder, staged, uploads, secrets, unread, onUploaded, onLeave, onActive, onStartNew }: { seat: { taskId: string; agentId: string }; holder: Address | null; staged: string | null; uploads: readonly Staged[]; secrets: { skill: string; name: string; hosts: string[] }[]; unread: readonly string[]; onUploaded: (name: string, state: Staged["state"], reason: string | null) => void; onLeave: () => void; onActive: () => void; onStartNew: () => void }) {
   const { anon, session, connect, navigate } = useApp();
   const [task, setTask] = useState<TaskView | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -263,6 +263,39 @@ export function AfterSign({ seat, holder, uploads, secrets, unread, onUploaded, 
   }, [active]);
   const stopped = Boolean(task && !["paying", "opening", "working"].includes(task.state));
   const waiting = uploads.filter((u) => u.state === "waiting");
+  // Skills staged against the quote load as the seat is recorded: the page reads where each stands, and uploads nothing.
+  const [following, setFollowing] = useState(false);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    if (!staged || !active || !session || !waiting.length) return;
+    let stop = false;
+    setFollowing(true);
+    void (async () => {
+      for (let attempt = 0; attempt < 15 && !stop; attempt++) {
+        try {
+          const { skills } = await session.reader.seat.skills.status(seat.agentId);
+          let open = 0;
+          for (const u of waiting) {
+            const s = skills.find((k) => k.source === "upload" && k.name === u.name);
+            if (s?.state === "loaded" && s.hash?.toLowerCase() === u.hash.toLowerCase()) {
+              onUploaded(u.name, "loaded", null);
+              forgetFiles(u.hash);
+            } else if (s?.state === "refused") onUploaded(u.name, "refused", [s.reason, s.problems[0]?.message].filter(Boolean).join(" "));
+            else open++;
+          }
+          if (!open) break;
+        } catch (e) {
+          setError(e);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      setFollowing(false);
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [staged, active, session?.account, round]);
 
   // The seat's record: a skill already there at the hash checked here is loaded, whatever became of the answer.
   const recorded = async (u: Staged) => ((await anon.seat.skills.list(seat.agentId)).skills as { name: string; hash: string; source: string }[]).some((s) => s.source === "upload" && s.name === u.name && s.hash.toLowerCase() === u.hash.toLowerCase());
@@ -321,6 +354,15 @@ export function AfterSign({ seat, holder, uploads, secrets, unread, onUploaded, 
         </h3>
       </div>
       {!active && !stopped && <Loading what="Following the seat as the payment settles and the engagement is recorded" />}
+      {staged && !active && !stopped && waiting.length > 0 && (
+        <ul class="legend">
+          {waiting.map((u) => (
+            <li key={u.name}>
+              {u.name}: staged on the desk for this hire. It loads when the seat is recorded.
+            </li>
+          ))}
+        </ul>
+      )}
       {stopped && (
         <Notice tone="ink" title="Nothing was uploaded">
           <p>
@@ -348,13 +390,18 @@ export function AfterSign({ seat, holder, uploads, secrets, unread, onUploaded, 
             {uploads.map((u) => (
               <li key={u.name} data-state={u.state === "loaded" ? "done" : busy?.name === u.name ? "now" : undefined}>
                 <strong>
-                  {u.state === "loaded" ? `${u.name} is loaded` : u.state === "refused" ? `${u.name} was not loaded` : busy?.name === u.name ? (busy.step === "sign" ? `Sign the upload of ${u.name} in your wallet` : `Checking the seat's record for ${u.name}`) : `Upload ${u.name}`}
+                  {u.state === "loaded" ? `${u.name} is loaded` : u.state === "refused" ? `${u.name} was not loaded` : staged ? `Loading ${u.name}` : busy?.name === u.name ? (busy.step === "sign" ? `Sign the upload of ${u.name} in your wallet` : `Checking the seat's record for ${u.name}`) : `Upload ${u.name}`}
                 </strong>
-                <p>{u.state === "loaded" ? `Version ${u.version} at ${short(u.hash)}, as the seat's record shows. It loads from the seat's next task.` : u.state === "refused" ? (u.reason ?? "The desk refused it.") : signedHash(u) ? `Your wallet signs ${short(signedHash(u)!)}, the hash of exactly these ${plural(u.files, "file")} as they are sent, then they go to seat ${seat.agentId}, once. It moves no money. On the seat's record the skill shows as ${short(u.hash)}.` : `Its files are not kept in this tab, so it cannot be sent from here.`}</p>
+                <p>{u.state === "loaded" ? `Version ${u.version} at ${short(u.hash)}, as the seat's record shows. It loads from the seat's next task.` : u.state === "refused" ? `${u.reason ?? "The desk refused it."} You can upload it again from the seat console's Skills tab.` : staged ? (following ? "The desk is loading it from what was staged at hire. Nothing more is signed." : "Waiting for the seat to report it.") : signedHash(u) ? `Your wallet signs ${short(signedHash(u)!)}, the hash of exactly these ${plural(u.files, "file")} as they are sent, then they go to seat ${seat.agentId}, once. It moves no money. On the seat's record the skill shows as ${short(u.hash)}.` : `Its files are not kept in this tab, so it cannot be sent from here.`}</p>
               </li>
             ))}
           </ol>
-          {waiting.length > 0 && (
+          {waiting.length > 0 && staged && !following && (
+            <div>
+              <Button onClick={() => (session ? setRound((n) => n + 1) : void connect())}>{session ? "Check the seat again" : "Connect the seat's wallet"}</Button>
+            </div>
+          )}
+          {waiting.length > 0 && !staged && (
             <div class="stack-sm">
               <WhatBecomesPublic />
               <div>

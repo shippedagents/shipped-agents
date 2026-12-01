@@ -247,6 +247,18 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     }, () => undefined);
   };
 
+  /**
+   * After the engagement is signed and before it is paid, the seat's own skills named in its terms go to the desk,
+   * staged against the quote. A skill whose files this tab no longer holds is left for the seat console; anything else
+   * that fails stops the payment, and Try again sends it again from the signature.
+   */
+  const stage = async (h: Hire) => {
+    for (const u of h.quote.terms.uploads ?? []) {
+      const bundle = filesOf(u.hash);
+      if (bundle) await anon.stageSkill(h.quote.quoteId, bundle);
+    }
+  };
+
   /** Clears this tab's build. A signed hire stays in the browser and is listed at the top until it is finished. */
   const startNew = () => {
     book().drop(build);
@@ -416,13 +428,13 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           {step(
             "review",
             build.seat ? (
-              <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
+              <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire?.quote.terms.uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
             ) : (
               <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onGoTo={goTo} onChange={(h, p, e) => {
                   if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                   setHire(h);
                   setPhase(p);
-                }} onDone={onHired} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
+                }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : null} />
             ),
           )}
         </ol>
@@ -935,6 +947,7 @@ function ReviewStep({
   onGoTo,
   onChange,
   onDone,
+  beforePay,
   reach,
 }: {
   build: Build;
@@ -948,6 +961,7 @@ function ReviewStep({
   onGoTo: (key: StepKey, field?: string) => void;
   onChange: (hire: Hire, phase: Phase, error: unknown) => void;
   onDone: (result: HireResult) => void;
+  beforePay: (hire: Hire) => Promise<void>;
   reach: ComponentChildren;
 }) {
   const { config, session, saved } = useApp();
@@ -956,7 +970,7 @@ function ReviewStep({
   const oldSigned = Boolean(hire && saved.hire(hire.quote.quoteId)?.signature);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
-  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} /></>;
+  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} beforePay={beforePay} /></>;
 
   return (
     <div class="stack">
@@ -991,8 +1005,8 @@ function ReviewStep({
   );
 }
 
-function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void }) {
-  const flow = useHireFlow(initial, { onChange, onDone });
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, beforePay }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void; beforePay: (hire: Hire) => Promise<void> }) {
+  const flow = useHireFlow(initial, { onChange, onDone, beforePay });
   const { hire, phase, left } = flow;
   const terms = hire.quote.terms;
 

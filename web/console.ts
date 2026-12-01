@@ -251,7 +251,7 @@ export function nextStep(from: StepKey, build: Build, problems: Record<StepKey, 
 export function requestOf(build: Build, client: Address): QuoteInput {
   if (build.product === "job") return jobRequest(jobForm(build), client);
   if (build.product === "run") return runRequest(runForm(build), client);
-  return seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew);
+  return seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting"));
 }
 
 /** True when a saved quote was asked for exactly this build, by this wallet. */
