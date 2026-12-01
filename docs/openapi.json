@@ -1194,6 +1194,277 @@
         }
       }
     },
+    "/v1/briefs/check": {
+      "post": {
+        "summary": "Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds.",
+        "tags": [
+          "hire"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "product": {
+                        "type": "string",
+                        "const": "job"
+                      },
+                      "title": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 96
+                      },
+                      "brief": {
+                        "type": "string",
+                        "minLength": 20,
+                        "maxLength": 1500
+                      },
+                      "client": {
+                        "description": "The wallet that will sign, when it is known. Its own limit applies on top of the address's.",
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      }
+                    },
+                    "required": [
+                      "product",
+                      "title",
+                      "brief"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "product": {
+                        "type": "string",
+                        "const": "run"
+                      },
+                      "docsUrl": {
+                        "type": "string",
+                        "format": "uri"
+                      },
+                      "brief": {
+                        "type": "string",
+                        "minLength": 20,
+                        "maxLength": 1500
+                      },
+                      "ownPayees": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                        }
+                      },
+                      "client": {
+                        "description": "The wallet that will sign, when it is known. Its own limit applies on top of the address's.",
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      }
+                    },
+                    "required": [
+                      "product",
+                      "docsUrl",
+                      "brief"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "product": {
+                        "type": "string",
+                        "const": "seat"
+                      },
+                      "brief": {
+                        "type": "string",
+                        "minLength": 20,
+                        "maxLength": 1500
+                      },
+                      "client": {
+                        "description": "The wallet that will sign, when it is known. Its own limit applies on top of the address's.",
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      }
+                    },
+                    "required": [
+                      "product",
+                      "brief"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted or declined, with the reason, what to change, and what the agent would deliver.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "decision": {
+                      "type": "string",
+                      "enum": [
+                        "accepted",
+                        "declined"
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "`taken` when the model accepted it, `rules_passed` when only the fixed rules read it, or the rule or review category that declined it, as listed in the hiring guide."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "One sentence the client reads."
+                    },
+                    "change": {
+                      "description": "For a decline, what to change. Null when nothing would make the desk take the work.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "deliverable": {
+                      "description": "When the model accepted it: the checkable result the agent would hand over, in one sentence.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "by": {
+                      "type": "string",
+                      "enum": [
+                        "rules",
+                        "model"
+                      ]
+                    },
+                    "complete": {
+                      "type": "boolean",
+                      "description": "True when the brief went through every check the desk runs at signing."
+                    },
+                    "unreviewed": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "enum": [
+                                "no_model",
+                                "scripted",
+                                "check_limit",
+                                "checks_busy",
+                                "review_unavailable",
+                                "review_unclear"
+                              ]
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "retryAfter": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Seconds before a full review is worth asking for again, or null when asking again does not help."
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "reason",
+                            "retryAfter"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Why the model did not read a brief the fixed rules passed. Null when it did, or when the rules declined it."
+                    }
+                  },
+                  "required": [
+                    "decision",
+                    "code",
+                    "reason",
+                    "change",
+                    "deliverable",
+                    "by",
+                    "complete",
+                    "unreviewed"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/quotes/{id}": {
       "get": {
         "summary": "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.",

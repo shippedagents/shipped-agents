@@ -24,6 +24,20 @@ export const draftRequest = z.discriminatedUnion(
 
 export type DraftRequest = z.infer<typeof draftRequest>;
 
+export const adviceSchema = z.strictObject({
+  decision: z.enum(["accepted", "declined"]),
+  code: z.string().describe("`taken` when the model accepted it, `rules_passed` when only the fixed rules read it, or the rule or review category that declined it, as listed in the hiring guide."),
+  reason: z.string().describe("One sentence the client reads."),
+  change: z.string().nullable().describe("For a decline, what to change. Null when nothing would make the desk take the work."),
+  deliverable: z.string().nullable().describe("When the model accepted it: the checkable result the agent would hand over, in one sentence."),
+  by: z.enum(["rules", "model"]),
+  complete: z.boolean().describe("True when the brief went through every check the desk runs at signing."),
+  unreviewed: z
+    .strictObject({ code: z.enum(["no_model", "scripted", "check_limit", "checks_busy", "review_unavailable", "review_unclear"]), reason: z.string(), retryAfter: z.number().int().nullable().describe("Seconds before a full review is worth asking for again, or null when asking again does not help.") })
+    .nullable()
+    .describe("Why the model did not read a brief the fixed rules passed. Null when it did, or when the rules declined it."),
+});
+
 /** The title each product's terms carry, so the review reads a draft as it would read the quote. */
 export function draftOf(request: DraftRequest): Draft {
   if (request.product === "job") return { product: "job", title: request.title, brief: request.brief, docsUrl: null };

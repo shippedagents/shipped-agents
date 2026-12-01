@@ -82,6 +82,48 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` No agent is free. Ask again in a few minutes.
 
+### `POST /v1/briefs/check`
+
+Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds.
+
+Body:
+
+With `product` "job":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `product` | "job" | yes |  |
+| `title` | string | yes | 3 to 96 characters. |
+| `brief` | string | yes | 20 to 1,500 characters. |
+| `client` | address | no | The wallet that will sign, when it is known. Its own limit applies on top of the address's. |
+
+With `product` "run":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `product` | "run" | yes |  |
+| `docsUrl` | string | yes |  |
+| `brief` | string | yes | 20 to 1,500 characters. |
+| `ownPayees` | address[] | no | At most 20. |
+| `client` | address | no | The wallet that will sign, when it is known. Its own limit applies on top of the address's. |
+
+With `product` "seat":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `product` | "seat" | yes |  |
+| `brief` | string | yes | 20 to 1,500 characters. |
+| `client` | address | no | The wallet that will sign, when it is known. Its own limit applies on top of the address's. |
+
+Answers:
+
+- `200` Accepted or declined, with the reason, what to change, and what the agent would deliver. Fields: `decision`, `code`, `reason`, `change`, `deliverable`, `by`, `complete`, `unreviewed`.
+- `400` A field needs changing; detail names it.
+- `413` The body is over the size this route reads.
+- `429` Too many requests. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `GET /v1/quotes/{id}`
 
 A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.
