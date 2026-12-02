@@ -91,16 +91,16 @@ export interface QuoteRow {
   price: string;
   /** A seat's bill, itemised, as JSON: read by its holder only, while the terms are public. */
   bill: string | null;
-  /** The recipe hash of the agent the terms' figure draws, which the hire claims when it is recorded; null when none is claimed. */
+  /** The hash of the body the terms' figure draws, which the hire claims when it is recorded; null when none is claimed. */
   figure: string | null;
   expires_at: number;
   status: "open" | "accepted" | "expired";
   created_at: number;
 }
 
-/** An agent's figure taken by a recorded hire: no other order may draw the same agent. */
+/** A body shown by a recorded hire: no other order may draw it. */
 export interface FigureRow {
-  recipe: string;
+  body: string;
   quote_id: string;
   task_id: string;
   agent_id: string;
@@ -250,7 +250,7 @@ create table if not exists seat_periods (
 create index if not exists seat_periods_holding on seat_periods(holding_id, start_at);
 create table if not exists seat_notices (holding_id text not null, key text not null, at integer not null, text text not null, primary key (holding_id, key));
 create table if not exists figures (
-  recipe text primary key, quote_id text not null, task_id text not null unique, agent_id text not null, at integer not null
+  body text primary key, quote_id text not null, task_id text not null unique, agent_id text not null, at integer not null
 );
 `;
 
@@ -359,9 +359,9 @@ export function openStore(dataDir: string) {
     },
     figures: {
       /** The hire that holds this agent, if one does. */
-      holder: (recipe: string) => one<FigureRow>("select * from figures where recipe = ?", recipe),
+      holder: (body: string) => one<FigureRow>("select * from figures where body = ?", body),
       /** Claims the agent for a hire being recorded; false when another hire holds it already. */
-      claim: (row: Omit<FigureRow, "at">) => Number(run("insert or ignore into figures (recipe, quote_id, task_id, agent_id, at) values (?, ?, ?, ?, ?)", row.recipe, row.quote_id, row.task_id, row.agent_id, now()).changes) === 1,
+      claim: (row: Omit<FigureRow, "at">) => Number(run("insert or ignore into figures (body, quote_id, task_id, agent_id, at) values (?, ?, ?, ?, ?)", row.body, row.quote_id, row.task_id, row.agent_id, now()).changes) === 1,
       /** Frees the agent of a hire that was never recorded, such as one whose payment did not go through. */
       release: (taskId: string) => run("delete from figures where task_id = ?", taskId),
     },

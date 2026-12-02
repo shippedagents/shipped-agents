@@ -106,17 +106,18 @@ the deadline (or the month, for a seat) down a leg. A blocked step leaves its pa
 head and the torso, and the core stays dark until the money is in: gold is drawn only then. Before anything is written
 there is only the empty place where the agent will stand.
 
-Every build draws its own agent, and no two orders ever share one. Its seed is the draft's id, a random UUID the build
-takes on its first visit, kept with the build in the browser and pinned to the parts kit version of that moment
-(`figure` in `sa:build:console`). The quote request carries both, the desk copies them into the terms, whose hash the
-engagement signs, and the task page and the agent's record page draw the hire's agent from the terms. When a hire is
-recorded, the desk stores the hash of the agent's resolved recipe (the kit version, the build, every part and every
-fitting), in the same transaction that records the hire. A quote whose figure resolves to a recipe already held is
-refused with `figure_taken`, and so is the second of two quotes racing for one agent when it is recorded; the build
-sheet then draws a new agent for the order, its parts forming again, says "This agent has already been hired, so a new
-one was built for this order.", and asks again. A build opened from a link shows the sender's agent while no hire holds
-it (`GET /v1/figures/<seed>?kit=<version>` answers whether one does), and a new one once a hire does. A renewal keeps
-the agent of the seat it renews: the desk copies the seat's figure into the renewal's terms, whatever the request names.
+Every build draws its own agent, and no two recorded hires show the same body. Its seed is the draft's id, a random
+UUID the build takes on its first visit, kept with the build in the browser and pinned to the parts kit version of that
+moment (`figure` in `sa:build:console`). The quote request carries both, the desk copies them into the terms, whose hash
+the engagement signs, and the task page and the agent's record page draw the hire's agent from the terms. When a hire
+is recorded, the desk stores the hash of the body its agent shows (the build and the seven body parts, by part id), in
+the same transaction that records the hire. The fittings stay out of it, since a hire with no skills shows none, and so
+does the kit version, since a part keeps its id across versions. A quote whose figure draws a body already held is
+refused with `figure_taken`, and so is the second of two quotes racing for one body when it is recorded; the build sheet
+then draws a new agent for the order, its parts forming again, says "This agent has already been hired, so a new one
+was built for this order.", and asks again. A build opened from a link shows the sender's agent while no hire holds it
+(`GET /v1/figures/<seed>?kit=<version>` answers whether one does), and a new one once a hire does. A renewal keeps the
+agent of the seat it renews: the desk copies the seat's figure into the renewal's terms, whatever the request names.
 **Start a new build** draws a new agent. Every agent wears shoulder guards: where the kit's draw has none, the seed picks
 a pair.
 
@@ -346,7 +347,7 @@ of the build it serves.
   draft ids, the same agent for the same draft at a later kit version, no two of 10,000 pairs of drafts alike and every
   build drawn, each agent under 250 KB, the canvas placing each part where the layout puts it with gold only once the
   money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly,
-  with the recipe hash each one's hire claims.
+  with the body hash each one's hire claims.
 - `test/figures.test.ts`: two hires from one shared link get different agents, two quotes racing for one agent record
   one hire and charge the other nothing, two seeds that resolve to the same parts count as one agent, a figure the
   desk cannot draw is refused, and a run paid over x402 takes its agent as it is recorded. `test/seats.test.ts` holds a

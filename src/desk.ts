@@ -16,7 +16,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
-import { drawable, recipeOf, type FigureRef } from "./figure/claim.ts";
+import { drawable, bodyOf, type FigureRef } from "./figure/claim.ts";
 import type { Kit } from "./figure/kit.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Verdict } from "./screen.ts";
@@ -220,12 +220,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     // A renewal keeps its seat's agent. Any other figure has to draw an agent no recorded hire holds.
     const own = seat ? seatFigure(agent.row.agent_id) : null;
-    const recipe = !own && request.figure ? claimable(request.figure) : null;
+    const body = !own && request.figure ? claimable(request.figure) : null;
     try {
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
-      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, figure: recipe, expires_at: q.terms.validUntil });
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, figure: body, expires_at: q.terms.validUntil });
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
@@ -233,19 +233,19 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
   }
 
-  /** The recipe a figure draws, when this desk can draw it and no recorded hire holds that agent. */
+  /** The body a figure draws, when this desk can draw it and no recorded hire shows that body. */
   function claimable(figure: FigureRef): string {
     const k = kit();
     if (!k || !drawable(k, figure)) throw new DeskError(422, "figure_unknown", k ? `This desk draws agents from versions 1 to ${k.version} of its parts kit, not version ${figure.kit}. Ask again with a figure it can draw, or with none.` : "This desk draws no agents' figures. Ask again without a figure.");
-    const recipe = recipeOf(k, figure);
-    if (store.figures.holder(recipe)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
-    return recipe;
+    const body = bodyOf(k, figure);
+    if (store.figures.holder(body)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
+    return body;
   }
 
   /** Whether a recorded hire holds the agent `figure` draws; null when this desk cannot draw it. */
   function figureTaken(figure: FigureRef): boolean | null {
     const k = kit();
-    return k && drawable(k, figure) ? Boolean(store.figures.holder(recipeOf(k, figure))) : null;
+    return k && drawable(k, figure) ? Boolean(store.figures.holder(bodyOf(k, figure))) : null;
   }
 
   /** The figure of the seat an agent works now, from its latest month's terms; null for a seat hired without one. */
@@ -259,7 +259,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   /** A hire takes its agent as it is recorded, in the same transaction; one whose agent another hire took records nothing. */
   function claim(row: QuoteRow, taskId: string) {
-    if (row.figure && !store.figures.claim({ recipe: row.figure, quote_id: row.id, task_id: taskId, agent_id: row.agent_id })) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
+    if (row.figure && !store.figures.claim({ body: row.figure, quote_id: row.id, task_id: taskId, agent_id: row.agent_id })) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
   }
 
   /**

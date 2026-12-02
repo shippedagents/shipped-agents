@@ -8,7 +8,7 @@ import { agentOf, filesOf, FITTINGS } from "../src/figure/agent.ts";
 import { BUILD_NAMES, createKit, isSeed, orderOf, type Kit } from "../src/figure/kit.ts";
 import { landed, layoutRobot } from "../src/figure/layout.ts";
 import { checkRobot } from "../src/figure/rules.ts";
-import { recipeOf } from "../src/figure/claim.ts";
+import { bodyOf } from "../src/figure/claim.ts";
 import { agentSvg, moneyIn } from "../src/figure/svg.ts";
 import { KIT_VERSION } from "../src/figure/version.ts";
 import { createCompositor, type Context2D } from "../web/compositor.ts";
@@ -217,11 +217,11 @@ test("money is in once a job is funded and until it goes back, once a run or a s
   assert.equal(moneyIn({ product: "run", state: "refunded", payment: "refunded" }), false);
 });
 
-test("agents already drawn stay as they are: 100 draft ids keep their build, parts, fittings and recipe hash", () => {
-  const issued = JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "kit-agents.json"), "utf8")) as { version: number; agents: { seed: string; build: string; slots: Record<string, string>; fittings: [string, string][]; recipe: string }[] };
+test("agents already drawn stay as they are: 100 draft ids keep their build, parts, fittings and body hash", () => {
+  const issued = JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "kit-agents.json"), "utf8")) as { version: number; agents: { seed: string; build: string; slots: Record<string, string>; fittings: [string, string][]; body: string }[] };
   for (const a of issued.agents) {
     const now = agentOf(kit, a.seed, issued.version).recipe;
     assert.deepEqual({ build: now.build, slots: now.slots, fittings: now.attach.map((x) => [x.mount, x.type]) }, { build: a.build, slots: a.slots, fittings: a.fittings }, a.seed);
-    assert.equal(recipeOf(kit, { seed: a.seed, kit: issued.version }), a.recipe, `${a.seed}: the hash its hire claims`);
+    assert.equal(bodyOf(kit, { seed: a.seed, kit: issued.version }), a.body, `${a.seed}: the hash its hire claims`);
   }
 });

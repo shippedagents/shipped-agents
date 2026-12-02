@@ -20,7 +20,7 @@ import type { Terms } from "../src/quote.ts";
 import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
 import { notebookRoot } from "../src/notes.ts";
-import { recipeOf } from "../src/figure/claim.ts";
+import { bodyOf } from "../src/figure/claim.ts";
 import { deskWorld, KIT, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
@@ -814,7 +814,7 @@ function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): En
 test("a renewal keeps the seat's agent whatever its request names, and no new order gets that agent", async () => {
   const figure = { seed: randomUUID(), kit: KIT.version };
   const { client, agentId, holding } = await buy(undefined, { figure });
-  assert.equal(d.store.figures.holder(recipeOf(KIT, figure))?.agent_id, agentId, "the seat's hire holds its agent");
+  assert.equal(d.store.figures.holder(bodyOf(KIT, figure))?.agent_id, agentId, "the seat's hire holds its agent");
   await d.travel(holding().ends_at - now() - 6 * DAY);
   for (const asked of [undefined, { seed: randomUUID(), kit: KIT.version }, figure]) {
     const q = await d.quote({ product: "seat", client: client.address, brief, agentId, ...(asked ? { figure: asked } : {}) });

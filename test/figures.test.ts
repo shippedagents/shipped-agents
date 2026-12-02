@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { agentOf } from "../src/figure/agent.ts";
-import { recipeOf } from "../src/figure/claim.ts";
+import { bodyOf } from "../src/figure/claim.ts";
 import type { Kit } from "../src/figure/kit.ts";
 import { deskWorld, KIT, until, type DeskWorld, type Jobs } from "./desk-world.ts";
 
@@ -55,10 +55,10 @@ test("two hires from one shared link get different agents: the second is told th
   assert.match(detail, /^Another hire already has this agent, and no two orders share one\. Nothing was recorded or charged\./);
   const fresh = figure();
   const second = await d.quote(job(client.address, reviewer.address, fresh));
-  assert.notEqual(recipeOf(KIT, fresh), recipeOf(KIT, shared));
+  assert.notEqual(bodyOf(KIT, fresh), bodyOf(KIT, shared));
   assert.equal((await d.post(`/v1/quotes/${second.quoteId}/accept`, { signature: await d.sign(client, second) })).status, 201);
-  assert.equal(d.store.figures.holder(recipeOf(KIT, fresh))?.quote_id, second.quoteId);
-  assert.equal(d.store.figures.holder(recipeOf(KIT, shared))?.quote_id, first.quote.quoteId);
+  assert.equal(d.store.figures.holder(bodyOf(KIT, fresh))?.quote_id, second.quoteId);
+  assert.equal(d.store.figures.holder(bodyOf(KIT, shared))?.quote_id, first.quote.quoteId);
 
   // One hirer hiring twice from one finished build: the same figure, refused the same way.
   assert.equal((await errorOf(await asked(job(first.client.address, first.reviewer.address, shared)))).error, "figure_taken");
@@ -80,25 +80,49 @@ test("two quotes racing for one agent: both are quoted, the first hire recorded 
   assert.deepEqual(statuses, [201, 409], "exactly one wins");
   const [won, lost] = ra.status === 201 ? [qa, qb] : [qb, qa];
   assert.equal((await errorOf(ra.status === 409 ? ra : rb)).error, "figure_taken");
-  assert.equal(d.store.figures.holder(recipeOf(KIT, contested))?.quote_id, won.quoteId);
+  assert.equal(d.store.figures.holder(bodyOf(KIT, contested))?.quote_id, won.quoteId);
   assert.equal(d.store.tasks.forQuote(lost.quoteId), undefined, "the losing quote recorded no task");
   assert.equal(d.store.quotes.get(lost.quoteId)!.status, "open", "and was not used up");
 });
 
-test("two seeds that resolve to the same parts are the same agent, and the second is refused", async () => {
-  // A kit with one part per slot, one build and no fittings: every seed draws one agent.
-  const one = agentOf(KIT, "6b1d2f3a-4c5e-4f60-8a7b-9c0d1e2f3a4b").recipe;
+/** A kit with one part per body slot and one build, keeping every fitting: every seed draws the body `from` draws. */
+function oneBody(from: string): Kit {
+  const one = agentOf(KIT, from).recipe;
   const keep = new Set(Object.values(one.slots));
-  kit = { ...KIT, parts: KIT.parts.filter((p) => keep.has(p.id)).map((p) => ({ ...p, fits: [one.build] })) };
+  return { ...KIT, parts: KIT.parts.filter((p) => keep.has(p.id) || p.slot === "attach").map((p) => (p.slot === "attach" ? p : { ...p, fits: [one.build] })) };
+}
+
+test("two seeds that draw the same body with different fittings are the same agent, and the second is refused", async () => {
+  kit = oneBody("6b1d2f3a-4c5e-4f60-8a7b-9c0d1e2f3a4b");
   try {
     const [x, y] = [figure(), figure()];
-    assert.notEqual(x.seed, y.seed);
-    assert.equal(recipeOf(kit, x), recipeOf(kit, y), "different seeds, one recipe");
+    const [ax, ay] = [agentOf(kit, x.seed).recipe, agentOf(kit, y.seed).recipe];
+    assert.deepEqual(ax.slots, ay.slots);
+    assert.notDeepEqual(ax.attach, ay.attach, "their fittings differ");
+    assert.equal(bodyOf(kit, x), bodyOf(kit, y), "one body, one agent");
     assert.equal((await hire(x)).res.status, 201);
     const client = await d.client(10_000_000n);
     const reviewer = await d.client();
     assert.equal((await errorOf(await asked(job(client.address, reviewer.address, y)))).error, "figure_taken");
     assert.ok(!(await free(y)), "the availability check agrees");
+  } finally {
+    kit = KIT;
+  }
+});
+
+test("the same body at two kit versions is the same agent", async () => {
+  const base = oneBody("1f2e3d4c-5b6a-4987-8a6b-5c4d3e2f1a0b");
+  const extra = base.parts.find((p) => p.slot === "attach")!;
+  kit = { ...base, version: KIT.version + 1, issued: [KIT.version, KIT.version + 1], parts: [...base.parts, { ...extra, id: `${extra.id}-later`, since: KIT.version + 1 }] };
+  try {
+    const older = figure();
+    const newer = { seed: randomUUID(), kit: KIT.version + 1 };
+    assert.deepEqual(agentOf(kit, older.seed, older.kit).recipe.slots, agentOf(kit, newer.seed, newer.kit).recipe.slots);
+    assert.equal(bodyOf(kit, older), bodyOf(kit, newer));
+    assert.equal((await hire(older)).res.status, 201);
+    const client = await d.client(10_000_000n);
+    const reviewer = await d.client();
+    assert.equal((await errorOf(await asked(job(client.address, reviewer.address, newer)))).error, "figure_taken");
   } finally {
     kit = KIT;
   }
