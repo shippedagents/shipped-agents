@@ -164,10 +164,10 @@ test("a job that fails while opening stays failed: retry refuses it and opens no
   d.jobs.delete(poolId);
 });
 
-test("a revert with no reason while opening a job is tried again, and after the last try the job fails as the chain's trouble", async () => {
+test("a call that fails with no reason while opening a job is tried twice more, then fails saying what it may be", async () => {
   await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 10_000_000n);
   let opened = 0;
-  // What the SDK makes of an RPC that answers the registry call with an error, as a node does for state it pruned.
+  // What the SDK makes of an RPC that answers the registry call with an error, and of a refusal it cannot name.
   d.jobs.set(poolId, {
     open: async () => {
       opened++;
@@ -180,18 +180,47 @@ test("a revert with no reason while opening a job is tried again, and after the 
   const accepted = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(buyer, q) });
   assert.equal(accepted.status, 202, "the job is still being opened");
   const task = d.store.tasks.forQuote(q.quoteId)!;
-  assert.equal(d.store.tasks.get(task.id)!.state, "opening");
   assert.ok(d.store.tasks.get(task.id)!.engagement_id, "the engagement is recorded");
 
-  d.store.tasks.update(task.id, { attempts: 6, next_at: 0 });
+  d.store.tasks.update(task.id, { next_at: 0 });
   await d.desk.tick();
-  assert.equal(d.store.tasks.get(task.id)!.state, "opening", "tried again while tries are left");
+  assert.equal(d.store.tasks.get(task.id)!.state, "opening", "tried again");
+  d.store.tasks.update(task.id, { next_at: 0 });
+  await d.desk.tick();
+  const failed = d.store.tasks.get(task.id)!;
+  assert.equal(failed.state, "failed", "three tries, not the eight a network fault gets");
+  assert.equal(failed.error, "The job could not be opened: on 3 tries the call failed without a reason, as it does when Shipped's registry or USDG refuses it or when the RPC answers with an error. Nothing was funded. Ask for a new quote.");
+  assert.equal(opened, 3);
+  d.jobs.delete(poolId);
+});
+
+test("a job is never opened within two minutes of its fund-by time, so a retry cannot leave its client a job it cannot fund", async () => {
+  await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 10_000_000n);
+  let opened = 0;
+  d.jobs.set(poolId, {
+    open: async () => {
+      opened++;
+      if (opened === 1) throw new CallsError("The contract refused this.", "reverted");
+      return { id: "901", tx: { hash: `0x${"9".repeat(64)}` } };
+    },
+  });
+  const buyer = await d.client(20_000_000n);
+  const reviewer = await d.client();
+  const q = await d.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: reviewer.address });
+  assert.equal((await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(buyer, q) })).status, 202);
+  const task = d.store.tasks.forQuote(q.quoteId)!;
+  // The retry comes due with the fund-by time a minute away, as it does after a few backoffs on the shortest job.
+  const terms = JSON.parse(d.store.quotes.get(q.quoteId)!.terms) as { review: { fundBy: number } };
+  terms.review.fundBy = Math.floor(Date.now() / 1000) + 60;
+  d.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify(terms), q.quoteId);
   d.store.tasks.update(task.id, { next_at: 0 });
   await d.desk.tick();
   const failed = d.store.tasks.get(task.id)!;
   assert.equal(failed.state, "failed");
-  assert.equal(failed.error, "The job could not be opened on Shipped's registry after several tries: Robinhood Chain did not answer as expected. Nothing was funded. Ask for a new quote.");
-  assert.equal(opened, 3);
+  assert.equal(failed.job_id, null, "no job was opened");
+  assert.equal(failed.error, "The job could not be opened in time for you to fund it. Nothing was funded. Ask for a new quote.");
+  assert.equal(opened, 1, "the retry stopped before opening");
+  assert.equal(d.store.tasks.lapsed(buyer.address), 0, "no strike against the client");
   d.jobs.delete(poolId);
 });
 
