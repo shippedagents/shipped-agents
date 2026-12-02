@@ -8,7 +8,8 @@
 //
 // FORK_RPC_URL is required and never printed. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested
 // on a Robinhood Chain fork, and the script prints which anvil it starts. An RPC that refuses or does not answer while
-// the fork starts stops it within a minute, with one line that says so.
+// the fork starts stops it within a minute, with one line that says so, and so does a port another program holds
+// (FORK_PORT moves the fork and the desk). Killing it, or the npm that started it, stops the fork and the desk.
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
@@ -20,7 +21,7 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin, forkFailed, startFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkFailed, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
@@ -40,8 +41,11 @@ const step = (message: string) => console.log(`- ${message}`);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 process.on("uncaughtException", forkFailed);
+exitWithParent();
 step(ANVIL.line);
+await portFree(PORT + 1, "desk");
 const anvil = await startFork(ANVIL.path, upstream, PORT);
+watchFork(PORT, (answer) => console.log(forkTrouble(answer)));
 const children = [anvil];
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
 process.on("exit", () => {
@@ -75,12 +79,12 @@ children.push(desk);
 let logs = "";
 desk.stdout.on("data", (d) => (logs += d));
 desk.stderr.on("data", (d) => (logs += d));
+let exited: number | null = null;
+desk.once("exit", (code) => (exited = code ?? 1));
 for (let i = 0; ; i++) {
-  try {
-    if ((await fetch(`${API}/health`)).ok) break;
-  } catch {
-    if (i > 60) throw new Error(`the desk did not start:\n${logs}`);
-  }
+  if (exited !== null) throw new Error(`the desk stopped (exit ${exited}) before it answered:\n${logs}`);
+  if (await fetch(`${API}/health`).then((res) => res.ok, () => false)) break;
+  if (i > 60) throw new Error(`the desk did not answer ${API}/health within 30 s:\n${logs}`);
   await wait(500);
 }
 step("desk up");

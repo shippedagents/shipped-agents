@@ -330,7 +330,10 @@ test("the instructions say what the server does, where it acts, what each state 
   assert.match(none, /^This server reads and runs jobs on Shipped's job registry, the contract 0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F on Robinhood Chain \(chain 4663\), and acts on nothing else\./);
   assert.match(none, /It holds no key, so it only reads\./);
   for (const state of ["awaiting_funds", "awaiting_bond", "in_progress", "in_review", "refundable", "ruled", "paid", "partly_paid", "refunded"]) assert.match(none, new RegExp(`^- ${state}: `, "m"), state);
-  assert.match(none, /Rulings are final, with no appeal\. The registry cannot be upgraded and has not been audited\. More in https:\/\/docs\.shippedagents\.com\/bonds\/#jobs$/);
+  assert.match(none, /A job this server opens names no appeal panel, so its ruling is final, and check_job reports a panel the user did not accept\. The registry cannot be upgraded and has not been audited\. More in https:\/\/docs\.shippedagents\.com\/bonds\/#jobs$/);
+  // A job waits in "ruled" only when it names an appeal panel; the instructions say which jobs those are.
+  assert.match(none, /^- ruled: Ruled, on a job that names an appeal panel: .* A job that names no panel, as every job this server opens, settles the moment it is ruled\.$/m);
+  assert.doesNotMatch(none, /Rulings are final, with no appeal/);
   assert.doesNotMatch(none, /—|\bCalls?\b|Rounds|calls\.shipped/);
 
   const unset = (await connect(fakeChain(), { wallet: WORKER })).getInstructions() ?? "";
@@ -964,7 +967,7 @@ test("over stdio it starts from its environment, lists the writes only with a ke
         assert.doesNotMatch(instructions, new RegExp(key.slice(2)));
         assert.ok(!`${instructions} ${JSON.stringify(tools)}`.includes(folder), "the agent is never told where the limits are kept");
         assert.equal(refusal((await mcp.callTool({ name: "get_registry", arguments: {} })) as Result), "chain_unavailable: Robinhood Chain did not answer. Try again shortly, or set SHIPPED_AGENTS_RPC to another endpoint.");
-        if (writes) assert.equal(logged, `npm run mcp:jobs: counting what ${privateKeyToAccount(key).address} moves in ${file}\n`, "the user finds it on the host's log");
+        if (writes) assert.equal(logged, `The jobs MCP server: counting what ${privateKeyToAccount(key).address} moves in ${file}\n`, "the user finds it on the host's log");
       } finally {
         await mcp.close();
       }
@@ -993,7 +996,7 @@ test("when it cannot start, it says which setting is wrong, and that a keystore 
     ] as const) {
       const out = start(env);
       assert.equal(out.status, 1, JSON.stringify(env));
-      assert.equal(out.stderr, `npm run mcp:jobs could not start: ${said}\n`);
+      assert.equal(out.stderr, `The jobs MCP server could not start: ${said}\n`);
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });

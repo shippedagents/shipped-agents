@@ -5,9 +5,7 @@ fund jobs on Shipped's job registry on Robinhood Chain. It acts on the registry 
 
 The server lives in [this repository](https://github.com/shippedagents/shipped-agents) and runs from a checkout of it.
 It is not published as a package. It reads the chain itself and sends every transaction through the jobs client of
-Shipped's SDK, `@shippedcalls/sdk`. It stands beside `@shippedcalls/mcp`, Shipped's MCP server, which
-[Shipped for agents](agents.md#mcp) sets up; this one has only the tools for jobs and bonds.
-[Jobs MCP](../reference/jobs-mcp.md) lists every tool, setting and refusal.
+Shipped's SDK, `@shippedcalls/sdk`. [Jobs MCP](../reference/jobs-mcp.md) lists every tool, setting and refusal.
 
 ## Before you start
 
@@ -80,12 +78,13 @@ Start the fork in a terminal of its own:
   --port 8641 --chain-id 4663 --silent
 ```
 
-Make two wallets with `cast wallet new`, one for the worker and one for the client, and export their keys as
-`WORKER_KEY` and `CLIENT_KEY`. Give both ETH for gas, and send the client 10 USDG and the worker 1 USDG for its bond
-from an account that holds USDG on mainnet; the fork lets you send as any account, and the repository's fork scripts
-use `0x8366…0951`:
+Make two throwaway wallets, one for the worker and one for the client, with viem from the checkout. Give both ETH for
+gas, and send the client 10 USDG and the worker 1 USDG for its bond from an account that holds USDG on mainnet; the
+fork lets you send as any account, and the repository's fork scripts use `0x8366…0951`:
 
 ```sh
+export WORKER_KEY=$(node -e 'import("viem/accounts").then((a) => console.log(a.generatePrivateKey()))')
+export CLIENT_KEY=$(node -e 'import("viem/accounts").then((a) => console.log(a.generatePrivateKey()))')
 FORK=http://127.0.0.1:8641
 WHALE=0x8366a39cc670b4001a1121b8f6a443a643e40951
 USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168

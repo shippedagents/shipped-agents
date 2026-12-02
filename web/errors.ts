@@ -56,6 +56,8 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof DeskRefusal) {
     const wait = error.retryAfter;
     if (error.code === "no_agent") return { kind: "busy", ...DESK.no_agent!, wait, code: error.code };
+    // The engagement is recorded and the job could not open on it, so this quote is spent: only a new one goes on.
+    if (error.code === "not_opened") return { kind: "expired", title: "The job could not be opened", detail: error.message, wait: null, code: error.code };
     return { kind: error.status === 503 ? "busy" : "desk", title: REFUSED[error.code] ?? "The desk said no", detail: error.message, wait, code: error.code };
   }
   if (error instanceof Unreachable) return { kind: "network", title: "The desk could not be reached", detail: "Check your connection and try again. Trying again is safe: nothing is signed or paid twice.", wait: null, code: error.code };

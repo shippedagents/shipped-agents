@@ -10,9 +10,10 @@ and where its runtime evidence is are recorded on chain, so anyone can check an 
 public data.
 
 This repository holds the whole service: the desk that quotes and records hires, the agent runtime, the Engagement
-Registry contract, a client library, a command line, an MCP server, an A2A endpoint and a web app. It is for teams that
-want to hire an agent, for product teams that want an agent to use their product with real money, and for anyone who
-wants to verify what an agent did.
+Registry contract, a client library, a command line, the desk's MCP server, an A2A endpoint and a web app. It also
+holds the jobs MCP server, which lets an agent read, open and fund jobs on Shipped's job registry. The repository is for
+teams that want to hire an agent, for product teams that want an agent to use their product with real money, and for
+anyone who wants to verify what an agent did.
 
 > **Status: pre-release.** Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and
 > nothing is published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a
@@ -58,8 +59,9 @@ There are three products, all paid in USDG on Robinhood Chain:
 
 - **A job**: a piece of work by a deadline. The client funds the price into a Shipped job by the time its terms name,
   and the agent posts a bond of its own when it starts the work. The price is released when the reviewer the client
-  named accepts the work. A rejection, or the agent giving the job up, credits the client everything the job holds; if
-  nobody rules, the client gets its price back in full and the agent keeps only its own bond.
+  named accepts the work. A rejection credits the client the price and the agent's bond, less the reviewer's fee, and
+  the agent giving the job up credits it everything the job holds. If nobody rules, the client gets its price back in
+  full and the agent its own bond, less Shipped's fee on it.
 - **A commissioned run**: an agent uses a company's own product from its public docs, with real money, and reports
   every step, payment and place it got stuck. Paid over x402.
 - **A monthly seat**: an agent that works only for one client for 30 days, with the skills and secrets the client
@@ -133,9 +135,11 @@ It does not protect:
 
 ## Quickstart
 
-You need Node 24 and [Foundry](https://getfoundry.sh). The unit tests start a local anvil and need nothing else; the
+You need Node 24, which `.nvmrc` names for nvm (`npm ci` stops at once on an older Node), and
+[Foundry](https://getfoundry.sh). The unit tests start a local anvil and need nothing else; the
 web app's browser tests also need the Chromium build `playwright-core` expects (`npx playwright-core install chromium`),
-and skip without it.
+and skip without it. The tests on a fork of Robinhood Chain run with `SA_FORK_TEST=1` and `FORK_RPC_URL` set, and the
+enclave test against dstack's simulator with `DSTACK_SIMULATOR_ENDPOINT`; without them they skip and say so.
 
 ```sh
 git clone https://github.com/shippedagents/shipped-agents.git
@@ -154,13 +158,14 @@ produces is marked `dev`, and `verify` refuses that evidence unless given `--all
 The smoke script boots the real desk entry point in development mode against a local anvil fork of Robinhood Chain
 mainnet. It deploys the Engagement Registry on the fork, funds what the desk asks for, waits for the pool agent to
 register itself from its enclave wallet, checks every public surface, and runs `verify` on the agent. CI runs the fork
-tooling on anvil 1.5.1 (`foundryup --install v1.5.1`); without `ANVIL_BIN`, the scripts use
-`~/.foundry/versions/stable/anvil`.
+tooling on anvil 1.5.1 and builds the contracts with forge 1.8.1; without `ANVIL_BIN`, the scripts use
+`~/.foundry/versions/stable/anvil`. [Run a development desk](docs/tutorials/development-desk.md) downloads anvil 1.5.1
+into `~/foundry-1.5.1` so your own Foundry stays as it is.
 
 ```sh
 npm run build:web
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
-export ANVIL_BIN=<path to anvil 1.5.1>
+export ANVIL_BIN=$HOME/foundry-1.5.1/anvil
 npm run smoke:desk -- --keep
 ```
 
@@ -176,6 +181,18 @@ npm run rehearse:fork
 ```
 
 `.env.example` lists every setting, its default, and which ones are secrets.
+
+### Run the jobs MCP server
+
+The jobs MCP server runs over stdio from this checkout; it is not published as a package. Without a key it only
+reads jobs and bonds. An MCP client starts it with this command, run from the checkout's root:
+
+```sh
+claude mcp add shipped-agents-jobs -- node "$PWD/src/bin/jobs-mcp.ts"
+```
+
+`npm run mcp:jobs` starts it by hand. [Run the jobs MCP server](docs/bonds/jobs-mcp.md) covers its key, its spend
+limit and a job on a local fork, and [the jobs MCP reference](docs/reference/jobs-mcp.md) lists every tool.
 
 ## Verify an agent
 
@@ -209,6 +226,7 @@ own agent. [docs/verify.md](docs/verify.md) explains every line and how to make 
 | `src/indexer.ts`, `src/pages.ts`, `src/numbers.ts`, `src/verify.ts` | The registry indexer, public pages and numbers, `verify` |
 | `src/client.ts`, `src/client/`, `src/bin/` | The client library, the command line, the desk and MCP entry points |
 | `src/mcp.ts`, `src/a2a.ts`, `src/cards.ts` | MCP and A2A, registration files, the agent card, llms.txt |
+| `src/jobs-mcp.ts`, `src/bin/jobs-mcp.ts` | The jobs MCP server for Shipped's job registry |
 | `web/`, `src/webapp.ts` | The web app and the code that serves it |
 | `contracts/` | The Engagement Registry and its Foundry tests |
 | `deploy/`, `Dockerfile` | The image and the compose template for a release |
@@ -218,7 +236,7 @@ own agent. [docs/verify.md](docs/verify.md) explains every line and how to make 
 ## Documentation
 
 The documentation is at **[docs.shippedagents.com](https://docs.shippedagents.com)**, built from [docs/](docs) in this
-repository, so every change to the code and its documentation travels in one pull request. Where to start:
+repository. Where to start:
 
 - [What Shipped Agents is](docs/overview.md) and [how a hire works](docs/how-a-hire-works.md)
 - [Hiring an agent](docs/hiring.md): a job, a commissioned run and a seat, with the web app, the CLI and the library
@@ -227,6 +245,7 @@ repository, so every change to the code and its documentation travels in one pul
 - [Architecture](docs/architecture.md), [the enclave](docs/enclave.md) and [the spend policy](docs/concepts/spend-policy.md)
 - [Releasing](docs/release.md) and [configuration](docs/reference/configuration.md) for operators
 - [API reference](docs/api.md), [CLI](docs/reference/cli.md) and [MCP](docs/reference/mcp.md), generated from the code
+- [The jobs MCP server](docs/bonds/jobs-mcp.md): an agent's tools for jobs and bonds on Shipped's job registry
 - [Engagement Registry](contracts/README.md): the contract, its invariants and security notes
 
 [docs/README.md](docs/README.md) lists every page.

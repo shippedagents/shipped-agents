@@ -81,3 +81,63 @@ test("desk:scripted, the smoke desk and the rehearsal print that one line, never
     assert.doesNotMatch(out + err, /<|secret-key/, script);
   }
 });
+
+/** Two free ports in a row, the second held by an HTTP server that answers 404 to everything, as another app would. */
+async function heldDeskPort() {
+  for (;;) {
+    const port = await freePort();
+    const holder: Server = createServer((_req, res) => void res.writeHead(404).end());
+    const held = await new Promise<boolean>((resolve) => {
+      holder.once("error", () => resolve(false));
+      holder.listen(port + 1, "127.0.0.1", () => resolve(true));
+    });
+    if (held) return { port, close: () => holder.close() };
+  }
+}
+
+test("a port another program holds stops each fork script at once, naming FORK_PORT, with nothing started", async (t) => {
+  const { port, close } = await heldDeskPort();
+  t.after(close);
+  await assert.rejects(startFork(tool("anvil"), "http://127.0.0.1:1", port + 1), { message: `Port ${port + 1} is in use by another program, so the fork cannot start on it. Set FORK_PORT to a free port: the fork takes that port and the desk the next one.` });
+  for (const script of ["smoke-desk.ts", "scripted-desk.ts", "rehearse-fork.ts"]) {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: "http://127.0.0.1:1", FORK_PORT: String(port), ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
+    let err = "";
+    child.stderr.on("data", (chunk) => (err += chunk));
+    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    assert.equal(code, 1, `${script}:\n${err}`);
+    assert.equal(err, `Port ${port + 1} is in use by another program, so the desk cannot start on it. Set FORK_PORT to a free port: the fork takes that port and the desk the next one.\n`, script);
+    assert.equal(await serving(port), false, `${script} started no fork`);
+  }
+});
+
+test("killing the process that started the smoke desk, as killing npm does, stops its fork and the script", async (t) => {
+  const upstreamPort = await freePort();
+  const upstream = spawn(tool("anvil"), ["--port", String(upstreamPort), "--silent"], { stdio: "ignore" });
+  t.after(() => upstream.kill("SIGKILL"));
+  for (let i = 0; !(await serving(upstreamPort)); i++) {
+    assert.ok(i < 100, "the upstream anvil started");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const port = await freePort();
+  const script = join(import.meta.dirname, "..", "ops", "smoke-desk.ts");
+  const parent = spawn("/bin/sh", ["-c", `"${process.execPath}" --disable-warning=ExperimentalWarning "${script}" & echo $! ; wait`], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: `http://127.0.0.1:${upstreamPort}`, FORK_PORT: String(port), ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "ignore"] });
+  const pid = Number(await new Promise<string>((resolve) => parent.stdout.once("data", (chunk) => resolve(String(chunk)))));
+  const alive = (id: number) => {
+    try {
+      process.kill(id, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  t.after(() => alive(pid) && process.kill(pid, "SIGKILL"));
+  for (let i = 0; !(await serving(port)); i++) {
+    assert.ok(i < 200, "the smoke desk's fork started");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  parent.kill("SIGKILL");
+  for (let i = 0; alive(pid) || (await serving(port)); i++) {
+    assert.ok(i < 50, "the script and its fork stopped within five seconds of its parent");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+});

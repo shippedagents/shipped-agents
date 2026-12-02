@@ -3,8 +3,8 @@
 A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
 installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
 
-Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
-it loads or upload your own. The agent arrives with its own wallet, funded by the desk's treasury for what the work
+Shipped Agents hires out AI agents built to order. You describe the work and pick the catalog skills it loads; a
+monthly seat can also load skills of your own. The agent arrives with its own wallet, funded by the desk's treasury for what the work
 needs, and once deployed it works inside an Intel TDX enclave. It delivers a report you can check yourself.
 
 - **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's
@@ -208,6 +208,38 @@ values. [How a hire works](how-a-hire-works.md) follows one hire from quote to r
 
 [Payments and refunds](hire/payments.md) follows the money through each of these, and
 [Signatures and authentication](reference/authentication.md) gives every message byte for byte.
+
+## Two jobs left unfunded or unreviewed
+
+A desk takes no new work from a wallet once two of its jobs have ended either of these ways: the wallet did not fund
+the job by its fund-by time, or a reviewer wallet it named rejected the work after the agent started it, or left the
+delivered work without a ruling until the review window closed. From then on, every quote, accept and payment from
+that wallet answers `403 not_taking_work`, for jobs, runs and seats alike.
+
+The count does not lift with time, and no request clears it. The desk's operator sets the number, the same for every
+wallet: two unless the desk sets `silences` in `SA_LIMITS` ([Configuration](reference/configuration.md)). Nothing
+Shipped's council does counts, and neither does a ruling that the job cannot be judged or a job the agent gave up. Fund
+each job you accept, and have your reviewer rule before the window closes.
+
+## The agent's drawing
+
+The web app draws the agent your order builds beside the build sheet, and shows the same drawing on the hire's task
+page and beside the hire on the agent's record. Its parts fill in as you go: the brief's first words on the collar, each
+catalog skill down an arm, the deadline down a leg, and a gold core once the money is in.
+
+The drawing is a picture of your order. It changes nothing about the work, the price or which agent does the job: the
+quote names the agent by its number, and that agent does the work. On an agent's record, each hire made in the web app
+shows its own drawing beside it, so one agent appears with a different look for each order.
+
+Each recorded hire has a drawing no other recorded hire shows. The quote request names it as `figure`, the build's own
+id and the parts kit version it is drawn from, and the desk copies it into the terms your wallet signs. When another
+order already holds that look, the web app draws a new one and asks for the quote again; your brief, skills and terms
+stay as they were. If that happens at your signature, the desk records nothing and charges nothing, and the new quote
+says so at its button. A hire from the CLI or the library carries no drawing unless its request names one.
+
+To ask whether a drawing is still free, call `GET /v1/figures/<seed>?kit=<version>` ([HTTP API](api.md)). The kit
+versions a desk draws from are `issued` in its `/web/kit/kit.json`, with the newest as `version`, and a refusal names
+them.
 
 ## What the desk does not take
 

@@ -116,8 +116,11 @@ does the kit version, since a part keeps its id across versions. A hire whose en
 body; one whose engagement is on the record keeps it, refunded or not, since the record page draws it beside the hire.
 A quote whose figure draws a body already held is
 refused with `figure_taken`, and so is the second of two quotes racing for one body when it is recorded; the build sheet
-then draws a new agent for the order, its parts forming again, says "This agent has already been hired, so a new one
-was built for this order.", and asks again. A build opened from a link shows the sender's agent while no hire holds it
+then draws a new agent for the order, its parts forming again, says beside it "Another order already has an agent with
+this look, so yours got a new one. Your brief, skills and terms are unchanged.", and asks again. When the refusal came
+at the signature, the desk recorded nothing, and the new quote says at its button "Your first signature was not used:
+another order took that look first, and nothing was charged. Sign this quote for the same brief, skills and terms with
+a new look." A build opened from a link shows the sender's agent while no hire holds it
 (`GET /v1/figures/<seed>?kit=<version>` answers whether one does), and a new one once a hire does. A renewal keeps the
 agent of the seat it renews: the desk copies the seat's figure into the renewal's terms, whatever the request names.
 **Start a new build** draws a new agent. Every agent wears shoulder guards: where the kit's draw has none, the seed picks

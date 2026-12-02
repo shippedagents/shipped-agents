@@ -221,7 +221,7 @@ async function endedTwice(outcome: Outcome, reviewer: "wallet" | "council", ip: 
 test("rejections by a reviewer wallet the client named count toward its limit", async () => {
   const refused = await endedTwice("rejected", "wallet", 110);
   assert.equal(refused.status, 403);
-  assert.equal(((await refused.json()) as { detail: string }).detail, "This wallet has 2 jobs that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it.");
+  assert.equal(((await refused.json()) as { detail: string }).detail, "This wallet has 2 jobs it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with 2, and the count does not lift with time. Nothing was charged.");
 });
 
 test("rejections by Shipped's council never count against the client", async () => {
@@ -390,7 +390,7 @@ test("a wallet has to hold what its jobs still need to be funded, and jobs it le
   d.store.tasks.move(id, "awaiting_funds", "refunded", { outcome: "unfunded" });
   const refused = await d.post("/v1/quotes", run(client.address), {}, "198.51.100.94");
   assert.equal(refused.status, 403);
-  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling\./);
 });
 
 test("a job whose agent stays short of what opening it takes fails and says the agent was short", async () => {

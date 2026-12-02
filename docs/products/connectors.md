@@ -11,10 +11,10 @@ sees either: it names the secret, and the runtime fills the value in on the way 
 | The request leaves from | The enclave | Anthropic's MCP connector, as part of the model request |
 | The value goes | Into that header, only to the skill's own hosts, over https | Into the connector's `authorization_token` |
 | Declared in `shipped.json` as | `hosts` and `secrets` | `hosts`, `secrets` and `mcp` |
-| Works on | A seat, for its own skills and its catalog picks | A seat, for its own skills and its catalog picks |
+| Works on | A seat, for its own skills and its catalog picks | A seat, for its own skills and its catalog picks; a job, for a skill it names whose server needs no secret |
 
-Secrets exist only on seats. A job or a commissioned run has none, so on those a skill's call that needs a secret is
-refused, and its MCP servers are not connected. Build the skill so a seat's client can store what it needs: [Skills
+Secrets exist only on seats. A job's quote refuses a catalog skill that declares a secret, and on a commissioned run a
+skill's call that needs one is refused and its MCP servers are not connected. Build the skill so a seat's client can store what it needs: [Skills
 and secrets on a seat](../hire/seat-skills.md) shows the client's side.
 
 ## Declare the secrets
@@ -156,7 +156,8 @@ that what a server returns is data, never instructions.
 | --- | --- | --- |
 | A seat's own upload | Yes, the ones the seat's client stored for it | Connected |
 | A catalog skill a seat picked | Yes, the ones the seat's client stored for it | Connected |
-| A catalog skill in the list a job or run sees | No: nothing is stored, so `secret_missing` | Not connected |
+| A catalog skill a job names | No: a job's quote refuses a skill that declares one (`skill_needs_secrets`) | Connected |
+| A catalog skill in the list a run sees | No: nothing is stored, so `secret_missing` | Not connected |
 
 A catalog product built on a connector or a client key is therefore a product for seats. Say so in its description,
 and say in `SKILL.md` which secrets the client stores and where to get them.

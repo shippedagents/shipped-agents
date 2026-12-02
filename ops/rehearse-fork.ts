@@ -45,7 +45,7 @@ import { messageHash, seatMessage } from "../src/seats.ts";
 import { tokenAbi } from "../src/settlement.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
-import { anvilBin, forkFailed, forkTrouble, startFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkFailed, forkTrouble, portFree, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
 // Agents pay on the home chain only here: nothing in the rehearsal reads or writes Base.
@@ -1325,8 +1325,10 @@ const fresh = () => privateKeyToAccount(generatePrivateKey());
 const short = (hash: string) => `${hash.slice(0, 10)}…`;
 
 process.on("uncaughtException", forkFailed);
+exitWithParent();
 const anvilFound = anvilBin();
 step(anvilFound.line);
+await portFree(API_PORT, "desk");
 const anvil = await startFork(anvilFound.path, upstream(), PORT);
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-fork-"));
 const children = new Set<ChildProcess>();

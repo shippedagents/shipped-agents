@@ -141,7 +141,9 @@ test("a figure at a kit version the desk never issued is refused at the quote, a
     const { error, detail } = await errorOf(res);
     assert.equal(error, "figure_unknown");
     assert.equal(detail, `This desk draws agents from parts kit version ${KIT.issued.join(", ")}, not version ${version}. Ask again with a figure it can draw, or with none.`);
-    assert.equal((await d.request(`/v1/figures/${unissued.seed}?kit=${version}`)).status, 404, `version ${version}`);
+    const free = await d.request(`/v1/figures/${unissued.seed}?kit=${version}`);
+    assert.equal(free.status, 404, `version ${version}`);
+    assert.equal((await errorOf(free)).detail, `This desk cannot draw that figure. Give the seed as a lowercase UUID and kit as a parts kit version it draws from: ${KIT.issued.join(", ")}.`, "the refusal names the versions to ask with");
   }
   assert.equal((await d.request(`/v1/figures/not-a-seed?kit=${KIT.version}`)).status, 404);
 });

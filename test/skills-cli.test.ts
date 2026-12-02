@@ -44,7 +44,7 @@ test("through npm run cli, a relative path is read from the folder npm was run i
   }
 });
 
-test("skills init writes a skill that passes the checker without a warning", async (t) => {
+test("skills init writes a skill that passes the checker, with one warning until its description is the skill's own", async (t) => {
   const io = capture(t);
   const target = join(dir(), "acme-prices");
   assert.equal(await skillsMain(["init", target]), 0);
@@ -58,8 +58,11 @@ test("skills init writes a skill that passes the checker without a warning", asy
   assert.match(io.out(), /then run npm run cli -- skills check /);
   const result = checkSkill(readDir(target), { folder: "acme-prices" });
   assert.deepEqual(result.problems, []);
-  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.warnings.map((w) => [w.rule, w.line, w.message]), [["template-unedited", 3, "The description is still the template's. Say what this skill does and when an agent should use it: agents pick skills by this line."]]);
   assert.equal(result.manifest?.name, "acme-prices");
+  const skill = join(target, "SKILL.md");
+  writeFileSync(skill, readFileSync(skill, "utf8").replace(/description: >-\n(  .*\n)+/, "description: Buys daily closing prices from Acme's API. Use it when the brief asks for prices over days.\n"));
+  assert.deepEqual(checkSkill(readDir(target), { folder: "acme-prices" }).warnings, [], "an edited description clears it");
 
   assert.equal(await skillsMain(["init", target]), 1);
   assert.match(io.err(), /already exists and is not an empty folder/);
@@ -130,4 +133,10 @@ test("both example skills pass the checker without a warning", () => {
   const connected = checkSkill(readDir(join(EXAMPLES, "crm-lookup"))).manifest!;
   assert.deepEqual(connected.mcp.map((m) => [m.name, m.secret, m.tools]), [["crm", "CRM_MCP_TOKEN", ["search_contacts", "get_contact"]]]);
   assert.deepEqual(connected.secrets, ["CRM_API_KEY", "CRM_MCP_TOKEN"]);
+});
+
+test("a mistyped skills command is named, with where to read the right ones", async (t) => {
+  const io = capture(t);
+  assert.equal(await skillsMain(["chek", "."]), 2);
+  assert.equal(io.err(), "There is no skills command chek. Run npm run cli -- skills --help.");
 });

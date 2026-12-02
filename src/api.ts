@@ -367,7 +367,11 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const seed = c.req.param("seed");
     const kit = Number(c.req.query("kit"));
     const taken = desk.figureTaken({ seed, kit });
-    if (taken === null) throw new DeskError(404, "figure_unknown", "This desk cannot draw that figure. Give the seed as a lowercase UUID and kit as a parts kit version it holds.");
+    if (taken === null) {
+      const kits = desk.figureKits();
+      if (kits) throw new DeskError(404, "figure_unknown", `This desk cannot draw that figure. Give the seed as a lowercase UUID and kit as a parts kit version it draws from: ${kits.join(", ")}.`);
+      throw new DeskError(404, "figure_unknown", "This desk draws no agents' figures.");
+    }
     return c.json({ seed, kit, taken });
   });
 
