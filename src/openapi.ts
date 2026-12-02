@@ -137,7 +137,7 @@ export const ROUTES: Route[] = [
       402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
-      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken). Nothing was charged."),
+      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken), or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged."),
       410: problem("The quote expired."),
       ...takenUp,
       422: problem("The brief was declined. Nothing was charged."),

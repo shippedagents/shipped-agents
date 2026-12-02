@@ -112,6 +112,7 @@ test("staging is refused for files the terms do not name, for a paid or lapsed q
   assert.ok(tooMuch.status === 413 || tooMuch.status === 422, `over 2 MB in all: ${tooMuch.status}`);
   assert.deepEqual(stagedFiles(q.quoteId), [], "nothing refused is kept");
 
+  assert.equal((await stage(q.quoteId, notes.bundle)).status, 201);
   await pay(client, q);
   assert.deepEqual(await refused(q.quoteId, notes.bundle), [409, "quote_paid"]);
   const lapsing = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
@@ -119,20 +120,25 @@ test("staging is refused for files the terms do not name, for a paid or lapsed q
   assert.deepEqual(await refused(lapsing.quoteId, notes.bundle), [410, "quote_expired"]);
 });
 
-test("what was staged loads when the seat is recorded, is shown to its holder only, and a skill that never arrived says so", async () => {
+test("what was staged loads when the seat is recorded, is shown to its holder only, and a seat is not paid for before every skill it names is sent", async () => {
   const client = await d.client(20_000_000n);
   const notes = folder(client, "price-notes");
   const other = folder(client, "crm-notes");
   const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }, { name: "crm-notes", hash: other.hash }]);
   assert.equal((await stage(q.quoteId, notes.bundle)).status, 201);
+  const before = await d.balance(client.address);
+  const refused = await d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await refused.json(), { error: "skills_not_staged", detail: `This seat's terms name crm-notes, and the desk has not been sent its files. Send them with POST /v1/quotes/${q.quoteId}/skills, or ask for a new quote without them. Nothing was charged.` });
+  assert.equal(await d.balance(client.address), before, "nothing was charged");
+  assert.equal((await stage(q.quoteId, other.bundle)).status, 201);
   const { agentId } = await pay(client, q);
   d.staged.sweep();
   assert.deepEqual(stagedFiles(q.quoteId), [], "loaded, the sealed copy is dropped once the opening has committed");
   const res = await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(client, agentId) });
   const { skills } = (await res.json()) as { skills: { name: string; source: string; hash: string; state: string; reason: string | null }[] };
-  assert.deepEqual(skills.map((s) => [s.name, s.source, s.state]), [["price-notes", "upload", "loaded"], ["crm-notes", "upload", "refused"]]);
-  assert.equal(skills[0]!.hash, notes.hash);
-  assert.match(skills[1]!.reason!, /never reached the desk before the seat was recorded\. Upload the folder from the seat console's Skills tab\./);
+  assert.deepEqual(skills.map((s) => [s.name, s.source, s.state]).sort(), [["crm-notes", "upload", "loaded"], ["price-notes", "upload", "loaded"]]);
+  assert.equal(skills.find((s) => s.name === "price-notes")!.hash, notes.hash);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
   const stranger = privateKeyToAccount(generatePrivateKey());
   assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(stranger, agentId) })).status, 403, "only the holder reads it");

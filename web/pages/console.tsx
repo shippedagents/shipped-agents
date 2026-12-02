@@ -336,8 +336,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   /**
    * After the engagement is signed and before it is paid, the seat's own skills named in its terms go to the desk,
-   * staged against the quote. A skill whose files this tab no longer holds is left for the seat console; anything else
-   * that fails stops the payment, and Try again sends it again from the signature.
+   * staged against the quote. A skill whose files this tab no longer holds is not sent, and the desk then refuses the
+   * payment naming it; anything that fails stops the payment, and Try again sends it again from the signature.
    */
   const stage = async (h: Hire) => {
     for (const u of h.quote.terms.uploads ?? []) {

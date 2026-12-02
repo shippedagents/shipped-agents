@@ -159,7 +159,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const usage = seatUsage({ store, books, runs: runUsage, till, settings: config.seats, log });
   const wipers: Wiper[] = [];
   const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: w.reads, reader: w.reader, endEngagement: (id) => w.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, kit });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, kit, unstaged: (quoteId) => staged.unstaged(quoteId) });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];

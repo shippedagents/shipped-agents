@@ -87,6 +87,11 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
   return {
     status,
 
+    /** The skills of the client's own a seat quote names whose files have not been staged. */
+    unstaged(quoteId: string): string[] {
+      return status(quoteId).filter((s) => s.state === "missing").map((s) => s.name);
+    },
+
     /** Takes one skill's bundle for a seat quote that names it, checked as at any install. */
     stage(quoteId: string, bundle: unknown) {
       const found = termsOf(quoteId);

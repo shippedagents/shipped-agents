@@ -106,12 +106,14 @@ export interface DeskDeps {
   run?: { maxSeconds: number; margin: number };
   /** The parts kit agents' figures are drawn from, to tell one order's agent from another's; none without a web build. */
   kit?: () => Kit | null;
+  /** The client's own skills a seat quote names whose files the desk has not been sent. */
+  unstaged?: (quoteId: string) => string[];
 }
 
 /** Said when the body a quote's figure draws is shown by another recorded hire already. */
 const FIGURE_TAKEN = "Another recorded hire already has an agent with this body, and no two recorded hires share one. Nothing was recorded or charged. Draw a new agent for this order and ask again.";
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), kit = () => null }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), kit = () => null, unstaged = () => [] }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -462,6 +464,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
     } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
     if (row.figure && store.figures.holder(row.figure)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
+    // The terms name exactly the files the seat loads, so it is never paid for with some of them missing.
+    const unsent = row.product === "seat" ? unstaged(quoteId) : [];
+    if (unsent.length) throw new DeskError(409, "skills_not_staged", `This seat's terms name ${unsent.join(", ")}, and the desk has not been sent ${unsent.length === 1 ? "its files" : "their files"}. Send them with POST /v1/quotes/${quoteId}/skills, or ask for a new quote without them. Nothing was charged.`);
     await screened(JSON.parse(row.terms) as Terms);
     return null;
   }

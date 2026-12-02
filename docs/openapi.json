@@ -5056,7 +5056,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken). Nothing was charged.",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken), or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.",
             "content": {
               "application/json": {
                 "schema": {
