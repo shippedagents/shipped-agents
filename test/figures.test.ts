@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { CallsError } from "@shippedcalls/sdk";
 import { agentOf } from "../src/figure/agent.ts";
 import { bodyOf } from "../src/figure/claim.ts";
 import type { Kit } from "../src/figure/kit.ts";
@@ -8,11 +9,12 @@ import { deskWorld, KIT, until, type DeskWorld, type Jobs } from "./desk-world.t
 
 let d: DeskWorld;
 let kit: Kit = KIT;
+let poolId: string;
 const opened: unknown[] = [];
 
 before(async () => {
   d = await deskWorld({ kit: () => kit });
-  const poolId = await d.addAgent("pool");
+  poolId = await d.addAgent("pool");
   await d.mint(d.store.agents.get(poolId)!.wallet as `0x${string}`, 50_000_000n);
   const jobs: Jobs = {
     open: async (input: never) => {
@@ -162,4 +164,41 @@ test("a seat paid over x402 takes its agent as it is recorded, and a second paym
   assert.equal((await errorOf(second)).error, "figure_taken");
   assert.equal(await d.balance(b.address), before, "nothing was charged");
   assert.equal(d.store.tasks.forQuote(qb.quoteId), undefined);
+});
+
+test("a hire whose engagement was never recorded frees its agent, so the same build gets it back; a hire on the record keeps it", async () => {
+  const lost = figure();
+  const open = d.w.deskWrites.openEngagement;
+  d.w.deskWrites.openEngagement = async () => Promise.reject(new Error("the RPC is down"));
+  try {
+    const { quote, res } = await hire(lost);
+    assert.equal(res.status, 202, "accepted, the engagement still to be recorded");
+    assert.ok(!(await free(lost)), "held while its engagement is being recorded");
+    // The signature's deadline passes before the engagement lands: the hire fails without reaching the record.
+    await d.travel(3_700);
+    d.w.deskWrites.openEngagement = open;
+    await d.desk.tick();
+    const task = d.store.tasks.forQuote(quote.quoteId)!;
+    assert.deepEqual([task.state, task.engagement_id], ["failed", null]);
+    assert.ok(await free(lost), "freed: nothing of this hire is on the record");
+    const retry = await hire(lost);
+    assert.equal(retry.res.status, 201, "the client's retry with the same build gets its agent");
+  } finally {
+    d.w.deskWrites.openEngagement = open;
+  }
+
+  // Shipped refuses to open the job after its engagement is recorded: the hire is on the record, and keeps its agent.
+  const kept = figure();
+  const jobs = d.jobs.get(poolId)!;
+  d.jobs.set(poolId, { open: async () => Promise.reject(new CallsError("The registry refused the deadline.", "InvalidDeadline")) });
+  try {
+    const { quote, res } = await hire(kept);
+    assert.equal(res.status, 503);
+    const task = d.store.tasks.forQuote(quote.quoteId)!;
+    assert.equal(task.state, "failed");
+    assert.ok(task.engagement_id, "its engagement is on the record");
+    assert.ok(!(await free(kept)), "so it keeps its agent");
+  } finally {
+    d.jobs.set(poolId, jobs);
+  }
 });

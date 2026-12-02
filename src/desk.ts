@@ -716,6 +716,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   async function failOpening(task: TaskRow, reason: string) {
     const refund = store.tx(() => {
       if (!store.tasks.move(task.id, "opening", "failed", { error: reason })) return undefined;
+      // A hire that never reached the record frees its agent; one whose engagement is on chain keeps it, as its record shows.
+      if (!store.tasks.get(task.id)!.engagement_id) store.figures.release(task.id);
       const decided = task.product === "job" ? null : till.decide(task.id, "refund", reason);
       if (decided) store.tasks.update(task.id, { error: `${reason}${refundLine(decided)}` });
       return decided;

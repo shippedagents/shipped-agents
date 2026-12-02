@@ -112,7 +112,9 @@ moment (`figure` in `sa:build:console`). The quote request carries both, the des
 the engagement signs, and the task page and the agent's record page draw the hire's agent from the terms. When a hire
 is recorded, the desk stores the hash of the body its agent shows (the build and the seven body parts, by part id), in
 the same transaction that records the hire. The fittings stay out of it, since a hire with no skills shows none, and so
-does the kit version, since a part keeps its id across versions. A quote whose figure draws a body already held is
+does the kit version, since a part keeps its id across versions. A hire whose engagement was never recorded frees its
+body; one whose engagement is on the record keeps it, refunded or not, since the record page draws it beside the hire.
+A quote whose figure draws a body already held is
 refused with `figure_taken`, and so is the second of two quotes racing for one body when it is recorded; the build sheet
 then draws a new agent for the order, its parts forming again, says "This agent has already been hired, so a new one
 was built for this order.", and asks again. A build opened from a link shows the sender's agent while no hire holds it
