@@ -20,7 +20,7 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin, forkFailed, startFork } from "./anvil.ts";
+import { anvilBin, forkFailed, forkTrouble, startFork, watchFork } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
@@ -42,6 +42,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 process.on("uncaughtException", forkFailed);
 step(ANVIL.line);
 const anvil = await startFork(ANVIL.path, upstream, PORT);
+watchFork(PORT, (answer) => console.log(forkTrouble(answer)));
 const children = [anvil];
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
 process.on("exit", () => {

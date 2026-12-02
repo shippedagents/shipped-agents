@@ -1080,6 +1080,24 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await context.close();
 });
 
+it("a job the registry will not open on its recorded engagement says why and offers a new quote, never the spent signature again", async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = await world.wallet();
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillJob(page, { title: "Market scan (refused at opening)", reviewer: reviewer.account.address });
+  await getQuote(page);
+  await reviewAndSign(page);
+  const review = page.locator("#step-review-body");
+  const notice = review.getByRole("alert").filter({ hasText: "The job could not be opened" });
+  await notice.getByText("Shipped would not open the job: The deadline has to be at least ten minutes away and within three years. Ask for a new quote.").waitFor({ timeout: 20_000 });
+  await notice.getByRole("button", { name: "Ask again" }).waitFor();
+  assert.equal(await review.getByRole("button", { name: "Continue", exact: true }).count(), 0, "nothing offers to send the spent signature again");
+  const kept = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("sa:hire:")).length);
+  assert.equal(kept, 0, "the spent hire is not kept to continue later");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("a link changes the build only when the client chooses: an empty build shows what the link set, a build with anything in it is asked, and a link sets only its own product's terms", async () => {
   const stranger = privateKeyToAccount(generatePrivateKey()).address;
   const { page, problems, context } = await world.open();

@@ -11,7 +11,7 @@
 // stand-in shop's to ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits.
 // ANVIL_BIN names the anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641) is the
 // fork's port and the desk's is the next one. An RPC that refuses or does not answer while the fork starts stops it
-// within a minute, with one line that says so.
+// within a minute, with one line that says so, and the desk's log says when the fork has gone stale.
 //
 // With SA_RPC_URL set it starts no fork and reads every setting from the environment, as src/bin/desk.ts does: that is
 // how ops/smoke-desk.ts --scripted and the rehearsal's crash scenario start it. SCRIPTED_SHOP then names the wallet the
@@ -29,7 +29,7 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { anvilBin, forkFailed, startFork } from "./anvil.ts";
+import { anvilBin, forkFailed, startFork, watchFork } from "./anvil.ts";
 import { deskLog, scriptedWork } from "./scripted.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -110,6 +110,8 @@ async function ownFork() {
   });
   const log = deskLog();
   const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
+  // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first.
+  watchFork(port, (answer) => log.warn("fork: an unused address cannot be read", { error: answer }));
 
   // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list. A seat agent
   // is listed only once a client holds it, so each one also gets a float when it appears: a reader's first message

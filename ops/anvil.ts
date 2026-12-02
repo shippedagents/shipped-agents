@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { scrub } from "../src/log.ts";
@@ -21,6 +22,9 @@ const FORK_START_SECONDS = 60;
 
 const AGAIN = "Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet RPC endpoint.";
 
+/** What anvil passes on when its RPC no longer serves the state of the block the fork started from. */
+const STALE = /historical state \S* ?is not available|missing trie node/i;
+
 /** The fork did not start: the message is the one line a script prints. */
 class ForkError extends Error {}
 
@@ -30,7 +34,7 @@ class ForkError extends Error {}
  * serves. Never the body of the answer, nor the URL anvil quotes with it: that can carry a key. Null for anything else.
  */
 export function forkTrouble(text: string): string | null {
-  if (/historical state \S* ?is not available|missing trie node/i.test(text)) return "The fork has gone stale: its RPC no longer serves the state of the block it was forked from. Restart it to fork from the latest block.";
+  if (STALE.test(text)) return "The fork has gone stale: its RPC no longer serves the state of the block it was forked from, so the fork cannot read anything it has not read already, and new jobs fail to open. Start it again to fork from the latest block, or set FORK_RPC_URL to an archive endpoint.";
   const status = /HTTP error (\d{3}) with body/.exec(text)?.[1];
   if (status) return `The fork's RPC refused a request with HTTP ${status} instead of a JSON-RPC answer. ${AGAIN}`;
   if (/error sending request/.test(text)) return `The fork's RPC could not be reached. ${AGAIN}`;
@@ -61,6 +65,24 @@ export async function startFork(bin: string, upstream: string, port: number, { s
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+}
+
+/**
+ * Asks the fork every `seconds` for the balance of an address nobody has used, which it has to read from its RPC, and
+ * calls `stale` with the answer, once, when the RPC no longer serves the fork's block. A public endpoint keeps a
+ * block's state for a few thousand blocks, about ten minutes on Robinhood Chain, so this says so before a hire fails on it.
+ */
+export function watchFork(port: number, stale: (answer: string) => void, { seconds = 30 } = {}): () => void {
+  const timer = setInterval(async () => {
+    const address = `0x${randomBytes(20).toString("hex")}`;
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] });
+    const answer = await fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(20_000) }).then((res) => res.text(), () => "");
+    if (!STALE.test(answer)) return;
+    clearInterval(timer);
+    stale(answer);
+  }, seconds * 1000);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 /** A fork script's uncaughtException handler: one line when the fork or its RPC is the trouble, the error otherwise. */

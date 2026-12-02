@@ -60,10 +60,16 @@ No anvil runs at <path> (<source>). Set ANVIL_BIN to an anvil binary; 1.5.1 is t
 ```
 
 The fork reads Robinhood Chain from its public RPC endpoint while it runs, so keep a network connection. That endpoint
-serves recent state only. Once the block a fork started from is too old for it, anything that needs state the fork has
-not read yet fails, such as a new wallet's balance, and the desk answers "Something went wrong on our side. Try again in
-a minute." On the scripted desk shown below, that began about twenty minutes after the fork started. Start the desk
-again for a fresh fork, or set `FORK_RPC_URL` to an archive endpoint.
+keeps the state of recent blocks only, about ten minutes' worth at the rate Robinhood Chain makes blocks today, and less
+when it is busier. Once the block a fork started from is older than that, anything that needs state the fork has not
+read yet fails: a new wallet's balance, or a new job on Shipped's registry, which the desk then tries again for a while
+before it gives the job up. The desk's log says so at the time, under its own line:
+
+```text
+The fork has gone stale: its RPC no longer serves the state of the block it was forked from, so the fork cannot read anything it has not read already, and new jobs fail to open. Start it again to fork from the latest block, or set FORK_RPC_URL to an archive endpoint.
+```
+
+Start the desk again for a fresh fork, or set `FORK_RPC_URL` to an archive endpoint, which keeps every block's state.
 
 ## Get the code
 
