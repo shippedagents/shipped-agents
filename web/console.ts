@@ -9,6 +9,8 @@ import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, 
 import { dateTime, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
+import { isSeed } from "../src/figure/kit.ts";
+import { KIT_ISSUED, KIT_VERSION } from "../src/figure/version.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -43,12 +45,40 @@ export interface Build {
   quoteId: string | null;
   /** Steps the client has confirmed or tried to leave: their problems show from then on. */
   confirmed: StepKey[];
+  /**
+   * The agent this build draws: the draft's id, which seeds it, and the parts kit's version, pinned when the draft
+   * began so a later kit never changes it. Carried into the quote and its terms, so the hire shows the same agent.
+   */
+  figure: DraftFigure | null;
+}
+
+export interface DraftFigure {
+  id: string;
+  kit: number;
 }
 
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, check: null, quoteId: null, confirmed: [] };
+  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, check: null, quoteId: null, confirmed: [], figure: null };
+};
+
+/** A new draft id: a version 4 UUID from the browser's random source, which every page has, secure or not. */
+export function draftId(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** The build with its agent: the one it has, or a new draft id at the current kit version. */
+export const withFigure = (b: Build): Build => (b.figure ? b : { ...b, figure: { id: draftId(), kit: KIT_VERSION } });
+
+/** A draft's figure as stored or sent: a lowercase UUID and a kit version the kit issued. Anything else draws anew. */
+export const draftFigureOf = (raw: unknown): DraftFigure | null => {
+  const f = raw as Partial<DraftFigure> | null;
+  return f && typeof f === "object" && isSeed(f.id) && KIT_ISSUED.includes(f.kit as number) ? { id: f.id, kit: f.kit as number } : null;
 };
 
 /** A catalog skill as the client chose it: its catalog version and that version's skill hash. */
@@ -158,6 +188,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
     check: restoreCheck(r.check),
     quoteId: typeof r.quoteId === "string" && UUID.test(r.quoteId) ? r.quoteId : null,
     confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
+    figure: draftFigureOf(r.figure),
   };
 }
 
@@ -306,17 +337,20 @@ export function nextStep(from: StepKey, build: Build, problems: Record<StepKey, 
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
 export function requestOf(build: Build, client: Address): QuoteInput {
-  if (build.product === "job") return jobRequest(jobForm(build), client, build.skills);
-  if (build.product === "run") return runRequest(runForm(build), client);
-  return seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting"));
+  const figure = build.figure ? { figure: { seed: build.figure.id, kit: build.figure.kit } } : {};
+  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...figure };
+  if (build.product === "run") return { ...runRequest(runForm(build), client), ...figure };
+  return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...figure };
 }
 
-/** True when a saved quote was asked for exactly this build, by this wallet. */
-export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify(a) === JSON.stringify(b);
+/** True when a saved quote was asked for exactly this build, by this wallet. The agent's figure is not a term. */
+export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ...a, figure: undefined }) === JSON.stringify({ ...b, figure: undefined });
 
 /** The build a request came from, so "Ask again" and "Change the details" reopen the console filled in. */
 export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build {
   const r = request as Record<string, unknown>;
+  const seeded = request.figure ? { id: request.figure.seed, kit: request.figure.kit } : null;
+  base = { ...base, figure: draftFigureOf(seeded) ?? base.figure };
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   if (request.product === "job") {
     const council = r.reviewer === "council";
@@ -391,6 +425,8 @@ const SKILL_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export interface Link {
   product: Product | null;
   skills: string[];
+  /** The agent the build drew, so whoever opens the link sees the same one. */
+  figure?: DraftFigure;
   job: Partial<Pick<Build["job"], "amount" | "deadline" | "reviewer" | "reviewerWallet" | "visibility">>;
   run: Partial<Pick<Build["run"], "payees" | "visibility">>;
 }
@@ -427,7 +463,8 @@ export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): L
     if (payees.length) run.payees = payees.join("\n");
     if (report) run.visibility = report;
   }
-  return { product, skills, job, run };
+  const figure = draftFigureOf({ id: q.get("figure"), kit: Number(q.get("kit")) });
+  return { product, skills, job, run, ...(figure ? { figure } : {}) };
 }
 
 /** The fragment that reopens this build: its product, skills and terms, and nothing it was written with. */
@@ -449,13 +486,17 @@ export function linkFor(build: Build): string {
     if (payees.length) q.set("payees", payees.join(","));
     q.set("report", build.run.visibility);
   }
+  if (build.figure && hasContent(build)) {
+    q.set("figure", build.figure.id);
+    q.set("kit", String(build.figure.kit));
+  }
   // Commas and colons stay readable in the address bar.
   return q.toString().replace(/%2C/g, ",");
 }
 
 /** A build as a link sets it: the product chosen, its skills added to the loadout, its terms set. */
-export function withLink(build: Build, { product, skills, job, run }: Link): Build {
-  return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))], job: { ...build.job, ...job }, run: { ...build.run, ...run } };
+export function withLink(build: Build, { product, skills, job, run, figure }: Link): Build {
+  return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))], job: { ...build.job, ...job }, run: { ...build.run, ...run }, ...(figure ? { figure } : {}) };
 }
 
 /** True once the client has put anything in the build, so a link may no longer change it without asking. */

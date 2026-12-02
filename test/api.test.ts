@@ -1,6 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { keccak256, stringToBytes } from "viem";
 import { WEBHOOK_MAX } from "../src/email.ts";
 import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskViewSchema } from "../src/hiring.ts";
@@ -47,6 +49,16 @@ test("every route the app serves is in the OpenAPI document, and nothing else is
   const doc = openapi(d.config) as { openapi: string; paths: Record<string, Record<string, { requestBody?: { content: Record<string, { schema: { oneOf?: unknown[] } }> } }>> };
   assert.equal(doc.openapi, "3.1.0");
   assert.equal(doc.paths["/v1/quotes"]!.post!.requestBody!.content["application/json"]!.schema.oneOf!.length, 3, "the quote body is the schema the desk parses");
+});
+
+test("the figures route requires its kit, and the figure codes are listed only on the routes that raise them", async () => {
+  const doc = openapi(d.config) as { paths: Record<string, Record<string, { parameters?: { name: string; in: string; required: boolean }[] }>> };
+  assert.deepEqual(doc.paths["/v1/figures/{seed}"]!.get!.parameters!.map((p) => [p.name, p.in, p.required]), [["seed", "path", true], ["kit", "query", true]]);
+  assert.equal((await d.request(`/v1/figures/${crypto.randomUUID()}`)).status, 404, "a request without its kit is not answered");
+  const errors = readFileSync(join(import.meta.dirname, "..", "docs", "reference", "errors.md"), "utf8");
+  const rows = (code: string) => errors.split("\n").filter((l) => l.startsWith(`| \`${code}\``)).map((l) => l.split(" | ").at(-1)!.replace(/ \|$/, ""));
+  assert.deepEqual(rows("figure_unknown").sort(), ["`GET /v1/figures/{seed}`", "`POST /v1/quotes`"]);
+  assert.deepEqual(rows("figure_taken"), ["`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`"]);
 });
 
 test("answers match their schemas exactly, so the document cannot drift from them", async () => {

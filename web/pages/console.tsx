@@ -5,11 +5,11 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, draftId, withFigure, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
-import { chainName, dateTime, plural, relative, short, usdg } from "../format.ts";
+import { chainName, date, dateTime, plural, relative, short, usdg } from "../format.ts";
 import { fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
@@ -17,7 +17,10 @@ import { useQuote } from "./hire.tsx";
 import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
 import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
-import { changeLine, figureOf, PARTS, partWords, type Figure } from "../figure.ts";
+import { changeLine, figureOf, fittingWords, PARTS, partWords, type Figure, type PartStatus } from "../figure.ts";
+import { AgentFigure, lookOf } from "../agent.tsx";
+import type { Piece } from "../../src/figure/layout.ts";
+import { KIT_VERSION } from "../../src/figure/version.ts";
 import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
@@ -44,9 +47,22 @@ type Offer = ReturnType<typeof arrival>["offer"];
 
 function startBuild(renew: string | null, fragment: string): { build: Build; offer: Offer } {
   const build = book().read(renew) ?? emptyBuild();
-  if (renew) return { build: { ...build, product: "seat", renew }, offer: null };
-  return arrival(build, fragment);
+  // A renewal keeps the agent of the seat it renews, when this browser hired that seat.
+  if (renew) return { build: withFigure({ ...build, product: "seat", renew, figure: seatFigure(renew) ?? build.figure }), offer: null };
+  const arrived = arrival(build, fragment);
+  return { ...arrived, build: withFigure(arrived.build) };
 }
+
+function seatFigure(agentId: string) {
+  const terms = savedIn(storage("localStorage"))
+    .hires()
+    .map((h) => h.quote.terms)
+    .find((t) => t.product === "seat" && t.agentId === agentId && t.figure);
+  return terms?.figure ? draftFigureOf({ id: terms.figure.seed, kit: terms.figure.kit }) : null;
+}
+
+/** The step whose answer brings each piece of the agent: its light lifts off the field answered there. */
+const STEP_OF: Record<Piece | "core", StepKey> = { head: "brief", torso: "brief", arms: "skills", shoulders: "skills", fitting: "skills", hips: "terms", legs: "terms", core: "wallet" };
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
 const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
@@ -71,7 +87,7 @@ const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} 
 const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
 
 export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
-  const { config, session, saved, navigate, anon } = useApp();
+  const { config, session, saved, navigate, anon, origin } = useApp();
   const now = useNow(30_000);
   const [arrived] = useState(() => startBuild(renew, fragment));
   const [build, setBuild] = useState<Build>(arrived.build);
@@ -80,7 +96,9 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const [phase, setPhase] = useState<Phase>("terms");
   const quote = useQuote((kept) => {
     setHire(kept);
-    update({ quoteId: kept.quote.quoteId });
+    // A renewal's terms carry its seat's agent, whatever this build drew.
+    const seat = kept.quote.terms.figure;
+    update({ quoteId: kept.quote.quoteId, ...(build.renew && seat ? { figure: draftFigureOf({ id: seat.seed, kit: seat.kit }) } : {}) });
     focusStep("review");
   });
   const skilled = takesSkills(build.product);
@@ -225,6 +243,53 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   // A brief the desk declines at signing is kept as its answer: the hire is dropped and step 02 shows why, in the same
   // words the check before signing uses, with the build open to change.
+  /**
+   * Another order has this build's agent: the build draws a new one, says so in one line, and asks again for the quote
+   * it was asking for, if any.
+   */
+  const [redrawn, setRedrawn] = useState(false);
+  const [askAgain, setAskAgain] = useState(false);
+  // Whether the quote asked last was "Hire it again", so asking again for a new agent asks the same way.
+  const again = useRef(false);
+  const redraw = (ask: boolean) => {
+    setBuild((b) => ({ ...b, figure: { id: draftId(), kit: KIT_VERSION }, quoteId: null }));
+    setRedrawn(true);
+    setAskAgain(ask);
+  };
+  useEffect(() => {
+    if (quote.error && problemOf(quote.error).code === "figure_taken") {
+      quote.retry();
+      redraw(true);
+    }
+  }, [quote.error]);
+  useEffect(() => {
+    if (!askAgain) return;
+    setAskAgain(false);
+    void askQuote(again.current);
+  }, [build.figure?.id]);
+  // A build opened from a link, or kept from before, may draw an agent another order has hired since.
+  useEffect(() => {
+    const f = build.figure;
+    if (!f || build.quoteId || build.seat || build.renew) return;
+    let live = true;
+    fetch(`${origin}/v1/figures/${f.id}?kit=${f.kit}`)
+      .then((r) => (r.ok ? (r.json() as Promise<{ taken: boolean }>) : null))
+      .then((answer) => {
+        if (live && answer?.taken) redraw(false);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [build.figure?.id]);
+  const retaken = (h: Hire) => {
+    saved.forget(h.quote.quoteId);
+    setHire(null);
+    setPhase("terms");
+    redraw(true);
+    focusStep("review");
+  };
+
   const declined = (h: Hire, detail: string) => {
     saved.forget(h.quote.quoteId);
     setHire(null);
@@ -233,7 +298,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     goTo("brief", "brief");
   };
 
-  const askQuote = async (again = false) => {
+  const askQuote = async (anew = false) => {
+    again.current = anew;
     update({ confirmed: STEPS.map((s) => s.key) });
     if (!readyToQuote(problems)) return;
     // The listing is read again as the quote is asked for: a skill updated since it was chosen is read before it is signed.
@@ -253,7 +319,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
       const request = requestOf(build, client);
       // The same build signed in another tab, or hired before, is never quoted again without the client saying so.
       const same = twinOf(saved.hires(), request);
-      if (same && !(same.taskId && again)) {
+      if (same && !(same.taskId && anew)) {
         setTwin(same);
         return null;
       }
@@ -277,7 +343,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const startNew = () => {
     book().drop(build);
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
-    setBuild(emptyBuild());
+    setBuild(withFigure(emptyBuild()));
+    setRedrawn(false);
     setHire(null);
     setPhase("terms");
     setOffer(null);
@@ -352,9 +419,26 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     hire: { signed: Boolean(hire?.signature), accepted: Boolean(hire?.taskId), paid: build.product === "job" ? Boolean(hire?.funded) : Boolean(hire?.taskId), active: seatActive },
     verdict: advice?.decision === "declined" ? "declined" : advice?.complete ? "accepted" : null,
     refused: checked && !checked.checked.ok ? checked.checked.name : null,
-    now,
   });
-  const strip = <FigureStrip figure={figure} />;
+  const [drawn, setDrawn] = useState(false);
+  const strip = <FigureStrip figure={figure} drawn={drawn && !wide} />;
+  // The words that ordered the parts, for the drawing to inscribe where it is large enough to read them.
+  const named = (id: string) => catalog.listings?.find((l) => l.id === id)?.name ?? id;
+  const words = {
+    collar: build.brief.trim().split(/\s+/).slice(0, 8).join(" "),
+    arms: figure.fittings.map((f) => (f.source === "catalog" ? named(f.skill) : f.skill)),
+    leg: build.product === "job" && build.job.deadline ? `Due ${date(build.job.deadline)}` : build.product === "seat" ? "One month" : undefined,
+  };
+  const agent = (
+    <>
+      {redrawn && (
+        <p class="agent-note" role="status">
+          This agent has already been hired, so a new one was built for this order.
+        </p>
+      )}
+      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />
+    </>
+  );
 
   const step = (key: StepKey, body: ComponentChildren) => {
     const meta = STEPS.find((s) => s.key === key)!;
@@ -395,70 +479,75 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   return (
     <div class="wrap page console-page">
-      <header class="page-head">
-        <span class="caps">Build sheet</span>
-        <h1 tabIndex={-1}>{title}</h1>
-        <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
-        <p class="field-hint copy">
-          <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills and the terms. Your brief stays in this browser.
-        </p>
-        {hasContent(build) &&
-          (clearing ? (
-            <div class="btn-row" role="group" aria-label="Start a new build">
-              <span class="field-hint">{hire?.signature ? "This tab's build is cleared. The signed hire stays listed here until it is finished." : "This tab's build is cleared, the brief included."}</span>
-              <Button size="sm" onClick={startNew}>
-                Clear it and start again
-              </Button>
-              <Button size="sm" kind="quiet" onClick={() => setClearing(false)}>
-                Keep it
-              </Button>
-            </div>
-          ) : (
-            <div class="btn-row">
-              <Button size="sm" kind="quiet" onClick={() => setClearing(true)}>
-                Start a new build
-              </Button>
-            </div>
-          ))}
-      </header>
-      {offer && <LinkOffer offer={offer} onUse={() => {
-        setBuild((b) => withLink(b, offer.link));
-        setOffer(null);
-      }} onKeep={() => setOffer(null)} />}
-      <Waiting hires={saved.hires().filter((h) => h.signature && !h.taskId && h.quote.quoteId !== build.quoteId)} kept={book().elsewhere(build)} onContinue={hasContent(build) ? null : (kept) => {
-        setBuild(kept);
-        setHire(kept.quoteId ? saved.hire(kept.quoteId) : null);
-        setOpen("review");
-      }} />
-      <EntryNotice build={build} />
-      {!wide && strip}
       <div class="split">
-        <ol class="build-sheet" aria-label="Build sheet">
-          {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
-          {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
-          {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
-          {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
-          {step("wallet", <WalletStep build={build} />)}
-          {step(
-            "review",
-            build.seat ? (
-              <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire?.quote.terms.uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
-            ) : (
-              <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
-                  saved.forget(h.quote.quoteId);
-                  setHire(null);
-                  setPhase("terms");
-                  update({ job: { ...build.job, deadline }, quoteId: null });
-                  focusStep("review");
-                }} onGoTo={goTo} onChange={(h, p, e) => {
-                  if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
-                  setHire(h);
-                  setPhase(p);
-                }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
-            ),
-          )}
-        </ol>
+        <div class="console-main">
+          <header class="page-head">
+            <span class="caps">Build sheet</span>
+            <h1 tabIndex={-1}>{title}</h1>
+            {!wide && agent}
+            <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
+            <p class="field-hint copy">
+              <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills, the terms and the agent drawn for them. Your brief stays in this browser.
+            </p>
+            {hasContent(build) &&
+              (clearing ? (
+                <div class="btn-row" role="group" aria-label="Start a new build">
+                  <span class="field-hint">{hire?.signature ? "This tab's build is cleared. The signed hire stays listed here until it is finished." : "This tab's build is cleared, the brief included."}</span>
+                  <Button size="sm" onClick={startNew}>
+                    Clear it and start again
+                  </Button>
+                  <Button size="sm" kind="quiet" onClick={() => setClearing(false)}>
+                    Keep it
+                  </Button>
+                </div>
+              ) : (
+                <div class="btn-row">
+                  <Button size="sm" kind="quiet" onClick={() => setClearing(true)}>
+                    Start a new build
+                  </Button>
+                </div>
+              ))}
+          </header>
+          {offer && <LinkOffer offer={offer} onUse={() => {
+            setBuild((b) => withLink(b, offer.link));
+            setOffer(null);
+          }} onKeep={() => setOffer(null)} />}
+          <Waiting hires={saved.hires().filter((h) => h.signature && !h.taskId && h.quote.quoteId !== build.quoteId)} kept={book().elsewhere(build)} onContinue={hasContent(build) ? null : (kept) => {
+            setBuild(withFigure(kept));
+            setHire(kept.quoteId ? saved.hire(kept.quoteId) : null);
+            setOpen("review");
+          }} />
+          <EntryNotice build={build} />
+          {!wide && strip}
+          <ol class="build-sheet" aria-label="Build sheet">
+            {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
+            {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
+            {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
+            {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
+            {step("wallet", <WalletStep build={build} />)}
+            {step(
+              "review",
+              build.seat ? (
+                <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire?.quote.terms.uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
+              ) : (
+                <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
+                    saved.forget(h.quote.quoteId);
+                    setHire(null);
+                    setPhase("terms");
+                    update({ job: { ...build.job, deadline }, quoteId: null });
+                    focusStep("review");
+                  }} onGoTo={goTo} onChange={(h, p, e) => {
+                    if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
+                    if (e instanceof DeskRefusal && e.code === "figure_taken") return retaken(h);
+                    setHire(h);
+                    setPhase(p);
+                  }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
+              ),
+            )}
+          </ol>
+        </div>
         <aside class="aside stack" aria-label="The agent and the build as drafted">
+          {wide && agent}
           {wide && strip}
           <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
         </aside>
@@ -1260,10 +1349,10 @@ const STATE_WORD: Record<Figure["state"], string> = { draft: "Not signed", pendi
 const TRACK_STATE = { absent: undefined, hollow: undefined, solid: "done", struck: "stopped" } as const;
 
 /**
- * The figure as a plain strip of its seven parts, with each one's state in words, the labels pinned to it, and a polite
- * line that says what changed. The form never waits on it.
+ * The figure as a plain strip of its seven parts and its fittings, with each one's state in words, the labels pinned to
+ * it, and a polite line that says what changed. The form never waits on it, and the drawing adds nothing to it.
  */
-function FigureStrip({ figure }: { figure: Figure }) {
+function FigureStrip({ figure, drawn }: { figure: Figure; drawn: boolean }) {
   const before = useRef<Figure | null>(null);
   const [line, setLine] = useState("");
   useEffect(() => {
@@ -1271,13 +1360,15 @@ function FigureStrip({ figure }: { figure: Figure }) {
     before.current = figure;
     if (said) setLine(said);
   }, [JSON.stringify(figure)]);
-  const { skills, wallet, network, deliverable } = figure.labels;
+  const { engagement, skills, wallet, network, deliverable } = figure.labels;
+  const fitted = figure.fittings.length;
+  const fitStatus: PartStatus = !fitted ? "absent" : figure.fittings.some((f) => f.status === "struck") ? "struck" : figure.fittings.some((f) => f.status === "hollow") ? "hollow" : "solid";
   return (
-    <section class="figure-slot figure-strip stack-sm" aria-labelledby="figure-title">
+    <section class={`figure-slot figure-strip stack-sm${drawn ? " visually-hidden" : ""}`} aria-labelledby="figure-title">
       <h2 id="figure-title" class="caps">
         The agent so far · {STATE_WORD[figure.state]}
       </h2>
-      <ol class="track" aria-label="Its seven parts">
+      <ol class="track" aria-label="Its seven parts and its fittings">
         {PARTS.map((p) => {
           const part = figure.parts[p.key];
           return (
@@ -1287,13 +1378,22 @@ function FigureStrip({ figure }: { figure: Figure }) {
             </li>
           );
         })}
+        <li data-state={TRACK_STATE[fitStatus]} data-status={fitStatus}>
+          <span class="bar" aria-hidden="true" />
+          <span>{fittingWords(figure)}</span>
+        </li>
       </ol>
       <dl class="figure-labels">
+        <div>
+          <dt>Engagement</dt>
+          <dd>{engagement ? PRODUCT_WORD[engagement] : "Not chosen yet"}</dd>
+        </div>
         <div>
           <dt>Skills</dt>
           <dd>
             {skills.catalog} of {skills.limit}
             {skills.own ? `, ${skills.own} of your own` : ""}
+            {fitted > skills.shown ? `, ${skills.shown} on the agent` : ""}
           </dd>
         </div>
         <div>

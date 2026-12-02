@@ -72,3 +72,13 @@ test("a job quote leaves time to fund it before its agent stops taking it, and t
   assert.equal(loadConfig({ ...DEV_PRICES, SA_WORKER_BOND_BPS: "2000" }).workerBondBps, 2_000);
   assert.equal(loadConfig({ ...DEV_PRICES, SA_DEADLINE_MARGIN_SECONDS: "600" }).minWorkSeconds, 3_000, "the default follows the run's margin");
 });
+
+test("the agent's figure a build drew goes into the terms unchanged, and only a lowercase draft id with a kit version passes", () => {
+  const figure = { seed: "3f6c2a1e-8b4d-4c7a-9e2f-0a1b2c3d4e5f", kit: 31 };
+  const q = buildQuote(job({ figure }), ctx);
+  assert.deepEqual(q.terms.figure, figure);
+  assert.match(q.document, /"figure":\{"kit":31,"seed":"3f6c2a1e-8b4d-4c7a-9e2f-0a1b2c3d4e5f"\}/, "the terms' hash covers it, so the engagement on chain does too");
+  assert.equal(buildQuote(job(), ctx).terms.figure, undefined, "a request that names none gets terms without one");
+  for (const run of [quoteRequest.parse({ product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make a first paid call, noting every step.", figure }), quoteRequest.parse({ product: "seat", client, brief: "Each week, list the new x402 sellers on Base with their prices.", figure })]) assert.deepEqual(buildQuote(run, ctx).terms.figure, figure);
+  for (const bad of [{ ...figure, seed: figure.seed.toUpperCase() }, { ...figure, kit: 0 }, { ...figure, kit: 1.5 }, { ...figure, extra: 1 }, { seed: "order-1", kit: 31 }]) assert.throws(() => job({ figure: bad }), Error, JSON.stringify(bad));
+});

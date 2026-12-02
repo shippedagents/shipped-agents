@@ -29,6 +29,14 @@ const skills = z
   .max(20, "Pick at most 20 skills.")
   .refine((list) => new Set(list).size === list.length, "Pick each skill once.")
   .default([]);
+/** The agent the client watched being built: the draft's id and the parts kit version, carried into the terms unchanged. */
+const figure = z
+  .strictObject({
+    seed: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "Give the figure's seed as a lowercase UUID."),
+    kit: z.number().int().min(1).max(65_535),
+  })
+  .optional()
+  .describe("The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.");
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
@@ -44,6 +52,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     visibility,
     ownPayees,
     skills,
+    figure,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -53,6 +62,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     brief,
     visibility,
     ownPayees,
+    figure,
   }),
   z.strictObject({
     product: z.literal("seat"),
@@ -69,6 +79,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
       .default([]),
     /** Renews a seat the client already holds. */
     agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
+    figure,
   }),
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
 
@@ -112,6 +123,8 @@ export interface Terms {
   renews?: string | null;
   /** A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded. Absent when it brings none. */
   uploads?: { name: string; hash: string }[];
+  /** The agent's figure as the client's build drew it: its seed and parts kit version. Absent when the request named none. */
+  figure?: { seed: string; kit: number };
   issuedAt: number;
   validUntil: number;
 }
@@ -214,8 +227,10 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[] }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; figure?: { seed: string; kit: number } | null }): Quote {
   const { config, now } = ctx;
+  // A renewal carries its seat's figure, whatever the request names.
+  const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
   const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config);
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
@@ -257,6 +272,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
     ...(request.product === "seat" && request.uploads.length ? { uploads: request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) } : {}),
+    ...(figure ? { figure: { seed: figure.seed, kit: figure.kit } } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
   };

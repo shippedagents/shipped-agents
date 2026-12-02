@@ -242,6 +242,7 @@ const ROUTES: Record<string, string> = {
 const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
   conflict: "Any route",
+  figure_unknown: "`GET /v1/figures/{seed}`",
   internal: "Any route",
   not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`",
   not_empty: "`POST /v1/ops/restore` on a running desk",
@@ -352,7 +353,10 @@ function failures(): Failure[] {
     const text = readFileSync(at(file), "utf8");
     for (const [pattern, read] of THROWN) {
       for (const m of text.matchAll(pattern)) {
-        const { status, code, raw } = read(m);
+        const { status, code, raw: thrown } = read(m);
+        // A detail held in a constant of the same file reads as the constant's text.
+        const named = /^([A-Z][A-Z0-9_]+)\b/.exec(thrown)?.[1];
+        const raw = named ? (new RegExp(`const ${named} = ("(?:[^"\\\\]|\\\\.)*")`).exec(text)?.[1] ?? thrown) : thrown;
         const reach = reachOf(file, text, m.index!);
         // A ShippedError carries no status: it reaches a caller only as an MCP tool's answer.
         if (status === 0 && reach !== "mcp") continue;
@@ -363,7 +367,14 @@ function failures(): Failure[] {
   return [...out, ...sdkFailures()].filter((f) => f.status >= 400 || f.status === 0);
 }
 
+/** Codes a file raises on fewer routes than the file serves, placed one by one. */
+const CODE_ROUTES: Record<string, string> = {
+  "src/desk.ts figure_taken": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`",
+  "src/desk.ts figure_unknown": "`POST /v1/quotes`",
+};
+
 function routesOf(f: Failure): string {
+  if (CODE_ROUTES[`${f.file} ${f.code}`]) return CODE_ROUTES[`${f.file} ${f.code}`]!;
   if (f.file === "src/api.ts") {
     const route = API_ROUTES[f.code];
     if (route === undefined) throw new Error(`ops/docs-reference.ts: src/api.ts answers ${f.code}; add it to API_ROUTES.`);

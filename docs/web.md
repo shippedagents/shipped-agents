@@ -13,7 +13,7 @@ the reader's own wallet.
 | `/hire` (`#product=job`, `run` or `seat`, `&skills=<id>,<id>`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms' addresses: each opens the build sheet on its product, or on the seat's renewal, and the address bar then shows the build sheet's own |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
-| `/tasks/<id>` | State, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
+| `/tasks/<id>` | The hire's agent, as its build drew it, its core gold while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
@@ -82,7 +82,9 @@ Each tab keeps its own build as you go (`sessionStorage`), so two tabs never wri
 in the browser for coming back later (`localStorage`), written from the tab in use. A copy holding a quote or a seat is
 never replaced there by a build with neither. The address bar always holds the link that reopens the build: `/hire#product=job&amount=7&due=<unix time>&reviewer=council`, or for a seat
 `#product=seat&skills=price-history,crm-lookup`. The link carries the engagement, the catalog skills and the terms
-(price, deadline, reviewer and who reads the report for a job; payment addresses and who reads the report for a run).
+(price, deadline, reviewer and who reads the report for a job; payment addresses and who reads the report for a run),
+and once the build holds anything, the agent drawn for it (`figure`, the draft's id, and `kit`, its parts kit version),
+so whoever opens the link sees the same agent.
 It never carries the brief, a job's title or a run's docs address, which stay in the browser that wrote them.
 **Copy the link to this build** copies it. A link sets only what belongs to its product: a job's terms with
 `product=job`, a run's with `product=run`, catalog skills with `product=seat`; a date past next year, a price no job
@@ -93,15 +95,48 @@ A build with a quote or a seat is never changed by a link. A skill's own page in
 this site as plain text. A seat's own skill whose files are not in the tab any more (another tab, or a browser
 that kept the build but not the files) stops the quote until its folder is dropped again or it is removed.
 
-Beside the build sheet (above it on a phone), a strip shows the agent as built so far: seven parts, one per step
-(frame, head, arms, skill plates, legs, core and stand), each fitted or not and solid, hollow or struck, with the labels
-pinned to it (skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the hire's state (not
-signed, Pending or Active). A part shows no more than the form: a blocked step leaves its part hollow, the head stays
-hollow until the desk accepts the brief (solid once the check before signing accepts it after every check, struck when
-it declines), a skill of your own stays hollow until it is uploaded, a refused folder's plate is struck, and the core
-stays hollow until the money is in. A polite live line says what changed, such as "Head solid: the desk accepted the
-brief". The strip is drawn from `web/figure.ts`,
-a pure function of the build that a 3D figure can draw from too; the form never waits on it.
+Beside the build sheet, from the top of the page (on a phone, beside the title), the agent this build orders is drawn
+as it is built: each part appears when its step is answered. The brief brings the head and the torso, the skills the
+arms and the shoulder guards, the terms the hips and the legs, and money lights the core. A part forms from light that
+lifts off the field just answered and gathers into it over about 600 ms; it then seats a few pixels along its own axis
+and stops. With reduced motion it fades in. Each chosen skill adds a fitting at one of the agent's mounts,
+up to three; the rest are counted under Skills. Where the drawing is large enough to read, the words that ordered each
+part are written along it as it seats: the brief's first words across the collar, the first two skills down the arms,
+the deadline (or the month, for a seat) down a leg. A blocked step leaves its parts hollow, a declined brief strikes the
+head and the torso, and the core stays dark until the money is in: gold is drawn only then. Before anything is written
+there is only the empty place where the agent will stand.
+
+Every build draws its own agent, and no two recorded hires show the same body. Its seed is the draft's id, a random
+UUID the build takes on its first visit, kept with the build in the browser and pinned to the parts kit version of that
+moment (`figure` in `sa:build:console`). The quote request carries both, the desk copies them into the terms, whose hash
+the engagement signs, and the task page and the agent's record page draw the hire's agent from the terms. When a hire
+is recorded, the desk stores the hash of the body its agent shows (the build and the seven body parts, by part id), in
+the same transaction that records the hire. The fittings stay out of it, since a hire with no skills shows none, and so
+does the kit version, since a part keeps its id across versions. A hire whose engagement was never recorded frees its
+body; one whose engagement is on the record keeps it, refunded or not, since the record page draws it beside the hire.
+A quote whose figure draws a body already held is
+refused with `figure_taken`, and so is the second of two quotes racing for one body when it is recorded; the build sheet
+then draws a new agent for the order, its parts forming again, says "This agent has already been hired, so a new one
+was built for this order.", and asks again. A build opened from a link shows the sender's agent while no hire holds it
+(`GET /v1/figures/<seed>?kit=<version>` answers whether one does), and a new one once a hire does. A renewal keeps the
+agent of the seat it renews: the desk copies the seat's figure into the renewal's terms, whatever the request names.
+**Start a new build** draws a new agent. Every agent wears shoulder guards: where the kit's draw has none, the seed picks
+a pair.
+
+The drawing is a 2D canvas, hidden from screen readers, drawn by `web/compositor.ts` from the layout in `src/figure/`
+(the parts kit's assembler, layout and rules, ported from the kit). Its images are the kit's own image files under
+`/web/kit/`, loaded once anything of the agent shows and decoded off the first paint; the core's gold layer loads only
+once money is in. One agent is at most about 225 KB of images. With no seed, a kit version the page does not hold, a
+screen under 300 by 440 pixels, or an image that does not load, nothing is drawn and the strip below says everything.
+
+A strip shows the same in words, and is always in the accessibility tree (on a phone it is visually hidden while the
+drawing shows): seven parts, each fitted or not and solid, hollow or struck, the fittings, the labels pinned to the
+agent (the engagement, skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the hire's
+state (not signed, Pending or Active). A part shows no more than the form: the head and torso stay hollow until the desk
+accepts the brief (solid once the check before signing accepts it after every check, struck when it declines), a skill
+of your own stays hollow until it is uploaded, a refused folder's fitting is struck. A polite live line says what
+changed, such as "Head and torso solid: the desk accepted the brief". The figure is a pure function of the build,
+`web/figure.ts`; the form never waits on it.
 
 **Start a new build**, at the top of the page, clears this tab's build after one more click. A hire signed in this
 browser and not recorded yet, from any tab, is listed at the top as "Signed and not finished" with a link to its quote,
@@ -158,8 +193,9 @@ node ops/build-web.ts --audit      # bundle bytes by package
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
 and the x402 libraries. Output: `app.<hash>.js`, `styles.<hash>.css`, the five fonts and the icon under content
-hashes, `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each
-text file, and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
+hashes, the parts kit's images under `kit/` with their content hash in their names and `kit/kit.json` naming them,
+`index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
+and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
 The same sources and the same dependency versions give the same bytes: no timestamps, no source maps, no absolute
 paths, gzip without a file time or operating system byte, content-hashed names. `test/webapp.test.ts` builds twice and compares every byte.
@@ -171,9 +207,22 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The script is about 1.1 MB minified and 250 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
-parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The styles are 35 KB (6.8 KB brotli) and
-the fonts 450 KB (190 KB brotli).
+The script is about 1.26 MB minified and 290 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
+parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The agent's drawing adds about 27 KB of
+it (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
+images, 2 MB in all, of which one agent loads about 180 KB (225 KB at most) after `kit/kit.json` (57 KB, 13 KB brotli).
+
+The parts kit lives in `web/kit/`: `kit.json` lists every part with its file, slot, build, sockets, side, silhouette and
+sha256, and the kit version each part arrived in. `node ops/figure-kit.ts --lab <the kit's folder>` rebuilds it from the
+parts kit's own folder, the one holding its `manifest.json`, `assemble.js` and `parts/`. It copies only parts drawn from
+text alone (`source: "original"`) and refuses to copy any other part; it writes each torso's gold core layer smaller
+through `cwebp`; and it refuses any change to a part an issued kit version can pick. Each issued version also has a
+frozen digest in `kit.json`: 20,000 agents drawn from fixed draft ids by the code as it is, one sha256 per thousand
+(`src/figure/frozen.ts`). The tool refuses a rebuild that changes it, and `test/figure-kit.test.ts` holds the code to
+it, so neither a new part nor a new rule alters an agent already hired. A refusal writes nothing and leaves no staging
+folder. The tool also writes `src/figure/version.ts`, the version new builds are pinned to and the versions that hold
+agents (a figure at any other version is refused, and the build sheet draws a new agent), and
+`test/fixtures/kit-recipes.json`, the kit's own choices for 500 seeds, which the port is held to.
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.
@@ -209,7 +258,10 @@ The record pages the desk renders itself (`/agents`, `/agents/<id>`, `/products/
 JSON) share the web app's origin and carry their own policy: `default-src 'none'`, the one inline stylesheet by its
 hash, `font-src 'self'` for the web app's fonts, `base-uri 'none'`, `form-action 'none'` and `frame-ancestors 'none'`,
 with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`
-([The public record](verify/public-record.md#caching-cors-and-limits)).
+([The public record](verify/public-record.md#caching-cors-and-limits)). An agent's page also allows `img-src 'self'`:
+beside each of its twelve most recent hires whose terms carry a figure, it draws that hire's agent small, as inline
+SVG of the web build's own images placed by attributes alone (`src/figure/svg.ts`), its core gold while the hire's money
+is in. A desk without the web build draws none.
 
 ## Wallets
 
@@ -235,8 +287,9 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
   another browser's task page says so.
 - `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
 - `sessionStorage` `sa:build:console` (and `sa:build:console:renew:<agentId>` for a renewal): this tab's build sheet,
-  with the id of its quote, the desk's last answer on the brief and the names, versions and hashes of a seat's own
-  skills. Every value read back is held to what the page can show; one out of range is dropped.
+  with the id of its quote, the desk's last answer on the brief, the names, versions and hashes of a seat's own
+  skills, and the draft id and kit version its agent is drawn from. Every value read back is held to what the page
+  can show; one out of range is dropped.
 - `localStorage` under the same keys: the copy for coming back later, from the tab in use. Both are dropped once the
   hire has its task, or, for a seat with skills of its own, once the client opens the seat console.
 - `sessionStorage` `sa:upload:<hash>`: a checked skill folder's files until they are uploaded, while they fit in the
@@ -289,9 +342,25 @@ of the build it serves.
 - `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
   catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
   for after signing, and the template passing the check.
-- `test/web-figure.test.ts`: the figure's parts, plates, labels, dial and state for each kind of build and hire, a
-  blocked step left hollow, the live line, and the link: what goes into it, what comes back from it, and that the
-  brief, a job's title and a run's docs address never do.
+- `test/web-figure.test.ts`: the figure's parts, fittings, labels and state for each kind of build and hire, every
+  step's state mapped to its parts, the core lit only when the money is in, a blocked step left hollow, the live line,
+  the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
+  never do), and the draft id and kit version that seed the agent, kept through a reload, a link, the quote request
+  and back.
+- `test/figure-kit.test.ts`: the kit in the repository (original parts only, every file at its hash), the assembler's
+  port making the kit's own choices and layouts for 500 seeds (and for 2,000 against the kit's own code with `KIT_LAB`
+  set), the kit's rules (hands, hips, proportions, fit, fittings on their mounts) on the first 2,000 orders and on 2,000
+  draft ids, the same agent for the same draft at a later kit version, no two of 10,000 pairs of drafts alike and every
+  build drawn, each agent under 250 KB, the canvas placing each part where the layout puts it with gold only once the
+  money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly,
+  with the body hash each one's hire claims.
+- `test/figures.test.ts`: two hires from one shared link get different agents, two quotes racing for one agent record
+  one hire and charge the other nothing, two seeds that draw the same body count as one agent whatever their fittings
+  or kit version, a kit version the desk never issued is refused, a seat paid over x402 takes its agent as it is
+  recorded, and a hire whose engagement was never recorded frees its agent while one on the record keeps it.
+  `test/kit-tool.test.ts` runs `ops/figure-kit.ts` on a stand-in kit and holds it to its refusals, leaving nothing
+  behind. `test/seats.test.ts` holds a
+  renewal to its seat's agent.
 - `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
   starting again clears the kept builds and keeps every saved hire.
 - `test/web-drafts.test.ts`: links read per product and held to range, an empty build told what a link set and a

@@ -6,7 +6,8 @@ import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
 import { dateTime, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
-import { dueLine, phaseOf, viewerOf } from "../task.ts";
+import { dueLine, phaseOf, taskLook, viewerOf } from "../task.ts";
+import { AgentFigure } from "../agent.tsx";
 import { Addr, Button, Field, Label, Loading, Notice, ProblemNotice, Skeleton, Stamp, Track, useNow, type LabelField } from "../ui.tsx";
 
 const PAYMENT: Record<string, string> = {
@@ -210,7 +211,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
             {error !== null && " The desk did not answer the last read; it is tried again shortly."}
           </p>
         </div>
-        <aside class="aside" aria-label="The task">
+        <aside class="aside stack" aria-label="The task">
+          {terms?.figure && <AgentFigure seed={terms.figure.seed} version={terms.figure.kit} look={taskLook(task, terms)} size="small" />}
           <Label
             no={`Task ${short(task.id)}`}
             band={`${task.product === "job" ? "Job" : task.product === "run" ? "Run" : "Seat"} · Agent ${task.agentId}`}

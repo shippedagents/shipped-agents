@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { emptyBuild, linkFor, linkOf, problemsOf, withLink, type Build } from "../web/console.ts";
-import { changeLine, figureOf, PARTS, partWords, type FigureInput } from "../web/figure.ts";
+import { arrival, buildOf, emptyBuild, linkFor, linkOf, problemsOf, requestOf, restoreBuild, sameRequest, withFigure, withLink, type Build } from "../web/console.ts";
+import { isSeed } from "../src/figure/kit.ts";
+import { KIT_VERSION } from "../src/figure/version.ts";
+import { changeLine, figureOf, FITTINGS, fittingWords, PARTS, partWords, type FigureInput } from "../web/figure.ts";
 
 const client = privateKeyToAccount(generatePrivateKey()).address;
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
@@ -11,62 +13,88 @@ const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03"
 const brief = "Find the five largest x402 sellers on Base and list each with a source.";
 const nothing = { signed: false, accepted: false, paid: false, active: false };
 
-const input = (build: Build, over: Partial<FigureInput> = {}): FigureInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), limit: 20, network: "Robinhood Chain", wallet: "Up to 5 USDG a payment", hire: nothing, verdict: null, refused: null, now: NOW, ...over });
+const input = (build: Build, over: Partial<FigureInput> = {}): FigureInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), limit: 20, network: "Robinhood Chain", wallet: "Up to 5 USDG a payment", hire: nothing, verdict: null, refused: null, ...over });
 const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "5", deadline: NOW + 7 * 86_400, ...patch } });
 const statuses = (b: Build, over: Partial<FigureInput> = {}) => Object.fromEntries(PARTS.map((p) => [p.key, figureOf(input(b, over)).parts[p.key].status]));
+const upload = { name: "price-notes", version: "1.0.0", hash: "0x01" as const, files: 3, warnings: 0, manifest: {} as never, state: "waiting" as const, reason: null };
 
-test("figure: an empty build has no parts, and every part is named in the strip's order", () => {
+test("figure: an empty build has no parts, and every part is named in the strip's order with the step that orders it", () => {
   const f = figureOf(input(emptyBuild()));
-  assert.deepEqual(PARTS.map((p) => p.key), ["frame", "head", "arms", "plates", "legs", "core", "stand"]);
+  assert.deepEqual(PARTS.map((p) => [p.key, p.step]), [["head", "brief"], ["torso", "brief"], ["arms", "skills"], ["shoulders", "skills"], ["hips", "terms"], ["legs", "terms"], ["core", "wallet"]]);
   assert.deepEqual(Object.values(f.parts).map((p) => [p.target, p.status]), Array(7).fill([0, "absent"]));
-  assert.deepEqual([f.state, f.dial.mode, f.labels.deliverable], ["draft", null, null]);
+  assert.deepEqual([f.state, f.labels.engagement, f.labels.deliverable, f.fittings], ["draft", null, null, []]);
   assert.equal(partWords("head", f.parts.head), "Head: not fitted");
+  assert.equal(fittingWords(f), "Fittings: none, one for each skill you pick");
 });
 
-test("figure: a ready job fits every part but the stand, and the head and the core stay hollow until the desk accepts and the money is in", () => {
-  const s = statuses(job());
-  assert.deepEqual(s, { frame: "solid", head: "hollow", arms: "solid", plates: "absent", legs: "solid", core: "hollow", stand: "absent" });
-  const f = figureOf(input(job()));
-  assert.deepEqual([f.labels.deliverable, f.dial.mode, f.dial.hand], ["Market scan", "deadline", 0.5]);
-  assert.deepEqual(statuses(job(), { hire: { ...nothing, signed: true } }), { ...s, stand: "hollow" }, "signed is Pending: the stand fits hollow");
-  assert.deepEqual(statuses(job(), { hire: { signed: true, accepted: true, paid: true, active: false } }), { ...s, head: "solid", core: "solid", stand: "hollow" });
-  assert.deepEqual(statuses(job(), { verdict: "accepted" }), { ...s, head: "solid" }, "the desk accepting the brief before signing makes the head solid, and nothing else");
-  assert.equal(statuses(job(), { verdict: "declined" }).head, "struck", "a declined brief strikes the head");
-  assert.equal(statuses({ ...job(), brief: "short", confirmed: ["brief"] }, { verdict: "declined" }).head, "struck", "the desk's decline shows over the brief's own problems");
-  assert.equal(figureOf(input(job(), { hire: { ...nothing, signed: true, active: true } })).state, "active");
-});
-
-test("figure: a blocked step leaves its part hollow once confirmed, and absent before", () => {
-  const blocked = job({ amount: "500" });
-  assert.equal(statuses(blocked).legs, "absent");
-  assert.equal(statuses({ ...blocked, confirmed: ["terms"] }).legs, "hollow");
+test("figure: every state of each step maps to its parts, in pairs", () => {
+  // The brief orders the head and the torso, always together.
+  const written = statuses(job());
+  assert.deepEqual([written.head, written.torso], ["hollow", "hollow"], "written and unchecked: hollow");
+  assert.deepEqual([statuses(job(), { verdict: "accepted" }).head, statuses(job(), { verdict: "accepted" }).torso], ["solid", "solid"]);
+  assert.deepEqual([statuses(job(), { verdict: "declined" }).head, statuses(job(), { verdict: "declined" }).torso], ["struck", "struck"]);
+  assert.equal(statuses({ ...job(), brief: "short", confirmed: ["brief"] }, { verdict: "declined" }).torso, "struck", "the desk's decline shows over the brief's own problems");
   const unwritten = { ...job(), brief: "short" };
-  assert.equal(statuses(unwritten).head, "absent");
-  assert.equal(statuses({ ...unwritten, confirmed: ["brief"] }).head, "hollow");
+  assert.deepEqual([statuses(unwritten).head, statuses(unwritten).torso], ["absent", "absent"]);
+  assert.deepEqual([statuses({ ...unwritten, confirmed: ["brief"] }).head, statuses({ ...unwritten, confirmed: ["brief"] }).torso], ["hollow", "hollow"]);
+  assert.equal(statuses({ ...emptyBuild(), brief }).head, "hollow", "a brief written before the engagement is chosen already orders the head");
+
+  // The skills order the arms and the shoulder guards: a pick, an upload or Continue answers the step.
+  assert.deepEqual([written.arms, written.shoulders], ["absent", "absent"], "a job with no pick and the step not confirmed");
+  assert.deepEqual([statuses({ ...job(), confirmed: ["skills"] }).arms, statuses({ ...job(), confirmed: ["skills"] }).shoulders], ["solid", "solid"], "Continue with no skill answers it");
+  assert.equal(statuses({ ...job(), skills: ["price-history"] }).arms, "solid");
+  assert.equal(statuses({ ...job(), skills: Array.from({ length: 21 }, (_, i) => `s${i}`) }).arms, "hollow", "a blocked skills step leaves them hollow");
+  const run: Build = { ...emptyBuild(), product: "run", brief, run: { docsUrl: "https://docs.example.com", payees: "", visibility: "public" } };
+  assert.deepEqual([statuses(run).arms, statuses(run).shoulders], ["solid", "solid"], "a run takes no skills, so choosing it answers the step");
+  assert.equal(statuses({ ...emptyBuild(), skills: ["price-history"] }).arms, "absent", "no engagement, no arms");
+
+  // The terms order the hips and the legs.
+  assert.deepEqual([written.hips, written.legs], ["solid", "solid"]);
+  const blocked = job({ amount: "500" });
+  assert.deepEqual([statuses(blocked).hips, statuses(blocked).legs], ["absent", "absent"]);
+  assert.deepEqual([statuses({ ...blocked, confirmed: ["terms"] }).hips, statuses({ ...blocked, confirmed: ["terms"] }).legs], ["hollow", "hollow"]);
+  assert.equal(statuses({ ...emptyBuild(), product: "seat" }).legs, "solid", "a seat's month needs no answer");
 });
 
-test("figure: a seat has a plate per skill, solid for the catalog, hollow until an upload loads, struck for a refused folder", () => {
-  const upload = { name: "price-notes", version: "1.0.0", hash: "0x01" as const, files: 3, warnings: 0, manifest: {} as never, state: "waiting" as const, reason: null };
+test("figure: the core lights only when the money is in, and nothing else does", () => {
+  const signedOnly = { ...nothing, signed: true };
+  const recorded = { signed: true, accepted: true, paid: false, active: false };
+  assert.equal(statuses(emptyBuild()).core, "absent");
+  assert.equal(statuses(job()).core, "hollow");
+  assert.equal(statuses(job(), { verdict: "accepted" }).core, "hollow", "an accepted brief is not money");
+  assert.equal(statuses(job(), { hire: signedOnly }).core, "hollow", "a signature is not money");
+  assert.equal(statuses(job(), { hire: recorded }).core, "hollow", "a recorded engagement is not money");
+  assert.equal(statuses(job(), { hire: { ...recorded, active: true } }).core, "hollow", "an active seat whose money is not in stays hollow");
+  assert.equal(statuses(job(), { hire: { ...recorded, paid: true } }).core, "solid");
+  const lit = Object.entries(statuses(job(), { hire: { ...recorded, paid: true } })).filter(([, s]) => s === "solid").map(([k]) => k);
+  assert.deepEqual(lit, ["head", "torso", "hips", "legs", "core"], "paying changes the core and the brief's accepted state, nothing more");
+  assert.deepEqual([figureOf(input(job(), { hire: signedOnly })).state, figureOf(input(job(), { hire: { ...recorded, active: true } })).state], ["pending", "active"]);
+});
+
+test("figure: a fitting per skill, solid for the catalog, hollow until an upload loads, struck for a refused folder, and the rest counted", () => {
   const seat: Build = { ...emptyBuild(), product: "seat", brief, skills: ["price-history"], uploads: [upload] };
   const f = figureOf(input(seat, { refused: "broken-skill" }));
-  assert.deepEqual(f.plates.map((p) => [p.skill, p.source, p.status]), [["price-history", "catalog", "solid"], ["price-notes", "own", "hollow"], ["broken-skill", "own", "struck"]]);
-  assert.equal(f.parts.plates.status, "struck");
-  assert.deepEqual(f.labels.skills, { catalog: 1, own: 1, limit: 20 });
-  assert.deepEqual([f.dial.mode, f.labels.deliverable], ["month", "Monthly seat"]);
-  const loaded = figureOf(input({ ...seat, uploads: [{ ...upload, state: "loaded" }] }));
-  assert.equal(loaded.parts.plates.status, "solid");
-  assert.deepEqual(figureOf(input({ ...seat, product: "job" })).plates, [], "a job has no plates");
+  assert.deepEqual(f.fittings.map((p) => [p.skill, p.source, p.status]), [["price-history", "catalog", "solid"], ["price-notes", "own", "hollow"], ["broken-skill", "own", "struck"]]);
+  assert.deepEqual(f.labels.skills, { catalog: 1, own: 1, limit: 20, shown: 3 });
+  assert.equal(fittingWords(f), "Fittings: 3 on the agent; hollow until it uploads: price-notes; struck: broken-skill");
+  assert.deepEqual([f.labels.engagement, f.labels.deliverable], ["seat", "Monthly seat"]);
+  const many = figureOf(input({ ...job(), skills: ["a", "b", "c", "d", "e"] }));
+  assert.deepEqual([many.fittings.length, many.labels.skills.shown], [5, FITTINGS]);
+  assert.equal(fittingWords(many), "Fittings: 3 on the agent, 2 more counted under Skills");
+  assert.deepEqual(figureOf(input({ ...seat, product: "job" })).fittings.map((x) => x.skill), ["price-history"], "a job's fittings are its catalog skills only");
+  assert.deepEqual(figureOf(input({ ...seat, product: "run" })).fittings, [], "a run has none");
 });
 
 test("figure: the live line says what changed, once, and nothing when nothing did", () => {
   const a = figureOf(input(emptyBuild()));
   const b = figureOf(input({ ...emptyBuild(), product: "job" }));
-  assert.match(changeLine(a, b)!, /^Frame fitted/);
+  assert.match(changeLine(a, b)!, /^Engagement: a job/);
   const c = figureOf(input(job()));
-  assert.match(changeLine(b, c)!, /Head fitted: brief written, hollow until the desk accepts it/);
-  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "accepted" }))), "Head solid: the desk accepted the brief");
-  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "declined" }))), "Head struck: the desk declined the brief");
-  assert.match(changeLine(c, figureOf(input(job(), { hire: { signed: true, accepted: true, paid: true, active: false } })))!, /Head solid: the desk accepted the brief\. .*Core filled: the money is in\. Stand fitted: signed, pending until the chain confirms/);
+  assert.match(changeLine(b, c)!, /Head and torso fitted: brief written, hollow until the desk accepts it/);
+  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "accepted" }))), "Head and torso solid: the desk accepted the brief");
+  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "declined" }))), "Head and torso struck: the desk declined the brief");
+  assert.equal(changeLine(c, figureOf(input({ ...job(), skills: ["price-history"] }))), "Arms and shoulder guards fitted. Fitting added: price-history");
+  assert.match(changeLine(c, figureOf(input(job(), { hire: { signed: true, accepted: true, paid: true, active: false } })))!, /Head and torso solid: the desk accepted the brief\. Core filled: the money is in\. Signed, pending until the chain confirms/);
   assert.equal(changeLine(c, figureOf(input(job()))), null);
 });
 
@@ -87,4 +115,26 @@ test("link: product, skills and terms go into the link, and the brief, a job's t
   assert.equal(linkFor(seat), "product=seat&skills=price-history,crm-lookup");
   assert.deepEqual(withLink({ ...emptyBuild(), brief: "kept" }, linkOf(linkFor(seat), NOW)).brief, "kept", "a link never touches what the client wrote");
   assert.deepEqual(linkOf("product=job&amount=1.2345678&due=-3&reviewer=nobody&report=open", NOW).job, {}, "values that are not terms are dropped");
+});
+
+test("the agent's seed: a draft id pinned with its kit version, kept in the browser, carried by the link and the quote request, and back", () => {
+  const b = withFigure(job());
+  assert.ok(isSeed(b.figure!.id));
+  assert.equal(b.figure!.kit, KIT_VERSION);
+  assert.deepEqual(withFigure(b).figure, b.figure, "a build keeps its agent");
+  assert.notEqual(withFigure(job()).figure!.id, b.figure!.id, "a new build draws a new agent");
+  assert.deepEqual(restoreBuild(JSON.parse(JSON.stringify(b)), NOW).figure, b.figure, "the same agent after a reload");
+  for (const bad of [{ id: b.figure!.id.toUpperCase(), kit: KIT_VERSION }, { id: b.figure!.id, kit: 0 }, { id: b.figure!.id, kit: 3 }, { id: b.figure!.id, kit: KIT_VERSION + 1 }, { id: "order-1", kit: KIT_VERSION }, "x"]) assert.equal(restoreBuild({ ...b, figure: bad }, NOW).figure, null, JSON.stringify(bad));
+  assert.equal(linkOf(`product=job&figure=${b.figure!.id}&kit=3`, NOW).figure, undefined, "a link naming a kit version that holds no agents draws anew");
+
+  const link = linkFor(b);
+  assert.match(link, new RegExp(`figure=${b.figure!.id}&kit=${KIT_VERSION}$`));
+  assert.equal(linkFor(withFigure(emptyBuild())), "", "an empty build's address stays bare");
+  assert.deepEqual(arrival(withFigure(emptyBuild()), link, NOW).build.figure, b.figure, "whoever opens the link sees the same agent");
+  assert.equal(linkOf(link.replace(b.figure!.id, "not-a-uuid"), NOW).figure, undefined, "a seed that is not a draft id is dropped");
+
+  const request = requestOf(b, client);
+  assert.deepEqual(request.figure, { seed: b.figure!.id, kit: KIT_VERSION });
+  assert.ok(sameRequest(request, requestOf({ ...b, figure: withFigure(emptyBuild()).figure }, client)), "the figure is not a term: the same order with another agent is the same request");
+  assert.deepEqual(buildOf(request).figure, b.figure, "Ask again reopens the same agent");
 });

@@ -7,7 +7,7 @@ import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
-import { until } from "./desk-world.ts";
+import { KIT, until } from "./desk-world.ts";
 import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -42,6 +42,23 @@ const it = (name: string, run: () => Promise<void>) =>
     }
   });
 
+/** What a canvas holds: its size, and how many of its pixels are lit and how many gold. */
+const pixels = async (page: import("playwright-core").Page, selector: string) =>
+  (await page.evaluate(`(() => {
+    const c = document.querySelector(${JSON.stringify(selector)});
+    if (!c) return null;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let lit = 0;
+    let gold = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] + d[i + 1] + d[i + 2] > 90) lit++;
+      // The line art is warm white, red within a few points of blue; only the gold layer leans far to red.
+      if (d[i] > 70 && d[i] - d[i + 2] > 30) gold++;
+    }
+    const box = c.getBoundingClientRect();
+    return { lit, gold, width: box.width, height: box.height };
+  })()`)) as { lit: number; gold: number; width: number; height: number } | null;
+
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
@@ -58,6 +75,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   const id = await taskId(page);
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.tasks.get(id)!.state, "working");
+  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.gold ?? 0) > 4, "the hire's agent on its task page, its core lit once the job is funded", 20_000);
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
@@ -850,6 +868,118 @@ it("a seat hired on a quote from before skills were staged still uploads them af
   await context.close();
 });
 
+it("the console draws the order's agent: an empty place first, then each part as its step is answered, beside the sheet and above it on a phone; with its images blocked the strip says everything", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire`);
+  await heading(page, "Hire an agent");
+  const wide = ".aside .agent canvas";
+  await page.locator(wide).waitFor();
+  const empty = (await pixels(page, wide))!;
+  assert.ok(empty.width >= 340 && empty.height >= 360, `the agent has the column: ${empty.width} by ${empty.height}`);
+  assert.equal(empty.lit, 0, "before anything is written, only the place where the agent will stand");
+  assert.equal(await page.locator(wide).getAttribute("aria-hidden"), "true");
+  await page.goto(`${DESK}/hire#product=job`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
+  await page.getByLabel("Brief", { exact: true }).fill("Check twelve months of supplier prices against what we paid and list every overcharge.");
+  await until(async () => ((await pixels(page, wide))?.lit ?? 0) > 400, "the head and the torso to be drawn, hollow until the desk accepts the brief", 20_000);
+  const brief = (await pixels(page, wide))!;
+  assert.equal(brief.gold, 0, "no gold before the money is in");
+  await openStep(page, "terms");
+  await page.getByLabel("Price", { exact: true }).fill("7");
+  await page.getByRole("button", { name: "In a week" }).click();
+  await until(async () => ((await pixels(page, wide))?.lit ?? 0) > brief.lit * 1.3, "the hips and the legs to be drawn", 20_000);
+  const seed = await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id");
+  assert.match(page.url(), new RegExp(`figure=${seed}&kit=\\d+`), "the link carries the agent");
+
+  // On a phone, beside the title: the first field stays above the order line.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await heading(page, "Hire an agent for a job");
+  const narrow = ".page-head .agent canvas";
+  await until(async () => ((await pixels(page, narrow))?.lit ?? 0) > 300, "the agent drawn on a phone", 20_000);
+  const phone = (await pixels(page, narrow))!;
+  assert.ok(phone.height >= 180 && phone.width <= 120, `${phone.width} by ${phone.height}`);
+  assert.ok(await page.getByRole("region", { name: /^The agent so far/ }).evaluate((el) => el.classList.contains("visually-hidden")), "the strip stays for screen readers");
+  const fresh = await world.open({ width: 390, height: 844 });
+  await fresh.page.goto(`${DESK}/hire`);
+  await heading(fresh.page, "Hire an agent");
+  const field = (await fresh.page.getByText("A job", { exact: true }).first().boundingBox())!;
+  const line = (await fresh.page.locator(".order-line").boundingBox())!;
+  assert.ok(field.y + field.height <= line.y, `the first field (${field.y + field.height}) is above the order line (${line.y})`);
+  await fresh.context.close();
+
+  // The images do not load: no canvas, and the strip, shown, says what the drawing would.
+  const blocked = await world.open({ width: 390, height: 844 });
+  await blocked.page.route(`${DESK}/web/kit/**`, (route) => (route.request().url().endsWith(".webp") ? route.abort() : route.fallback()));
+  await blocked.page.goto(`${DESK}/hire#product=seat`);
+  await heading(blocked.page, "Take a monthly seat");
+  await openStep(blocked.page, "brief");
+  await blocked.page.getByLabel("Brief", { exact: true }).fill("Each week, list the new x402 sellers on Base with what each one charges.");
+  const strip = blocked.page.getByRole("region", { name: /^The agent so far/ });
+  await strip.getByText("Head: fitted, hollow").waitFor();
+  await until(async () => (await blocked.page.locator(".agent").count()) === 0, "the drawing to step aside");
+  assert.equal(await strip.evaluate((el) => el.classList.contains("visually-hidden")), false, "the strip is shown in its place");
+  const words = (await strip.textContent()) ?? "";
+  for (const part of ["Head: fitted, hollow", "Torso: fitted, hollow", "Arms: not fitted", "Shoulder guards: not fitted", "Hips: fitted", "Legs: fitted", "Core: fitted, hollow", "Fittings: none", "A monthly seat", "Not signed"]) assert.ok(words.includes(part), `the strip says ${part}`);
+  await blocked.context.close();
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("an agent another order hired is never drawn again: a link to it draws a new one, and a quote refused for it is asked again with a new one", async () => {
+  const TAKEN = "This agent has already been hired, so a new one was built for this order.";
+  const hireVia = async (seed: string) => {
+    const client = await world.client(10_000_000n);
+    const reviewer = await world.client();
+    const q = await world.quote({ product: "job", client: client.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: reviewer.address, figure: { seed, kit: KIT.version } });
+    assert.equal((await world.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await world.sign(client, q) })).status, 201);
+  };
+  const seedOf = (page: import("playwright-core").Page) => page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id") as Promise<string>;
+
+  const taken = crypto.randomUUID();
+  await hireVia(taken);
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire#product=job&figure=${taken}&kit=${KIT.version}`);
+  await heading(page, "Hire an agent for a job");
+  await page.getByText(TAKEN).waitFor();
+  await until(async () => (await seedOf(page)) !== taken, "the build to keep its own agent, since the link's is hired");
+  await until(async () => !page.url().includes(taken), "the address bar to carry the new agent");
+
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const reviewer = await world.wallet();
+  const mine = await world.open({ wallet: client });
+  await fillJob(mine.page, { reviewer: reviewer.account.address });
+  const drawn = await seedOf(mine.page);
+  await hireVia(drawn);
+  const quoteId = await getQuote(mine.page);
+  const terms = JSON.parse(world.store.quotes.get(quoteId)!.terms) as { figure: { seed: string } };
+  assert.notEqual(terms.figure.seed, drawn, "the quote was asked again for a new agent");
+  assert.equal(terms.figure.seed, await seedOf(mine.page));
+  await mine.page.getByText(TAKEN).waitFor();
+  assert.deepEqual([...problems, ...mine.problems], []);
+  await mine.context.close();
+  await context.close();
+});
+
+it("a link naming a kit version that holds no agents opens the build sheet with a new agent at the current version", async () => {
+  const { page, problems, context } = await world.open();
+  const named = crypto.randomUUID();
+  await page.goto(`${DESK}/hire#product=job&figure=${named}&kit=3`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
+  await page.getByLabel("Brief", { exact: true }).fill("Check twelve months of supplier prices against what we paid and list every overcharge.");
+  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.lit ?? 0) > 400, "the new agent drawn", 20_000);
+  const figure = (await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure")) as { id: string; kit: number };
+  assert.notEqual(figure.id, named);
+  assert.equal(figure.kit, KIT.version);
+  assert.equal(await page.getByText("This page stopped").count(), 0);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("the build is kept in the browser and reopened by its link, which never carries the brief; the figure's strip and live line follow it; the earlier forms' addresses open the build sheet", async () => {
   const reviewer = privateKeyToAccount(generatePrivateKey()).address;
   const { page, problems, context } = await world.open();
@@ -857,17 +987,18 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await heading(page, "Hire an agent for a job");
   await page.waitForURL(/\/hire#product=job/);
   const strip = page.getByRole("region", { name: /^The agent so far/ });
-  await strip.getByText("Frame: fitted").waitFor();
+  await strip.getByText("A job", { exact: true }).waitFor();
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("A title that stays here");
   await page.getByLabel("Brief", { exact: true }).fill("A brief that stays in this browser and never goes into a link anyone can copy.");
-  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk accepts it/).waitFor();
+  await strip.getByRole("status").getByText(/Head and torso fitted: brief written, hollow until the desk accepts it/).waitFor();
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("7");
   await page.getByRole("button", { name: "In a week" }).click();
   await page.getByText("A second wallet of yours").click();
   await page.getByLabel("Reviewer wallet").fill(reviewer);
   await strip.getByText("Legs: fitted").waitFor();
+  await strip.getByText("Hips: fitted").waitFor();
   await page.waitForURL(new RegExp(`amount=7.*reviewer=${reviewer}`));
   const link = page.url();
   assert.doesNotMatch(decodeURIComponent(link), /stays|brief that|title/i, "the brief and the title never go into the link");
@@ -908,18 +1039,18 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await brief.fill("Call the support line of each x402 seller on Base and list the prices they quote.");
   await page.locator("#step-brief-body").getByRole("button", { name: "Continue" }).click();
   await page.locator("#step-brief").getByText("Declined by the desk").waitFor();
-  await strip.getByRole("status").getByText("Head struck: the desk declined the brief").waitFor();
+  await strip.getByRole("status").getByText("Head and torso struck: the desk declined the brief").waitFor();
   await openStep(page, "brief");
   await fieldError.getByText("The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.").waitFor();
   assert.equal(await brief.getAttribute("aria-invalid"), "true");
 
   await brief.fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
   await page.getByText("The desk checked an earlier version of this brief. Check this one before you ask for a quote.").waitFor();
-  await strip.getByRole("status").getByText(/Head fitted: brief written, hollow until the desk accepts it/).waitFor();
+  await strip.getByRole("status").getByText(/Head and torso fitted: brief written, hollow until the desk accepts it/).waitFor();
   await page.getByRole("button", { name: "Check the brief" }).click();
   await page.getByText("The desk takes this brief.").waitFor();
   await page.getByText("What the agent would deliver: A list of five sellers, each with its price, what it sells and a source.").waitFor();
-  await strip.getByRole("status").getByText("Head solid: the desk accepted the brief").waitFor();
+  await strip.getByRole("status").getByText("Head and torso solid: the desk accepted the brief").waitFor();
   await until(async () => /· accepted by the desk$/.test((await page.locator("#step-brief .build-step-summary").textContent()) ?? ""), "the closed line to say the desk accepted");
 
   await brief.fill("Rank every x402 seller on every chain by price and uptime, with a source for each one.");
@@ -941,7 +1072,7 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await reviewAndSign(page);
   await fieldError.getByText("No reviewer could check this result against the price. Say what the agent hands over and how a reviewer can check it.").waitFor({ timeout: 20_000 });
   await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-brief", "focus on the brief");
-  await strip.getByRole("status").getByText("Head struck: the desk declined the brief").waitFor();
+  await strip.getByRole("status").getByText("Head and torso struck: the desk declined the brief").waitFor();
   const kept = JSON.parse(String(await page.evaluate("localStorage.getItem('sa:build:console')"))) as { quoteId: string | null };
   assert.equal(kept.quoteId, null, "the declined quote is dropped, so the build can change");
   assert.equal(await brief.isDisabled(), false);

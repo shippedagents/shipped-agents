@@ -651,6 +651,26 @@
                           "type": "string",
                           "maxLength": 64
                         }
+                      },
+                      "figure": {
+                        "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                        "type": "object",
+                        "properties": {
+                          "seed": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "kit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          }
+                        },
+                        "required": [
+                          "seed",
+                          "kit"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -698,6 +718,26 @@
                           "type": "string",
                           "pattern": "^0x[0-9a-fA-F]{40}$"
                         }
+                      },
+                      "figure": {
+                        "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                        "type": "object",
+                        "properties": {
+                          "seed": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "kit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          }
+                        },
+                        "required": [
+                          "seed",
+                          "kit"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -775,6 +815,26 @@
                       "agentId": {
                         "type": "string",
                         "pattern": "^\\d+$"
+                      },
+                      "figure": {
+                        "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                        "type": "object",
+                        "properties": {
+                          "seed": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "kit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          }
+                        },
+                        "required": [
+                          "seed",
+                          "kit"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -1081,6 +1141,25 @@
                             "additionalProperties": false
                           }
                         },
+                        "figure": {
+                          "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                          "type": "object",
+                          "properties": {
+                            "seed": {
+                              "type": "string"
+                            },
+                            "kit": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "seed",
+                            "kit"
+                          ],
+                          "additionalProperties": false
+                        },
                         "issuedAt": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -1248,7 +1327,7 @@
             }
           },
           "409": {
-            "description": "The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes. detail says when.",
+            "description": "The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when. Or figure_taken: a recorded hire already has the agent the figure draws; draw a new one and ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1259,6 +1338,16 @@
           },
           "413": {
             "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "figure_unknown: this desk cannot draw the figure's kit version.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2227,6 +2316,25 @@
                                 "additionalProperties": false
                               }
                             },
+                            "figure": {
+                              "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                              "type": "object",
+                              "properties": {
+                                "seed": {
+                                  "type": "string"
+                                },
+                                "kit": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "seed",
+                                "kit"
+                              ],
+                              "additionalProperties": false
+                            },
                             "issuedAt": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -2731,6 +2839,108 @@
         }
       }
     },
+    "/v1/figures/{seed}": {
+      "get": {
+        "summary": "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version, and draws a body (a build and seven parts). Once a hire is recorded with a body, no other order gets an agent with that body: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its body; one whose engagement is on the record keeps it, refunded or not.",
+        "tags": [
+          "hire"
+        ],
+        "parameters": [
+          {
+            "name": "seed",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "kit",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "The parts kit version the figure is drawn at."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Taken by a recorded hire, or free.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "seed": {
+                      "type": "string"
+                    },
+                    "kit": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "taken": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "seed",
+                    "kit",
+                    "taken"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/terms/{hash}": {
       "get": {
         "summary": "A quote's terms, byte for byte as hashed into its engagement.",
@@ -3033,6 +3243,25 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "figure": {
+                      "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                      "type": "object",
+                      "properties": {
+                        "seed": {
+                          "type": "string"
+                        },
+                        "kit": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "seed",
+                        "kit"
+                      ],
+                      "additionalProperties": false
                     },
                     "issuedAt": {
                       "type": "integer",
@@ -3999,7 +4228,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, or the client's wallet holds less USDG than this job and its other unfunded jobs need.",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or another hire took the agent its figure draws first (figure_taken). Nothing was recorded.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4820,7 +5049,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, or another client took the seat first. Nothing was charged.",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken). Nothing was charged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18005,6 +18234,25 @@
                   "additionalProperties": false
                 }
               },
+              "figure": {
+                "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                "type": "object",
+                "properties": {
+                  "seed": {
+                    "type": "string"
+                  },
+                  "kit": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "seed",
+                  "kit"
+                ],
+                "additionalProperties": false
+              },
               "issuedAt": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -18205,6 +18453,26 @@
                   "type": "string",
                   "maxLength": 64
                 }
+              },
+              "figure": {
+                "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                "type": "object",
+                "properties": {
+                  "seed": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "kit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "seed",
+                  "kit"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
@@ -18252,6 +18520,26 @@
                   "type": "string",
                   "pattern": "^0x[0-9a-fA-F]{40}$"
                 }
+              },
+              "figure": {
+                "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                "type": "object",
+                "properties": {
+                  "seed": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "kit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "seed",
+                  "kit"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
@@ -18329,6 +18617,26 @@
               "agentId": {
                 "type": "string",
                 "pattern": "^\\d+$"
+              },
+              "figure": {
+                "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                "type": "object",
+                "properties": {
+                  "seed": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "kit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "seed",
+                  "kit"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
