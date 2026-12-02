@@ -130,10 +130,12 @@ PASS
 kept running: desk http://127.0.0.1:8642, fork http://127.0.0.1:8641
 ```
 
-If the public endpoint refuses the fork's requests or does not answer, the script stops within a minute with one line
-that says so, such as "The fork's RPC refused a request with HTTP 403 instead of a JSON-RPC answer.", and leaves
-nothing running. Run it again; [When something fails](../hire/troubleshooting.md#setting-up) lists each of these
-lines.
+If the endpoint refuses the fork's requests or does not answer, the script tries again after 30 seconds, then 1, 2
+and 4 minutes, saying so each time, and then stops with one line that says the endpoints turned your machine away, and
+leaves nothing running. Without `FORK_RPC_URL` it tries the SDK's three public endpoints in turn before each wait;
+`FORK_RETRY_SECONDS=0` makes it try once and stop with the endpoint's own line, such as "The fork's RPC refused a
+request with HTTP 403 instead of a JSON-RPC answer.". [When something fails](../hire/troubleshooting.md#setting-up)
+lists each of these lines.
 
 Each line is one step:
 

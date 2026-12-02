@@ -3,9 +3,10 @@
 //
 //   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts [--only <name>,<name>] [--list]
 //
-// FORK_RPC_URL is the Robinhood Chain mainnet RPC to fork (required, never printed). ANVIL_BIN names the anvil to start;
-// CI pins 1.5.1, the version tested on a Robinhood Chain fork, and the script prints which anvil it starts. An RPC that
-// refuses or does not answer while the fork starts stops it within a minute, with one line that says so.
+// FORK_RPC_URL names the Robinhood Chain mainnet endpoints to fork, comma-separated and never printed; the SDK's public
+// ones when it is not set. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested on a Robinhood Chain
+// fork, and the script prints which anvil it starts. When every endpoint refuses or does not answer while the fork
+// starts, it tries them again with growing waits for up to FORK_RETRY_SECONDS, then stops with one line that says so.
 //
 // One desk, opened as src/bin/desk.ts opens it with its public record, plays every scenario; a script stands in for the
 // model and the brief review applies the rules only. Each scenario uses wallets of its own, checks money and state end
@@ -48,7 +49,7 @@ import { tokenAbi } from "../src/settlement.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
-import { anvilBin, exitWithParent, forkFailed, forkTrouble, portFree, startFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
 // The desk's agents pay on the home chain only; the rotation on Base starts a desk of its own that pays there too.
@@ -82,12 +83,6 @@ const only = (() => {
   const at = process.argv.indexOf("--only");
   return at >= 0 ? new Set((process.argv[at + 1] ?? "").split(",").filter(Boolean)) : null;
 })();
-
-function upstream(): string {
-  const url = process.env.FORK_RPC_URL;
-  if (!url) throw new Error("Set FORK_RPC_URL to a Robinhood Chain mainnet RPC endpoint.");
-  return url;
-}
 
 // The scenarios run against the desk and the fork set up below.
 const scenarios: { name: string; run: () => Promise<string> }[] = [
@@ -1542,7 +1537,7 @@ exitWithParent();
 const anvilFound = anvilBin();
 step(anvilFound.line);
 await portFree(API_PORT, "desk");
-const anvil = await startFork(anvilFound.path, upstream(), PORT);
+const anvil = await startFork(anvilFound.path, forkEndpoints(), PORT, { patience: forkPatience() });
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-fork-"));
 const children = new Set<ChildProcess>();
 process.on("exit", () => {

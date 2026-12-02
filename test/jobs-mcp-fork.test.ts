@@ -1,6 +1,6 @@
 import { after, before, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { createServer } from "node:net";
@@ -10,6 +10,7 @@ import { BaseError, ContractFunctionRevertedError, createPublicClient, createTes
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
 import { DEEDS, USDG } from "../src/chain.ts";
 import { formatUsdg } from "../src/client/checks.ts";
 import { registryAbi } from "../src/jobs-mcp.ts";
@@ -18,10 +19,10 @@ import { registryAbi } from "../src/jobs-mcp.ts";
  * The jobs MCP server's own tools, driven over stdio by a worker, a client and a reviewer, each its own server with its
  * own fresh key and Shipped's SDK sending for it, on an anvil fork of Robinhood Chain with Shipped's live job registry and USDG: a job opened, checked,
  * funded, bonded, evidenced, accepted and withdrawn; one rejected after its deadline; one given up. Off unless
- * SA_FORK_TEST=1, which also needs FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed).
+ * SA_FORK_TEST=1; the fork starts from FORK_RPC_URL's endpoints, or the public ones (ops/anvil.ts).
  */
 const enabled = process.env.SA_FORK_TEST === "1";
-const skip = !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain";
+const skip = !enabled && "set SA_FORK_TEST=1 to run on a fork of Robinhood Chain";
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const BIN = join(import.meta.dirname, "..", "src", "bin", "jobs-mcp.ts");
 
@@ -99,21 +100,10 @@ const moved = (before: bigint, after: bigint) => `${after < before ? "-" : "+"}$
 
 before(async () => {
   if (!enabled) return;
-  const upstream = process.env.FORK_RPC_URL;
-  if (!upstream) throw new Error("SA_FORK_TEST=1 needs FORK_RPC_URL, a Robinhood Chain mainnet RPC endpoint.");
   const port = await portFrom(9051);
   local = `http://127.0.0.1:${port}`;
   state = mkdtempSync(join(tmpdir(), "sa-jobs-fork-state-"));
-  anvil = spawn(process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil"), ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--no-storage-caching", "--silent"], { stdio: "ignore" });
-  for (let i = 0; ; i++) {
-    try {
-      await pub().getChainId();
-      break;
-    } catch {
-      if (i > 240) throw new Error("anvil did not start");
-      await new Promise((r) => setTimeout(r, 500));
-    }
-  }
+  anvil = await startFork(process.env.ANVIL_BIN || join(homedir(), ".foundry/versions/stable/anvil"), forkEndpoints(), port, { patience: forkPatience(), args: ["--no-storage-caching"] });
 });
 
 after(async () => {

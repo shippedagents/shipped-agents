@@ -6,7 +6,6 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, erc20Abi, http, parseEther, parseUnits, zeroAddress, type Address, type PrivateKeyAccount, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { RPC_URLS } from "@shippedcalls/sdk";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { chainOf, IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
@@ -15,6 +14,7 @@ import { evidenceHashOf } from "../src/evidence.ts";
 import { keystore } from "../src/keystore.ts";
 import { bindingOf, engagementRegistryAbi, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "../src/registry.ts";
 import { heldElsewhere, moveElsewhere, rotateWallet, stuckElsewhere, type PayChain } from "../src/wallets.ts";
+import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
 import { freePort, tool } from "./anvil.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 
@@ -24,7 +24,7 @@ const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable
 const PORT = 8631;
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
-const skip = process.env.SA_FORK_TEST === "1" && existsSync(ANVIL) ? false : "set SA_FORK_TEST=1 (and FORK_RPC_URL, or the SDK's public RPC is used) to rotate a wallet on a fork of Robinhood Chain";
+const skip = process.env.SA_FORK_TEST === "1" && existsSync(ANVIL) ? false : "set SA_FORK_TEST=1 to rotate a wallet on a fork of Robinhood Chain";
 
 let anvil: ChildProcess | undefined;
 let reads: PublicClient;
@@ -33,17 +33,8 @@ const writer = (account: PrivateKeyAccount) => createWalletClient({ account, cha
 
 before(async () => {
   if (skip) return;
-  anvil = spawn(ANVIL, ["--fork-url", process.env.FORK_RPC_URL ?? RPC_URLS[0]!, "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: "ignore" });
+  anvil = await startFork(ANVIL, forkEndpoints(), PORT, { patience: forkPatience() });
   reads = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }) }) as PublicClient;
-  for (let i = 0; ; i++) {
-    try {
-      await reads.getChainId();
-      break;
-    } catch {
-      if (i > 240) throw new Error("anvil did not start");
-      await new Promise((r) => setTimeout(r, 500));
-    }
-  }
 });
 after(() => anvil?.kill("SIGTERM"));
 

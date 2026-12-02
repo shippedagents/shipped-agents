@@ -6,7 +6,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anvilBin, startFork } from "../ops/anvil.ts";
+import { RPC_URLS } from "@shippedcalls/sdk";
+import { anvilBin, forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
 import { freePort, tool } from "./anvil.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-anvil-"));
@@ -41,7 +42,7 @@ async function upstream(answer: boolean) {
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/secret-key`, close };
 }
 
-const serving = (port: number) => fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then(() => true, () => false);
+const answers = (port: number) => fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then(() => true, () => false);
 
 test("the ANVIL_BIN setting names every script that starts its anvil", () => {
   const example = readFileSync(join(import.meta.dirname, "..", ".env.example"), "utf8");
@@ -61,7 +62,45 @@ test("a fork whose RPC refuses, cannot be reached or does not answer stops with 
   await assert.rejects(startFork(tool("anvil"), silent.url, port, { seconds: 2 }), { message: "The fork's RPC did not answer within 2 s. Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet RPC endpoint." });
   assert.ok(Date.now() - at < 5_000, `stopped after ${Date.now() - at} ms`);
   await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.equal(await serving(port), false, "the anvil it started is gone");
+  assert.equal(await answers(port), false, "the anvil it started is gone");
+});
+
+test("a fork turned away by one endpoint starts from the next", async (t) => {
+  const refusing = await upstream(true);
+  const upstreamPort = await freePort();
+  const upstreamNode = spawn(tool("anvil"), ["--port", String(upstreamPort), "--silent"], { stdio: "ignore" });
+  t.after(() => {
+    refusing.close();
+    upstreamNode.kill("SIGKILL");
+  });
+  for (let i = 0; !(await answers(upstreamPort)); i++) {
+    assert.ok(i < 100, "the upstream anvil started");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const port = await freePort();
+  const said: string[] = [];
+  const fork = await startFork(tool("anvil"), [refusing.url, `http://127.0.0.1:${upstreamPort}`], port, { say: (line) => said.push(line) });
+  t.after(() => fork.kill("SIGKILL"));
+  assert.equal(await answers(port), true);
+  assert.deepEqual(said, [], "no wait while another endpoint serves");
+});
+
+test("when every endpoint turns it away, the fork waits longer each time, then stops with one line naming each", async (t) => {
+  const refusing = await upstream(true);
+  t.after(() => refusing.close());
+  const port = await freePort();
+  const said: string[] = [];
+  const at = Date.now();
+  await assert.rejects(startFork(tool("anvil"), [refusing.url, "http://127.0.0.1:1/v1/secret-key"], port, { patience: 2, firstWait: 1, say: (line) => said.push(line) }), {
+    message: "Every Robinhood Chain RPC endpoint tried turned this machine away (endpoint 1: HTTP 403; endpoint 2: no connection), so the fork did not start and none of the code under test ran. Try again later, or set FORK_RPC_URL to an endpoint that serves this machine.",
+  });
+  assert.deepEqual(said, ["- every RPC endpoint turned the fork away (endpoint 1: HTTP 403; endpoint 2: no connection); trying again in 1 s"], "one wait of 1 s fits in 2 s of patience, the next of 2 s does not");
+  assert.ok(Date.now() - at < 10_000);
+  assert.equal(await answers(port), false, "no anvil is left");
+  assert.deepEqual(forkEndpoints({}), [...RPC_URLS], "with FORK_RPC_URL unset, the SDK's public endpoints");
+  assert.deepEqual(forkEndpoints({ FORK_RPC_URL: " https://a.example/key , https://b.example " }), ["https://a.example/key", "https://b.example"]);
+  assert.deepEqual([forkPatience({}), forkPatience({ FORK_RETRY_SECONDS: "0" })], [480, 0]);
+  assert.throws(() => forkPatience({ FORK_RETRY_SECONDS: "soon" }), { message: "FORK_RETRY_SECONDS is a whole number of seconds, 0 to try each endpoint once." });
 });
 
 test("desk:scripted, the smoke desk and the rehearsal print that one line, never the page, and exit 1", async (t) => {
@@ -69,7 +108,7 @@ test("desk:scripted, the smoke desk and the rehearsal print that one line, never
   t.after(() => refusing.close());
   for (const script of ["scripted-desk.ts", "smoke-desk.ts", "rehearse-fork.ts"]) {
     const port = await freePort();
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(port), ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(port), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => (out += chunk));
@@ -100,13 +139,13 @@ test("a port another program holds stops each fork script at once, naming FORK_P
   t.after(close);
   await assert.rejects(startFork(tool("anvil"), "http://127.0.0.1:1", port + 1), { message: `Port ${port + 1} is in use by another program, so the fork cannot start on it. Set FORK_PORT to a free port: the fork takes that port and the desk the next one.` });
   for (const script of ["smoke-desk.ts", "scripted-desk.ts", "rehearse-fork.ts"]) {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: "http://127.0.0.1:1", FORK_PORT: String(port), ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: "http://127.0.0.1:1", FORK_PORT: String(port), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
     let err = "";
     child.stderr.on("data", (chunk) => (err += chunk));
     const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
     assert.equal(code, 1, `${script}:\n${err}`);
     assert.equal(err, `Port ${port + 1} is in use by another program, so the desk cannot start on it. Set FORK_PORT to a free port: the fork takes that port and the desk the next one.\n`, script);
-    assert.equal(await serving(port), false, `${script} started no fork`);
+    assert.equal(await answers(port), false, `${script} started no fork`);
   }
 });
 
@@ -114,13 +153,13 @@ test("killing the process that started the smoke desk, as killing npm does, stop
   const upstreamPort = await freePort();
   const upstream = spawn(tool("anvil"), ["--port", String(upstreamPort), "--silent"], { stdio: "ignore" });
   t.after(() => upstream.kill("SIGKILL"));
-  for (let i = 0; !(await serving(upstreamPort)); i++) {
+  for (let i = 0; !(await answers(upstreamPort)); i++) {
     assert.ok(i < 100, "the upstream anvil started");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const port = await freePort();
   const script = join(import.meta.dirname, "..", "ops", "smoke-desk.ts");
-  const parent = spawn("/bin/sh", ["-c", `"${process.execPath}" --disable-warning=ExperimentalWarning "${script}" & echo $! ; wait`], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: `http://127.0.0.1:${upstreamPort}`, FORK_PORT: String(port), ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "ignore"] });
+  const parent = spawn("/bin/sh", ["-c", `"${process.execPath}" --disable-warning=ExperimentalWarning "${script}" & echo $! ; wait`], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: `http://127.0.0.1:${upstreamPort}`, FORK_PORT: String(port), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "ignore"] });
   const pid = Number(await new Promise<string>((resolve) => parent.stdout.once("data", (chunk) => resolve(String(chunk)))));
   const alive = (id: number) => {
     try {
@@ -131,12 +170,12 @@ test("killing the process that started the smoke desk, as killing npm does, stop
     }
   };
   t.after(() => alive(pid) && process.kill(pid, "SIGKILL"));
-  for (let i = 0; !(await serving(port)); i++) {
+  for (let i = 0; !(await answers(port)); i++) {
     assert.ok(i < 200, "the smoke desk's fork started");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   parent.kill("SIGKILL");
-  for (let i = 0; alive(pid) || (await serving(port)); i++) {
+  for (let i = 0; alive(pid) || (await answers(port)); i++) {
     assert.ok(i < 50, "the script and its fork stopped within five seconds of its parent");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
