@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { emailSettings } from "../src/email.ts";
 import { workerSettings } from "../src/worker.ts";
 import { USDG } from "../src/chain.ts";
 
@@ -64,6 +65,18 @@ test("the job timing settings are bounded, and each message names its setting", 
   assert.throws(() => workerSettings({ SA_TASK_MAX_SECONDS: "86401" }), /^Error: SA_TASK_MAX_SECONDS is a whole number from 300 to 86400\.$/);
   assert.throws(() => workerSettings({ SA_DEADLINE_MARGIN_SECONDS: "3600" }), /^Error: SA_DEADLINE_MARGIN_SECONDS is a whole number from 60 to 3599\.$/);
   assert.deepEqual([workerSettings({}).maxSeconds, workerSettings({}).margin], [7_200, 900], "the defaults are unchanged");
+});
+
+test("the port, the model turns, the shutdown wait, the seat timings and the mail a seat sends have upper bounds, each failing at boot by name", () => {
+  const bounds: [string, number][] = [["SA_PORT", 65_535], ["SA_MAX_ITERATIONS", 200], ["SA_SHUTDOWN_GRACE", 300], ["SA_SEAT_GRACE", 2_592_000], ["SA_SEAT_RENEW_WINDOW", 2_592_000], ["SA_SEAT_RELEASE_EVERY", 2_592_000]];
+  for (const [key, max] of bounds) {
+    assert.doesNotThrow(load({ [key]: String(max) }), key);
+    assert.throws(load({ [key]: String(max + 1) }), new RegExp(`^Error: ${key} is a whole number from \\d+ to ${max}\\.$`), key);
+  }
+  assert.equal(emailSettings({ SA_EMAIL_PER_DAY: "100" }).perDay, 100);
+  assert.throws(() => emailSettings({ SA_EMAIL_PER_DAY: "101" }), /^Error: SA_EMAIL_PER_DAY is a whole number from 1 to 100\.$/);
+  const defaults = load({})();
+  assert.deepEqual([defaults.port, defaults.model.maxIterations, defaults.shutdownGrace, defaults.seats.grace, defaults.seats.renewWindow, defaults.seats.releaseEvery, emailSettings({}).perDay], [8080, 40, 30, 604_800, 604_800, 604_800, 20], "the defaults are unchanged");
 });
 
 test("the grace for a payment seen after its job's fund-by time is a bounded setting, a minute by default, and served", () => {

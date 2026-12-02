@@ -64,7 +64,7 @@ dollars.
 | `SA_DEV` | Development only | none | 1 runs outside a TEE with a local sealing key. Everything it produces is marked dev, and verify refuses dev evidence unless given --allow-unattested. Never set it in a release. | `src/config.ts`, `src/evidence.ts`, `ops/release-compose.ts`, `ops/scripted-desk.ts` |
 | `SA_DATA_DIR` | Desk, measured | `./data` | Where the desk keeps its store, its sealed keys and its notes. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_HOST` | Desk, measured | none | The address the desk listens on: 127.0.0.1 in development, every interface otherwise. Set 0.0.0.0 to reach a development desk in a container through a published port. | `src/config.ts` |
-| `SA_PORT` | Desk, measured | `8080` | The port the desk listens on. | `src/config.ts` |
+| `SA_PORT` | Desk, measured | `8080` | The port the desk listens on, from 1 to 65535. | `src/config.ts` |
 | `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. Outside development mode it is required and https. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts`, `ops/scripted-desk.ts` |
@@ -109,7 +109,7 @@ dollars.
 | `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief review use. Work is refused without it. | `src/config.ts`, `src/evidence.ts` |
 | `SA_MODEL` | Desk, measured | `claude-opus-5-5` | The model the agents run on. | `src/config.ts` |
 | `SA_EFFORT` | Desk, measured | `high` | The model's effort: low, medium, high, xhigh or max. | `src/config.ts` |
-| `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take. | `src/config.ts` |
+| `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take, from 1 to 200. | `src/config.ts` |
 | `SA_MAX_TOKENS_PER_TURN` | Desk, measured | `64000` | The most output tokens one model turn may produce. | `src/model.ts` |
 | `SA_COMPACT_AT` | Desk, measured | `150000` | The input size, in tokens, at which a run's history is compacted. | `src/model.ts` |
 | `SA_TASK_MAX_INPUT_TOKENS` | Desk, measured | `4000000` | The most input tokens one task may use, cache reads included. | `src/model.ts` |
@@ -150,9 +150,9 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_SEAT_GRACE` | Desk, measured | `604800` | How long a seat stays readable and renewable after its last paid month ends, in seconds. | `src/config.ts` |
-| `SA_SEAT_RENEW_WINDOW` | Desk, measured | `604800` | How long before a seat's month ends a renewal can be quoted, in seconds. | `src/config.ts` |
-| `SA_SEAT_RELEASE_EVERY` | Desk, measured | `604800` | How often a seat's fee moves from the till to revenue as the month is used, in seconds. | `src/config.ts` |
+| `SA_SEAT_GRACE` | Desk, measured | `604800` | How long a seat stays readable and renewable after its last paid month ends, in seconds: from 3600 to 2592000, a seat's month. | `src/config.ts` |
+| `SA_SEAT_RENEW_WINDOW` | Desk, measured | `604800` | How long before a seat's month ends a renewal can be quoted, in seconds: from 3600 to 2592000. | `src/config.ts` |
+| `SA_SEAT_RELEASE_EVERY` | Desk, measured | `604800` | How often a seat's fee moves from the till to revenue as the month is used, in seconds: from 3600 to 2592000. | `src/config.ts` |
 | `SA_USAGE_MARKUP_BPS` | Desk, measured | Set per desk, published in `/v1/config` as `seats.markupBps` | Added to a seat's model cost and spend when they are billed, in basis points. | `src/config.ts` |
 | `SA_SEAT_MODEL_CAP` | Desk, measured | Set per desk, published in `/v1/config` as `seats.modelCap` | What a seat may spend on model use in a month before new work waits for a top-up, in USDG. | `src/config.ts` |
 | `SA_SEAT_SPEND_CAP` | Desk, measured | Set per desk, published in `/v1/config` as `seats.spendCap` | What a seat's agent may spend in a month before new work waits for a top-up, in USDG. | `src/config.ts` |
@@ -174,7 +174,7 @@ dollars.
 | `SA_EMAIL_WEBHOOK_SECRET` | Desk, secret | none | The provider's webhook signing secret. | `src/config.ts`, `src/email.ts`, `src/evidence.ts` |
 | `SA_EMAIL_DOMAIN` | Desk, measured | none | The domain seats receive and send mail on, such as mail.example.com. Mail is off without one. | `src/config.ts`, `src/email.ts` |
 | `SA_EMAIL_API_BASE` | Desk, measured | none | The mail provider's API address, when not the default (Mailgun's EU region, for example). | `src/email.ts` |
-| `SA_EMAIL_PER_DAY` | Desk, measured | `20` | Recipients one seat may write to in a day. | `src/config.ts`, `src/email.ts` |
+| `SA_EMAIL_PER_DAY` | Desk, measured | `20` | Recipients one seat may write to in a day, from 1 to 100. | `src/email.ts` |
 | `SA_EMAIL_PER_HOUR` | Desk, measured | `6` | Recipients one seat may write to in an hour. | `src/email.ts` |
 | `SA_EMAIL_PER_RECIPIENT_DAY` | Desk, measured | `3` | Messages one seat may send one person in a day. | `src/email.ts` |
 | `SA_EMAIL_DOMAIN_PER_DAY` | Desk, measured | `50` | Messages every seat together may send in a day. | `src/email.ts` |
@@ -206,7 +206,7 @@ dollars.
 | `SA_PROXY_PROTOCOL` | Desk, measured | `0` | 1 when the trusted proxies open each connection with a PROXY protocol v2 header naming the client, as haproxy's send-proxy-v2 does: the header is then required from them, and SA_CLIENT_IP_HEADER is not read. | `src/config.ts` |
 | `SA_CORS_ORIGINS` | Desk, measured | `*` | Origins allowed to call the public API from a browser, comma-separated; * allows any. | `src/config.ts` |
 | `SA_LIMITS` | Desk, measured | none | Rate limits as a JSON object; each field given replaces its default in DEFAULT_LIMITS (src/config.ts), and a field it does not have stops the desk. | `src/config.ts` |
-| `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds. | `src/config.ts` |
+| `SA_SHUTDOWN_GRACE` | Desk, measured | `30` | How long a shutdown waits for requests and steps in flight, in seconds: at most 300. | `src/config.ts` |
 | `SA_RESTORE` | Desk, measured | `0` | 1 makes a desk with an empty data directory wait for an operator to send a backup (ops restore) before it makes any key. A data directory that holds a desk starts as it is. | `src/config.ts` |
 | `SA_BACKUP_EVERY` | Desk, measured | `0` | Seconds between scheduled backups, at least 3600; 0 takes none. Each is the sealed archive ops backup streams, and the newest three are kept. | `src/config.ts` |
 | `SA_BACKUP_DIR` | Desk, measured | `<SA_DATA_DIR>/backups` | The folder scheduled backups are kept in; one inside the data directory is left out of every backup. In a release it has to be on the volume mounted at /data. | `src/config.ts` |

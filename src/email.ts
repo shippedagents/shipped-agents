@@ -31,9 +31,9 @@ import type { SkillSource } from "./worker.ts";
  * `SA_EMAIL_RETENTION_DAYS` (90).
  */
 export function emailSettings(env: NodeJS.ProcessEnv = process.env) {
-  const int = (key: string, fallback: number, min: number) => {
+  const int = (key: string, fallback: number, min: number, max?: number) => {
     const value = Number(env[key] ?? fallback);
-    if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
+    if (!Number.isInteger(value) || value < min || (max !== undefined && value > max)) throw new Error(max === undefined ? `${key} is a whole number of at least ${min}.` : `${key} is a whole number from ${min} to ${max}.`);
     return value;
   };
   const provider = env.SA_EMAIL_PROVIDER ?? null;
@@ -46,7 +46,7 @@ export function emailSettings(env: NodeJS.ProcessEnv = process.env) {
     apiBase: env.SA_EMAIL_API_BASE?.replace(/\/$/, "") ?? null,
     publicUrl: env.SA_PUBLIC_URL?.replace(/\/$/, "") ?? null,
     perHour: int("SA_EMAIL_PER_HOUR", 6, 1),
-    perDay: int("SA_EMAIL_PER_DAY", 20, 1),
+    perDay: int("SA_EMAIL_PER_DAY", 20, 1, 100),
     perRecipientDay: int("SA_EMAIL_PER_RECIPIENT_DAY", 3, 1),
     domainPerDay: int("SA_EMAIL_DOMAIN_PER_DAY", 50, 1),
     wakesPerHour: int("SA_EMAIL_WAKES_PER_HOUR", 4, 0),
