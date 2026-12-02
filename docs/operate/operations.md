@@ -226,7 +226,8 @@ Each event is a `POST` with a JSON body of this shape:
 ```
 
 `event` is `raised` or `cleared`, `alert` is the alert as `ops alerts` lists it, `desk` is the desk's `SA_PUBLIC_URL`
-and `at` is when the event happened. The header `X-Shipped-Agents-Signature: t=<unix>,v1=<hex>` carries an
+and `at` is when the event happened. An alert's `detail` is scrubbed as log lines are: any URL in it, such as an RPC
+address an error quotes, is cut to its scheme. The header `X-Shipped-Agents-Signature: t=<unix>,v1=<hex>` carries an
 HMAC-SHA256 of `<t>.<raw body>` under the secret, where `t` is the time of that delivery attempt. Check it against the
 raw body before parsing it:
 

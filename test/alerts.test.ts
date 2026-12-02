@@ -118,6 +118,21 @@ test("with backups on a schedule, a newest backup older than twice the interval 
   assert.deepEqual(alerts.list().alerts.map((a) => a.detail), [`The newest scheduled backup in /data/backups is from ${new Date(state.backup * 1000).toISOString()}, more than twice SA_BACKUP_EVERY (3600 seconds) ago.`]);
 });
 
+test("an RPC URL with its key in a failing loop's error is kept and sent without it", async () => {
+  const { alerts, store, sent, state } = setup();
+  state.receiver = "down";
+  for (let i = 0; i < 4; i++) alerts.loop("indexer", new Error('HTTP request failed. URL: https://rpc.example/v2/sk_live_9f8e7d6c Details: "rate limited"'));
+  await alerts.pass();
+  const stored = JSON.stringify(store.db.prepare("select body from alert_events").all());
+  assert.match(stored, /loop_failing/);
+  assert.doesNotMatch(stored, /sk_live_9f8e7d6c/);
+  assert.match(alerts.list().alerts[0]!.detail, /URL: https:\/\/\[redacted\]/);
+  state.receiver = "up";
+  await alerts.pass();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0]!.body, /sk_live_9f8e7d6c/);
+});
+
 test("webhook events the receiver missed wait in the store through a restart, a hundred at most", async () => {
   const before = setup();
   before.state.receiver = "down";

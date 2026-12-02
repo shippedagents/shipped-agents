@@ -4,7 +4,7 @@ import type { AgentPool } from "./agents.ts";
 import type { Config } from "./config.ts";
 import type { Mail } from "./email.ts";
 import type { Need } from "./funding.ts";
-import type { Logger } from "./log.ts";
+import { scrub, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
@@ -108,7 +108,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       const stale = (newest ?? started) + 2 * backups.every;
       if (at > stale) alerts.push({ kind: "backup_stale", key: "backup", detail: newest === null ? `No scheduled backup is in ${backups.dir}, and one was due every ${backups.every} seconds.` : `The newest scheduled backup in ${backups.dir} is from ${new Date(newest * 1000).toISOString()}, more than twice SA_BACKUP_EVERY (${backups.every} seconds) ago.`, since: stale });
     }
-    return alerts;
+    // Error text can quote an RPC URL with its key: details are scrubbed as log lines are, before they are kept or sent.
+    return alerts.map((a) => ({ ...a, detail: scrub(a.detail) }));
   }
 
   const sign = (body: string, at: number) => createHmac("sha256", config.alerts.secret!).update(`${at}.${body}`).digest("hex");
