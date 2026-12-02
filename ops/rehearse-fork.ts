@@ -382,7 +382,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const float = await usdgOf(agentAddress);
       const revenueBefore = await usdgOf(revenue);
       const jobs: Awaited<ReturnType<typeof openJob>>[] = [];
-      for (const [client, reviewer] of pairs) jobs.push(await openJob(client, reviewer.address, { fundIt: false }));
+      // A minute apart, so the first job's fund-by time is the earlier one and the agent bonds it first, as the desk
+      // orders jobs; two quotes in the same second would tie, and the tie falls to the task ids.
+      for (const [i, [client, reviewer]] of pairs.entries()) jobs.push(await openJob(client, reviewer.address, { fundIt: false, seconds: 3 * 86_400 + i * 60 }));
       assert.equal(await usdgOf(agentAddress), float, "no bond leaves the float before its job is funded");
       for (const j of jobs) assert.equal((await deed(j.jobId)).balance, 0n);
       for (const [i, j] of jobs.entries()) await shipped(pairs[i]![0]).jobs.fund(j.jobId, agreementOf(j.accepted));
