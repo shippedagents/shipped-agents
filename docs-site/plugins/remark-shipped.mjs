@@ -12,6 +12,8 @@
 // - the first paragraph: the page's lead, set under the title;
 // - tables generated from the code (every table of the HTTP API pages, and those between <!-- generated:x --> markers):
 //   weighed lightly in search, since they repeat words such as "required" in every row.
+// - a placeholder in prose, such as <agentId> or <unix seconds>: kept as text, where Markdown would pass it on as an
+//   unknown HTML tag that a browser shows as nothing.
 //
 // rehypeShipped then puts each table in a box that scrolls on its own when the table is wider than the page, and marks
 // long unbroken code in a cell (an address, a hash) so it may wrap anywhere while short names stay whole. It also sets
@@ -119,6 +121,20 @@ function figure(svg) {
   return `<figure class="sa-diagram"${title ? ` aria-labelledby="${title}"` : ""} style="--sa-diagram-width: ${Math.ceil((width * 12) / 14)}px">${svg}</figure>`;
 }
 
+const VOID = new Set(["br", "hr", "img", "wbr"]);
+const BARE_TAG = /^<([a-z][\w-]*)(?:\s+[a-z_:][\w.:-]*)*\s*>$/i;
+
+/** An opening tag with no attribute values and nothing closing it in the same paragraph, cell or heading is a placeholder. */
+function placeholders(tree) {
+  visit(tree, "html", (node, index, parent) => {
+    if (!parent || parent.type === "root") return;
+    const name = BARE_TAG.exec(node.value)?.[1].toLowerCase();
+    if (!name || VOID.has(name)) return;
+    if (parent.children.slice(index + 1).some((n) => n.type === "html" && n.value.trim().toLowerCase() === `</${name}>`)) return;
+    parent.children[index] = { type: "text", value: node.value };
+  });
+}
+
 const LIGHT = "0.1";
 
 function generatedTables(tree, source) {
@@ -132,6 +148,7 @@ function generatedTables(tree, source) {
 
 export default function remarkShipped() {
   return (tree, file) => {
+    placeholders(tree);
     const source = file.data.astro?.frontmatter?.source;
     if (!source) return;
     groups = 0;
