@@ -47,7 +47,7 @@ With `product` "job":
 | `visibility` | "public" \| "parties" | no |  |
 | `ownPayees` | address[] | no | At most 20. |
 | `skills` | string[] | no | At most 20. Default []. |
-| `figure` | object | no | The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page. |
+| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture. |
 
 With `product` "run":
 
@@ -59,7 +59,7 @@ With `product` "run":
 | `brief` | string | yes | 20 to 1,500 characters. |
 | `visibility` | "public" \| "parties" | no |  |
 | `ownPayees` | address[] | no | At most 20. |
-| `figure` | object | no | The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page. |
+| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture. |
 
 With `product` "seat":
 
@@ -73,7 +73,7 @@ With `product` "seat":
 | `ownPayees` | address[] | no | At most 20. |
 | `uploads` | object[] | no | At most 20. Default []. |
 | `agentId` | string | no | Matches `^\d+$`. |
-| `figure` | object | no | The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page. |
+| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture. |
 
 Answers:
 
@@ -81,9 +81,8 @@ Answers:
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
-- `409` The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when. Or figure_taken: a recorded hire already has the agent the figure draws; draw a new one and ask again.
+- `409` The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when.
 - `413` The body is over the size this route reads.
-- `422` figure_unknown: this desk cannot draw the figure's kit version.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` No agent is free. Ask again in a few minutes.
@@ -168,23 +167,6 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
-### `GET /v1/figures/{seed}`
-
-Whether the drawing of an order's agent is still free. A figure names that drawing: the build's id, which seeds it, and the parts kit version it is drawn from. Once a hire is recorded with a drawing, no other order gets an agent with that look: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its drawing; one whose engagement is on the record keeps it, refunded or not. The drawing changes nothing about the work, the price or the agent named in the terms.
-
-| Parameter | In | Type | Required |
-| --- | --- | --- | --- |
-| `seed` | path | uuid | yes |
-| `kit` | query | integer | yes |
-
-Answers:
-
-- `200` Taken by a recorded hire, or free. Fields: `seed`, `kit`, `taken`.
-- `404` This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued. detail names the versions it draws from.
-- `429` Too many requests. Wait for Retry-After seconds.
-- `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` The desk is restarting. Try again in a few seconds.
-
 ### `GET /v1/terms/{hash}`
 
 A quote's terms, byte for byte as hashed into its engagement.
@@ -223,7 +205,7 @@ Answers:
 - `401` Not the client's signature.
 - `403` This wallet gets no new work.
 - `404` No quote has that id.
-- `409` The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or another hire took the agent its figure draws first (figure_taken). Nothing was recorded.
+- `409` The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need. Nothing was recorded.
 - `410` The quote expired.
 - `413` The body is over the size this route reads.
 - `422` The brief was declined. Nothing was recorded or charged.
@@ -256,7 +238,7 @@ Answers:
 - `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
 - `403` This wallet gets no new work.
 - `404` No quote has that id.
-- `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken), or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.
+- `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.
 - `410` The quote expired.
 - `413` The body is over the size this route reads.
 - `422` The brief was declined. Nothing was charged.

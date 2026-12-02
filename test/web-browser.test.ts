@@ -948,50 +948,28 @@ it("the console draws a picture of the order: an empty place first, then more of
   await context.close();
 });
 
-it("an agent another order hired is never drawn again: a link to it draws a new one, a quote refused for it is asked again with a new one, and a signature refused for it says so at the button", async () => {
-  const TAKEN = "Another order already has an agent with this look, so yours got a new one. Your brief, skills and terms are unchanged.";
-  const UNUSED = "Your first signature was not used: another order took that look first, and nothing was charged. Sign this quote for the same brief, skills and terms with a new look.";
-  const hireVia = async (seed: string) => {
-    const client = await world.client(10_000_000n);
-    const reviewer = await world.client();
-    const q = await world.quote({ product: "job", client: client.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: reviewer.address, figure: { seed, kit: KIT.version } });
-    assert.equal((await world.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await world.sign(client, q) })).status, 201);
-  };
+it("a picture another order shows costs nothing: a link to it keeps it, and the build is quoted, signed and recorded with it", async () => {
   const seedOf = (page: import("playwright-core").Page) => page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id") as Promise<string>;
-
-  const taken = crypto.randomUUID();
-  await hireVia(taken);
-  const { page, problems, context } = await world.open();
-  await page.goto(`${DESK}/hire#product=job&figure=${taken}&kit=${KIT.version}`);
-  await heading(page, "Hire an agent for a job");
-  await page.getByText(TAKEN).waitFor();
-  await until(async () => (await seedOf(page)) !== taken, "the build to keep its own agent, since the link's is hired");
-  await until(async () => !page.url().includes(taken), "the address bar to carry the new agent");
+  const hirer = await world.client(10_000_000n);
+  const other = await world.client();
+  const shared = crypto.randomUUID();
+  const first = await world.quote({ product: "job", client: hirer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: other.address, figure: { seed: shared, kit: KIT.version } });
+  assert.equal((await world.post(`/v1/quotes/${first.quoteId}/accept`, { signature: await world.sign(hirer, first) })).status, 201);
 
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
-  const mine = await world.open({ wallet: client });
-  await fillJob(mine.page, { reviewer: reviewer.account.address });
-  const drawn = await seedOf(mine.page);
-  await hireVia(drawn);
-  const quoteId = await getQuote(mine.page);
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/hire#product=job&figure=${shared}&kit=${KIT.version}`);
+  await heading(page, "Hire an agent for a job");
+  assert.equal(await seedOf(page), shared, "the link's picture is kept");
+  await fillJob(page, { reviewer: reviewer.account.address });
+  const quoteId = await getQuote(page);
+  await reviewAndSign(page);
+  assert.equal(world.store.tasks.get(await taskId(page))?.quote_id, quoteId);
   const terms = JSON.parse(world.store.quotes.get(quoteId)!.terms) as { figure: { seed: string } };
-  assert.notEqual(terms.figure.seed, drawn, "the quote was asked again for a new agent");
-  assert.equal(terms.figure.seed, await seedOf(mine.page));
-  await mine.page.getByText(TAKEN).waitFor();
-  assert.equal(await mine.page.getByText(UNUSED).count(), 0, "no signature was refused yet");
-
-  // Taken between this quote and its signature: the desk records nothing, and the next quote says why it is asked for.
-  const quoted = await seedOf(mine.page);
-  await hireVia(quoted);
-  await reviewAndSign(mine.page);
-  const review = mine.page.locator("#step-review-body");
-  await review.getByRole("status").filter({ hasText: UNUSED }).waitFor({ timeout: 20_000 });
-  await review.getByRole("button", { name: "Review what you sign" }).waitFor();
-  assert.notEqual(await seedOf(mine.page), quoted, "a new agent for the new quote");
-  assert.ok(!world.store.tasks.forQuote(quoteId), "nothing was recorded for the refused signature");
-  assert.deepEqual([...problems, ...mine.problems], []);
-  await mine.context.close();
+  assert.equal(terms.figure.seed, shared, "the hire carries the picture another hire shows");
+  assert.equal(await page.locator("body").textContent().then((t) => /another order|new look|first signature/i.test(t ?? "")), false);
+  assert.deepEqual(problems, []);
   await context.close();
 });
 

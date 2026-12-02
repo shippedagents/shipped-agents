@@ -571,4 +571,3 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .console-page .page-head:has(> .agent) > :is(.caps, h1) { grid-column: 1 / -1; }
 .console-page .page-head > .agent { grid-column: 2; grid-row: 3 / span 3; align-self: start; }
 /* Said where the eye is: beside the agent it explains, and at the button it changes. */
-.agent-note, .flow-note { font-size: 14px; line-height: 1.5; color: var(--ink); padding: 8px 12px; border-left: 2px solid var(--gold-line); background: var(--gold-wash); }

@@ -112,15 +112,8 @@ cleared and filled again says nothing. The line is `progressOf` and `progressLin
 The picture's seed is the draft's id, a random UUID the build takes on its first visit, kept with the build in the
 browser and pinned to the parts kit version of that moment (`figure` in `sa:build:console`). The quote request carries
 both, the desk copies them into the terms, whose hash the engagement signs, and the task page and the agent's record
-page draw the same picture from the terms. A renewal keeps the picture of the seat it renews. **Start a new build**
-draws a new one.
-
-Today the desk also keeps each recorded hire's look to that hire: a quote whose figure draws a look a recorded hire
-already shows is refused with `figure_taken`, and so is the second of two quotes racing for one look when it is
-recorded. The build sheet then draws a new picture, says beside it "Another order already has an agent with this look,
-so yours got a new one. Your brief, skills and terms are unchanged.", and asks again; when the refusal came at the
-signature, the desk recorded nothing, and the new quote says so at its button. A build opened from a link shows the
-sender's picture while no hire holds it (`GET /v1/figures/<seed>?kit=<version>` answers whether one does).
+page draw the same picture from the terms. Any number of hires may show one picture: the seed makes each build's its own,
+and nothing enforces it. A renewal keeps the picture of the seat it renews. **Start a new build** draws a new one.
 
 The picture is a 2D canvas drawn by `web/compositor.ts` from the layout in `src/figure/`, from the kit's image files
 under `/web/kit/`, loaded once anything of it shows and decoded off the first paint. One picture is at most about 225 KB
@@ -207,9 +200,9 @@ text alone (`source: "original"`) and refuses to copy any other part; it writes 
 through `cwebp`; and it refuses any change to a part an issued kit version can pick. Each issued version also has a
 frozen digest in `kit.json`: 20,000 agents drawn from fixed draft ids by the code as it is, one sha256 per thousand
 (`src/figure/frozen.ts`). The tool refuses a rebuild that changes it, and `test/figure-kit.test.ts` holds the code to
-it, so neither a new part nor a new rule alters an agent already hired. A refusal writes nothing and leaves no staging
+it, so neither a new part nor a new rule changes the picture of a hire already recorded. A refusal writes nothing and leaves no staging
 folder. The tool also writes `src/figure/version.ts`, the version new builds are pinned to and the versions that hold
-agents (a figure at any other version is refused, and the build sheet draws a new agent), and
+pictures (a build at any other version draws a new one), and
 `test/fixtures/kit-recipes.json`, the kit's own choices for 500 seeds, which the port is held to.
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
@@ -339,15 +332,11 @@ of the build it serves.
   set), the kit's rules (hands, hips, proportions, fit, fittings on their mounts) on the first 2,000 orders and on 2,000
   draft ids, the same agent for the same draft at a later kit version, no two of 10,000 pairs of drafts alike and every
   build drawn, each agent under 250 KB, the canvas placing each part where the layout puts it with gold only once the
-  money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly,
-  with the body hash each one's hire claims.
-- `test/figures.test.ts`: two hires from one shared link get different agents, two quotes racing for one agent record
-  one hire and charge the other nothing, two seeds that draw the same body count as one agent whatever their fittings
-  or kit version, a kit version the desk never issued is refused, a seat paid over x402 takes its agent as it is
-  recorded, and a hire whose engagement was never recorded frees its agent while one on the record keeps it.
-  `test/kit-tool.test.ts` runs `ops/figure-kit.ts` on a stand-in kit and holds it to its refusals, leaving nothing
-  behind. `test/seats.test.ts` holds a
-  renewal to its seat's agent.
+  money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly.
+- `test/figures.test.ts`: hires from one shared link, two racing for one picture, and two seats paid over x402 with one
+  picture are all recorded with the picture they asked for; a picture at a kit version the desk never issued is quoted
+  as asked. `test/kit-tool.test.ts` runs `ops/figure-kit.ts` on a stand-in kit and holds it to its refusals, leaving
+  nothing behind. `test/seats.test.ts` holds a renewal to its seat's picture.
 - `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
   starting again clears the kept builds and keeps every saved hire.
 - `test/web-drafts.test.ts`: links read per product and held to range, an empty build told what a link set and a
