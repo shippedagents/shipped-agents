@@ -50,6 +50,13 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_CARD_SELLER: "" } }), /SA_CARD_SELLER/, "an empty setting is left out");
 });
 
+test("a release made from the example takes a sealed backup every day", () => {
+  const example = JSON.parse(readFileSync(join(root, "deploy", "release.example.json"), "utf8")) as Release;
+  const settings = Object.fromEntries(Object.entries(example.settings).map(([name, value]) => [name, value.includes("<") ? release.settings[name]! : value]));
+  const rendered = renderCompose(template, { ...release, settings });
+  assert.match(rendered, /^ {6}SA_BACKUP_EVERY: "86400"$/m);
+});
+
 test("a release sets JSON settings, and the desk boots with exactly the values it wrote", () => {
   const settings = {
     SA_CAPS: JSON.stringify([{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "1000000", perJob: "2000000", perDay: "3000000" }]),

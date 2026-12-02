@@ -19,6 +19,7 @@
     "SA_PRICE_JOB_MIN": "<smallest job price, USDG>",
     "SA_PRICE_JOB_MAX": "<largest job price, USDG>",
     "SA_PRICE_RUN": "<price of a commissioned run, USDG>",
-    "SA_PRICE_SEAT": "<price of a seat for one month, USDG>"
+    "SA_PRICE_SEAT": "<price of a seat for one month, USDG>",
+    "SA_BACKUP_EVERY": "86400"
   }
 }
