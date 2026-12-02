@@ -35,9 +35,18 @@ const EVENTS = "create table if not exists alert_events (id integer primary key 
 /** What the last pass found raised, kept beside the events so a restart neither repeats nor forgets them. */
 const RAISED = "create table if not exists alert_raised (key text primary key, alert text not null)";
 
-/** Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. */
+/**
+ * Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. A raised
+ * alert among them is forgotten too, so the receiver is never sent a "cleared" for a "raised" it never got.
+ */
 export function dropWaitingEvents(db: DatabaseSync): number {
   db.exec(EVENTS);
+  db.exec(RAISED);
+  const waiting = db.prepare("select body from alert_events").all() as { body: string }[];
+  for (const { body } of waiting) {
+    const { event, alert } = JSON.parse(body) as { event: string; alert: Alert };
+    if (event === "raised") db.prepare("delete from alert_raised where key = ?").run(alert.key);
+  }
   return Number(db.prepare("delete from alert_events").run().changes);
 }
 

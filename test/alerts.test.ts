@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attention, type Alert } from "../src/alerts.ts";
+import { attention, dropWaitingEvents, type Alert } from "../src/alerts.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import type { Need } from "../src/funding.ts";
 import { logger } from "../src/log.ts";
@@ -166,6 +166,27 @@ test("webhook events the receiver missed wait in the store through a restart, a 
   assert.equal(sent.length, 100, "119 events, the oldest 19 dropped");
   assert.deepEqual([sent[0]!.event, sent[0]!.alert.key, sent.at(-1)!.event, sent.at(-1)!.alert.key], ["raised", "mail:10", "cleared", "mail:58"], "the newest hundred, in order");
   assert.ok(busy.lines.some((l) => l.msg === "alerts: webhook events dropped while it was down"));
+});
+
+test("a restore forgets a raised alert whose event it dropped, so no cleared is sent without its raised", async () => {
+  const backup = setup();
+  backup.state.receiver = "down";
+  backup.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await backup.alerts.pass();
+  assert.equal(dropWaitingEvents(backup.store.db), 1);
+  const ended = setup({ store: backup.store });
+  await ended.alerts.pass();
+  assert.deepEqual(ended.sent, [], "the pause ended: nothing to clear for a raise the receiver never got");
+
+  const again = setup();
+  again.state.receiver = "down";
+  again.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await again.alerts.pass();
+  dropWaitingEvents(again.store.db);
+  const holding = setup({ store: again.store });
+  holding.state.pauses = again.state.pauses;
+  await holding.alerts.pass();
+  assert.deepEqual(holding.sent.map((s) => (JSON.parse(s.body) as { event: string }).event), ["raised"], "a pause that still holds is raised again");
 });
 
 test("the webhook gets each event as JSON signed with the shared secret, and what it missed while down", async () => {

@@ -1237,7 +1237,8 @@ finishes it at the next start (`restore: finished moving the restored backup int
 the mark is dropped. Once the files are in place, the desk logs `restore: backup restored` with the operator, `at` and
 `files`, and starts from the restored data with the same wallets and agents. Alert events that waited in the backup
 for the webhook describe the desk the backup was taken from, so they are dropped, with
-`restore: dropped the alert events the backup held` and their number as `events`.
+`restore: dropped the alert events the backup held` and their number as `events`. An alert raised in one of them is
+forgotten too: if it still holds, the restored desk raises it again, and if it has ended, nothing is sent for it.
 
 | Status | `error` | When |
 | --- | --- | --- |
