@@ -21,7 +21,7 @@ import { contentHash } from "./client/messages.ts";
 import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { catalogMessage, deskName, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -227,7 +227,7 @@ export function createClient(options: ClientOptions = {}) {
     });
     const c = await config;
     // Every message signed to read or act names the desk it is for; a desk that names another could pass them on to it.
-    const named = c.publicUrl.replace(/\/+$/, "");
+    const named = deskName(c.publicUrl);
     if (!sameDesk(named, options.publicUrl ?? desk)) throw new CheckFailed("desk", `The desk at ${desk} names itself ${named}${options.publicUrl ? `, not the ${options.publicUrl} you pinned` : ""}, so what you sign here could be used there. Nothing was signed.`);
     if (c.chainId !== chainId) throw new CheckFailed("chain", `The desk at ${desk} works on chain ${c.chainId}, and this client expects chain ${chainId}. Nothing was signed.`);
     const published = c.engagementRegistry && isAddress(c.engagementRegistry, { strict: false }) ? getAddress(c.engagementRegistry) : null;

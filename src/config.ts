@@ -5,6 +5,7 @@ import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
+import { deskName } from "./signing.ts";
 
 export interface Config {
   dataDir: string;
@@ -322,8 +323,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
-  const publicUrl = (env.SA_PUBLIC_URL ?? "http://localhost:8080").replace(/\/$/, "");
+  const publicUrl = deskName(env.SA_PUBLIC_URL ?? "http://localhost:8080");
   if (env.SA_PUBLIC_URL !== undefined && !(URL.canParse(publicUrl) && (publicUrl.startsWith("https://") || (dev && publicUrl.startsWith("http://"))))) throw new Error(dev ? "SA_PUBLIC_URL is the desk's address, an http or https URL such as http://127.0.0.1:8642." : "SA_PUBLIC_URL is the desk's https address, such as https://desk.shippedagents.com. Plain http is for development mode only.");
+  // Every signed message names the desk by this address, so it has one spelling: no user name, query or fragment.
+  if (env.SA_PUBLIC_URL !== undefined && (/[?#]/.test(publicUrl) || new URL(publicUrl).username !== "" || new URL(publicUrl).password !== "")) throw new Error("SA_PUBLIC_URL is the desk's address alone, such as https://desk.shippedagents.com or https://gateway.example/desk, with no user name, query or fragment.");
   const dataDir = env.SA_DATA_DIR ?? "./data";
   const backupEvery = int(env, "SA_BACKUP_EVERY", 0);
   if (backupEvery > 0 && backupEvery < 3_600) throw new Error("SA_BACKUP_EVERY is a number of seconds of at least 3600, or 0 for no scheduled backups.");
