@@ -185,7 +185,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
   const interim = new Map<string, string>();
-  const alerts = attention({ config, store, till, mail, pool: { failing: () => [] }, funding: async () => [], log });
+  const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], log });
   const registry = metrics();
   const app = createApi({
     config,

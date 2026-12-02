@@ -22,6 +22,7 @@ function setup({ webhook = "https://alerts.example/hook" as string | null, backu
     stuck: [] as { payment: PaymentRow; error: string | null }[],
     pauses: [] as { agentId: string; reason: string; at: number }[],
     failing: [] as { agentId: string; since: number; error: string }[],
+    rotations: [] as { agentId: string; startedAt: number }[],
     needs: [] as Need[],
     indexer: { ok: true, detail: "20 blocks behind the head." },
     receiver: "up" as "up" | "down",
@@ -32,7 +33,7 @@ function setup({ webhook = "https://alerts.example/hook" as string | null, backu
     store,
     till: { stuck: () => state.stuck },
     mail: { pauses: () => state.pauses },
-    pool: { failing: () => state.failing },
+    pool: { failing: () => state.failing, rotations: () => state.rotations },
     funding: async () => state.needs,
     indexer: async () => state.indexer,
     backups: { every: backupEvery, dir: "/data/backups", newest: () => state.backup },
@@ -80,6 +81,23 @@ test("each condition that needs a person is raised once, logged, and cleared onc
   state.clock += 15;
   await alerts.pass();
   assert.deepEqual(lines.filter((l) => l.msg.startsWith("alert cleared: ")).map((l) => [l.level, l.msg]).sort(), [["info", "alert cleared: funding"], ["info", "alert cleared: indexer_lag"], ["info", "alert cleared: loop_failing"], ["info", "alert cleared: mail_paused"]], "a need met clears at the next pass");
+});
+
+test("a wallet rotation unfinished after fifteen minutes needs a person, once, and is cleared when it finishes", async () => {
+  const { alerts, lines, state } = setup({ webhook: null });
+  state.rotations = [{ agentId: "26695", startedAt: NOW - 600 }];
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "ten minutes in, it may still be running");
+  state.clock += 300;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.map((a) => [a.kind, a.key, a.detail]), [["rotation_stopped", "rotation:26695", "Agent 26695's wallet rotation began at 2030-03-17 17:36:40Z and has not finished, so the agent takes no new work. Run ops rotate 26695 again: it carries on from the step it reached."]]);
+  state.clock += 600;
+  await alerts.pass();
+  assert.equal(lines.filter((l) => l.msg === "alert: rotation_stopped").length, 1, "raised once");
+  state.rotations = [];
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, []);
+  assert.equal(lines.filter((l) => l.msg === "alert cleared: rotation_stopped").length, 1, "cleared when the rotation finished");
 });
 
 test("checkpoints of one agent that keep failing need a person, and one that works clears it", async () => {

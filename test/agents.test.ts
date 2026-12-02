@@ -134,4 +134,5 @@ test("from its start a wallet rotation keeps the agent from new work and expires
   assert.deepEqual(store.quotes.openFor(seat), [], "and its open quotes expired");
   await assert.rejects(rotation);
   assert.equal(pool.rotating(seat), true, "a rotation that stopped partway keeps it from new work until it is run again");
+  assert.deepEqual(pool.rotations().map((r) => r.agentId), [seat], "and is listed for the alerts loop");
 });

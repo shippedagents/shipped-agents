@@ -231,6 +231,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     rotate,
     /** Whether the agent's wallet is being rotated, which keeps it from new work. */
     rotating,
+    /** Rotations begun and not finished, with when each began. */
+    rotations: () => (store.db.prepare("select agent_id, started_at from wallet_rotations order by started_at").all() as { agent_id: string; started_at: number }[]).map((r) => ({ agentId: r.agent_id, startedAt: r.started_at })),
     get(agentId: bigint | string): Agent | null {
       const row = store.agents.get(agentId.toString());
       return row ? load(row) : null;
