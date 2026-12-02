@@ -233,7 +233,7 @@ Provider     0xe6c0F96c297D230Ac34b5f83af9D325288950A5F
 Owner        0xb59a76f63C7FC7c2A23975d693756e869267c891
 Wallet       0xb59a76f63C7FC7c2A23975d693756e869267c891
 Agent URI    http://127.0.0.1:8642/agents/26704/registration.json
-Runtime      dev, recorded 2026-11-30T18:03:02Z
+Runtime      dev, recorded 2026-11-30 18:03:02Z
 Measurement  0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
 Evidence     http://127.0.0.1:8642/agents/26704/evidence.json
 

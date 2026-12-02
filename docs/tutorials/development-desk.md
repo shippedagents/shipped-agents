@@ -734,15 +734,15 @@ Agent 26704 on chain 4663
 Passed (12)
 …
 Engagements (2)
-  #1  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30T19:27:42Z to 2026-12-06T19:27:43Z  active
-  #2  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30T19:28:05Z to 2026-12-10T19:28:05Z  active
+  #1  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30 19:27:42Z to 2026-12-06 19:27:43Z  active
+  #2  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30 19:28:05Z to 2026-12-10 19:28:05Z  active
 
 NOT FULLY CHECKED: no check failed, and 2 items were not checked: allowed, attested. Each says above what would check it.
 Ledger of agent 26704 on chain 4663
 
 Entries      13
 Head         0x26a65dce268bdba16bb02122218bbb797d8cad1ab84d275b3350e33556dfe0f4
-Checkpoint   8 entries, not attested, made 2026-11-30T19:28:10Z
+Checkpoint   8 entries, not attested, made 2026-11-30 19:28:10Z
 Agent        runtime evidence passed, 2 items not checked
 
 Not checked (3)
@@ -761,7 +761,7 @@ Totals of settled purchases, by label (never added together)
   commissioned  0.25 USDG on chain 4663
 
 NOT FULLY CHECKED: no check failed, and 3 items were not checked: agent_unchecked, checkpoint_attested, unattested_tail. Each says above what would check it.
-Public numbers as of 2026-11-30T19:29:17Z
+Public numbers as of 2026-11-30 19:29:17Z
 …
 Passed (12)
   ok    chain                    The RPC serves chain 4663; the numbers are for chain 4663.

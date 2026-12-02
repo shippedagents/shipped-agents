@@ -9,6 +9,7 @@ import { chainRegistry } from "./chains.ts";
 import { brokenAt, CHECKPOINT_FORMAT, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
 import { parseSkillExport, skillsBrokenAt, type SkillLine } from "./skills/chain.ts";
 import { CLI } from "./cli-name.ts";
+import { formatTime as time } from "./client/checks.ts";
 import type { Kind } from "./ledger.ts";
 import { checkEvidence, CollateralError, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
@@ -269,7 +270,6 @@ async function runtimeEvent(reads: PublicClient, registry: Address, agentId: big
   return found;
 }
 
-const time = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000", "");
 const line = (label: string, value: string | null) => `${label.padEnd(12)} ${value ?? "none"}`;
 
 /** Failed, not checked and passed, in that order, each check on one line. */

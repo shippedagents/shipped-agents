@@ -36,6 +36,7 @@ import { submitHash } from "../src/catalog.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
 import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
+import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkReport } from "../src/envelope.ts";
@@ -891,7 +892,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(moved(before, await moneyOf(wallets)), { client: 0n, agent: 0n, reviewer: 0n, treasury: 0n }, "the client ends with exactly its price, the agent with exactly what it had");
       assert.deepEqual(ledgerOf(agent.id, taskId), [], "no bond was posted");
       assert.equal(app.store.tasks.lapsed(client.address), 0);
-      return `job ${jobId} had to be funded by ${new Date(fundBy * 1000).toISOString()} (its deadline less ${app.config.minWorkSeconds} s); the client funded ${usdg(10_000_000n)} 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG`;
+      return `job ${jobId} had to be funded by ${formatTime(fundBy)} (its deadline less ${app.config.minWorkSeconds} s); the client funded ${usdg(10_000_000n)} 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG`;
     },
   },
   {
