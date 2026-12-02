@@ -186,6 +186,9 @@ test("errors: wallet refusals by code through any wrapping, and the client's ref
   const taken = problemOf(new DeskRefusal(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote."));
   assert.deepEqual([taken.title, taken.detail], ["Someone took this seat first", "Another client took this seat first. Nothing was charged. Ask for a new quote."], "the desk's own message under the app's title");
   assert.equal(problemOf(new QuoteExpired("quote_expired", "gone")).kind, "expired");
+  // A job that could not open on its recorded engagement is a spent quote, never a 503 to wait out or send again.
+  const unopened = problemOf(new DeskRefusal(503, "not_opened", "Shipped would not open the job: The registry refused the deadline. Ask for a new quote."));
+  assert.deepEqual([unopened.kind, unopened.title, unopened.wait], ["expired", "The job could not be opened", null]);
   assert.equal(problemOf(new Unreachable("unreachable", "x")).kind, "network");
   assert.equal(problemOf({ shortMessage: "HTTP request failed", name: "HttpRequestError" }).kind, "network");
   assert.equal(problemOf(null).kind, "bug");

@@ -38,6 +38,14 @@ export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "des
 const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
 /**
+ * Tries for opening a job whose call fails with no reason given, about three minutes with the backoff: an RPC that
+ * answers with an error passes, and a refusal the SDK cannot name (from USDG, a library check, running out of gas)
+ * does not, so it is not kept waiting for the long count a network fault gets.
+ */
+const UNNAMED_TRIES = 3;
+/** The job is not opened this close to its fund-by time, or later: its client could not fund it, and it would only close as unfunded. */
+const FUND_MARGIN = 120;
+/**
  * How long after it was paid a run may still be opening while a funded job waits for the same agent: a run that holds
  * the agent keeps the job from its bond, so past this it is failed and refunded and the agent moves on to the job.
  */
@@ -165,7 +173,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it.`);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with ${config.limits.silences}, and the count does not lift with time. Nothing was charged.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
@@ -236,11 +244,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** The body a figure draws, when this desk can draw it and no recorded hire shows that body. */
   function claimable(figure: FigureRef): string {
     const k = kit();
-    if (!k || !drawable(k, figure)) throw new DeskError(422, "figure_unknown", k ? `This desk draws agents from parts kit ${k.issued.length > 1 ? "versions" : "version"} ${k.issued.join(", ")}, not version ${figure.kit}. Ask again with a figure it can draw, or with none.` : "This desk draws no agents' figures. Ask again without a figure.");
+    if (k && !drawable(k, figure)) throw new DeskError(422, "figure_unknown", `This desk draws agents from parts kit ${k.issued.length > 1 ? "versions" : "version"} ${k.issued.join(", ")}, not version ${figure.kit}. Ask again with a figure it can draw, or with none.`);
+    if (!k) throw new DeskError(422, "figure_unknown", "This desk draws no agents' figures. Ask again without a figure.");
     const body = bodyOf(k, figure);
     if (store.figures.holder(body)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
     return body;
   }
+
+  /** The parts kit versions this desk draws agents from, or null without a kit. */
+  const figureKits = () => kit()?.issued ?? null;
 
   /** Whether a recorded hire holds the agent `figure` draws; null when this desk cannot draw it. */
   function figureTaken(figure: FigureRef): boolean | null {
@@ -631,6 +643,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (task.bond_seq !== null) book.fail(task.bond_seq, "The job did not open; it is opened again.");
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
+    const fundBy = terms.review!.fundBy;
+    if (fundBy !== undefined && now() >= fundBy - FUND_MARGIN) throw new Permanent("The job could not be opened in time for you to fund it. Nothing was funded. Ask for a new quote.");
     // The job opens on the terms the client signed. Under today's terms nothing is locked, and the agent posts its bond
     // once the client has funded (src/worker.ts), so it has to be able to then; terms signed before lock the bond now.
     const later = terms.review!.bondAfterFunding === true;
@@ -663,11 +677,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         silenceReturnsBond: Boolean(terms.review!.silenceSplitBps),
       }));
     } catch (error) {
-      // Refused before anything was sent: the next try starts clean.
+      // Refused before anything was sent, or failed on chain: the next try starts clean.
       if (error instanceof CallsError && !["receipt_unknown", "unknown", "rpc_unavailable"].includes(error.code)) {
         if (seq !== null) book.fail(seq, error.message.slice(0, 200));
         store.tasks.update(task.id, { bond_seq: null, intent_block: null });
-        if (!["insufficient_funds", "insufficient_usdg"].includes(error.code)) throw new Permanent(`Shipped would not open the job: ${error.message}`);
+        // A revert with no name may be an RPC that answered the call with an error, as a node does for state it no
+        // longer keeps, or a refusal the SDK could not name: advance tries it again UNNAMED_TRIES times.
+        if (!["insufficient_funds", "insufficient_usdg", "reverted"].includes(error.code)) throw new Permanent(`Shipped would not open the job: ${error.message}`);
       }
       throw error;
     }
@@ -745,7 +761,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       log.warn("desk: opening step failed", { task: task.id, attempts, error });
       if (error instanceof Permanent) await failOpening(current, error.message);
       else if (revert) await failOpening(current, `Robinhood Chain refused to record this: ${revert.data?.errorName ?? "the contract reverted"}.`);
-      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Ask for a new quote." : "The engagement could not be recorded on Robinhood Chain after several tries. Ask for a new quote.");
+      else if (error instanceof CallsError && error.code === "reverted" && attempts >= UNNAMED_TRIES) await failOpening(current, `The job could not be opened: on ${UNNAMED_TRIES} tries the call failed without a reason, as it does when Shipped's registry or USDG refuses it or when the RPC answers with an error. Nothing was funded. Ask for a new quote.`);
+      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Ask for a new quote." : current.product === "job" && current.engagement_id ? "The job could not be opened on Shipped's registry after several tries: Robinhood Chain did not answer as expected. Nothing was funded. Ask for a new quote." : "The engagement could not be recorded on Robinhood Chain after several tries. Ask for a new quote.");
       else store.tasks.update(task.id, { attempts, next_at: now() + backoff(attempts) });
     } finally {
       busy.delete(task.id);
@@ -951,7 +968,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, figureTaken, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, quote, figureKits, figureTaken, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

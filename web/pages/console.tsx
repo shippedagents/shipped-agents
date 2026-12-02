@@ -66,6 +66,10 @@ const STEP_OF: Record<Piece | "core", StepKey> = { head: "brief", torso: "brief"
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
 const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
+/** Beside the agent when another order already has its look: only the drawing changes. */
+const REDRAWN = "Another order already has an agent with this look, so yours got a new one. Your brief, skills and terms are unchanged.";
+/** At the button, when the desk refused a signature for that reason and the build asked for a new quote. */
+const UNUSED = "Your first signature was not used: another order took that look first, and nothing was charged. Sign this quote for the same brief, skills and terms with a new look.";
 
 const excerpt = (text: string, n = 64) => {
   const t = text.trim().replace(/\s+/g, " ");
@@ -248,6 +252,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
    * it was asking for, if any.
    */
   const [redrawn, setRedrawn] = useState(false);
+  // The desk refused a signature because another order took this look first: the next quote says why it asks again.
+  const [unused, setUnused] = useState(false);
   const [askAgain, setAskAgain] = useState(false);
   // Whether the quote asked last was "Hire it again", so asking again for a new agent asks the same way.
   const again = useRef(false);
@@ -286,6 +292,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     saved.forget(h.quote.quoteId);
     setHire(null);
     setPhase("terms");
+    setUnused(true);
     redraw(true);
     focusStep("review");
   };
@@ -345,6 +352,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
     setBuild(withFigure(emptyBuild()));
     setRedrawn(false);
+    setUnused(false);
     setHire(null);
     setPhase("terms");
     setOffer(null);
@@ -433,7 +441,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     <>
       {redrawn && (
         <p class="agent-note" role="status">
-          This agent has already been hired, so a new one was built for this order.
+          {REDRAWN}
         </p>
       )}
       <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />
@@ -539,9 +547,10 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                   }} onGoTo={goTo} onChange={(h, p, e) => {
                     if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
                     if (e instanceof DeskRefusal && e.code === "figure_taken") return retaken(h);
+                    if (h.signature) setUnused(false);
                     setHire(h);
                     setPhase(p);
-                  }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
+                  }} unused={unused} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
               ),
             )}
           </ol>
@@ -1021,7 +1030,7 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
       </Field>
       <fieldset>
         <legend>Who reviews the work</legend>
-        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you everything the job holds, the agent's bond included. If nobody rules in time, the agent keeps only its own bond and the rest comes back to you.</p>
+        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it.</p>
         <div class="choices" data-cols="2">
           <label class="choice">
             <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
@@ -1120,6 +1129,7 @@ function ReviewStep({
   onDone,
   beforePay,
   reach,
+  unused,
 }: {
   build: Build;
   problems: ReturnType<typeof problemsOf>;
@@ -1135,6 +1145,7 @@ function ReviewStep({
   onDone: (result: HireResult) => void;
   beforePay: (hire: Hire) => Promise<void>;
   reach: ComponentChildren;
+  unused: boolean;
 }) {
   const { config, session, saved } = useApp();
   const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
@@ -1142,7 +1153,7 @@ function ReviewStep({
   const oldSigned = Boolean(hire && saved.hire(hire.quote.quoteId)?.signature);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
-  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} beforePay={beforePay} onLater={onLater} /></>;
+  if (hire && !stale) return <>{reach}<QuoteInline key={hire.quote.quoteId} hire={hire} onAskAgain={onAsk} onEdit={() => onGoTo("engagement")} onChange={onChange} onDone={onDone} beforePay={beforePay} onLater={onLater} note={unused && !hire.signature ? UNUSED : null} /></>;
 
   return (
     <div class="stack">
@@ -1177,7 +1188,7 @@ function ReviewStep({
   );
 }
 
-function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, beforePay, onLater }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void; beforePay: (hire: Hire) => Promise<void>; onLater: (hire: Hire, deadline: number) => void }) {
+function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, beforePay, onLater, note }: { hire: Hire; onAskAgain: () => void; onEdit: () => void; onChange: (hire: Hire, phase: Phase, error: unknown) => void; onDone: (result: HireResult) => void; beforePay: (hire: Hire) => Promise<void>; onLater: (hire: Hire, deadline: number) => void; note: string | null }) {
   const flow = useHireFlow(initial, { onChange, onDone, beforePay });
   const { hire, phase, left } = flow;
   const terms = hire.quote.terms;
@@ -1205,6 +1216,7 @@ function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, befo
         onAskAgain={onAskAgain}
         onEdit={onEdit}
         headingLevel={3}
+        note={note}
         refusal={(error, retry) => {
           const deadline = laterOf(error);
           return deadline === null ? null : <Later deadline={deadline} onUse={() => onLater(hire, deadline)} onRetry={retry} />;

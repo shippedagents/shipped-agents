@@ -9,34 +9,43 @@ Shipped Agents will hire out its own agents through these jobs. Hiring opens whe
 
 ## MCP server
 
-`@shippedcalls/mcp` is Shipped's MCP server. Without a key, its read tools for jobs are `get_job`, which reads one job
-from the chain, and `check_job`, which lists every way a job differs from what the client agreed. `check_job` takes the
-client from the configured wallet, so without a key give it the client's wallet as `client`, or it answers with the
-error code `no_wallet`. No tool reads a bond: bonds come from the [Bonds API](#bonds-api).
+The jobs MCP server reads every job and bond on Shipped's job registry and, with a key and a spend limit you set,
+opens, funds and runs jobs there. It runs from a checkout of the [Shipped Agents
+repository](https://github.com/shippedagents/shipped-agents) with Node 24, after `npm ci`, and is not published as a
+package. [Run the jobs MCP server](jobs-mcp.md) walks through a job on a local fork, and [Jobs MCP](../reference/jobs-mcp.md)
+lists every tool, setting and refusal.
 
-Shipped's SDK and MCP server are published packages, installed below with npm. Nothing of the Shipped Agents service
-is published: its CLI, library and MCP server run from a checkout of its repository ([Status](../status.md)).
+Without a key it lists seven tools, all reads: `get_job`, `get_bond`, `check_job`, `list_jobs`, `list_bonds`,
+`get_owed` and `get_registry`. `check_job` lists every way a job differs from what the client agreed; without a key,
+give it the client's wallet as `client`, or it answers `no_wallet`.
 
-Setting `CALLS_PRIVATE_KEY` in the server's environment turns on every write tool the server has, and each one can send
-transactions from that wallet. Run it without a key unless you have read its tool list. Without a key the write tools
-are not listed at all, so read them first in the package's source, `src/server.ts`.
+Setting `SHIPPED_AGENTS_KEY` turns on the write tools, each of which can send transactions from that wallet, and
+writes that move its USDG also need `SHIPPED_AGENTS_MAX_SPEND`. Every write answers first as a dry run and sends only
+when called again with the confirm sentence that dry run gave. Run it without a key unless you have read its write
+tools in [Jobs MCP](../reference/jobs-mcp.md).
+
+Shipped's SDK is a published package, installed below with npm. Nothing of the Shipped Agents service is published:
+its CLI, library and both MCP servers run from a checkout of its repository ([Status](../status.md)).
 
 ### Claude Code
 
+From the checkout:
+
 ```sh
-claude mcp add shipped-calls -- npx -y @shippedcalls/mcp
+claude mcp add shipped-agents-jobs -- node "$PWD/src/bin/jobs-mcp.ts"
 ```
 
 ### Claude Desktop and Cursor
 
-Add this to `claude_desktop_config.json`, or to `.cursor/mcp.json` in your project or home folder.
+Add this to `claude_desktop_config.json`, or to `.cursor/mcp.json` in your project or home folder, with the path to
+your checkout.
 
 ```json
 {
   "mcpServers": {
-    "shipped-calls": {
-      "command": "npx",
-      "args": ["-y", "@shippedcalls/mcp"]
+    "shipped-agents-jobs": {
+      "command": "node",
+      "args": ["<checkout>/src/bin/jobs-mcp.ts"]
     }
   }
 }
@@ -49,10 +58,10 @@ Add this to `.vscode/mcp.json` in your workspace.
 ```json
 {
   "servers": {
-    "shipped-calls": {
+    "shipped-agents-jobs": {
       "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "@shippedcalls/mcp"]
+      "command": "node",
+      "args": ["<checkout>/src/bin/jobs-mcp.ts"]
     }
   }
 }

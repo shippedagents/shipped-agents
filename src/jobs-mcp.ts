@@ -420,7 +420,7 @@ const STATES: Record<string, string> = {
   in_progress: "Funded, before the deadline. The worker posts evidence with post_job_evidence. The reviewer can accept now and can reject only after the deadline.",
   in_review: "Past the deadline. The reviewer accepts or rejects with rule_on_job until its window closes.",
   refundable: "The reviewer's window closed with no ruling. Anyone settles the job with settle_job, at the split it fixed for silence.",
-  ruled: "Ruled, and waiting for its appeal window to close before it settles.",
+  ruled: "Ruled, on a job that names an appeal panel: it settles once the appeal window closes, or once the panel decides an appeal. A job that names no panel, as every job this server opens, settles the moment it is ruled.",
   paid: "Settled: the reviewer accepted. Each party withdraws what it is owed with collect_job_money.",
   partly_paid: "Settled with a split. Each party withdraws what it is owed with collect_job_money.",
   refunded: "Settled with the money returned to the client. Each party withdraws what it is owed with collect_job_money.",
@@ -1312,6 +1312,6 @@ function instructions({ registry, wallet, limits, ledger }: { registry: Address;
     `What each job state means and what can be done in it:\n${Object.entries(STATES).map(([state, means]) => `- ${state}: ${means}`).join("\n")}`,
     `Every write answers first as a dry run: what it would do, what it would cost and a confirm sentence ending in a digest of exactly what it would send. It sends only when called again with that sentence, and refuses with a fresh dry run if anything it would send has changed. ${CONFIRM_RULE} It sends transactions to the registry and to USDG alone, and approves USDG to the registry only for the exact amount the next call takes.`,
     THIRD_PARTY,
-    `The worker writes every term of a job, so a client funds only a job that passes check_job against the terms the user agreed. Rulings are final, with no appeal. The registry cannot be upgraded and has not been audited. More in ${DOCS}`,
+    `The worker writes every term of a job, so a client funds only a job that passes check_job against the terms the user agreed. A job this server opens names no appeal panel, so its ruling is final, and check_job reports a panel the user did not accept. The registry cannot be upgraded and has not been audited. More in ${DOCS}`,
   ].join("\n\n");
 }

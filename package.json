@@ -17,6 +17,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "preinstall": "node ops/node-version.mjs",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p .",
     "typecheck:web": "tsc --noEmit -p web",

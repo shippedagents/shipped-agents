@@ -142,6 +142,8 @@ export interface Flow {
   /** Seconds the quote stays open, and whether a hire can still start on it. */
   left: ReturnType<typeof quoteLeft>;
   expired: boolean;
+  /** The desk recorded the signature and cannot go on with it: only a new quote does. */
+  spent: boolean;
   resuming: boolean;
   wrongWallet: boolean;
 }
@@ -180,6 +182,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
 
   const terms = hire.quote.terms;
   const left = quoteLeft(terms.validUntil, now, MARGIN[terms.product]);
+  const spent = Boolean(hire.signature) && error !== null && problemOf(error).kind === "expired";
 
   async function start() {
     if (!session) {
@@ -224,6 +227,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
       else navigate(href.task(result.task.id), { replace: true });
     } catch (e) {
       if (controller.signal.aborted) return;
+      if (problemOf(e).code === "not_opened") saved.forget(hire.quote.quoteId);
       setError(e);
       setPhase(isDeclined(e) ? "terms" : "error");
     } finally {
@@ -249,7 +253,8 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
     answer,
     left,
     expired: !hire.signature && !left.open,
-    resuming: Boolean(hire.signature) && !hire.taskId,
+    spent,
+    resuming: Boolean(hire.signature) && !hire.taskId && !spent,
     wrongWallet: Boolean(session && session.account !== hire.request.client),
   };
 }
@@ -258,11 +263,11 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
  * The flow as the reader sees it: a notice for anything in the way, the steps the wallet will be asked for, and the
  * review once the checks pass. `onAskAgain` reopens the build behind the quote.
  */
-export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2, refusal }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3; refusal?: (error: unknown, retry: () => void) => ComponentChildren }) {
+export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2, refusal, note = null }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3; refusal?: (error: unknown, retry: () => void) => ComponentChildren; note?: string | null }) {
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
-  const { hire, phase, pending, log, error, start, answer, expired, resuming, wrongWallet } = flow;
+  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet } = flow;
   const steps = signSteps(hire.quote.terms, config.till ?? null, chainName(config.chainId));
   const changed = error instanceof Error && (error.message === "account_changed" || error.message === "chain_changed");
   const shown = switchError ?? error;
@@ -337,17 +342,26 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
               </li>
             ))}
           </ol>
-          <div class="btn-row">
-            <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain)}>
-              {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}
-            </Button>
-            {!hire.signature && (
-              <Button kind="quiet" onClick={onEdit}>
-                Change the details
-              </Button>
-            )}
-          </div>
-          <p class="field-hint">{resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
+          {!spent && (
+            <>
+              {note && (
+                <p class="flow-note" role="status">
+                  {note}
+                </p>
+              )}
+              <div class="btn-row">
+                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain)}>
+                  {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}
+                </Button>
+                {!hire.signature && (
+                  <Button kind="quiet" onClick={onEdit}>
+                    Change the details
+                  </Button>
+                )}
+              </div>
+              <p class="field-hint">{resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
+            </>
+          )}
         </section>
       )}
     </div>

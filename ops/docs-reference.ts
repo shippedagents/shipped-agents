@@ -76,6 +76,12 @@ function help(args: string[]): string {
   return `${run.stdout}${run.stderr}`.trimEnd();
 }
 
+/** What `npm run cli -- --help` prints first: npm's two lines for the script, then the CLI's usage line. */
+function cliRunBlock(): string {
+  const pkg = JSON.parse(readFileSync(at("package.json"), "utf8")) as { name: string; version: string; scripts: { cli: string } };
+  return ["```text", `> ${pkg.name}@${pkg.version} cli`, `> ${pkg.scripts.cli} --help`, "", help([]).split("\n")[0], "…", "```"].join("\n");
+}
+
 function cliBlock(): string {
   const common = help([]).split("Every command also takes:")[1]!.split("\n\nExit codes:")[0]!.trimEnd();
   return CLI_COMMANDS.map(([name, args]) => {
@@ -436,7 +442,7 @@ function errorsBlock(): string {
     `| \`briefClient\` | Model reviews of draft briefs that name one wallet, from anywhere | ${DEFAULT_LIMITS.briefClient.burst} | ${DEFAULT_LIMITS.briefClient.perMinute} a minute |`,
     `| \`briefAll\` | Model reviews of draft briefs for every client together, apart from the reviews signing causes | ${DEFAULT_LIMITS.briefAll.burst} | ${DEFAULT_LIMITS.briefAll.perMinute} a minute |`,
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
-    `| \`silences\` | Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
+    `| \`silences\` | Jobs a wallet left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");
   const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`.`;
   return [
@@ -564,7 +570,7 @@ export async function outputs(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   out.set("docs/openapi.json", `${JSON.stringify(openapi({ publicUrl: DESK }), null, 2)}\n`);
   const page = (file: string, blocks: [string, string][]) => out.set(file, blocks.reduce((text, [name, block]) => splice(text, name, block), readFileSync(at(file), "utf8")));
-  page("docs/reference/cli.md", [["cli", cliBlock()]]);
+  page("docs/reference/cli.md", [["cli-run", cliRunBlock()], ["cli", cliBlock()]]);
   page("docs/reference/configuration.md", [["configuration", configBlock()]]);
   page("docs/reference/errors.md", [["errors", errorsBlock()]]);
   page("docs/skills.md", [["skill-rules", rulesBlock()]]);

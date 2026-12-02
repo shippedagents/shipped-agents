@@ -74,7 +74,7 @@ jobs:
       - name: Check the copy against the public copy standard
         working-directory: docs-site
         run: node scripts/check-copy.mjs
-      - name: Build the site and check its links, anchors, origins and inline code
+      - name: Build the site and check its links, anchors, origins, inline code, placeholders and dashes
         working-directory: docs-site
         run: npm run build
       # Runs after the build, which writes the API reference.

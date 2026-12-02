@@ -598,3 +598,11 @@ test("evidence older than the limit fails, and a wallet change voids it", async 
   assert.equal(v.runtime, null);
   assert.ok(v.failures.includes("runtime"));
 });
+
+test("verify names a command it does not have, and an agent id that is not a number", async (t) => {
+  const said: string[] = [];
+  t.mock.method(console, "error", (line: string) => void said.push(line));
+  assert.equal(await main(["agnet", "12"], { env: {} }), EXIT.usage);
+  assert.equal(await main(["ledger", "abc"], { env: {} }), EXIT.usage);
+  assert.deepEqual(said, ["There is no verify command agnet. Run npm run cli -- verify --help.", "An agent id is a number, and abc is not one. Run npm run cli -- verify ledger <agentId>."]);
+});

@@ -119,6 +119,10 @@ export async function skillsMain(argv: string[]): Promise<number> {
     pack: (r) => r.length === 0 || (r.length === 2 && r[0] === "--out" && Boolean(r[1])),
     hash: (r) => r.length === 0,
   };
+  if (command && !(command in known)) {
+    console.error(`There is no skills command ${command}. Run ${CLI} skills --help.`);
+    return 2;
+  }
   if (!command || !dir || !known[command]?.(rest)) {
     console.error(USAGE);
     return 2;

@@ -24,10 +24,10 @@
   "scripts": {
     "sync": "node scripts/sync.mjs",
     "dev": "node scripts/sync.mjs && astro dev",
-    "build": "node scripts/sync.mjs && astro build --force && node scripts/csp.mjs && node scripts/check-site.mjs && node scripts/check-search.mjs",
+    "build": "node scripts/sync.mjs && astro build --force && node scripts/csp.mjs && node scripts/check-site.mjs && node scripts/check-text.mjs && node scripts/check-search.mjs",
     "preview": "astro preview",
     "diagrams": "node scripts/diagrams.mjs",
-    "check": "node scripts/diagrams.mjs --check && node scripts/check-copy.mjs && npm run spell && node scripts/check-site.mjs && node scripts/check-search.mjs && node scripts/check-a11y.mjs",
+    "check": "node scripts/diagrams.mjs --check && node scripts/check-copy.mjs && npm run spell && node scripts/check-site.mjs && node scripts/check-text.mjs && node scripts/check-search.mjs && node scripts/check-a11y.mjs",
     "serve": "node scripts/serve.mjs",
     "brand-assets": "node scripts/brand-assets.mjs",
     "spell": "cspell --no-progress -c cspell.json"
