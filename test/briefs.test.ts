@@ -51,7 +51,7 @@ test("a brief the fixed rules decline gets the reason and what to change, and ne
   const phone = await d.check(job("Call the bank and ask about our card limit, then summarize the answer."));
   assert.deepEqual([phone.body.code, phone.body.reason, phone.body.change], ["no_phone", "The agent cannot make phone calls or send text messages.", "Ask for what the call would find out, from sources the agent can read online."]);
   const weekly = await d.check({ product: "run", docsUrl: "https://docs.example.com/start", brief: "Check the five largest x402 sellers every day and summarize them." });
-  assert.deepEqual([weekly.body.code, weekly.body.change], ["one_off", "Ask for one result by one deadline. Standing work is what a seat is for."]);
+  assert.deepEqual([weekly.body.code, weekly.body.change], ["one_off", 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.']);
   assert.equal((await d.check({ product: "seat", brief: "Check the five largest x402 sellers every day and summarize them." })).body.decision, "accepted", "a seat takes standing work");
   assert.equal(d.reviewed.length, 1, "only the seat's brief, which the rules pass, was reviewed");
 });

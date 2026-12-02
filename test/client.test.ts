@@ -71,13 +71,13 @@ test("hires a job in one call: quote, check, sign, accept, check the job on chai
 
 test("a brief the desk declines is never signed for, and a desk without the check leaves it to the review at signing", async () => {
   const desk = fakeDesk();
-  const declined = { decision: "declined", code: "one_off", reason: "A job or a commissioned run is one piece of work, done once.", change: "Ask for one result by one deadline. Standing work is what a seat is for.", deliverable: null, by: "rules", complete: true, unreviewed: null };
+  const declined = { decision: "declined", code: "one_off", reason: "A job or a commissioned run is one piece of work, done once.", change: "Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for.", deliverable: null, by: "rules", complete: true, unreviewed: null };
   const checks: unknown[] = [];
   desk.tamper.intercept = (r) => (r.url.endsWith("/v1/briefs/check") ? r.json().then((body) => (checks.push(body), Response.json(declined))) : null);
   const { client, signer } = setup({}, desk);
   const steps: string[] = [];
   for (const hire of [client.hireJob(jobOf(signer.address), { onProgress: (p) => steps.push(p.step) }), client.commissionRun(runOf(signer.address), { maxPrice: "5" }), client.takeSeat(seatOf(signer.address), { maxPrice: "5" })]) {
-    await assert.rejects(hire, (e: unknown) => e instanceof DeskRefusal && e.status === 422 && e.code === "declined" && e.message === "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline. Standing work is what a seat is for. Nothing was signed.");
+    await assert.rejects(hire, (e: unknown) => e instanceof DeskRefusal && e.status === 422 && e.code === "declined" && e.message === "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for. Nothing was signed.");
   }
   assert.deepEqual([signer.signed.length, steps], [0, []], "nothing signed, and no step reported");
   assert.equal(desk.requests.filter((r) => r.url.endsWith("/v1/quotes")).length, 0, "no quote asked for");

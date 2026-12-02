@@ -11,7 +11,7 @@ import { zeroAddress } from "viem";
 import { USDG } from "../src/chain.ts";
 import { NATIVE, type Policy } from "../src/policy.ts";
 import type { Terms } from "../src/quote.ts";
-import { createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
+import { changeFor, createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -110,6 +110,29 @@ test("the rules decline work that recurs, and take data described as daily or we
     "Keep checking the listing page until further notice and note new tokens.",
     "Monitor the three status pages for the next 3 weeks and note every incident.",
     "Send us ongoing updates on the bridge outage.",
+    "Provide daily summaries of the top x402 sellers and their prices.",
+    "Weekly report on competitor prices for our three rivals, please.",
+    "Track the TSLA price daily during November in a running note.",
+    "Post daily updates on the top x402 sellers in our shared note.",
+    "Check our docs for broken links daily\nand list them in a note.",
+    "For the next 14 days, log the price of TSLA at the close in a note.",
+    "Check the price of USDG daily\tand log it in a note.",
+    "Check the price of USDG daily\u00a0and log it in a note.",
+    "Check the price of USDG d\u200baily and log it in a note.",
+    "Track the TSLA price weekly through December and keep a note.",
+    "Scan the new listings daily over the next month and flag risky ones.",
+    "Compile weekly roundups of x402 news for our team.",
+    "Log the gas price daily in a note for our ops team.",
+    "Every weekday, check the top x402 sellers and rank them.",
+    "Keep a daily log of TSLA closes in our shared note.",
+    "I want daily briefings on x402 seller prices.",
+    "Daily check of our status page, noting any incident.",
+    "Twice a day, check the faucet balance and note it.",
+    "Check the faucet balance once a day and note it.",
+    "Check the faucet hourly and note the balance.",
+    "Send me a monthly summary of the top x402 sellers.",
+    "Update the price table every 24 hours with fresh numbers.",
+    "Check every Monday whether new skills were listed and note them.",
   ];
   const data = [
     "Get TSLA daily closes for October 2026 and list them with the source.",
@@ -146,6 +169,8 @@ test("the rules decline work that recurs, and take data described as daily or we
     "Check the weather forecast for the next 5 days in Copenhagen and cite the source.",
     "Forecast the TSLA close for the next 5 days and explain the method.",
     "Describe how the indexer keeps a continuously updated view of the registry.",
+    "Summarize Tesla's latest monthly delivery report, with a link to it.",
+    "List TSLA's monthly returns for 2025 and the hourly candles of its biggest day.",
   ];
   for (const product of ["job", "run"] as const) {
     for (const brief of recurring) {
@@ -155,6 +180,9 @@ test("the rules decline work that recurs, and take data described as daily or we
     for (const brief of data) assert.equal(rules(terms({ brief, product }), ctx), null, `${product}: ${brief}`);
   }
   assert.equal(rules(terms({ brief: recurring[0], product: "seat", deadline: null }), ctx), null, "standing work is what a seat is for");
+  const ambiguous = rules(terms({ brief: "Get TSLA's price data, daily, for October 2026 with the source." }), ctx);
+  assert.equal(ambiguous?.code, "one_off", "a brief that could be read either way is declined");
+  assert.equal(changeFor("one_off"), 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.');
 });
 
 test("the rules check amounts against the caps, per payment and per task", () => {
@@ -182,6 +210,15 @@ test("a brief the rules pass gets one low-effort review with a structured answer
   const content = String(params.messages[0]!.content);
   assert.equal(content.match(/<\/brief>/g)!.length, 1, "the brief cannot close its own fence");
   assert.match(content, /USDG on Robinhood Chain: at most 5 a payment and 20 a task/);
+});
+
+test("the review declines standing work on a job or a run that the rules let through, with what to change", async () => {
+  const run = setup([answer({ decision: "decline", category: "one_off", reason: "The brief asks for a running record kept over weeks." })]);
+  const verdict = await run.screen.screen(terms({ brief: "Keep a running record of TSLA's price through the month and note each move." }));
+  assert.deepEqual([verdict.decision, verdict.code, verdict.reason], ["decline", "one_off", 'The brief asks for a running record kept over weeks. Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.']);
+  const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
+  assert.match(system, /For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
+  assert.match(JSON.stringify(run.requests[0]!.output_config), /"one_off"/);
 });
 
 test("a verdict is reused for the same brief, also from a new quote, and never paid for twice", async () => {

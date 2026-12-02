@@ -225,7 +225,9 @@ The agent works online, through its tools, so the desk declines a brief that nee
 
 On a job or a commissioned run it also declines email and work that recurs or does not end ("check it daily", "a
 weekly report", "monitor it continuously"): a seat is for those. Data described as daily or weekly, and a subject that
-is ongoing, make one piece of work, so "daily closes for October" and "the ongoing debate over a proposal" are taken. On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
+is ongoing, make one piece of work, so "daily closes for October" and "the ongoing debate over a proposal" are taken.
+A brief that could be read either way is declined, with a note to name the period the work covers, such as "daily
+closes for October 2026". On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
 that is written in a script the agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
 in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
 when its deadline leaves less than 30 minutes for the work once the report is posted.
