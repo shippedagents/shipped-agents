@@ -13,7 +13,7 @@ import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
 import { guard, type Net } from "./net.ts";
 import type { Notebook } from "./notes.ts";
-import { chainOfOffer, payFetch, resolve, shapeProblem, type Offer } from "./payments.ts";
+import { chainOfOffer, offerKey, payFetch, resolve, shapeProblem, type Offer } from "./payments.ts";
 import { blocks, checkPayee, format, NATIVE, PAYEE_NOT_ALLOWED, PolicyError, ruleFor, usd, type AssetRule } from "./policy.ts";
 import type { Policy } from "./policy.ts";
 import { injectSecrets, type Vault } from "./secrets.ts";
@@ -298,9 +298,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
 
   /**
    * Offers the wallet holds enough for come first, then the cheapest in dollars (whole tokens for anything else), then
-   * the home chain: a seller listing Base first is still paid on Robinhood Chain when that is where the float is.
+   * the home chain: a seller listing Base first is still paid on Robinhood Chain when that is where the float is. What
+   * the wallet holds against each offer it cannot cover goes into `short`.
    */
-  async function rank(offers: Offer[]): Promise<Offer[]> {
+  async function rank(offers: Offer[], short: Map<string, bigint>): Promise<Offer[]> {
     const scored = await Promise.all(
       offers.map(async (o) => {
         const chainId = chainOfOffer(o)!;
@@ -308,6 +309,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const value = BigInt(o.amount);
         const reads = readsFor(chainId);
         const balance = reads ? await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] }).catch(() => null) : null;
+        if (balance !== null && balance < value) short.set(offerKey(o), balance);
         return { o, covered: balance === null ? 1 : balance >= value ? 0 : 2, price: value * 10n ** BigInt(36 - rule.decimals), home: chainId === home ? 0 : 1 };
       }),
     );
@@ -321,8 +323,14 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return rule && value !== null ? `${format(value, rule)} on ${nameOf(chainId!)}` : `${String(offer.amount)} of ${String(offer.asset)} on ${String(offer.network)}`;
   };
 
-  /** One request, paying at most once over x402 if the server asks. Every payment goes through the ledger first. */
+  /**
+   * One request, paying at most once over x402 if the server asks. Every payment goes through the ledger first. Offers
+   * the wallet can cover rank first, so when the one chosen is one it cannot, none can be paid now: the call waits for
+   * funds as a transfer does, with nothing recorded or signed.
+   */
   async function paidFetch(url: URL, init: RequestInit, opts: Paying) {
+    const short = new Map<string, bigint>();
+    let waiting = null as ToolError | null;
     const bought = await payFetch(url, init, {
       account,
       book,
@@ -331,11 +339,18 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       reads: readsFor,
       domainOf: (chainId, asset) => domainOf(registry, chainId, asset),
       refusal: refusalFor(opts),
-      rank,
-      authorize: (offer) => authorize(paymentOf(offer, opts))!,
+      rank: (offers) => rank(offers, short),
+      authorize: (offer) => {
+        const held = short.get(offerKey(offer));
+        if (held === undefined) return authorize(paymentOf(offer, opts))!;
+        const rule = ruleFor(policy, chainOfOffer(offer)!, getAddress(offer.asset))!;
+        waiting = waitingForFunds(format(BigInt(offer.amount), rule), format(held, rule));
+        throw waiting;
+      },
       describe,
       now,
     });
+    if (waiting) throw waiting;
     if (!bought.res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused };
     const res = bought.res;
     let paid: Record<string, unknown> | null = null;
@@ -430,7 +445,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           const payment = { chainId, to, asset: rule.asset, value, skill: skillOf(input.skill), purpose: input.purpose, viaOwnHost: false, call: call?.id ?? null };
           authorize(payment, true);
           const held = rule.asset === NATIVE ? await c.reads.getBalance({ address: self }) : await c.reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] });
-          if (held < value) waitingForFunds(format(value, rule), format(held, rule));
+          if (held < value) throw waitingForFunds(format(value, rule), format(held, rule));
           const entry = authorize(payment)!;
           const tx = rule.asset === NATIVE ? { to, value } : { to: rule.asset, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, value] }) };
           const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
@@ -702,7 +717,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!certain) throw new ToolError("outcome_unknown", `The transfer was sent and its result could not be read (${(error as Error).message.slice(0, 160)}). Check wallet_status before paying again.`);
     const reason = shortError(error);
     book.fail(entry.seq, reason);
-    if (shortOfGas(error)) waitingForFunds(format(BigInt(entry.amount), rule), null);
+    if (shortOfGas(error)) throw waitingForFunds(format(BigInt(entry.amount), rule), null);
     throw new ToolError(error instanceof SendError ? `transfer_${error.code}` : "transfer_failed", `The transfer of ${format(BigInt(entry.amount), rule)} did not go through: ${reason}. Nothing moved. Check wallet_status for the balance, then decide whether to try again.`);
   }
 
@@ -711,10 +726,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
    * treasury, so the client is told the seat or agent waits for funds and was charged nothing, and the model is told to
    * go on without the payment.
    */
-  function waitingForFunds(amount: string, held: string | null): never {
+  function waitingForFunds(amount: string, held: string | null): ToolError {
     const short = held === null ? "holds too little ETH for its gas" : `holds ${held}`;
     ctx.notice?.(`The ${ctx.seat ? "seat" : "agent"} is waiting for funds from the desk: a payment of ${amount} could not be made, because its wallet ${short}. Nothing was paid, and nothing was charged to you.`);
-    throw new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} The desk tops it up from its treasury; until then the payment cannot be made. Nothing was paid and nothing was charged. Tell the client under stuck that the payment waited for funds, then go on without it or deliver what you have.`);
+    return new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} The desk tops it up from its treasury; until then the payment cannot be made. Nothing was paid and nothing was charged. Tell the client under stuck that the payment waited for funds, then go on without it or deliver what you have.`);
   }
 
   return tools;

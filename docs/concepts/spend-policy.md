@@ -104,7 +104,10 @@ A refusal comes back to the model as the tool's result, with a code and a senten
 
 Nothing is signed. The agent can pay less, choose another route, or report the purchase as a place it got stuck, which
 the report then lists. An x402 offer the policy refuses comes back as an ordinary answer with `paid: null` and the
-reason, so the agent sees the price it could not pay.
+reason, so the agent sees the price it could not pay. When the policy allows a seller's offers and the agent's wallet
+holds too little for any of them, the call stops with `waiting_for_funds` before anything is signed or recorded, as a
+transfer does, and the client is told the agent is waiting for funds
+([Fund the desk and its agents](../operate/operations.md#fund-the-desk-and-its-agents)).
 
 | Code | Why |
 | --- | --- |
