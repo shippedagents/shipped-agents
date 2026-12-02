@@ -227,7 +227,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skill_changed` | This quote names the catalog skill …, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `skills_not_staged` | This seat's terms name …, and the desk has not been sent …. Send them with POST /v1/quotes/…/skills, or ask for a new quote without them. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `skills_not_staged` | The desk has not received the files of …, … of your own this seat's terms name, so nothing was charged. Add … again on the Skills step and ask for the quote again, or send … files before you pay. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many` | A seat keeps at most … secrets. Delete one first. | `/v1/seats/{agentId}/secrets` |
 | `too_many_schedules` | A seat keeps at most … schedules. Delete one first. | `/v1/seats` |
 | `too_often` | A seat runs at most … scheduled instructions a day, and this would make … on …. | `/v1/seats` |

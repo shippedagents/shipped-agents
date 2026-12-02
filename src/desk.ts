@@ -466,7 +466,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (row.figure && store.figures.holder(row.figure)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
     // The terms name exactly the files the seat loads, so it is never paid for with some of them missing.
     const unsent = row.product === "seat" ? unstaged(quoteId) : [];
-    if (unsent.length) throw new DeskError(409, "skills_not_staged", `This seat's terms name ${unsent.join(", ")}, and the desk has not been sent ${unsent.length === 1 ? "its files" : "their files"}. Send them with POST /v1/quotes/${quoteId}/skills, or ask for a new quote without them. Nothing was charged.`);
+    if (unsent.length) {
+      const one = unsent.length === 1;
+      const names = one ? unsent[0] : `${unsent.slice(0, -1).join(", ")} and ${unsent.at(-1)}`;
+      throw new DeskError(409, "skills_not_staged", `The desk has not received the files of ${names}, ${one ? "a skill" : "skills"} of your own this seat's terms name, so nothing was charged. Add ${one ? "it" : "them"} again on the Skills step and ask for the quote again, or send ${one ? "its" : "their"} files before you pay.`);
+    }
     await screened(JSON.parse(row.terms) as Terms);
     return null;
   }
