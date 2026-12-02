@@ -169,6 +169,38 @@ test("a run held past the opening hold whose engagement landed unrecorded is fai
   }
 });
 
+test("a held run waits for nothing while the desk has a transaction pending: it takes its tries, and fails when they run out as any run does", async () => {
+  const buyer = await d.client(10_000_000n);
+  const quote = await d.quote({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const signature = await d.sign(buyer, quote);
+  const id = crypto.randomUUID();
+  d.store.quotes.accept(quote.quoteId);
+  d.store.tasks.add({ id, product: "run", quote_id: quote.quoteId, engagement_id: null, agent_id: poolId, client: buyer.address, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });
+  const now = Math.floor(Date.now() / 1000);
+  d.store.tasks.update(id, { attempts: 7, next_at: 0 });
+  d.store.db.prepare("update tasks set created_at = ? where id = ?").run(now - OPENING_HOLD - 60, id);
+  const jobQuote = await d.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: now + 7 * 86_400, reviewer: (await d.client()).address });
+  d.store.quotes.accept(jobQuote.quoteId);
+  const waiting = crypto.randomUUID();
+  d.store.tasks.add({ id: waiting, product: "job", quote_id: jobQuote.quoteId, engagement_id: "998", agent_id: poolId, client: buyer.address, job_id: "77", payment_key: null, signature: null, parent: null, brief: null, state: "awaiting_funds" });
+  d.store.tasks.update(waiting, { funded_at: now });
+  // One desk transaction stuck in the mempool, and the engagement's own send not going through either.
+  const counted = d.chains.reads.getTransactionCount;
+  const open = d.w.deskWrites.openEngagement;
+  d.chains.reads.getTransactionCount = (async ({ blockTag }: { blockTag?: string }) => (blockTag === "pending" ? 2 : 1)) as typeof counted;
+  d.w.deskWrites.openEngagement = async () => Promise.reject(new Error("the RPC is down"));
+  try {
+    await d.desk.tick();
+    const task = d.store.tasks.get(id)!;
+    assert.equal(task.state, "failed", "its last try ran and failed it, as for any run");
+    assert.match(task.error!, /^The engagement could not be recorded on Robinhood Chain after several tries\./);
+  } finally {
+    d.chains.reads.getTransactionCount = counted;
+    d.w.deskWrites.openEngagement = open;
+    d.store.tasks.move(waiting, "awaiting_funds", "refunded", { outcome: "conceded" });
+  }
+});
+
 test("CORS is open on the public routes and closed on the operator's", async () => {
   const preflight = await d.request("/v1/quotes", { method: "OPTIONS", headers: { origin: "https://hire.example", "access-control-request-method": "POST", "access-control-request-headers": "content-type, payment-signature" } });
   assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
