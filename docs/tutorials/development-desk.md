@@ -799,7 +799,7 @@ Press Ctrl-C in its terminal. The desk and the fork stop, and the desk's data fo
 
 ## Next
 
-- [Rehearse a whole hire](rehearse-a-hire.md): thirty-two scenarios on the same kind of fork, from a desk killed in the
+- [Rehearse a whole hire](rehearse-a-hire.md): thirty-five scenarios on the same kind of fork, from a desk killed in the
   middle of a payment to a seat's renewal and release, each checked end to end.
 - [Run a desk with your own settings](../operate/development-desk.md): start the desk yourself with `npm run desk`,
   with an operator wallet you hold.

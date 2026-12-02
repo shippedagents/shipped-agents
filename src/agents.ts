@@ -191,20 +191,30 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   };
   const elsewhere = (): PayChain[] => [...(chains.networks ?? [])].filter(([id]) => id !== config.chainId).map(([id, net]) => ({ chainId: id, name: net.spec?.name ?? `chain ${id}`, reads: net.reads, writer: (account) => net.writer(account), tokens: tokensOn(id) }));
 
+  const rotating = (agentId: string) => store.db.prepare("select 1 from wallet_rotations where agent_id = ?").get(agentId) !== undefined;
+
   /**
    * Moves an agent to a fresh enclave key (src/wallets.ts). The successor's name is recorded before anything moves, so
    * a rotation cut short finishes with the same key when it is asked for again. Refused while the agent has work in
-   * flight or a job waiting for its reviewer: those are bound to the old wallet.
+   * flight or a job waiting for its reviewer: those are bound to the old wallet. From its start until it is done, the
+   * agent takes no new work, and its open quotes, which name the old wallet, expire.
    */
   async function rotate(agentId: string): Promise<Rotation> {
     const row = store.agents.get(agentId);
     if (!row) throw new Error(`No agent ${agentId}.`);
-    const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
-    if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${plural(busy.length, "task")} in flight or waiting for a reviewer. Rotate it once ${busy.length === 1 ? "the task finishes" : "they finish"}.`), { code: "busy" });
     const at = Math.floor(Date.now() / 1000);
-    store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
+    store.tx(() => {
+      const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
+      if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${plural(busy.length, "task")} in flight or waiting for a reviewer. Rotate it once ${busy.length === 1 ? "the task finishes" : "they finish"}.`), { code: "busy" });
+      store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
+      store.quotes.expireFor(agentId);
+    });
     const pending = store.db.prepare("select from_key, successor from wallet_rotations where agent_id = ?").get(agentId) as { from_key: string; successor: string };
-    const rotation = await spending({ purpose: "rotation", agentId }, () => rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [...new Set([USDG, ...tokensOn(config.chainId).map((t) => t.address)])], elsewhere: elsewhere(), attest }));
+    const rotation = await spending({ purpose: "rotation", agentId }, () => rotateWallet({ reads: chains.reads, writer: chains.writer, keys, identity: IDENTITY_REGISTRY, registry, chainId: config.chainId, desk, agentId: BigInt(agentId), keyName: pending.from_key, successor: pending.successor, tokens: [...new Set([USDG, ...tokensOn(config.chainId).map((t) => t.address)])], elsewhere: elsewhere(), attest })).catch((error: unknown) => {
+      // Refused before anything moved: the agent works on with its wallet as it was.
+      if ((error as { code?: string }).code === "needs_gas") store.db.prepare("delete from wallet_rotations where agent_id = ?").run(agentId);
+      throw error;
+    });
     store.tx(() => {
       store.agents.rekey(agentId, rotation.to, rotation.keyName);
       store.db.prepare("delete from wallet_rotations where agent_id = ?").run(agentId);
@@ -219,6 +229,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     deskWrites,
     attest,
     rotate,
+    /** Whether the agent's wallet is being rotated, which keeps it from new work. */
+    rotating,
     get(agentId: bigint | string): Agent | null {
       const row = store.agents.get(agentId.toString());
       return row ? load(row) : null;
@@ -229,7 +241,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
      * provisioned here: a quote is unauthenticated, so it must never spend gas. `keep` tops the pool up in the background.
      */
     pick(kind: AgentKind): Agent | null {
-      const rows = kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat");
+      const rows = (kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat")).filter((r) => !rotating(r.agent_id));
       return rows[0] ? load(rows[0]) : null;
     },
     /** Agents whose attestation keeps failing: since when, and the last error. */

@@ -279,7 +279,8 @@ npm run -s cli -- ops rotate <agentId> <reason>
 
 The desk refuses while the agent has tasks in flight or a delivered job waiting for its reviewer, because those are
 bound to the old wallet (409 `busy`), and for a retired agent (409 `retired`). Otherwise it records the new key's name
-first, so a rotation cut short finishes with the same key, and then, reading the chain before each step:
+first, so a rotation cut short finishes with the same key, and expires the agent's open quotes, which name the old
+wallet; the agent takes no new work until the rotation is done. Then, reading the chain before each step:
 
 1. creates the new key, sealed, inside the CVM;
 2. reads the old key's tokens and ETH on every other chain agents pay on, and stops before anything moves when it
@@ -301,9 +302,10 @@ each other chain where the old key holds them, and one from the desk. The answer
 [Operate a desk](operate/operations.md#rotate-an-agents-wallet) shows one.
 
 If a step fails, the desk answers 502 `rotation_incomplete` with the reason; run the same command again and it carries
-on from the step it reached. Rotation was rehearsed against the live Identity Registry on a fork of Robinhood Chain
-(`SA_FORK_TEST=1 npm test`), with a local chain under Base's chain id holding the agent's USDC, and run from
-`ops rotate` on a development desk on a fork.
+on from the step it reached. Rotation is rehearsed against the live Identity Registry on a fork of Robinhood Chain
+(`SA_FORK_TEST=1 npm test`), with a local chain under Base's chain id holding the agent's USDC, and through the
+operator route in `npm run rehearse:fork`: on a desk whose agents pay on Base too, and on a working desk while
+clients hire the agent.
 
 ## Backup and restore
 
