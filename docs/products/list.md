@@ -139,8 +139,9 @@ The client refuses, with `CheckFailed` (`owner`), a product whose `owner` is not
 #### HTTP
 
 `POST /v1/catalog/submissions` with `{ product, bundle, at, signature }`, where `product` is `{ id, name, description,
-site, owner, payees }` and `bundle` is what `skills pack` writes. The owner signs, with EIP-191, three lines:
-`Shipped Agents catalog <id>`, `at` in unix seconds, and `hashJson({ action: "catalog.submit", product, bundle })`.
+site, owner, payees }` and `bundle` is what `skills pack` writes. The owner signs, with EIP-191, four lines:
+`Shipped Agents catalog <id>`, `Desk <publicUrl>` (the desk's address, as `/v1/config` gives it), `at` in unix
+seconds, and `hashJson({ action: "catalog.submit", product, bundle })`.
 `at` has to be within ten minutes of the desk's clock, and each signed submission is taken once: the same content
 signed at the same second is the same submission. The answer is 202 with the submission. [Signatures and
 authentication](../reference/authentication.md) gives `hashJson`.

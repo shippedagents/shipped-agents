@@ -319,6 +319,8 @@ export function redactor(secrets: Iterable<{ name: string; value: string }>): (v
 export interface SecretsRoutes {
   vault: Vault;
   db: DatabaseSync;
+  /** The desk's public address, which every action names. */
+  desk: string;
   /** The wallet that holds the seat now. Throw an error with status and code when nobody does. */
   seatClient: (agentId: string) => Promise<Address>;
   verify?: Verify;
@@ -332,7 +334,7 @@ export interface SecretsRoutes {
  * - `POST /v1/seats/:agentId/secrets/:skill/:name/delete` `{ at, signature }` over `hashJson({ action: "secret.delete", skill, name })`
  * - `POST /v1/seats/:agentId/secrets/list` `{ at, signature }` over `hashJson({ action: "secret.list" })`
  */
-export function mountSecrets(app: Hono, { vault: store, db, seatClient, verify, now }: SecretsRoutes) {
+export function mountSecrets(app: Hono, { vault: store, db, desk, seatClient, verify, now }: SecretsRoutes) {
   const signed = signatures(db, { verify, now });
   const authorize = async (agentId: string, body: unknown, action: Record<string, unknown>, extra: z.ZodRawShape = {}) => {
     const parsed = signedBody.extend(extra).safeParse(body);
@@ -340,7 +342,7 @@ export function mountSecrets(app: Hono, { vault: store, db, seatClient, verify, 
     if (!AGENT.test(agentId)) throw new HttpError(404, "no_seat", "No seat has that id.");
     const client = await seatClient(agentId);
     const data = parsed.data as Record<string, unknown> & { at: number; signature: string };
-    await signed.check(client, seatMessage(agentId, data.at, hashJson({ ...action, ...Object.fromEntries(Object.keys(extra).map((k) => [k, data[k]])) })), data.at, data.signature);
+    await signed.check(client, seatMessage(agentId, desk, data.at, hashJson({ ...action, ...Object.fromEntries(Object.keys(extra).map((k) => [k, data[k]])) })), data.at, data.signature);
     return data;
   };
   const named = (skill: string, name: string) => {

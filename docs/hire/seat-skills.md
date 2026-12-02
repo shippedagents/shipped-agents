@@ -337,7 +337,7 @@ again, when its month opens.
 ## The routes
 
 For integrators. Each signed route takes `at` (unix seconds, within ten minutes) and `signature` over the seat message
-`Shipped Agents seat <agentId>`, `at` and the content hash, on three lines. `hashJson` is keccak256 of the canonical
+`Shipped Agents seat <agentId>`, `Desk <publicUrl>`, `at` and the content hash, on four lines. `hashJson` is keccak256 of the canonical
 JSON (keys sorted, no whitespace).
 
 | Route | Signed content |

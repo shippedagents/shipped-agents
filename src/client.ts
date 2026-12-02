@@ -226,7 +226,7 @@ export function createClient(options: ClientOptions = {}) {
       throw error;
     });
     const c = await config;
-    // Session, hires and payee messages name the desk they are for; a desk that names another could pass them on to it.
+    // Every message signed to read or act names the desk it is for; a desk that names another could pass them on to it.
     const named = c.publicUrl.replace(/\/+$/, "");
     if (!sameDesk(named, options.publicUrl ?? desk)) throw new CheckFailed("desk", `The desk at ${desk} names itself ${named}${options.publicUrl ? `, not the ${options.publicUrl} you pinned` : ""}, so what you sign here could be used there. Nothing was signed.`);
     if (c.chainId !== chainId) throw new CheckFailed("chain", `The desk at ${desk} works on chain ${c.chainId}, and this client expects chain ${chainId}. Nothing was signed.`);
@@ -614,9 +614,9 @@ export function createClient(options: ClientOptions = {}) {
 
   async function readHeaders(taskId: string): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Task ${taskId}'s report is for its parties. Create the client with the client's or the reviewer's wallet to read it.`);
-    const s = await wallet();
+    const [s, f] = await Promise.all([wallet(), facts()]);
     const at = now();
-    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(readMessage(taskId, at)) };
+    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(readMessage(taskId, f.publicUrl, at)) };
   }
 
   /**
@@ -751,15 +751,16 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   const seatAction = async (agentId: string, hash: string, step: Omit<Step, "kind" | "pays" | "details"> & { details?: Record<string, unknown>; pays?: bigint }, kind: "seat" | "secret" = "seat") => {
+    const f = await facts();
     await confirmed({ kind, pays: step.pays ?? 0n, details: { agentId, ...step.details }, title: step.title, lines: step.lines });
-    return signed((at) => seatMessage(agent(agentId), at, hash));
+    return signed((at) => seatMessage(agent(agentId), f.publicUrl, at, hash));
   };
 
   async function seatRead(agentId: string): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
-    const s = await wallet();
+    const [s, f] = await Promise.all([wallet(), facts()]);
     const at = now();
-    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), at)) };
+    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
   }
   /** The read session kept for this seat and wallet, opened with one signature when there is none or it is ending. */
   async function seatSession(agentId: string, store: SessionStore): Promise<{ key: string; session: SeatSession }> {
@@ -928,7 +929,8 @@ export function createClient(options: ClientOptions = {}) {
         return api.parse<{ secret: unknown }>(answer, "secrets");
       },
       async list(agentId: string) {
-        const proof = await signed((at) => seatMessage(agent(agentId), at, contentHash.listSecrets()));
+        const f = await facts();
+        const proof = await signed((at) => seatMessage(agent(agentId), f.publicUrl, at, contentHash.listSecrets()));
         return api.post<{ secrets: unknown[] }>(`/v1/seats/${agentId}/secrets/list`, proof);
       },
       async delete(agentId: string, skill: string, name: string) {
@@ -946,13 +948,15 @@ export function createClient(options: ClientOptions = {}) {
     async submit(product: { id: string; name: string; description: string; site: string; owner: string; payees: string[] }, bundle: { files: { path: string; content: string }[] }) {
       const s = await wallet();
       if (getAddress(product.owner) !== s.address) throw new CheckFailed("owner", `The product names ${product.owner} as its owner, and this wallet is ${s.address}. Sign with the owner wallet.`);
+      const f = await facts();
       await confirmed({ kind: "catalog", title: `Submit ${product.name} to the catalog`, lines: [`Sign and submit ${product.id} with a skill bundle of ${plural(bundle.files.length, "file")} for review.`, product.payees.length ? `Payments to ${product.payees.join(", ")} count toward it once each of those wallets signs for it; payments to this wallet count without a second signature.` : "It names no payees, so only payments to this wallet count toward it."], pays: 0n, details: { product } });
-      const proof = await signed((at) => catalogMessage(product.id, at, contentHash.submitProduct(product, bundle)));
+      const proof = await signed((at) => catalogMessage(product.id, f.publicUrl, at, contentHash.submitProduct(product, bundle)));
       return api.post<unknown>("/v1/catalog/submissions", { product, bundle, ...proof });
     },
     async withdraw(productId: string) {
+      const f = await facts();
       await confirmed({ kind: "catalog", title: `Withdraw ${productId} from the catalog`, lines: [`Sign to take ${productId} out of the catalog. Seats that picked it stop loading it from their next task.`], pays: 0n, details: { productId } });
-      const proof = await signed((at) => catalogMessage(productId, at, contentHash.withdrawProduct(productId)));
+      const proof = await signed((at) => catalogMessage(productId, f.publicUrl, at, contentHash.withdrawProduct(productId)));
       return api.post<{ withdrawn: string }>(`/v1/catalog/${encodeURIComponent(productId)}/withdraw`, proof);
     },
     /** Signs, as this wallet, that payments to it count toward the product `owner` lists. A submission has to name it. */

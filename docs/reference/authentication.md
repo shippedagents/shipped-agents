@@ -14,16 +14,22 @@ acts for a wallet, or reads what only that wallet may read, carries that wallet'
 | --- | --- | --- | --- |
 | Accept a job quote, or pay for a run or seat | The client | The [engagement](#the-engagement): EIP-712 typed data | `{ "signature" }` in the body |
 | Pay for a run, a seat or a top-up | The paying wallet | An [x402 payment](#x402-payments): EIP-3009 `TransferWithAuthorization` | The `PAYMENT-SIGNATURE` header |
-| Read a `parties` report or its interim evidence | The client or the reviewer wallet | [Three lines](#read-a-private-report), EIP-191 | `X-Wallet` headers |
-| Read a seat | The wallet that holds it | [Three lines](#seats), EIP-191 | `X-Wallet` headers, or the query |
-| Act on a seat | The wallet that holds it | [The seat, the time and a content hash](#seats), EIP-191 | `{ at, signature }` in the body |
-| Submit or withdraw a product | The product's owner | [The product, the time and a content hash](#catalog-submissions), EIP-191 | `{ at, signature }` in the body |
+| Read a `parties` report or its interim evidence | The client or the reviewer wallet | [Four lines](#read-a-private-report), EIP-191 | `X-Wallet` headers |
+| Read a seat | The wallet that holds it | [Four lines](#seats), EIP-191 | `X-Wallet` headers, or the query |
+| Act on a seat | The wallet that holds it | [The seat, the desk, the time and a content hash](#seats), EIP-191 | `{ at, signature }` in the body |
+| Submit or withdraw a product | The product's owner | [The product, the desk, the time and a content hash](#catalog-submissions), EIP-191 | `{ at, signature }` in the body |
 | Operator routes and `/metrics` | A wallet in `SA_OPERATORS` | [Six lines](#operators), EIP-191 | `X-Wallet` headers with a nonce |
 | Inbound mail | The mail provider | [An HMAC](#the-mail-webhook) under the webhook secret | The provider's headers |
 
 A reviewer accepts or rejects a job with a transaction from its wallet on Shipped's job registry, through the Shipped
 SDK; that ruling never passes through the desk. EIP-191 here means `personal_sign`: viem's `signMessage`, cast's
 `wallet sign`, a wallet's `eth_sign` prompt for a text message.
+
+Every EIP-191 message on this page names the desk on a `Desk` line, as the desk's `publicUrl` in `/v1/config` gives
+it, and the desk refuses one that names another. A signature made for one desk does nothing on any other. Sign the
+`publicUrl` of the desk you meant to reach: the web app, the CLI and the client library compare it with the address
+they were given and refuse to sign when the two differ. A client that signs a message without the `Desk` line needs
+updating; the desk answers it `401 bad_signature` with the line it expects.
 
 ## The engagement
 
@@ -269,12 +275,13 @@ nothing. A desk without a revenue wallet takes no x402 payments and answers `503
 ## Read a private report
 
 A report with `parties` visibility, and the evidence an agent posts on such a task while it works
-(`GET /v1/tasks/{taskId}/evidence/{n}`), are served only to the client and, for a job, the reviewer wallet. Sign three
+(`GET /v1/tasks/{taskId}/evidence/{n}`), are served only to the client and, for a job, the reviewer wallet. Sign four
 lines with one of those wallets:
 
 ```text
 Shipped Agents
 Read task <taskId>
+Desk <publicUrl>
 At <unix seconds>
 ```
 
@@ -284,7 +291,7 @@ while `At` is within five minutes of the desk's clock, and can be used again in 
 ```sh
 AT=$(date +%s)
 WALLET=$(cast wallet address --private-key "$SHIPPED_AGENTS_KEY")
-SIG=$(cast wallet sign --private-key "$SHIPPED_AGENTS_KEY" "$(printf 'Shipped Agents\nRead task %s\nAt %s' "$TASK" "$AT")")
+SIG=$(cast wallet sign --private-key "$SHIPPED_AGENTS_KEY" "$(printf 'Shipped Agents\nRead task %s\nDesk %s\nAt %s' "$TASK" "$DESK" "$AT")")
 curl -s "$DESK/v1/tasks/$TASK/report" -H "x-wallet: $WALLET" -H "x-wallet-at: $AT" -H "x-wallet-signature: $SIG"
 ```
 
@@ -295,10 +302,10 @@ x-wallet-signature`. The refusals, in the order the desk checks them:
 | --- | --- | --- |
 | `404` | `not_delivered` | The task has no report yet. |
 | `400` | `bad_proof` | A header is missing or malformed: `X-Wallet` not an address, `X-Wallet-At` not whole seconds, `X-Wallet-Signature` not a hex signature. |
-| `401` | `signature_required` | No `X-Wallet` headers at all. The detail repeats the three lines to sign. |
+| `401` | `signature_required` | No `X-Wallet` headers at all. The detail repeats the four lines to sign. |
 | `401` | `stale` | `At` is more than five minutes from the desk's clock. |
 | `403` | `not_a_party` | The wallet is neither the client nor the reviewer wallet. |
-| `401` | `bad_signature` | The signature is not that wallet's over these three lines. |
+| `401` | `bad_signature` | The signature is not that wallet's over these four lines. |
 
 A public report and every envelope are served without a signature. The library signs the proof for you in
 `report()` and `readRaw()`; the MCP tool `read_report` takes it as `wallet`, `at` and `signature`.
@@ -320,9 +327,8 @@ Nonce <nonce>
 Send `X-Wallet`, `X-Wallet-At`, `X-Wallet-Nonce` and `X-Wallet-Signature`. The time must be within two minutes of the
 desk's clock, and each nonce is taken once: the same signature sent again is refused with `401 replayed`, so a stolen
 one lists nothing after its first use. Naming the desk keeps a signature made for one desk from listing hires on
-another, as long as the signer checks the name: sign the `publicUrl` of the desk you meant to reach, never one a desk
-reports about itself without comparing it. The web app, the CLI and the client library refuse to sign when the two
-differ. A wallet with nothing on the desk gets empty lists.
+another, as long as the signer checks the name ([as above](#no-accounts-or-keys)). A wallet with nothing on the desk
+gets empty lists.
 
 ```sh
 AT=$(date +%s); NONCE=$(openssl rand -hex 16); ME=$(cast wallet address --private-key "$SHIPPED_AGENTS_KEY")
@@ -334,12 +340,13 @@ curl -s "$SHIPPED_AGENTS_URL/v1/hires" -H "X-Wallet: $ME" -H "X-Wallet-At: $AT" 
 
 ### Read a seat
 
-The wallet that holds a seat reads it (its messages, results, contacts, schedules, usage and notes) with three lines,
+The wallet that holds a seat reads it (its messages, results, contacts, schedules, usage and notes) with four lines,
 as for a report:
 
 ```text
 Shipped Agents
 Read seat <agentId>
+Desk <publicUrl>
 At <unix seconds>
 ```
 
@@ -375,10 +382,12 @@ A refused session answers `401` with `session_expired`, `session_ended` or `sess
 
 ### Act on a seat
 
-Every change to a seat is one signed action: three lines naming the seat, the time and a hash of exactly what is asked.
+Every change to a seat is one signed action: four lines naming the seat, the desk, the time and a hash of exactly what
+is asked.
 
 ```text
 Shipped Agents seat <agentId>
+Desk <publicUrl>
 <unix seconds>
 <content hash>
 ```
@@ -414,20 +423,21 @@ import { hashJson } from "@shippedcalls/sdk";
 import { privateKeyToAccount } from "viem/accounts";
 
 const desk = process.env.SHIPPED_AGENTS_URL!;
+const { publicUrl } = await (await fetch(`${desk}/v1/config`)).json();
 const holder = privateKeyToAccount(process.env.SHIPPED_AGENTS_KEY as `0x${string}`);
 const seat = process.argv[2]!;
 const now = () => Math.floor(Date.now() / 1000);
 
-// A read: three lines, good for five minutes, sent as headers.
+// A read: four lines, good for five minutes, sent as headers.
 const at = now();
-const read = await holder.signMessage({ message: `Shipped Agents\nRead seat ${seat}\nAt ${at}` });
+const read = await holder.signMessage({ message: `Shipped Agents\nRead seat ${seat}\nDesk ${publicUrl}\nAt ${at}` });
 const view = await fetch(`${desk}/v1/seats/${seat}`, { headers: { "x-wallet": holder.address, "x-wallet-at": String(at), "x-wallet-signature": read } });
 console.log("read", view.status, (await view.json()).state);
 
-// An action: the seat, the time and a hash of the content. Each signature is used once.
+// An action: the seat, the desk, the time and a hash of the content. Each signature is used once.
 const act = async (contentHash: string) => {
   const t = now();
-  return { at: t, signature: await holder.signMessage({ message: `Shipped Agents seat ${seat}\n${t}\n${contentHash}` }) };
+  return { at: t, signature: await holder.signMessage({ message: `Shipped Agents seat ${seat}\nDesk ${publicUrl}\n${t}\n${contentHash}` }) };
 };
 const post = (path: string, body: unknown) => fetch(`${desk}/v1/seats/${seat}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
@@ -465,10 +475,11 @@ action: to send it twice, sign it again with a new time.
 
 ## Catalog submissions
 
-A product's owner submits it to the catalog, or withdraws it, by signing three lines with the owner wallet:
+A product's owner submits it to the catalog, or withdraws it, by signing four lines with the owner wallet:
 
 ```text
 Shipped Agents catalog <productId>
+Desk <publicUrl>
 <unix seconds>
 <content hash>
 ```
@@ -485,7 +496,7 @@ with `422 refused` whatever the signature.
 ```ts
 const product = { id: "price-history", name: "Price History", description: "Daily closing prices for listed tokens, from the Example Prices API.", site: "https://prices.example.com", owner: owner.address, payees: [owner.address] };
 const at = Math.floor(Date.now() / 1000);
-const signature = await owner.signMessage({ message: `Shipped Agents catalog ${product.id}\n${at}\n${hashJson({ action: "catalog.submit", product, bundle })}` });
+const signature = await owner.signMessage({ message: `Shipped Agents catalog ${product.id}\nDesk ${publicUrl}\n${at}\n${hashJson({ action: "catalog.submit", product, bundle })}` });
 const answer = await fetch(`${desk}/v1/catalog/submissions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product, bundle, at, signature }) });
 ```
 

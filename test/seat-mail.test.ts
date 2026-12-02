@@ -37,12 +37,12 @@ test("mail from a contact the client allowed wakes the seat through the webhook,
   await until(() => d.store.tasks.get(task.id)!.state === "working", "the seat to start");
   const agentId = (q.terms as { agentId: string }).agentId;
 
-  const view = seatViewSchema.parse(await (await d.request(`/v1/seats/${agentId}`, { headers: await signSeatRead(client, agentId) })).json());
+  const view = seatViewSchema.parse(await (await d.request(`/v1/seats/${agentId}`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) })).json());
   assert.match(view.inbox!, new RegExp(`^seat-${agentId}-[0-9a-f]{10}@mail\\.agents\\.test$`));
 
   const addresses = ["partner@example.com"];
   const at = now();
-  const signature = await client.signMessage({ message: seatMessage(agentId, at, hashJson({ action: "contacts.allow", addresses })) });
+  const signature = await client.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, hashJson({ action: "contacts.allow", addresses })) });
   const allowed = await d.post(`/v1/seats/${agentId}/contacts`, { addresses, at, signature });
   assert.equal(allowed.status, 200, await allowed.clone().text());
   for (const spelled of spellings(signature)) {

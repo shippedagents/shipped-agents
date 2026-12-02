@@ -12706,7 +12706,7 @@
     },
     "/v1/catalog/submissions": {
       "post": {
-        "summary": "Submit a product, or an update, signed by its owner wallet. Every submission is reviewed.",
+        "summary": "Submit a product, or an update, signed by its owner wallet: personal_sign over \"Shipped Agents catalog {id}\\nDesk {publicUrl}\\n{at}\\n{content hash}\". Every submission is reviewed.",
         "tags": [
           "catalog"
         ],
@@ -13079,7 +13079,7 @@
     },
     "/v1/catalog/{id}/withdraw": {
       "post": {
-        "summary": "Withdraw a product, signed by its owner over hashJson({ action: \"catalog.withdraw\", product }).",
+        "summary": "Withdraw a product, signed by its owner as a submission is, over hashJson({ action: \"catalog.withdraw\", product }).",
         "tags": [
           "catalog"
         ],
@@ -17607,13 +17607,13 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Wallet-Signature",
-        "description": "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At."
+        "description": "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config."
       },
       "seat": {
         "type": "apiKey",
         "in": "header",
         "name": "X-Wallet-Signature",
-        "description": "personal_sign by the wallet that holds the seat over \"Shipped Agents\\nRead seat {agentId}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over \"Shipped Agents seat {agentId}\\n{at}\\n{content hash}\", each signature used once."
+        "description": "personal_sign by the wallet that holds the seat over \"Shipped Agents\\nRead seat {agentId}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over \"Shipped Agents seat {agentId}\\nDesk {publicUrl}\\n{at}\\n{content hash}\", each signature used once."
       },
       "operator": {
         "type": "apiKey",

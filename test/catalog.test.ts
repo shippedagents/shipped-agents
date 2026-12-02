@@ -9,12 +9,14 @@ import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { createClient, DeskRefusal } from "../src/client.ts";
 import { CatalogError, catalogPage, mountCatalog, openCatalog, productPage, submitHash, withdrawHash, type Catalog, type ProductInput } from "../src/catalog.ts";
+import { publicView } from "../src/config.ts";
 import { markOf } from "../src/marks.ts";
 import { checkSkill, fromBundle, toBundle, type Entry } from "../src/skills/check.ts";
 import { loadSkills } from "../src/skills/load.ts";
 import { imitates } from "../src/skills/names.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { payeeReleaseTypedData, payeeTypedData } from "../src/signing.ts";
+import { fakeDesk } from "./fake-desk.ts";
 import { spellings } from "./spellings.ts";
 
 const USDG = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
@@ -50,7 +52,7 @@ function skill(id: string, { payees = [P1], publisher, hosts = [`${id}.example.c
 const product = (id: string, owner: PrivateKeyAccount, over: Partial<ProductInput> = {}): ProductInput => ({ id, name: id[0]!.toUpperCase() + id.slice(1), description: `${id} sells clean daily data that agents can buy per request.`, site: `https://${id}.example.com`, owner: owner.address, payees: [P1], ...over });
 
 async function body(signer: PrivateKeyAccount, p: ProductInput, bundle: ReturnType<typeof skill>, at = clock) {
-  return { product: p, bundle, at, signature: await signer.signMessage({ message: catalogMessage(p.id, at, submitHash(p, bundle)) }) };
+  return { product: p, bundle, at, signature: await signer.signMessage({ message: catalogMessage(p.id, DESK_URL, at, submitHash(p, bundle)) }) };
 }
 
 function open(blocked: Address[] = []) {
@@ -135,8 +137,8 @@ test("a withdrawn product leaves the listing and keeps its payees for the labels
   const pending = await catalog.submit(await body(owner, product("acme", owner, { name: "Acme Two" }), skill("acme")));
   const at = clock;
   const stranger = privateKeyToAccount(generatePrivateKey());
-  await assert.rejects(catalog.withdraw("acme", { at, signature: await stranger.signMessage({ message: catalogMessage("acme", at, withdrawHash("acme")) }) }), (e: unknown) => (e as { status: number }).status === 401);
-  assert.deepEqual(await catalog.withdraw("acme", { at, signature: await owner.signMessage({ message: catalogMessage("acme", at, withdrawHash("acme")) }) }), { withdrawn: "acme" });
+  await assert.rejects(catalog.withdraw("acme", { at, signature: await stranger.signMessage({ message: catalogMessage("acme", DESK_URL, at, withdrawHash("acme")) }) }), (e: unknown) => (e as { status: number }).status === 401);
+  assert.deepEqual(await catalog.withdraw("acme", { at, signature: await owner.signMessage({ message: catalogMessage("acme", DESK_URL, at, withdrawHash("acme")) }) }), { withdrawn: "acme" });
   assert.deepEqual(catalog.list(), []);
   assert.equal(catalog.get("acme"), null);
   assert.equal(catalog.bundle("acme"), null);
@@ -144,7 +146,7 @@ test("a withdrawn product leaves the listing and keeps its payees for the labels
   assert.equal(catalog.submission(pending.id)?.state, "cancelled");
   assert.deepEqual(catalog.products().map((p) => [p.id, p.payees]), [["acme", [P1]]]);
   assert.equal(markOf(P1, { client: owner.address, own: [] }, catalog.products()).mark, "commissioned");
-  await assert.rejects(catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, withdrawHash("acme")) }) }), refusal(/Nothing is listed/, 404));
+  await assert.rejects(catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", DESK_URL, clock, withdrawHash("acme")) }) }), refusal(/Nothing is listed/, 404));
 
   // The same owner can list it again; another wallet cannot take the id.
   clock += 10;
@@ -293,7 +295,7 @@ test("a signed submission or withdrawal takes effect once, however its signature
 
   catalog.approve(update.id);
   const at = clock;
-  const withdrawal = { at, signature: await owner.signMessage({ message: catalogMessage("acme", at, withdrawHash("acme")) }) };
+  const withdrawal = { at, signature: await owner.signMessage({ message: catalogMessage("acme", DESK_URL, at, withdrawHash("acme")) }) };
   await catalog.withdraw("acme", withdrawal);
   clock += 10;
   catalog.approve((await catalog.submit(await body(owner, product("acme", owner), skill("acme")))).id);
@@ -371,6 +373,8 @@ test("POST /v1/catalog/:id/withdraw, from the client, takes a product out on its
   catalog.approve((await catalog.submit(await body(owner, product("acme", owner), skill("acme")))).id);
   const app = new Hono();
   mountCatalog(app, { catalog, requireOperator: async (_c, next) => next() });
+  // The client reads the desk's address from its config to name it in what the owner signs.
+  app.get("/v1/config", (c) => c.json(publicView(fakeDesk().config)));
   const as = (wallet: PrivateKeyAccount) => createClient({ desk: "https://desk.test", wallet, fetch: (async (url: string | URL | Request, init?: RequestInit) => app.request(String(url), init)) as typeof fetch, now: () => clock, attempts: 1 }).catalog;
   await assert.rejects(as(privateKeyToAccount(generatePrivateKey())).withdraw("acme"), (e: unknown) => e instanceof DeskRefusal && e.status === 401);
   assert.equal((await app.request("/v1/catalog/acme")).status, 200, "a stranger's signature takes nothing down");

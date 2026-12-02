@@ -77,8 +77,8 @@ test("each kind of tampering fails the check that names it, as the desk's checke
 });
 
 test("signed messages and content hashes are byte for byte the ones the seat-skill, secret and catalog routes check", () => {
-  assert.equal(seatMessage("12", 5, "0xab"), deskSeatMessage("12", 5, "0xab"));
-  assert.equal(catalogMessage("gas", 5, "0xab"), deskCatalogMessage("gas", 5, "0xab"));
+  assert.equal(seatMessage("12", "https://desk.test", 5, "0xab"), deskSeatMessage("12", "https://desk.test", 5, "0xab"));
+  assert.equal(catalogMessage("gas", "https://desk.test", 5, "0xab"), deskCatalogMessage("gas", "https://desk.test", 5, "0xab"));
   const text = "Draft the weekly note. Ünïcode and emoji 📈 included.";
   assert.equal(contentHash.message(text), `0x${createHash("sha256").update(text).digest("hex")}`);
   const product = { id: "gas", name: "Gas", description: "Gas data.", site: "https://gas.example", owner: "0x00000000000000000000000000000000000000C1", payees: [] };

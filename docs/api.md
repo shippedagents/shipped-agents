@@ -8,8 +8,8 @@ Every route is relative to `https://desk.shippedagents.com`. The production desk
 
 ## Signatures and payments
 
-- **wallet** (`X-Wallet-Signature`): personal_sign by the client or reviewer over "Shipped Agents\nRead task {id}\nAt {unix seconds}", with X-Wallet and X-Wallet-At.
-- **seat** (`X-Wallet-Signature`): personal_sign by the wallet that holds the seat over "Shipped Agents\nRead seat {agentId}\nAt {unix seconds}", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over "Shipped Agents seat {agentId}\n{at}\n{content hash}", each signature used once.
+- **wallet** (`X-Wallet-Signature`): personal_sign by the client or reviewer over "Shipped Agents\nRead task {id}\nDesk {publicUrl}\nAt {unix seconds}", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config.
+- **seat** (`X-Wallet-Signature`): personal_sign by the wallet that holds the seat over "Shipped Agents\nRead seat {agentId}\nDesk {publicUrl}\nAt {unix seconds}", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over "Shipped Agents seat {agentId}\nDesk {publicUrl}\n{at}\n{content hash}", each signature used once.
 - **operator** (`X-Wallet-Signature`): personal_sign by a wallet in SA_OPERATORS over six lines: "Shipped Agents operator", the desk, the method and path, the time, a nonce and the body's SHA-256, as the authentication reference gives them. Each signature works once, within a minute.
 - **x402** (`PAYMENT-SIGNATURE`): An x402 v2 exact payment in USDG.
 - **webhook** (`svix-signature`): The mail provider's signature, HMAC-SHA256 under SA_EMAIL_WEBHOOK_SECRET. Resend signs with Svix (svix-id, svix-timestamp, svix-signature); Mailgun with x-mailgun-timestamp and x-mailgun-signature on a forwarded message, or signature in the JSON body of an event.
@@ -1194,7 +1194,7 @@ Answers:
 
 ### `POST /v1/catalog/submissions`
 
-Submit a product, or an update, signed by its owner wallet. Every submission is reviewed.
+Submit a product, or an update, signed by its owner wallet: personal_sign over "Shipped Agents catalog {id}\nDesk {publicUrl}\n{at}\n{content hash}". Every submission is reviewed.
 
 Body:
 
@@ -1269,7 +1269,7 @@ Answers:
 
 ### `POST /v1/catalog/{id}/withdraw`
 
-Withdraw a product, signed by its owner over hashJson({ action: "catalog.withdraw", product }).
+Withdraw a product, signed by its owner as a submission is, over hashJson({ action: "catalog.withdraw", product }).
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |

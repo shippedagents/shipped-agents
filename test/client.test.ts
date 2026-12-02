@@ -106,7 +106,7 @@ test("a desk that names another desk's address gets nothing signed that could be
   const store = { get: (k: string) => (sessions.get(k) as never) ?? null, set: (k: string, v: unknown) => void sessions.set(k, v) };
   const lookalike = createClient({ desk: "https://evil.example", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000", seatSessions: store });
   const refusal = "The desk at https://evil.example names itself https://desk.test, so what you sign here could be used there. Nothing was signed.";
-  for (const attempt of [() => lookalike.seat.sessions.open("12"), () => lookalike.hires(), () => lookalike.catalog.signPayee("acme", reviewer), () => lookalike.catalog.releasePayee("acme"), () => lookalike.hireJob(jobOf(signer.address))]) {
+  for (const attempt of [() => lookalike.seat.sessions.open("12"), () => lookalike.hires(), () => lookalike.catalog.signPayee("acme", reviewer), () => lookalike.catalog.releasePayee("acme"), () => lookalike.hireJob(jobOf(signer.address)), () => lookalike.seat.notes.export("12"), () => lookalike.seat.message("12", "Send the notes."), () => lookalike.seat.secrets.list("12"), () => lookalike.catalog.withdraw("acme")]) {
     await assert.rejects(attempt(), (e: unknown) => e instanceof CheckFailed && e.check === "desk" && e.message === refusal);
   }
   assert.equal(signer.signed.length, 0);

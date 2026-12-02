@@ -315,7 +315,7 @@ test("catalog sign-payee and release-payee sign as the payee wallet, and the lis
   ]);
   const product = { id, name: "CLI Prices", description: "Daily prices for tokens and listed stocks, sold per request.", site: `https://${id}.example.com`, owner: owner.address, payees: [payee] };
   const at = Math.floor(Date.now() / 1000);
-  h.catalog.approve((await h.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, at, submitHash(product, bundle)) }) })).id);
+  h.catalog.approve((await h.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, h.config.publicUrl, at, submitHash(product, bundle)) }) })).id);
   assert.deepEqual(h.catalog.get(id)!.provenPayees, []);
 
   const t = terminal(payeeKey);

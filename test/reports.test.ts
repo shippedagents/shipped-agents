@@ -50,7 +50,7 @@ async function delivered(request: Record<string, unknown>) {
   return { task: d.store.tasks.get(id)!, terms, report };
 }
 
-const read = async (taskId: string, signer?: PrivateKeyAccount, at?: number) => d.request(`/v1/tasks/${taskId}/report`, { headers: signer ? await signRead(signer, taskId, at) : {} });
+const read = async (taskId: string, signer?: PrivateKeyAccount, at?: number) => d.request(`/v1/tasks/${taskId}/report`, { headers: signer ? await signRead(signer, taskId, d.config.publicUrl, at) : {} });
 
 test("a parties job posts an envelope as its evidence: public, matching its hash, without the body", async () => {
   const client = await d.client();
@@ -90,7 +90,7 @@ test("a parties report is served to the client and the reviewer only, on a fresh
     assert.equal(res.headers.get("cache-control"), "private, no-store");
   }
   assert.equal((await read(task.id, client, Math.floor(Date.now() / 1000) - 900)).status, 401, "a signature older than five minutes is refused");
-  const other = await signRead(client, randomUUID());
+  const other = await signRead(client, randomUUID(), d.config.publicUrl);
   assert.equal((await d.request(`/v1/tasks/${task.id}/report`, { headers: other })).status, 401, "a signature for another task does not open this one");
 
   const status = (await (await d.request(`/v1/tasks/${task.id}`)).json()) as { visibility: string; report: string; envelope: string };
@@ -127,7 +127,7 @@ test("a run is public by default and a council job is public always", async () =
 
 test("a smart account's signature is checked through the chain, and an unreachable chain is not a refusal", async () => {
   const wallet = "0x00000000000000000000000000000000000000a1";
-  const message = readMessage("t", 1);
+  const message = readMessage("t", "https://desk.test", 1);
   const signature = `0x${"12".repeat(65)}` as const;
   const account = { getCode: async () => "0x6080" as const };
   assert.equal(await signedBy({ ...account, verifyMessage: async () => true } as never, wallet, message, signature), true);
@@ -163,7 +163,7 @@ test("an Engagement signature is taken exactly as the Engagement Registry takes 
 
 test("a plain wallet's wrong signature is refused without asking the chain to check it, also while the chain is down", async () => {
   const wallet = "0x00000000000000000000000000000000000000a2";
-  const message = readMessage("t", 1);
+  const message = readMessage("t", "https://desk.test", 1);
   const signature = `0x${"12".repeat(65)}` as const;
   const calls: string[] = [];
   let up = true;
@@ -186,11 +186,11 @@ test("interim evidence the agent posted is served byte for byte, under the repor
   const document = canonical({ format: "shipped-agents/interim-evidence/v1", taskId: task.id, jobId: "42", agentId, n: 1, summary: "Halfway: three sellers found.", url: null, at: 1 });
   d.interim.set(`${task.id}:1`, document);
   assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/1`)).status, 401);
-  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/1`, { headers: await signRead(stranger, task.id) })).status, 403);
-  const res = await d.request(`/v1/tasks/${task.id}/evidence/1`, { headers: await signRead(reviewer, task.id) });
+  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/1`, { headers: await signRead(stranger, task.id, d.config.publicUrl) })).status, 403);
+  const res = await d.request(`/v1/tasks/${task.id}/evidence/1`, { headers: await signRead(reviewer, task.id, d.config.publicUrl) });
   assert.equal(res.status, 200);
   assert.equal(await res.text(), document);
-  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/2`, { headers: await signRead(reviewer, task.id) })).status, 404);
+  assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/2`, { headers: await signRead(reviewer, task.id, d.config.publicUrl) })).status, 404);
   assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/0`)).status, 404);
 
   const run = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });

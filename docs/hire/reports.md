@@ -61,9 +61,10 @@ curl -s "$DESK/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/envelope" | python3
 ## Read it
 
 A public report is open to anyone with its address. A private one (`parties` in the terms) is served only to the
-client and, for a job, the reviewer wallet, on a read proof: a free `personal_sign` signature over three lines,
-`Shipped Agents`, `Read task <taskId>` and `At <unix seconds>`. The signed time must be within five minutes of the
-desk's clock, and the proof grants nothing but this read.
+client and, for a job, the reviewer wallet, on a read proof: a free `personal_sign` signature over four lines,
+`Shipped Agents`, `Read task <taskId>`, `Desk <publicUrl>` (the desk's address, as `/v1/config` gives it) and
+`At <unix seconds>`. The signed time must be within five minutes of the desk's clock, and the proof grants nothing but
+this read.
 
 <!-- tabs -->
 
@@ -150,7 +151,7 @@ curl -s -i "$DESK/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/report"
 ```text
 HTTP/1.1 401 Unauthorized
 …
-{"error":"signature_required","detail":"Only the client and the reviewer can read this report. Sign the three lines \"Shipped Agents\", \"Read task 32df570d-c580-4ae2-ba4d-882893f4078d\" and \"At <unix seconds>\" with the client or reviewer wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature."}
+{"error":"signature_required","detail":"Only the client and the reviewer can read this report. Sign the four lines \"Shipped Agents\", \"Read task 32df570d-c580-4ae2-ba4d-882893f4078d\", \"Desk http://127.0.0.1:8642\" and \"At <unix seconds>\" with the client or reviewer wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. A client that signs three lines, without the Desk line, needs updating."}
 ```
 
 Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At` and `X-Wallet-Signature`.

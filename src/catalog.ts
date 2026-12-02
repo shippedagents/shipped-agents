@@ -403,7 +403,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const bundle = parsed.data.bundle as Bundle;
       const { checked, problems, product: clean } = review(product.data, bundle);
       if (problems.length > 0) throw new CatalogError(422, "refused", `The product was not queued: ${problems.length} ${problems.length === 1 ? "problem" : "problems"}. ${problems[0]!.path}: ${problems[0]!.message}`, problems);
-      await signed.check(clean.owner, catalogMessage(clean.id, parsed.data.at, submitHash(product.data, bundle)), parsed.data.at, parsed.data.signature);
+      await signed.check(clean.owner, catalogMessage(clean.id, desk, parsed.data.at, submitHash(product.data, bundle)), parsed.data.at, parsed.data.signature);
       const id = randomUUID();
       const at = now();
       tx(() => {
@@ -421,7 +421,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       if (!parsed.success) throw new CatalogError(400, "bad_request", "Send { at, signature }.");
       const p = productRow(productId);
       if (!p || p.live === null) throw new CatalogError(404, "not_found", "Nothing is listed under that id. A submission still in review is replaced by submitting a newer one.");
-      await signed.check(getAddress(p.owner), catalogMessage(productId, parsed.data.at, withdrawHash(productId)), parsed.data.at, parsed.data.signature);
+      await signed.check(getAddress(p.owner), catalogMessage(productId, desk, parsed.data.at, withdrawHash(productId)), parsed.data.at, parsed.data.signature);
       const at = now();
       tx(() => {
         run("update catalog_products set live = null, withdrawn_at = ? where id = ?", at, productId);

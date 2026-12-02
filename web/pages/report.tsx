@@ -236,7 +236,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>
           {task.visibility === "parties" && (
-            <pre class="raw" aria-label="The message your wallet signs">{`Shipped Agents\nRead task ${task.id}\nAt <the time you sign>`}</pre>
+            <pre class="raw" aria-label="The message your wallet signs">{`Shipped Agents\nRead task ${task.id}\nDesk ${config.publicUrl}\nAt <the time you sign>`}</pre>
           )}
           {forbidden ? (
             <Notice title="This wallet cannot read the report">

@@ -135,13 +135,13 @@ test("what was staged loads when the seat is recorded, is shown to its holder on
   const { agentId } = await pay(client, q);
   d.staged.sweep();
   assert.deepEqual(stagedFiles(q.quoteId), [], "loaded, the sealed copy is dropped once the opening has committed");
-  const res = await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(client, agentId) });
+  const res = await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) });
   const { skills } = (await res.json()) as { skills: { name: string; source: string; hash: string; state: string; reason: string | null }[] };
   assert.deepEqual(skills.map((s) => [s.name, s.source, s.state]).sort(), [["crm-notes", "upload", "loaded"], ["price-notes", "upload", "loaded"]]);
   assert.equal(skills.find((s) => s.name === "price-notes")!.hash, notes.hash);
   assert.equal(res.headers.get("cache-control"), "private, no-store");
   const stranger = privateKeyToAccount(generatePrivateKey());
-  assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(stranger, agentId) })).status, 403, "only the holder reads it");
+  assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(stranger, agentId, d.config.publicUrl) })).status, 403, "only the holder reads it");
   assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`)).status, 401);
   assert.deepEqual(((await (await d.request(`/v1/seats/${agentId}/skills`)).json()) as { skills: { name: string }[] }).skills.filter((s) => s.name === "price-notes").length, 1, "the public record shows the loaded skill, as for any upload");
 });
