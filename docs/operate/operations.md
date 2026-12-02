@@ -37,8 +37,8 @@ npm run cli -- ops agents
 
 The commands run from a checkout of the repository, where `npm run cli --` starts the command line (`-s` keeps npm's
 own lines out of the output). The CLI reads the desk's `publicUrl` from `/v1/config` and signs for that address. It
-prints the desk's JSON answer and exits 0 when the desk accepts, 1 when it refuses or cannot be reached, and 2 when the
-command or the key is wrong. With no key set:
+prints the desk's JSON answer and exits 0 when the desk accepts. A refusal prints the desk's sentence with its code in
+brackets and exits 1, as does a desk it cannot reach; a wrong command or key exits 2. With no key set:
 
 ```text
 SA_OPERATOR_KEY must hold the operator wallet's private key: 0x and 64 hex characters.
@@ -50,11 +50,8 @@ A wallet the desk does not list is refused:
 SA_OPERATOR_KEY=<a key the desk does not list> npm run -s cli -- ops agents
 ```
 
-```json
-{
-  "error": "not_an_operator",
-  "detail": "That wallet is not an operator of this desk."
-}
+```text
+That wallet is not an operator of this desk. (not_an_operator)
 ```
 
 So is a request without a signature, before anything is read:
@@ -495,11 +492,8 @@ end on chain. Work in flight finishes first: `inFlight` lists those tasks, and `
 them. The desk then starts a new wallet to replace the agent, which waits for gas like any other. A retired agent is
 not attested or rotated again:
 
-```json
-{
-  "error": "retired",
-  "detail": "A retired agent is not attested again."
-}
+```text
+A retired agent is not attested again. (retired)
 ```
 
 ## Tasks
@@ -673,11 +667,8 @@ npm run cli -- ops retry afed686c-0f59-471b-90e5-712478add796
 
 Anything else is refused:
 
-```json
-{
-  "error": "nothing_to_retry",
-  "detail": "Nothing to retry: the task is failed (failed while working). A failed task is final: the client asks for a new quote."
-}
+```text
+Nothing to retry: the task is failed (failed while working). A failed task is final: the client asks for a new quote. (nothing_to_retry)
 ```
 
 A failed task is final, whatever step it failed at.
@@ -884,6 +875,12 @@ npm run cli -- ops reject 5fb7fe1e-3aab-4da0-ad1e-b77e3bbb1152 The site is the A
 …
   "reason": "The site is the API host, not a page a client can read."
 }
+```
+
+A submission already reviewed is not reviewed again:
+
+```text
+This submission is approved. (not_pending)
 ```
 
 [List your product](../products/list.md) is the owner's side.
@@ -1251,11 +1248,8 @@ forgotten too: if it still holds, the restored desk raises it again, and if it h
 A refused archive is logged `restore: backup refused` at warn with the reason, and the desk keeps waiting. Here a
 backup cut to its first 100,000 bytes:
 
-```json
-{
-  "error": "bad_backup",
-  "detail": "The archive is cut short."
-}
+```text
+The archive is cut short. (bad_backup)
 ```
 
 On a data directory that holds a desk, `SA_RESTORE=1` does nothing: the desk logs `restore: the data directory holds a

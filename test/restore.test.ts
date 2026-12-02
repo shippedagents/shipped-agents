@@ -128,7 +128,7 @@ test("a desk restored from its backup into an empty data directory serves the sa
   assert.equal(printed.at(-1), `The desk at ${local} names itself ${DESK}, so what you sign here could be used there. Nothing was signed.`);
   const reached = { ...env, SHIPPED_AGENTS_URL: local, SHIPPED_AGENTS_PUBLIC_URL: DESK };
   assert.equal(await opsMain(["restore", cut], { env: reached, out, err: out }), 1);
-  assert.match(printed.at(-1)!, /bad_backup[\s\S]*cut short/);
+  assert.equal(printed.at(-1), "The archive is cut short. (bad_backup)");
   assert.deepEqual(readdirSync(second), ["dev-seal.key"], "a partial archive writes nothing");
 
   assert.equal(await opsMain(["restore", archive], { env: reached, out, err: out }), 0, printed.join("\n"));

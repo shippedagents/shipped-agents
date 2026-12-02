@@ -496,6 +496,12 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       err(`The desk at ${base} answered ${response.status}, not in JSON: ${text.slice(0, 200)}`);
       return 1;
     }
+    if (!response.ok && isRefusal(answer)) {
+      const { error, detail, ...rest } = answer;
+      err(`${detail} (${error})`);
+      if (Object.keys(rest).length) err(JSON.stringify(rest, null, 2));
+      return 1;
+    }
     out(JSON.stringify(answer, null, 2));
     return response.ok ? 0 : 1;
   } catch (error) {
@@ -503,6 +509,9 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     return 1;
   }
 }
+
+const isRefusal = (answer: unknown): answer is { error: string; detail: string } =>
+  typeof answer === "object" && answer !== null && typeof (answer as { error?: unknown }).error === "string" && typeof (answer as { detail?: unknown }).detail === "string";
 
 /** `safe-batch.json` for chain 4663 is `safe-batch-4663.json`. */
 export const batchPath = (file: string, chainId: number) => (/\.json$/i.test(file) ? file.replace(/\.json$/i, `-${chainId}.json`) : `${file}-${chainId}.json`);

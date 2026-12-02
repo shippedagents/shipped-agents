@@ -278,7 +278,7 @@ test("ops funding --batch writes each chain's file after checking it against the
 
   const unset = await run(deskAt(null, null), other);
   assert.equal(unset.code, 1);
-  assert.equal(JSON.parse(unset.out).error, "no_treasury");
+  assert.equal(unset.err, "No Safe is set: SA_TREASURY names the Safe that funds the desk's wallets, and each batch is built for it. (no_treasury)");
   store.close();
   books.close();
 });
