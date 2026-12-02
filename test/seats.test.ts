@@ -9,6 +9,7 @@ import { hashJson } from "@shippedcalls/sdk";
 import { signSeatRead } from "../src/access.ts";
 import { USDG } from "../src/chain.ts";
 import { policyOf } from "../src/policy.ts";
+import { LIVE } from "../src/store.ts";
 import { submitHash, type ProductInput } from "../src/catalog.ts";
 import { contactsSchema, messageSchema, messagesSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, termsSchema, wipeSchema } from "../src/hiring.ts";
 import { messageHash, nextDue, notebookMarkdown, seatMessage } from "../src/seats.ts";
@@ -339,6 +340,26 @@ test("the month ends into grace, a late renewal starts when recorded, and the ga
   assert.equal(holding().state, "active");
   assert.equal(d.store.agents.get(agentId)!.status, "active");
   assert.equal((await send(client, agentId, "Back to work.")).status, 202);
+});
+
+test("a seat's agent can rotate its wallet only between months, and between months no message, schedule or mail starts work on it", async () => {
+  const { client, agentId, taskId, holding } = await buy();
+  // A wallet rotation refuses an agent with a task in flight (src/agents.ts `rotate`), and a seat's month is one.
+  assert.ok(LIVE.includes(d.store.tasks.get(taskId)!.state), "in its month the seat's task is in flight, so no rotation starts");
+  const schedule = { text: "Every day, summarise new partner mail.", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], times: ["08:30"], timeZone: "UTC" };
+  assert.equal((await d.post(`/v1/seats/${agentId}/schedules`, { ...schedule, ...(await act(client, agentId, hashJson({ action: "schedule.add", ...schedule }))) })).status, 201);
+  await d.travel(holding().ends_at - now() + 3_600);
+  await d.holdings.tick();
+  assert.equal(holding().state, "grace");
+  assert.deepEqual(d.store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state)), [], "between months nothing is in flight, so a rotation may run then");
+  const tasks = () => d.store.tasks.forAgent(agentId).length;
+  const count = tasks();
+  assert.equal((await send(client, agentId, "Are you there?")).status, 410, "a message starts nothing");
+  d.seats.fire();
+  assert.equal(tasks(), count, "a schedule that falls due starts nothing");
+  const woken = d.seats.wake({ agentId, client: client.address }, { thread: "thread-1", message: "message-1", from: "partner@example.com" });
+  assert.match("refused" in woken ? woken.refused : "", /^This seat's month ended on/, "mail starts nothing");
+  assert.equal(tasks(), count);
 });
 
 test("after grace the release wipes every part, checks each one, ends the engagements and offers the agent clean", async () => {
