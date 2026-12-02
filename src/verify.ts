@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
@@ -213,14 +213,19 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
 /** A file, or an http(s) URL read as the record's own address would be, up to the same size. */
 async function readEvidence(where: string, fetchEvidence: FetchEvidence): Promise<string> {
   if (/^https?:\/\//i.test(where)) return fetchEvidence(where);
-  let size: number;
+  let fd: number;
   try {
-    size = statSync(where).size;
+    fd = openSync(where, "r");
   } catch {
     throw new Error(`No file can be read at ${where}.`);
   }
-  if (size > DOCUMENT_LIMITS.maxBytes) throw new Error(`The file is larger than ${DOCUMENT_LIMITS.maxBytes.toLocaleString("en")} bytes.`);
-  return readFileSync(where, "utf8");
+  // Sized and read through one descriptor, so the file measured is the file read.
+  try {
+    if (fstatSync(fd).size > DOCUMENT_LIMITS.maxBytes) throw new Error(`The file is larger than ${DOCUMENT_LIMITS.maxBytes.toLocaleString("en")} bytes.`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 const reverted = (error: unknown) => error instanceof BaseError && Boolean(error.walk((e) => e instanceof ContractFunctionRevertedError));
