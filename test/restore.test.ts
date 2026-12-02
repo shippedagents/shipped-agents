@@ -123,11 +123,15 @@ test("a desk restored from its backup into an empty data directory serves the sa
 
   const cut = join(dir, "cut.sealed");
   writeFileSync(cut, readFileSync(archive).subarray(0, -64));
-  assert.equal(await opsMain(["restore", cut], { env: { ...env, SHIPPED_AGENTS_URL: local }, out, err: out }), 1);
+  // The replacement is reached at a local address and names itself by the desk's public one.
+  assert.equal(await opsMain(["restore", archive], { env: { ...env, SHIPPED_AGENTS_URL: local }, out, err: out }), 1);
+  assert.equal(printed.at(-1), `The desk at ${local} names itself ${DESK}, so what you sign here could be used there. Nothing was signed.`);
+  const reached = { ...env, SHIPPED_AGENTS_URL: local, SHIPPED_AGENTS_PUBLIC_URL: DESK };
+  assert.equal(await opsMain(["restore", cut], { env: reached, out, err: out }), 1);
   assert.match(printed.at(-1)!, /bad_backup[\s\S]*cut short/);
   assert.deepEqual(readdirSync(second), ["dev-seal.key"], "a partial archive writes nothing");
 
-  assert.equal(await opsMain(["restore", archive], { env: { ...env, SHIPPED_AGENTS_URL: local }, out, err: out }), 0, printed.join("\n"));
+  assert.equal(await opsMain(["restore", archive], { env: reached, out, err: out }), 0, printed.join("\n"));
   assert.match(printed.at(-1)!, /"restored"/);
   const restored = await opening;
   desks.push(restored);

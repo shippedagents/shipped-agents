@@ -320,7 +320,9 @@ Nonce <nonce>
 Send `X-Wallet`, `X-Wallet-At`, `X-Wallet-Nonce` and `X-Wallet-Signature`. The time must be within two minutes of the
 desk's clock, and each nonce is taken once: the same signature sent again is refused with `401 replayed`, so a stolen
 one lists nothing after its first use. Naming the desk keeps a signature made for one desk from listing hires on
-another. A wallet with nothing on the desk gets empty lists.
+another, as long as the signer checks the name: sign the `publicUrl` of the desk you meant to reach, never one a desk
+reports about itself without comparing it. The web app, the CLI and the client library refuse to sign when the two
+differ. A wallet with nothing on the desk gets empty lists.
 
 ```sh
 AT=$(date +%s); NONCE=$(openssl rand -hex 16); ME=$(cast wallet address --private-key "$SHIPPED_AGENTS_KEY")

@@ -31,7 +31,9 @@ A read proof is a free signature your wallet makes over the words `Shipped Agent
 ## Read sessions on a seat
 
 One signature from the wallet that holds a seat opens a read session, so the seat console can read the seat's lists for
-a working day without a wallet prompt each time. The token stays in the tab that opened it (`sessionStorage`), never
+a working day without a wallet prompt each time. The signed message names the desk by its address, and the web app, the
+CLI and the client library sign it only for a desk that names the address they reached it at, so a look-alike desk
+cannot pass the signature on to the real one. The token stays in the tab that opened it (`sessionStorage`), never
 in the browser's lasting storage. It travels only in the `X-Seat-Session` header, never in an address, and the desk
 keeps only a hash of it and writes it to no log.
 

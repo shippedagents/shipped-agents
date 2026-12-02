@@ -43,6 +43,7 @@ async function start() {
   const till = pin("SHIPPED_AGENTS_TILL");
   const client = createClient({
     desk: base,
+    ...(env.SHIPPED_AGENTS_PUBLIC_URL ? { publicUrl: env.SHIPPED_AGENTS_PUBLIC_URL } : {}),
     ...(signing ? { wallet: account!, limit: max } : {}),
     ...(rpc ? { rpc } : {}),
     ...(env.SHIPPED_AGENTS_CHAIN_ID ? { chainId: Number(env.SHIPPED_AGENTS_CHAIN_ID) } : {}),

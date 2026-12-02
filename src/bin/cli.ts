@@ -73,8 +73,10 @@ async function clientFor(values: Values, { io, overrides }: Context, { needsWall
   const registry = str(values, "registry") ?? env.SHIPPED_AGENTS_REGISTRY;
   const till = str(values, "till") ?? env.SHIPPED_AGENTS_TILL;
   const max = str(values, "max");
+  const publicUrl = env.SHIPPED_AGENTS_PUBLIC_URL;
   return createClient({
     desk: str(values, "desk") ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK,
+    ...(publicUrl ? { publicUrl } : {}),
     ...(wallet ? { wallet } : {}),
     ...(rpc ? { rpc } : {}),
     ...(env.SHIPPED_AGENTS_CHAIN_ID ? { chainId: Number(env.SHIPPED_AGENTS_CHAIN_ID) } : {}),

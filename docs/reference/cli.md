@@ -430,7 +430,9 @@ Usage: npm run cli -- skills <command> <dir>
 ```text
 Usage: npm run cli -- ops <command>
 
-Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL.
+Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL. A request names the
+desk it is for, so nothing is signed unless the desk names that address, or SHIPPED_AGENTS_PUBLIC_URL when you reach
+it through another.
 
 Commands:
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]

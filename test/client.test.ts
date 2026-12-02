@@ -4,7 +4,7 @@ import { keccak256, stringToBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
 import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
-import { checkAuthorization } from "../src/client/checks.ts";
+import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { fakeDesk, recording, TILL } from "./fake-desk.ts";
 
@@ -96,6 +96,32 @@ test("a brief the desk declines is never signed for, and a desk without the chec
   const { task } = await client.hireJob(jobOf(signer.address));
   assert.equal(task.state, "awaiting_funds", "a desk without the check: the hire goes on");
   assert.equal(signer.signed.length, 1);
+});
+
+test("a desk that names another desk's address gets nothing signed that could be passed on to it", async () => {
+  // A look-alike desk serves the real desk's /v1/config, which names https://desk.test.
+  const desk = fakeDesk();
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const sessions = new Map<string, unknown>();
+  const store = { get: (k: string) => (sessions.get(k) as never) ?? null, set: (k: string, v: unknown) => void sessions.set(k, v) };
+  const lookalike = createClient({ desk: "https://evil.example", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000", seatSessions: store });
+  const refusal = "The desk at https://evil.example names itself https://desk.test, so what you sign here could be used there. Nothing was signed.";
+  for (const attempt of [() => lookalike.seat.sessions.open("12"), () => lookalike.hires(), () => lookalike.catalog.signPayee("acme", reviewer), () => lookalike.catalog.releasePayee("acme"), () => lookalike.hireJob(jobOf(signer.address))]) {
+    await assert.rejects(attempt(), (e: unknown) => e instanceof CheckFailed && e.check === "desk" && e.message === refusal);
+  }
+  assert.equal(signer.signed.length, 0);
+
+  const pinned = createClient({ desk: "https://evil.example", publicUrl: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000" });
+  await pinned.hires().catch(() => null);
+  assert.equal(signer.signed.length, 1, "a caller who names the address it reaches the desk for signs for that address");
+  const wrongPin = createClient({ desk: "https://desk.test", publicUrl: "https://other.example", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch });
+  await assert.rejects(wrongPin.hires(), (e: unknown) => e instanceof CheckFailed && e.message === "The desk at https://desk.test names itself https://desk.test, not the https://other.example you pinned, so what you sign here could be used there. Nothing was signed.");
+
+  assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8642/"), true, "every name of this machine is one host");
+  assert.equal(sameDesk("http://[::1]:8642", "http://desk.localhost:8642"), true);
+  assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8643"), false);
+  assert.equal(sameDesk("https://desk.test", "http://desk.test"), false);
+  assert.equal(sameDesk("https://desk.test", "https://desk.test.evil.example"), false);
 });
 
 test("shows the confirm callback what will be signed and paid, and stops when it says no", async () => {
