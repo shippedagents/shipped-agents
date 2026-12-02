@@ -520,7 +520,7 @@
                     },
                     "till": {
                       "type": "string",
-                      "description": "The wallet x402 payments are made to. It holds them until the work is delivered, used or refunded."
+                      "description": "The wallet x402 payments are made to. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes. If the run fails or the seat does not open, the payment goes back to the wallet that paid; if a seat ends early, the unused part of its fee does."
                     }
                   },
                   "required": [

@@ -51,6 +51,12 @@ test("every route the app serves is in the OpenAPI document, and nothing else is
   assert.equal(doc.paths["/v1/quotes"]!.post!.requestBody!.content["application/json"]!.schema.oneOf!.length, 3, "the quote body is the schema the desk parses");
 });
 
+test("the OpenAPI document says how the till releases a run's payment and a seat's fee, as the hire steps do", async () => {
+  const served = JSON.stringify(await (await d.request("/openapi.json")).json());
+  assert.match(served, /A run's payment moves to the desk when the report is delivered\. A seat's fee for the month moves to the desk in steps as the month passes\./);
+  assert.doesNotMatch(served, /delivered, used or refunded/);
+});
+
 test("the figures route requires its kit, and the figure codes are listed only on the routes that raise them", async () => {
   const doc = openapi(d.config) as { paths: Record<string, Record<string, { parameters?: { name: string; in: string; required: boolean }[] }>> };
   assert.deepEqual(doc.paths["/v1/figures/{seed}"]!.get!.parameters!.map((p) => [p.name, p.in, p.required]), [["seed", "path", true], ["kit", "query", true]]);
