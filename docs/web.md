@@ -18,7 +18,7 @@ the reader's own wallet.
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
-| `/work` | What the connected wallet holds on the desk, read with one signature when you ask (`GET /v1/hires`), then the hires, seats and listings this browser remembers that the desk did not list. Every item the desk lists is added to the browser's list, so the next visit shows it without signing |
+| `/work` | What the connected wallet holds on the desk, read with one signature when you ask (`GET /v1/hires`), then the hires, seats and listings this browser remembers that the desk did not list. The desk's list is kept for that visit only, in the page, never in the browser's lasting storage, so the next visit asks for a signature again |
 
 ## The build sheet
 

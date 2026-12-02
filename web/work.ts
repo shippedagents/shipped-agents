@@ -32,17 +32,9 @@ export function stampOf({ product, state }: Pick<Hire, "product" | "state">): { 
   }
 }
 
-/**
- * The desk's list set beside the browser's: the items the browser should remember from now on (oldest first, so the
- * newest ends up first once noted), and the remembered items the desk did not list for this wallet.
- */
-export function reconcile(cached: readonly WorkItem[], desk: Pick<Hires, "hires" | "seats">): { learn: WorkItem[]; elsewhere: WorkItem[] } {
+/** The items this browser remembers that the desk's list for the wallet does not hold. */
+export function elsewhere(cached: readonly WorkItem[], desk: Pick<Hires, "hires" | "seats">): WorkItem[] {
   const tasks = new Set(desk.hires.map((h) => h.taskId));
   const seats = new Set(desk.seats.map((s) => s.agentId));
-  const learn: WorkItem[] = [
-    ...desk.hires.map((h): WorkItem => ({ kind: "task", id: h.taskId, product: h.product, title: h.title, at: h.createdAt })),
-    ...desk.seats.map((s): WorkItem => ({ kind: "seat", id: s.agentId, product: "seat", title: `Seat ${s.agentId}`, at: s.openedAt })),
-  ].sort((a, b) => a.at - b.at);
-  const elsewhere = cached.filter((w) => (w.kind === "task" && !tasks.has(w.id)) || (w.kind === "seat" && !seats.has(w.id)));
-  return { learn, elsewhere };
+  return cached.filter((w) => (w.kind === "task" && !tasks.has(w.id)) || (w.kind === "seat" && !seats.has(w.id)));
 }

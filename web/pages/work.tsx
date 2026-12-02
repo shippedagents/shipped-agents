@@ -6,16 +6,17 @@ import { date, short } from "../format.ts";
 import { href } from "../routes.ts";
 import { phaseOf } from "../task.ts";
 import { Addr, Button, Field, ProblemNotice, Stamp } from "../ui.tsx";
-import { reconcile, stampOf } from "../work.ts";
+import { elsewhere, stampOf } from "../work.ts";
 
 const PRODUCT: Record<string, string> = { job: "Job", run: "Commissioned run", seat: "Seat month" };
 
 /**
- * What the desk holds for the connected wallet, read with one signature when the reader asks. The browser's own list
- * learns every item, so the next visit shows them without signing.
+ * What the desk holds for the connected wallet, read with one signature when the reader asks. The list is the wallet's
+ * alone, so it lives in this page for the visit and is never written to the browser's lasting storage, where the next
+ * person at this browser would see it without signing.
  */
 function OnTheDesk({ onRead }: { onRead: (hires: Hires) => void }) {
-  const { session, connect, saved } = useApp();
+  const { session, connect } = useApp();
   const [read, setRead] = useState<Hires | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -25,7 +26,6 @@ function OnTheDesk({ onRead }: { onRead: (hires: Hires) => void }) {
     setError(null);
     try {
       const page = await session.client.hires(before ? { before } : {});
-      for (const item of reconcile([], page).learn) saved.note(item);
       const next = before && read ? { ...page, hires: [...read.hires, ...page.hires], seats: read.seats } : page;
       setRead(next);
       onRead(next);
@@ -58,7 +58,7 @@ function OnTheDesk({ onRead }: { onRead: (hires: Hires) => void }) {
       ) : (
         <div class="stack-sm">
           <p class="muted">
-            What <Addr value={mine.wallet} /> holds here, newest first.
+            What <Addr value={mine.wallet} /> holds here, newest first. This list is for this visit: it is not kept in this browser.
           </p>
           <ul class="work-list" aria-label="Hires on this desk">
             {mine.seats.map((s) => (
@@ -109,7 +109,7 @@ export function WorkPage() {
   const [desk, setDesk] = useState<Hires | null>(null);
   const all = saved.work();
   // Once the desk listed a wallet's hires, the browser's list shows only what the desk did not.
-  const items = desk ? reconcile(all, desk).elsewhere : all;
+  const items = desk ? elsewhere(all, desk) : all;
   const tasks = items.filter((w) => w.kind === "task").slice(0, 30);
   const seats = items.filter((w) => w.kind === "seat");
   const submissions = items.filter((w) => w.kind === "submission");

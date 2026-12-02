@@ -1196,7 +1196,7 @@ it("two tabs never sign or pay for the same build twice, and a signed hire is re
   await a.context.close();
 });
 
-it("Your work lists what the wallet holds on the desk once it signs, from a browser that never saw the hire, and the browser remembers it after", async () => {
+it("Your work lists what the wallet holds on the desk once it signs, from a browser that never saw the hire, for that visit only", async () => {
   const client = await world.wallet({ usdgUnits: 20_000_000n });
   const first = await world.open({ wallet: client });
   await fillRun(first.page);
@@ -1218,10 +1218,13 @@ it("Your work lists what the wallet holds on the desk once it signs, from a brow
   assert.match((await listed.textContent()) ?? "", new RegExp(`Commissioned run · task ${id.slice(0, 6)}.*Working`));
   assert.equal(client.calls.filter((c) => c === "personal_sign").length, 1, "one signature for the list");
   await page.getByText("Nothing else is kept in this browser.").waitFor();
+  await page.getByText("This list is for this visit: it is not kept in this browser.").waitFor();
 
   await page.reload();
   await heading(page, "Your work");
-  await page.locator("section[aria-labelledby=work-tasks]").getByRole("link", { name: "Commissioned run of docs.example.com" }).waitFor();
+  await page.getByText("No hires in this browser yet.").waitFor();
+  assert.equal(await page.getByRole("link", { name: "Commissioned run of docs.example.com" }).count(), 0, "the next person at this browser sees none of the wallet's hires without signing");
+  assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes("Commissioned run of docs.example.com")), false);
 
   const stranger = await world.wallet();
   const other = await world.open({ wallet: stranger, tab: context });
