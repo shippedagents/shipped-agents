@@ -244,8 +244,9 @@ function signed(body: string, header: string, secret: string, now = Math.floor(D
 ```
 
 The desk follows no redirect and waits 10 seconds for an answer; anything but a 2xx counts as not delivered. An event
-not delivered is sent again on the next pass, oldest first, with a fresh `t`. Up to 100 events wait; past that the
-oldest are dropped and the desk logs how many. `ops alerts` always has the current state.
+not delivered is sent again on the next pass, oldest first, with a fresh `t`. Waiting events are kept in the desk's
+store, so a restart sends them at its first pass. Up to 100 events wait; past that the oldest are dropped and the desk
+logs how many. `ops alerts` always has the current state.
 
 ## Fund the desk and its agents
 

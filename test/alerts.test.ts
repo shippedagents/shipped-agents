@@ -14,8 +14,7 @@ import { openStore } from "../src/store.ts";
 const SECRET = "s".repeat(40);
 const NOW = 1_900_000_000;
 
-function setup({ webhook = "https://alerts.example/hook" as string | null, backupEvery = 0 } = {}) {
-  const store = openStore(mkdtempSync(join(tmpdir(), "sa-alerts-")));
+function setup({ webhook = "https://alerts.example/hook" as string | null, backupEvery = 0, store = openStore(mkdtempSync(join(tmpdir(), "sa-alerts-"))) } = {}) {
   const lines: { level: string; msg: string; key?: string }[] = [];
   const sent: { body: string; signature: string }[] = [];
   const state = {
@@ -117,6 +116,32 @@ test("with backups on a schedule, a newest backup older than twice the interval 
   state.clock += 7_200;
   await alerts.pass();
   assert.deepEqual(alerts.list().alerts.map((a) => a.detail), [`The newest scheduled backup in /data/backups is from ${new Date(state.backup * 1000).toISOString()}, more than twice SA_BACKUP_EVERY (3600 seconds) ago.`]);
+});
+
+test("webhook events the receiver missed wait in the store through a restart, a hundred at most", async () => {
+  const before = setup();
+  before.state.receiver = "down";
+  before.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await before.alerts.pass();
+  assert.equal(before.sent.length, 0);
+
+  const after = setup({ store: before.store });
+  await after.alerts.pass();
+  await after.alerts.pass();
+  assert.deepEqual(after.sent.map((s) => JSON.parse(s.body) as { event: string; alert: Alert }).map((e) => [e.event, e.alert.key]), [["raised", "mail:12"]], "sent once, by the restarted desk");
+
+  const busy = setup();
+  busy.state.receiver = "down";
+  for (let i = 0; i < 60; i++) {
+    busy.state.pauses = [{ agentId: String(i), reason: "three hard bounces in a week", at: NOW }];
+    await busy.alerts.pass();
+  }
+  busy.state.receiver = "up";
+  await busy.alerts.pass();
+  const sent = busy.sent.map((s) => JSON.parse(s.body) as { event: string; alert: Alert });
+  assert.equal(sent.length, 100, "119 events, the oldest 19 dropped");
+  assert.deepEqual([sent[0]!.event, sent[0]!.alert.key, sent.at(-1)!.event, sent.at(-1)!.alert.key], ["raised", "mail:10", "cleared", "mail:58"], "the newest hundred, in order");
+  assert.ok(busy.lines.some((l) => l.msg === "alerts: webhook events dropped while it was down"));
 });
 
 test("the webhook gets each event as JSON signed with the shared secret, and what it missed while down", async () => {
