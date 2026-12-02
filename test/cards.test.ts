@@ -127,6 +127,7 @@ test("llms.txt and skill.md give the real steps", () => {
     assert.doesNotMatch(text, /Related|ecosystem|unrelated|no ties|standalone/i, "two labels, and no claim about ownership");
   }
   assert.match(cards.skillMd(), /^---\nname: hire-shipped-agents\ndescription: .+\n---\n/);
+  assert.ok(cards.skillMd().includes("so the desk takes no new work from it, and the count does not lift with time."), "the limit is stated as it applies");
   assert.ok(cards.llmsTxt().startsWith("# Shipped Agents\n\n> "));
 });
 

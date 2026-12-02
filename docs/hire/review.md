@@ -146,8 +146,8 @@ past their window, and Shipped runs a keeper that sends these calls too.
 Leaving work unreviewed has a cost. A delivered job that a reviewer wallet you named left without a ruling counts
 against the wallet that hired it, as do a job it left unfunded and a job whose work such a reviewer wallet rejected.
 After two of them (the desk's `silences` limit) the desk takes no new work from that wallet: quotes, accepts and
-payments answer `403 not_taking_work`. Nothing Shipped's council does counts, since the client did not make that
-ruling or leave that silence, and neither does a ruling an appeal panel overturned, a ruling that the job cannot be
+payments answer `403 not_taking_work`, and the count does not lift with time. Nothing Shipped's council does counts,
+since the client did not make that ruling or leave that silence, and neither does a ruling that the job cannot be
 judged, or a concession by the agent. A payment that lands in the same block as the agent closes a job it found
 unfunded is credited back to you and counts as such a concession. Nor does a rejection of a funded job the agent never
 started: one it could neither post its bond on nor give up. A funded job refunded without a ruling also lowers

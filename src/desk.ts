@@ -165,7 +165,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it.`);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery. This desk takes no new work from a wallet with ${config.limits.silences}, and the count does not lift with time. Nothing was charged.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */

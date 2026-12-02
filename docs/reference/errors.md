@@ -68,9 +68,9 @@ with `Retry-After`, the whole seconds until the next token.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
   `429 too_many_open_quotes`, with `Retry-After: 600`. Accept one or let one expire; each lasts an hour.
 - **Silences**: a wallet with `silences` jobs that it left unfunded, or whose work a reviewer wallet it named rejected
-  or left without a ruling after delivery, gets `403 not_taking_work` at quote, accept and pay. Nothing Shipped's
-  council does counts, nor does an overturned ruling, a ruling that the job cannot be judged, or a concession by the
-  agent.
+  or left without a ruling after delivery, gets `403 not_taking_work` at quote, accept and pay. The count does not
+  lift with time. Nothing Shipped's council does counts, nor does a ruling that the job cannot be judged, or a
+  concession by the agent.
 
 ```json
 { "error": "rate_limited", "detail": "Too many requests from this address. Try again in 40 seconds." }
@@ -169,7 +169,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_a_party` | Only … can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
-| `not_taking_work` | This wallet has … that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, so the desk takes no new work from it. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_taking_work` | This wallet has … that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery. This desk takes no new work from a wallet with …, and the count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
 
 ### 404 Not found

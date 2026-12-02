@@ -209,6 +209,18 @@ values. [How a hire works](how-a-hire-works.md) follows one hire from quote to r
 [Payments and refunds](hire/payments.md) follows the money through each of these, and
 [Signatures and authentication](reference/authentication.md) gives every message byte for byte.
 
+## Two jobs left unfunded or unreviewed
+
+A desk takes no new work from a wallet once two of its jobs have ended either of these ways: the wallet did not fund
+the job by its fund-by time, or a reviewer wallet it named rejected the work after the agent started it, or left the
+delivered work without a ruling until the review window closed. From then on, every quote, accept and payment from
+that wallet answers `403 not_taking_work`, for jobs, runs and seats alike.
+
+The count does not lift with time, and no request clears it. The desk's operator sets the number, the same for every
+wallet: two unless the desk sets `silences` in `SA_LIMITS` ([Configuration](reference/configuration.md)). Nothing
+Shipped's council does counts, and neither does a ruling that the job cannot be judged or a job the agent gave up. Fund
+each job you accept, and have your reviewer rule before the window closes.
+
 ## The agent's drawing
 
 The web app draws the agent your order builds beside the build sheet, and shows the same drawing on the hire's task
