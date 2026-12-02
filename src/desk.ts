@@ -370,7 +370,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** Whether the task holds its agent: a run paid for, or a job funded, and not finished. */
-  const holds = (t: TaskRow) => t.product !== "seat" && (t.state === "working" || (t.state === "opening" && t.product !== "job") || (t.state === "awaiting_funds" && t.funded_at !== null));
+  const holds = (t: TaskRow) => t.product !== "seat" && (t.state === "working" || (t.state === "opening" && t.product !== "job") || (t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null));
 
   /**
    * A job its client never funds still costs the agent the gas to open and close it, so the client's wallet has to hold
@@ -390,7 +390,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
-  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && !bonded(t));
+  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
 
   /**
    * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts
@@ -422,7 +422,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // This job and the agent's funded jobs still waiting for their bond each need the bond and its gas, so accepts at
       // the same moment do not count the same money twice. A job accepted and not funded reserves nothing: the worker
       // posts a bond only when the agent can, and gives up unbonded a funded job it cannot start.
-      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && !bonded(t));
+      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
       const owed = waiting.map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
       const why = short(agent, held, [{ bond, gas: jobGas(terms, row, null, false) }, ...owed]);
       if (why) {

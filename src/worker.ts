@@ -260,7 +260,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (task.bond_seq !== null) await settleIntent(store.tasks.get(task.id)!, agent, book);
     // An ended job no longer waits for its agent, even while a payback or a sweep out of it is still to come, so it
     // stops holding a place in the desk's accept-time checks.
-    if ((job.state === "paid" || job.state === "partly_paid" || job.state === "refunded") && task.funded_at !== null) store.tasks.update(task.id, { funded_at: null });
+    if ((job.state === "paid" || job.state === "partly_paid" || job.state === "refunded") && task.job_ended_at === null) store.tasks.update(task.id, { job_ended_at: now() });
     if (job.state === "paid") return settle(store.tasks.get(task.id)!, agent);
     const posted = bondPosted(book, task);
     const bonded = bond === 0n || posted > 0n;
@@ -477,7 +477,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (task.state !== "awaiting_funds" || task.bond_seq !== null) return;
     // A bond goes in only when the work can start at once, so a job never waits for its turn with the bond at stake;
     // of the agent's funded jobs, the one due to be funded first goes first.
-    if (busyWith(task) || store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && before(t, task))) {
+    if (busyWith(task) || store.tasks.forAgent(task.agent_id).some((t) => t.id !== task.id && t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && before(t, task))) {
       if (task.notice !== WAITING) store.tasks.update(task.id, { notice: WAITING });
       return;
     }
