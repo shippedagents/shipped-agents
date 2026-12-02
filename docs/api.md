@@ -256,7 +256,7 @@ Answers:
 - `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
 - `403` This wallet gets no new work.
 - `404` No quote has that id.
-- `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken). Nothing was charged.
+- `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken), or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.
 - `410` The quote expired.
 - `413` The body is over the size this route reads.
 - `422` The brief was declined. Nothing was charged.

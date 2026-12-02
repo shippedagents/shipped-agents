@@ -60,7 +60,8 @@ then, or until a renewal names it; a renewal that names a product the seat has n
 quote names, when the new month opens. A quote naming a product its publisher has since withdrawn is refused at
 payment with `409 skill_changed`, and nothing is charged. When its publisher withdraws a product from the
 catalog, seats that picked it stop loading it, and it drops off the list above and the record's `current`. The
-record's `history` keeps it.
+record's `history` keeps it. A seat paid before such a withdrawal opens with the pick in its `history`, and does not
+load it.
 
 <!-- tabs -->
 
@@ -141,8 +142,9 @@ serves them back to nobody, and loads them onto the seat when it is recorded. If
 and **Try again** sends them from the signature. **Review and sign** then follows the seat from Pending to Active and
 shows each skill as loaded, or not loaded with the reason, from the seat's own answer
 (`/v1/seats/<agentId>/skills/status`), with no further signature for the upload. It then asks for the secrets the
-seat's skills name, each stored with one signature. A skill whose files did not reach the desk is shown as not loaded:
-upload the folder from the seat console. What was staged for a quote that lapses unpaid, or for a seat that never
+seat's skills name, each stored with one signature. If a skill's files did not reach the desk, the payment is refused with `409 skills_not_staged`, naming the skill,
+and nothing is charged: add it again on the Skills step and ask for the quote again. From code, send its files with
+`POST /v1/quotes/<id>/skills` before you pay. What was staged for a quote that lapses unpaid, or for a seat that never
 opens, is dropped.
 
 A seat hired on a quote from before skills were staged works as it did: after you sign and pay, **Sign and upload**

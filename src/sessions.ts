@@ -29,11 +29,12 @@ export function seatSessions(db: DatabaseSync, now: () => number) {
   const end = db.prepare("update seat_sessions set ended_at = ? where hash = ? and ended_at is null");
 
   return {
-    open(h: HoldingRow): { token: string; expiresAt: number } {
+    /** `signedAt` is the time the wallet signed: the session lasts SESSION_HOURS from then, never from when it opens. */
+    open(h: HoldingRow, signedAt: number): { token: string; expiresAt: number } {
       const at = now();
       db.prepare("delete from seat_sessions where expires_at < ? or ended_at < ?").run(at - 86_400, at - 86_400);
       const token = `ss_${randomBytes(32).toString("base64url")}`;
-      const expiresAt = at + SESSION_HOURS * 3600;
+      const expiresAt = Math.min(signedAt, at) + SESSION_HOURS * 3600;
       db.prepare("insert into seat_sessions (hash, agent_id, holding_id, wallet, created_at, expires_at, ended_at) values (?, ?, ?, ?, ?, ?, null)").run(digest(token), h.agent_id, h.id, h.client.toLowerCase(), at, expiresAt);
       const open = live.all(h.id, at) as { hash: string }[];
       for (const old of open.slice(MAX_SESSIONS)) end.run(at, old.hash);

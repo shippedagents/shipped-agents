@@ -67,7 +67,7 @@ test("a job quote leaves time to fund it before its agent stops taking it, and t
   const slow = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111", SA_MIN_WORK_SECONDS: "3300" });
   assert.throws(() => buildQuote(job({ deadline: now + 3_700 }), { ...ctx, config: slow }), (e: unknown) => e instanceof QuoteError && e.message === "A job is due at least 65 minutes from now, so it can be funded in time for the agent to take it.");
   assert.equal(buildQuote(job({ deadline: now + 4_000 }), { ...ctx, config: slow }).terms.review!.fundBy, now + 700);
-  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_MIN_WORK_SECONDS: "900" }), /SA_MIN_WORK_SECONDS has to be more than SA_DEADLINE_MARGIN_SECONDS/);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_MIN_WORK_SECONDS: "900" }), /SA_MIN_WORK_SECONDS is 900, and it has to be at least 1260/);
   assert.throws(() => loadConfig({ ...DEV_PRICES, SA_WORKER_BOND_BPS: "2001" }), /SA_WORKER_BOND_BPS is at most 2000, a fifth of the price\./);
   assert.equal(loadConfig({ ...DEV_PRICES, SA_WORKER_BOND_BPS: "2000" }).workerBondBps, 2_000);
   assert.equal(loadConfig({ ...DEV_PRICES, SA_DEADLINE_MARGIN_SECONDS: "600" }).minWorkSeconds, 3_000, "the default follows the run's margin");

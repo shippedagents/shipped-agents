@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
@@ -87,6 +87,11 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
   return {
     status,
 
+    /** The skills of the client's own a seat quote names whose files have not been staged. */
+    unstaged(quoteId: string): string[] {
+      return status(quoteId).filter((s) => s.state === "missing").map((s) => s.name);
+    },
+
     /** Takes one skill's bundle for a seat quote that names it, checked as at any install. */
     stage(quoteId: string, bundle: unknown) {
       const found = termsOf(quoteId);
@@ -114,7 +119,8 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
 
     /**
      * Loads what was staged for the quote onto the seat, once it is recorded. A skill that did not arrive, or that the
-     * seat refuses, is kept as refused with the reason; its sealed files are dropped either way.
+     * seat refuses, is kept as refused with the reason. It runs inside the seat's opening transaction, so its sealed
+     * files stay until `sweep`, after that has committed: a rollback finds them again on the next try.
      */
     load(agentId: string, quoteId: string) {
       const found = termsOf(quoteId);
@@ -129,14 +135,13 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
         }
         try {
           const bundle = JSON.parse(sealer.open(readFileSync(file(quoteId, u.name)), label(quoteId, u.name)).toString("utf8")) as unknown;
-          const result = skills.install(agentId, fromBundle(bundle));
-          if (result.hash !== u.hash) throw new SeatSkillError(409, "hash_mismatch", "The files staged are not the ones the terms name.");
+          const entries = fromBundle(bundle);
+          if (checkSkill(entries).hash !== u.hash) throw new SeatSkillError(409, "hash_mismatch", "The files staged are not the ones the terms name.");
+          skills.install(agentId, entries);
           finish.run("loaded", agentId, null, null, now(), quoteId, u.name);
         } catch (error) {
           const e = error instanceof SeatSkillError ? error : null;
           finish.run("refused", agentId, e?.message ?? "Its staged files could not be opened. Upload the folder from the seat console's Skills tab.", JSON.stringify(e?.problems ?? []), now(), quoteId, u.name);
-        } finally {
-          drop(quoteId, u.name);
         }
       }
     },
@@ -152,7 +157,7 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
       return [...own, ...staged, ...picks];
     },
 
-    /** Drops what was staged for quotes that lapsed, and for seats that never opened. */
+    /** Drops what was staged for quotes that lapsed, for seats that never opened, and what a seat has loaded or refused. */
     sweep() {
       const open = db.prepare("select distinct quote_id from staged_skills where state = 'staged'").all() as { quote_id: string }[];
       let dropped = 0;
@@ -160,6 +165,9 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
         if (!lapsed(quote_id)) continue;
         drop(quote_id);
         dropped += Number(db.prepare("delete from staged_skills where quote_id = ? and state = 'staged'").run(quote_id).changes);
+      }
+      for (const quoteId of existsSync(root) ? readdirSync(root) : []) {
+        if (!db.prepare("select 1 from staged_skills where quote_id = ? and state = 'staged'").get(quoteId)) drop(quoteId);
       }
       return dropped;
     },

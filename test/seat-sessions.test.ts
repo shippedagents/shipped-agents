@@ -64,6 +64,14 @@ test("one signature opens a read session that reads the seat's lists for eight h
   assert.deepEqual((await get(`/v1/seats/${agentId}/messages`, opened.body.token)).body?.error, "session_expired");
 });
 
+test("a session lasts eight hours from the signature, however late it is sent", async () => {
+  const { client, agentId } = await seat();
+  const signed = now() - 300;
+  const opened = await open(client, agentId, signed);
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  assert.equal(opened.body.expiresAt, signed + 8 * 3600);
+});
+
 test("opening a session is refused to anyone but the holder, outside the time window and twice on one signature", async () => {
   const { client, agentId } = await seat();
   const stranger = privateKeyToAccount(generatePrivateKey());

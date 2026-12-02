@@ -258,7 +258,8 @@ update adds counts once it signs for the product. A seat that picked an earlier 
 product again or renews naming it.
 
 **To withdraw**, sign a withdrawal with the owner wallet. The product leaves the catalog at once, seats that picked it
-stop loading it from their next task, and any submission still in review is cancelled. Its payments stay on its
+stop loading it from their next task, and any submission still in review is cancelled. A job whose agent has posted its
+bond keeps the version its terms name until the job ends; a job not yet bonded is given up and its client refunded. Its payments stay on its
 record page, and its id stays with its owner wallet; submitting again lists it again after review.
 
 <!-- tabs -->
