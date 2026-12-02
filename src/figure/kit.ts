@@ -50,6 +50,8 @@ export interface Kit {
   /** Versions agents may already carry. Their parts never change. */
   issued: number[];
   parts: KitPart[];
+  /** Per issued version, one sha256 per thousand of 20,000 agents the code draws from fixed draft ids (src/figure/frozen.ts). */
+  frozen?: Record<string, string[]>;
 }
 
 export const SLOT_ORDER = ["head", "torso", "pelvis", "shoulder", "arm", "leg", "back"] as const;

@@ -9,6 +9,7 @@ import { BUILD_NAMES, createKit, isSeed, orderOf, type Kit } from "../src/figure
 import { landed, layoutRobot } from "../src/figure/layout.ts";
 import { checkRobot } from "../src/figure/rules.ts";
 import { bodyOf } from "../src/figure/claim.ts";
+import { FROZEN_AGENTS, frozenDigest } from "../src/figure/frozen.ts";
 import { agentSvg, moneyIn } from "../src/figure/svg.ts";
 import { KIT_VERSION } from "../src/figure/version.ts";
 import { createCompositor, type Context2D } from "../web/compositor.ts";
@@ -224,5 +225,14 @@ test("agents already drawn stay as they are: 100 draft ids keep their build, par
     const now = agentOf(kit, a.seed, issued.version).recipe;
     assert.deepEqual({ build: now.build, slots: now.slots, fittings: now.attach.map((x) => [x.mount, x.type]) }, { build: a.build, slots: a.slots, fittings: a.fittings }, a.seed);
     assert.equal(bodyOf(kit, { seed: a.seed, kit: issued.version }), a.body, `${a.seed}: the hash its hire claims`);
+  }
+});
+
+test("each issued version draws the 20,000 agents its frozen digest names, so no change to the rules alters one unseen", () => {
+  assert.deepEqual(Object.keys(kit.frozen ?? {}).map(Number), kit.issued, "a digest for every issued version");
+  for (const v of kit.issued) {
+    const now = frozenDigest(kit, v);
+    assert.equal(now.length, FROZEN_AGENTS / 1_000);
+    assert.deepEqual(now.map((h, i) => (h === kit.frozen![v]![i] ? "same" : `group ${i} differs`)), now.map(() => "same"), `version ${v}`);
   }
 });
