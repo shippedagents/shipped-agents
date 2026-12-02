@@ -172,11 +172,19 @@ export const MAX_MIN_WORK = 7 * 86_400;
 /** The longest review window: thirty days after a job's deadline. */
 export const MAX_REVIEW_WINDOW = 30 * 86_400;
 
-/** By default the time left on the shortest job the desk quotes once its run's margin is taken off. */
+/** The least run a job funded at the last moment still leaves its agent, as the shortest SA_TASK_MAX_SECONDS. */
+const MIN_RUN = 300;
+
+/**
+ * By default the time left on the shortest job the desk quotes once its run's margin is taken off. A payment the worker
+ * sees at the end of the fund-by grace has the agent post its bond then, so that has to leave a run before the margin.
+ */
 function minWork(env: NodeJS.ProcessEnv): number {
   const margin = int(env, "SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1);
+  const grace = int(env, "SA_FUND_BY_GRACE_SECONDS", 60, 20, 600);
   const seconds = int(env, "SA_MIN_WORK_SECONDS", MIN_JOB_LEAD - margin, 1, MAX_MIN_WORK);
-  if (seconds <= margin) throw new Error("SA_MIN_WORK_SECONDS has to be more than SA_DEADLINE_MARGIN_SECONDS, so a job its agent takes leaves time to work.");
+  const least = margin + grace + MIN_RUN;
+  if (seconds < least) throw new Error(`SA_MIN_WORK_SECONDS has to be at least SA_DEADLINE_MARGIN_SECONDS plus SA_FUND_BY_GRACE_SECONDS plus ${MIN_RUN} seconds, ${least} here, so a job funded at the last moment still leaves its agent time to work.`);
   return seconds;
 }
 
