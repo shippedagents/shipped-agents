@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -336,4 +336,18 @@ test("a skill line is written in the transaction that records its load: a stop b
   skills.load(job, terms);
   assert.equal(used().n, 1);
   assert.equal(skills.chainHead("3").count, 1, "the next load writes both");
+});
+
+test("a seat's own skill its client replaces after the month's first load leaves the chain at that first load, as the ledger page says", async () => {
+  const { skills } = setup();
+  skills.install("7", entries("mine", { body: "FIRST" }));
+  const first = skills.list("7").uploads.find((u) => u.name === "mine")!.hash!;
+  const terms = { catalog: [], uploads: [{ name: "mine", hash: first }] };
+  skills.load(seat, terms);
+  skills.install("7", entries("mine", { body: "REPLACED BY THE CLIENT" }));
+  skills.load(seat, terms);
+  assert.deepEqual(parseSkillExport(skills.chainExport("7")).map((l) => [l.engagement, l.name, l.skillHash]), [["70", "mine", first.toLowerCase()]], "only the first load, at the hash the terms name");
+  const page = readFileSync(join(import.meta.dirname, "..", "docs", "verify", "ledger.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(page.includes("recorded loading, at each hire's first load, the skill files whose hashes its terms name"));
+  assert.ok(page.includes("A seat's client can change the seat's own skills later in the month; those changes are on the agent's skill record, not on the chain."));
 });

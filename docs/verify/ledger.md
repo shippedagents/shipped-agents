@@ -259,9 +259,10 @@ its terms from the desk by the hash its engagement holds on chain, and lists eac
 
 `not run` and `not loaded` are listed in the report and keep no result from `VERIFIED`; `unchecked` does.
 
-A passing skills check proves that the runtime the checkpoint attests recorded loading, for each hire, the skill files
-whose hashes its terms name, and no others in their place. It does not prove what the model did with them, whether it
-followed them, or that a skill does what its publisher says.
+A passing skills check proves that the runtime the checkpoint attests recorded loading, at each hire's first load, the
+skill files whose hashes its terms name, and no others in their place. It does not prove what the model did with them,
+whether it followed them, or that a skill does what its publisher says. A seat's client can change the seat's own
+skills later in the month; those changes are on the agent's skill record, not on the chain.
 
 ## Checkpoints
 
