@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Hono, type MiddlewareHandler } from "hono";
 import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { createClient, DeskRefusal } from "../src/client.ts";
 import { CatalogError, catalogPage, mountCatalog, openCatalog, productPage, submitHash, withdrawHash, type Catalog, type ProductInput } from "../src/catalog.ts";
 import { markOf } from "../src/marks.ts";
 import { checkSkill, fromBundle, toBundle, type Entry } from "../src/skills/check.ts";
@@ -362,6 +363,20 @@ test("a product that names a blocked payee is never queued or approved, and the 
   assert.doesNotMatch(text, /block|list|reason/i, "nor says there is a list or why");
   assert.deepEqual((JSON.parse(text) as { problems: unknown[] }).problems, [{ path: "product.payees", message: "A payee is not allowed." }]);
   assert.equal((await send("gamma", [P1])).status, 202);
+});
+
+test("POST /v1/catalog/:id/withdraw, from the client, takes a product out on its owner's signature only", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog } = open();
+  catalog.approve((await catalog.submit(await body(owner, product("acme", owner), skill("acme")))).id);
+  const app = new Hono();
+  mountCatalog(app, { catalog, requireOperator: async (_c, next) => next() });
+  const as = (wallet: PrivateKeyAccount) => createClient({ desk: "https://desk.test", wallet, fetch: (async (url: string | URL | Request, init?: RequestInit) => app.request(String(url), init)) as typeof fetch, now: () => clock, attempts: 1 }).catalog;
+  await assert.rejects(as(privateKeyToAccount(generatePrivateKey())).withdraw("acme"), (e: unknown) => e instanceof DeskRefusal && e.status === 401);
+  assert.equal((await app.request("/v1/catalog/acme")).status, 200, "a stranger's signature takes nothing down");
+  assert.deepEqual(await as(owner).withdraw("acme"), { withdrawn: "acme" });
+  assert.equal((await app.request("/v1/catalog/acme")).status, 404);
+  await assert.rejects(as(owner).withdraw("acme"), (e: unknown) => e instanceof DeskRefusal && e.status === 404 && /Nothing is listed/.test(e.message));
 });
 
 test("the routes serve the catalog, take signed submissions and keep review behind the operator", async () => {

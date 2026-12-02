@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attention, type Alert } from "../src/alerts.ts";
+import { attention, dropWaitingEvents, type Alert } from "../src/alerts.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import type { Need } from "../src/funding.ts";
 import { logger } from "../src/log.ts";
@@ -14,8 +14,7 @@ import { openStore } from "../src/store.ts";
 const SECRET = "s".repeat(40);
 const NOW = 1_900_000_000;
 
-function setup({ webhook = "https://alerts.example/hook" as string | null, backupEvery = 0 } = {}) {
-  const store = openStore(mkdtempSync(join(tmpdir(), "sa-alerts-")));
+function setup({ webhook = "https://alerts.example/hook" as string | null, backupEvery = 0, store = openStore(mkdtempSync(join(tmpdir(), "sa-alerts-"))) } = {}) {
   const lines: { level: string; msg: string; key?: string }[] = [];
   const sent: { body: string; signature: string }[] = [];
   const state = {
@@ -117,6 +116,77 @@ test("with backups on a schedule, a newest backup older than twice the interval 
   state.clock += 7_200;
   await alerts.pass();
   assert.deepEqual(alerts.list().alerts.map((a) => a.detail), [`The newest scheduled backup in /data/backups is from ${new Date(state.backup * 1000).toISOString()}, more than twice SA_BACKUP_EVERY (3600 seconds) ago.`]);
+});
+
+test("an RPC URL with its key in a failing loop's error is kept and sent without it", async () => {
+  const { alerts, store, sent, state } = setup();
+  state.receiver = "down";
+  for (let i = 0; i < 4; i++) alerts.loop("indexer", new Error('HTTP request failed. URL: https://rpc.example/v2/sk_live_9f8e7d6c Details: "rate limited"'));
+  await alerts.pass();
+  const stored = JSON.stringify(store.db.prepare("select body from alert_events").all());
+  assert.match(stored, /loop_failing/);
+  assert.doesNotMatch(stored, /sk_live_9f8e7d6c/);
+  assert.match(alerts.list().alerts[0]!.detail, /URL: https:\/\/\[redacted\]/);
+  state.receiver = "up";
+  await alerts.pass();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0]!.body, /sk_live_9f8e7d6c/);
+});
+
+test("webhook events the receiver missed wait in the store through a restart, a hundred at most", async () => {
+  const before = setup();
+  before.state.receiver = "down";
+  before.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await before.alerts.pass();
+  assert.equal(before.sent.length, 0);
+
+  const after = setup({ store: before.store });
+  await after.alerts.pass();
+  await after.alerts.pass();
+  assert.deepEqual(after.sent.map((s) => JSON.parse(s.body) as { event: string; alert: Alert }).map((e) => [e.event, e.alert.key]), [["raised", "mail:12"], ["cleared", "mail:12"]], "sent once by the restarted desk, then cleared, since the pause ended during the restart");
+
+  const holding = setup();
+  holding.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await holding.alerts.pass();
+  const restarted = setup({ store: holding.store });
+  restarted.state.pauses = holding.state.pauses;
+  await restarted.alerts.pass();
+  assert.deepEqual(restarted.sent, [], "a condition that still holds is not raised a second time");
+  assert.equal(restarted.alerts.list().alerts.length, 1);
+
+  const busy = setup();
+  busy.state.receiver = "down";
+  for (let i = 0; i < 60; i++) {
+    busy.state.pauses = [{ agentId: String(i), reason: "three hard bounces in a week", at: NOW }];
+    await busy.alerts.pass();
+  }
+  busy.state.receiver = "up";
+  await busy.alerts.pass();
+  const sent = busy.sent.map((s) => JSON.parse(s.body) as { event: string; alert: Alert });
+  assert.equal(sent.length, 100, "119 events, the oldest 19 dropped");
+  assert.deepEqual([sent[0]!.event, sent[0]!.alert.key, sent.at(-1)!.event, sent.at(-1)!.alert.key], ["raised", "mail:10", "cleared", "mail:58"], "the newest hundred, in order");
+  assert.ok(busy.lines.some((l) => l.msg === "alerts: webhook events dropped while it was down"));
+});
+
+test("a restore forgets a raised alert whose event it dropped, so no cleared is sent without its raised", async () => {
+  const backup = setup();
+  backup.state.receiver = "down";
+  backup.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await backup.alerts.pass();
+  assert.equal(dropWaitingEvents(backup.store.db), 1);
+  const ended = setup({ store: backup.store });
+  await ended.alerts.pass();
+  assert.deepEqual(ended.sent, [], "the pause ended: nothing to clear for a raise the receiver never got");
+
+  const again = setup();
+  again.state.receiver = "down";
+  again.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await again.alerts.pass();
+  dropWaitingEvents(again.store.db);
+  const holding = setup({ store: again.store });
+  holding.state.pauses = again.state.pauses;
+  await holding.alerts.pass();
+  assert.deepEqual(holding.sent.map((s) => (JSON.parse(s.body) as { event: string }).event), ["raised"], "a pause that still holds is raised again");
 });
 
 test("the webhook gets each event as JSON signed with the shared secret, and what it missed while down", async () => {

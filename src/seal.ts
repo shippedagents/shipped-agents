@@ -415,7 +415,8 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
   return { at, files: [...files].sort() };
 }
 
-function syncDir(dir: string) {
+/** Flushes a folder's entries, so a file created or renamed in it is still there after a crash. */
+export function syncDir(dir: string) {
   const fd = openSync(dir, constants.O_RDONLY);
   try {
     fsyncSync(fd);

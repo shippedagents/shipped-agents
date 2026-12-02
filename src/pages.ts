@@ -402,10 +402,17 @@ export function pages(options: PagesOptions) {
     if (hit && !(hit.failedAt && Date.now() - hit.failedAt > FETCH_RETRY)) return hit.value;
     if (documents.size > 500) documents.clear();
     const entry: { value: Promise<string | null>; failedAt?: number } = { value: Promise.resolve(null) };
-    entry.value = fetchEvidence(uri).catch(() => {
-      entry.failedAt = Date.now();
-      return null;
-    });
+    entry.value = fetchEvidence(uri).then(
+      (text) => {
+        // Kept as the record's document only when it hashes to the record; otherwise it is fetched again later.
+        if (evidenceHashOf(text) !== hash) entry.failedAt = Date.now();
+        return text;
+      },
+      () => {
+        entry.failedAt = Date.now();
+        return null;
+      },
+    );
     documents.set(hash, entry);
     return entry.value;
   }

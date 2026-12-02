@@ -45,7 +45,7 @@ gives the result one state.
 | `missing` | No evidence | The registry holds no current runtime record for the agent's wallet and provider, or the agent has no wallet |
 | `unfetched` | Evidence not fetched | The document could not be fetched from its address (through the same network guard `verify agent` uses, at most 4,000,000 bytes), or the desk's index has not seen the event that published it: the index trails the head by 20 blocks and starts at the block the desk reads from. Nothing was checked. A failed fetch is retried after ten minutes |
 | `dev` | Not attested | A development document whose checks all passed. "Nothing here shows where its wallet key is held." |
-| `failed` | Does not check out | A check failed, or Intel's collateral refused the quote |
+| `failed` | Does not check out | A check failed, or Intel's collateral refused the quote. A fetched document that does not hash to the runtime record fails here and is fetched again after ten minutes |
 | `unchecked` | Intel check pending | Every offline check passed and Intel's collateral could not be fetched. Retried after ten minutes |
 | `attested` | Attested | Every check that ran passed, Intel's included, and some items were not checked against published values |
 | `verified` | Every check passed | As `attested`, with nothing left unchecked |

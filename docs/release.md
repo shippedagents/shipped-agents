@@ -328,9 +328,10 @@ files go in as they are; the store and the ledgers are encrypted by the archive 
 the same app whose compose hash the KMS allows at the archive's epochs, so it can be kept anywhere, including off
 Phala. [Backups](operate/operations.md#backups) has the details and the log lines.
 
-A release can also set `SA_BACKUP_EVERY` (seconds, at least 3600) to have the desk keep the newest three such archives
-in `SA_BACKUP_DIR`, which defaults to `backups` in the data directory and has to be on the `/data` volume. The alerts
-loop raises `backup_stale` when the newest is older than twice the interval
+The release example sets `SA_BACKUP_EVERY` to `86400` (seconds, at least 3600), so the desk takes such an archive every
+day and keeps the newest three in `SA_BACKUP_DIR`, which defaults to `backups` in the data directory and has to be on the
+`/data` volume. A release that leaves the setting out takes none. The alerts loop raises `backup_stale` when the newest
+is older than twice the interval
 ([Scheduled backups](operate/operations.md#scheduled-backups)). Those copies live on the same volume, so the backups
 taken with `ops backup` and kept off the machine are still the ones a lost volume is restored from.
 

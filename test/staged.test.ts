@@ -7,6 +7,7 @@ import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 
 import { signSeatRead } from "../src/access.ts";
 import { checkSkill, readDir, toBundle, type Bundle } from "../src/skills/check.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { syncedPaths } from "./synced.ts";
 import { skillFolder } from "./web-flows.ts";
 
 /**
@@ -62,6 +63,17 @@ test("the terms name each skill of the client's own by its hash, and staging tak
   assert.equal((await d.request(`/v1/quotes/${q.quoteId}/skills`)).status, 404, "nothing staged is served back");
   const seatQuoteNoUploads = await seatQuote(client, []);
   assert.equal((seatQuoteNoUploads.terms as { uploads?: unknown }).uploads, undefined, "a seat with none has terms as before");
+});
+
+test("a staged skill is on disk, in a folder on disk, before the desk records it as staged", async (t) => {
+  const client = await d.client(20_000_000n);
+  const notes = folder(client, "price-notes");
+  const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  const root = join(d.config.dataDir, "staged");
+  const synced = syncedPaths(t);
+  assert.equal((await stage(q.quoteId, notes.bundle)).status, 201);
+  const ours = synced.filter((p) => p.startsWith(root)).map((p) => p.replace(root, "<staged>").replace(/\.[0-9a-f]{12}\.tmp$/, ".tmp"));
+  assert.deepEqual(ours, ["<staged>", `<staged>/${q.quoteId}/price-notes.sealed.tmp`, `<staged>/${q.quoteId}`]);
 });
 
 test("staging is refused for files the terms do not name, for a paid or lapsed quote, and past every limit the page holds to", async () => {

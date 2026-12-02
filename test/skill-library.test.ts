@@ -11,6 +11,7 @@ import { checkRequests, checkSkillSpend, compose, describe } from "../src/skills
 import { installSkill, loadSkills, writeSkill, type CatalogSkill } from "../src/skills/load.ts";
 import { skillRead } from "../src/skills/read.ts";
 import { sealer } from "../src/seal.ts";
+import { syncedPaths } from "./synced.ts";
 
 const SEALER = sealer(new Uint8Array(32).fill(7));
 
@@ -49,6 +50,17 @@ const policy = policyOf([
   { chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5_000_000n, perJob: 20_000_000n, perDay: 50_000_000n },
   { chainId: 8453, asset: USDC, symbol: "USDC", decimals: 6, perPayment: 2_000_000n, perJob: 10_000_000n, perDay: 30_000_000n },
 ]);
+
+test("a skill's files and folders are on disk before the skill takes its name", (t) => {
+  const root = dir();
+  const synced = syncedPaths(t);
+  writeSkill(root, "acme", skillFiles("acme"), (_path, bytes) => SEALER.seal(bytes, "test"));
+  const flushed = synced.map((p) => p.replace(root, "<root>").replace(/\/\.acme-\w+/, "/<tmp>").replace(/\.[0-9a-f]{12}\.tmp$/, ".tmp"));
+  assert.deepEqual(flushed.filter((p) => p.endsWith(".tmp")).sort(), ["<root>/<tmp>/SKILL.md.sealed.tmp", "<root>/<tmp>/references/api.md.sealed.tmp", "<root>/<tmp>/shipped.json.sealed.tmp"]);
+  for (const folder of ["<root>/<tmp>", "<root>/<tmp>/references"]) assert.ok(flushed.includes(folder) && flushed.indexOf(folder) < flushed.length - 1, `${folder} before the rename`);
+  assert.equal(flushed.at(-1), "<root>", "and the rename itself");
+  assert.equal(SEALER.open(readFileSync(join(root, "acme", "SKILL.md.sealed")), "test").toString().startsWith("---\nname: acme"), true);
+});
 
 test("extra files stay out of the prompt and are listed for skill_read", async () => {
   const data = dir();

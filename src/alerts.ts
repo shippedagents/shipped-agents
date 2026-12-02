@@ -1,9 +1,10 @@
 import { createHmac } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import type { AgentPool } from "./agents.ts";
 import type { Config } from "./config.ts";
 import type { Mail } from "./email.ts";
 import type { Need } from "./funding.ts";
-import type { Logger } from "./log.ts";
+import { scrub, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
@@ -28,8 +29,26 @@ const ATTESTATION_FAILING = 600;
 const CHECKPOINT_FAILURES = 3;
 /** Funding needs read the chain for every wallet, so while none is open they are read at most this often. */
 const FUNDING_EVERY = 600;
-/** Webhook events kept for another try while the receiver is down. */
+/** Webhook events kept in the store for another try while the receiver is down, a restart included. */
 const PENDING = 100;
+const EVENTS = "create table if not exists alert_events (id integer primary key autoincrement, body text not null)";
+/** What the last pass found raised, kept beside the events so a restart neither repeats nor forgets them. */
+const RAISED = "create table if not exists alert_raised (key text primary key, alert text not null)";
+
+/**
+ * Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. A raised
+ * alert among them is forgotten too, so the receiver is never sent a "cleared" for a "raised" it never got.
+ */
+export function dropWaitingEvents(db: DatabaseSync): number {
+  db.exec(EVENTS);
+  db.exec(RAISED);
+  const waiting = db.prepare("select body from alert_events").all() as { body: string }[];
+  for (const { body } of waiting) {
+    const { event, alert } = JSON.parse(body) as { event: string; alert: Alert };
+    if (event === "raised") db.prepare("delete from alert_raised where key = ?").run(alert.key);
+  }
+  return Number(db.prepare("delete from alert_events").run().changes);
+}
 
 /**
  * The one place that decides what needs a person: stuck seat releases, a loop that keeps failing, till movements that
@@ -37,7 +56,7 @@ const PENDING = 100;
  * attestations and checkpoints that keep failing, scheduled backups that stopped, and clients an agent paid back, or
  * still owes, for a job that settled before its bond. Each pass compares what holds now with what held before: a new
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
- * with the shared secret.
+ * with the shared secret. Events the webhook has not taken wait in the store, so a restart sends them at its first pass.
  */
 export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
   config: Pick<Config, "publicUrl" | "alerts">;
@@ -59,10 +78,12 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   const loops = new Map<string, { failures: number; since: number; error: string }>();
   const checkpoints = new Map<string, { failures: number; since: number; error: string }>();
   const started = now();
-  let raised = new Map<string, Alert>();
+  store.db.exec(EVENTS);
+  store.db.exec(RAISED);
+  // A condition raised before a restart that cleared meanwhile is sent as cleared; one that still holds is not raised again.
+  let raised = new Map((store.db.prepare("select alert from alert_raised").all() as { alert: string }[]).map((r) => JSON.parse(r.alert) as Alert).map((a) => [a.key, a]));
   let needs: { at: number; list: Need[] } | null = null;
   let checkedAt: number | null = null;
-  const pending: string[] = [];
 
   async function current(): Promise<Alert[]> {
     const at = now();
@@ -100,23 +121,25 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       const stale = (newest ?? started) + 2 * backups.every;
       if (at > stale) alerts.push({ kind: "backup_stale", key: "backup", detail: newest === null ? `No scheduled backup is in ${backups.dir}, and one was due every ${backups.every} seconds.` : `The newest scheduled backup in ${backups.dir} is from ${new Date(newest * 1000).toISOString()}, more than twice SA_BACKUP_EVERY (${backups.every} seconds) ago.`, since: stale });
     }
-    return alerts;
+    // Error text can quote an RPC URL with its key: details are scrubbed as log lines are, before they are kept or sent.
+    return alerts.map((a) => ({ ...a, detail: scrub(a.detail) }));
   }
 
   const sign = (body: string, at: number) => createHmac("sha256", config.alerts.secret!).update(`${at}.${body}`).digest("hex");
 
   async function deliver() {
-    while (pending.length) {
-      const body = pending[0]!;
+    if (!config.alerts.webhook) return;
+    const pending = store.db.prepare("select id, body from alert_events order by id").all() as { id: number; body: string }[];
+    for (const [i, { id, body }] of pending.entries()) {
       const at = now();
       try {
-        const res = await send(config.alerts.webhook!, { method: "POST", headers: { "content-type": "application/json", "x-shipped-agents-signature": `t=${at},v1=${sign(body, at)}` }, body, redirect: "error", signal: AbortSignal.timeout(10_000) });
+        const res = await send(config.alerts.webhook, { method: "POST", headers: { "content-type": "application/json", "x-shipped-agents-signature": `t=${at},v1=${sign(body, at)}` }, body, redirect: "error", signal: AbortSignal.timeout(10_000) });
         if (!res.ok) throw new Error(`The webhook answered ${res.status}.`);
       } catch (error) {
-        log.warn("alerts: webhook not delivered", { pending: pending.length, error });
+        log.warn("alerts: webhook not delivered", { pending: pending.length - i, error });
         return;
       }
-      pending.shift();
+      store.db.prepare("delete from alert_events where id = ?").run(id);
     }
   }
 
@@ -124,19 +147,28 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     if (state === "raised") log.warn(`alert: ${alert.kind}`, { key: alert.key, detail: alert.detail, since: alert.since });
     else log.info(`alert cleared: ${alert.kind}`, { key: alert.key });
     if (!config.alerts.webhook) return;
-    if (pending.length >= PENDING) log.warn("alerts: webhook events dropped while it was down", { dropped: pending.splice(0, pending.length - PENDING + 1).length });
-    pending.push(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
+    const { n } = store.db.prepare("select count(*) as n from alert_events").get() as { n: number };
+    if (n >= PENDING) log.warn("alerts: webhook events dropped while it was down", { dropped: Number(store.db.prepare("delete from alert_events where id in (select id from alert_events order by id limit ?)").run(n - PENDING + 1).changes) });
+    store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
   }
 
   let passing: Promise<void> = Promise.resolve();
   function pass(): Promise<void> {
     const next = passing.catch(() => {}).then(async () => {
-      const found = new Map((await current()).map((a) => [a.key, a]));
-      for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
-      for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
-      raised = found;
-      checkedAt = now();
-      await deliver();
+      try {
+        const found = new Map((await current()).map((a) => [a.key, a]));
+        store.tx(() => {
+          for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
+          for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
+          store.db.exec("delete from alert_raised");
+          for (const [key, alert] of found) store.db.prepare("insert into alert_raised (key, alert) values (?, ?)").run(key, JSON.stringify(alert));
+        });
+        raised = found;
+        checkedAt = now();
+      } finally {
+        // Events kept from before a restart go out at the first pass, even one whose reads fail.
+        await deliver();
+      }
     });
     passing = next;
     return next;

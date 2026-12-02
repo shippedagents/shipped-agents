@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, truncateSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { zeroHash, type Hash } from "viem";
 import { canonical, hashJson } from "@shippedcalls/sdk";
@@ -19,7 +19,7 @@ export function redact(value: unknown): unknown {
   return out;
 }
 
-/** Appends `text` whole or not at all: a write the disk cuts short is truncated back off. */
+/** Appends `text` whole and on disk, or not at all: a write the disk cuts short is truncated back off. */
 function append(path: string, text: string) {
   const bytes = Buffer.from(text);
   const fd = openSync(path, "a", 0o600);
@@ -27,6 +27,7 @@ function append(path: string, text: string) {
     const size = fstatSync(fd).size;
     try {
       for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done);
+      fsyncSync(fd);
     } catch (error) {
       // Half a line left behind would end up before the next line, where opening cannot drop it.
       ftruncateSync(fd, size);

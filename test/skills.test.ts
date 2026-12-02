@@ -1,7 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { keccak256, stringToBytes, type Address } from "viem";
@@ -131,6 +132,41 @@ test("symbolic links are refused and never read through", () => {
   assert.equal(entries.some((e) => e.path.startsWith("refs/")), false);
   refused(entries, /Symbolic links/, "linked.md");
   refused(entries, /Symbolic links/, "refs");
+});
+
+test("a file swapped for a link while the folder is read is not read through the link", (t) => {
+  const root = write(dir(), skill(file("refs/notes.md", "# Notes\n")));
+  const outside = write(dir(), [file("secret.md", "# Secret\n")]);
+  const target = join(root, "refs", "notes.md");
+  let swapped = false;
+  const swap = (path: unknown) => {
+    if (swapped || String(path) !== target) return;
+    swapped = true;
+    rmSync(target);
+    symlinkSync(join(outside, "secret.md"), target);
+  };
+  const { lstatSync: lstat, openSync: open } = fs;
+  t.mock.method(fs, "lstatSync", (path: fs.PathLike, options?: fs.StatSyncOptions) => {
+    const stat = lstat(path, options);
+    swap(path);
+    return stat;
+  });
+  t.mock.method(fs, "openSync", (path: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode) => {
+    swap(path);
+    return open(path, flags ?? "r", mode);
+  });
+  syncBuiltinESMExports();
+  let entries: Entry[];
+  try {
+    entries = readDir(root);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.ok(swapped);
+  const notes = entries.find((e) => e.path === "refs/notes.md")!;
+  assert.notEqual(notes.bytes?.toString(), "# Secret\n");
+  assert.equal(notes.kind, "symlink");
 });
 
 test("paths that leave the folder or are not in normal form are refused", () => {

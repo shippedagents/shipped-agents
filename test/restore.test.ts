@@ -95,6 +95,9 @@ test("a desk restored from its backup into an empty data directory serves the sa
   const block = await w.reads.getBlockNumber();
   booted.till.hold({ taskId: crypto.randomUUID(), quoteId: crypto.randomUUID(), block, payload: { signature: toHex(new Uint8Array(65)), authorization: { from: w.accounts.clientB.address, to: booted.till.address, value: "3000000", validAfter: "0", validBefore: String(now + 200), nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) } } });
 
+  // Two alert events still waiting for a webhook when the backup is taken.
+  for (const event of ["raised", "cleared"]) booted.store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event, alert: { kind: "funding", key: "funding:desk" } }));
+
   const ledger = await (await booted.app.request(`/agents/${agentId}/ledger.jsonl`)).text();
   const checkpoints = await (await booted.app.request(`/agents/${agentId}/checkpoints.json`)).text();
   assert.equal(ledger.trim().split("\n").length, 2);
@@ -111,7 +114,8 @@ test("a desk restored from its backup into an empty data directory serves the sa
   mkdirSync(second, { mode: 0o700 });
   copyFileSync(join(booted.config.dataDir, "dev-seal.key"), join(second, "dev-seal.key"));
   const port = await freePort();
-  const opening = openDesk(configOf(second, { SA_RESTORE: "1", SA_PORT: String(port) }), { logger: quiet });
+  const lines: { msg: string; events?: number }[] = [];
+  const opening = openDesk(configOf(second, { SA_RESTORE: "1", SA_PORT: String(port) }), { logger: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
   const local = `http://127.0.0.1:${port}`;
   await until(async () => (await fetch(`${local}/health`).catch(() => null))?.ok === true, "the desk to wait for a backup");
   assert.equal((await fetch(`${local}/ready`)).status, 503);
@@ -133,6 +137,8 @@ test("a desk restored from its backup into an empty data directory serves the sa
   assert.equal(restored.booted.deskAccount.address, booted.deskAccount.address);
   assert.equal(restored.booted.till.address, booted.till.address);
   assert.equal(restored.booted.vault.reveal("900", "partner-api", "API_KEY"), "sk-test-restore");
+  assert.equal((restored.booted.store.db.prepare("select count(*) as n from alert_events").get() as { n: number }).n, 0, "the backup's waiting alerts describe the desk it was taken from");
+  assert.deepEqual(lines.filter((l) => l.msg.startsWith("restore: dropped")).map((l) => [l.msg, l.events]), [["restore: dropped the alert events the backup held", 2]]);
   assert.equal(notebook(second, "seat-900", restored.booted.enclave.sealer).read("acme"), "Acme prefers mail before noon.");
   assert.equal(await (await restored.booted.app.request(`/agents/${agentId}/ledger.jsonl`)).text(), ledger);
   assert.equal(await (await restored.booted.app.request(`/agents/${agentId}/checkpoints.json`)).text(), checkpoints);

@@ -85,10 +85,14 @@ checks named.
 | `jobs` | Every job is on Shipped's job registry, with the hire's client as the one refunded and a wallet of the hire's agent as its creator: the hire's `agentWallet`, or any wallet the agent's `MetadataSet` events set. Only when a hire has a job | A job does not exist, belongs to another client, or was opened by a wallet the agent never had: "job … of hire …: its creator is …, which was never agent …'s wallet" |
 | `ledgers_complete` | Every agent hired on chain has a published ledger | A hired agent's ledger is missing |
 | `ledgers` | Every listed ledger passes its checks | One fails; its payments then count toward nothing |
-| `figure_paying_hirers`, `figure_repeat_rate`, `figure_accepted_jobs`, `figure_fees`, `figure_payments_by_label` | The recomputed figure's value equals the published one, compared as canonical JSON | It differs, or the document publishes a second copy with another value; both values are printed |
+| `figure_paying_hirers`, `figure_repeat_rate`, `figure_accepted_jobs`, `figure_fees`, `figure_payments_by_label` | The recomputed figure's value equals the published one, compared as canonical JSON, and the display text numbers.json gives for it is the text that value reads as | The value differs, or the document publishes a second copy with another value; both values are printed. Or the text differs; both texts are printed |
 
 A figure the desk publishes that this verifier does not compute is listed as not checked, `figure_<id>` ("the desk
 publishes <value>, and this verifier does not compute that figure"), so the run cannot end `VERIFIED`.
+
+The desk and the verifier write amounts from one table: USDG, USDC on Base and ETH in their own units, and any other
+token in base units, such as "7 units of 0x… on chain 1001". The check reads `numbers.json`; the HTML page at
+`/numbers` is not fetched.
 
 `ledgers_unchecked` is listed as not checked when some ledgers passed with items not checked. A job hire with no
 Shipped job named adds a warning, and so does any wallet Shipped Agents runs that the published list leaves out (below). A
