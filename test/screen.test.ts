@@ -169,6 +169,8 @@ test("the rules decline work that recurs, and take data described as daily or we
     "Check the weather forecast for the next 5 days in Copenhagen and cite the source.",
     "Forecast the TSLA close for the next 5 days and explain the method.",
     "Describe how the indexer keeps a continuously updated view of the registry.",
+    "Find out whether this API updates daily, with a link to its docs.",
+    "Which sellers publish daily? List them in a table with links.",
     "Summarize Tesla's latest monthly delivery report, with a link to it.",
     "List TSLA's monthly returns for 2025 and the hourly candles of its biggest day.",
   ];

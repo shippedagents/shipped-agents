@@ -165,7 +165,7 @@ const BETWEEN = String.raw`((?!(and|or|then|so|to|at|in|on|for|of|with|from|unti
 /**
  * Work that recurs or does not end. A frequency word ("daily", "weekly", "hourly", "monthly") counts as a schedule
  * unless what follows shows it describes data: "daily closes for October", "hourly, daily and weekly candles", "volume
- * aggregated weekly". A brief that could be read either way is declined, and the
+ * aggregated weekly", "whether the API updates daily". A brief that could be read either way is declined, and the
  * decline says how to ask for one result. "Continuously", "24/7", "ongoing" and the like count where they say how the
  * work runs ("monitor it continuously", "ongoing monitoring of", "on an ongoing basis"), never where they describe what
  * it is about ("the ongoing debate", "24/7 support", "continuously compounded").
@@ -174,8 +174,9 @@ const RECURS = new RegExp(
   [
     String.raw`(?<!\b(for|of|on|from|in) )\b(every (day|morning|evening|night|hour|week|month|(${WEEKDAY})s?|\d+ (minutes|hours|days|weeks))|each (day|morning|week))\b`,
     String.raw`\b(once|twice|three times|\d+ times) (a|per|each) (hour|day|week|month)\b`,
-    // A frequency word in a list of them, or after "aggregated", names how data is cut.
-    String.raw`(?<!\b(${HOW_OFTEN}|${GROUPED})(,| and| or|, and|, or)?( by| into| to)? )\b(${OFTEN})\b(?!,? (and |or |to )?(${HOW_OFTEN})\b)(?! ${BETWEEN}(${DATA}|${DELIVERABLE})\b)`,
+    // A frequency word in a list of them, or after "aggregated", names how data is cut; one inside "whether ..." or
+    // "which ..." asks how often something happens.
+    String.raw`(?<!\b(${HOW_OFTEN}|${GROUPED})(,| and| or|, and|, or)?( by| into| to)? )(?<!\b(whether|if|which)\b(?:(?!\b(and|then|so|also)\b)[^,.;:!?\n])*)\b(${OFTEN})\b(?!,? (and |or |to )?(${HOW_OFTEN})\b)(?! ${BETWEEN}(${DATA}|${DELIVERABLE})\b)`,
     String.raw`\b(${HANDED})( me| us| them)?( a| an| one)? (${OFTEN}) ${BETWEEN}(${DELIVERABLE})\b`,
     String.raw`${ASKED}(an? )?(${OFTEN}) ${BETWEEN}(${DELIVERABLE})\b`,
     String.raw`\bon an? (${OFTEN}|ongoing) (basis|schedule|cadence)\b`,
