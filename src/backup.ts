@@ -209,14 +209,22 @@ export function backupSchedule({ dataDir, dir, every, sealer, log, now = () => M
 
 export type BackupSchedule = ReturnType<typeof backupSchedule>;
 
+/** The temporary copy a sealed write makes next to its file (src/seal.ts writeAtomic), and a secret's spare name. */
+const LEFT_BY_A_CRASH = /^(?:.+\.sealed|dev-seal\.key)\.[0-9a-f]{12}\.tmp$/;
+
 /**
- * Removes the staging folders an interrupted backup left in the data directory. A restore that unpacked completely is
- * moved into place; one that did not is dropped. Runs before anything opens the data directory.
+ * Removes the staging folders an interrupted backup left in the data directory, and the temporary files of sealed
+ * writes a crash cut short. A restore that unpacked completely is moved into place; one that did not is dropped. Runs
+ * before anything opens the data directory.
  */
 export function tidy(dataDir: string, log: Logger) {
   if (!existsSync(dataDir)) return;
   for (const name of readdirSync(dataDir)) if (name.startsWith(STAGING)) rmSync(join(dataDir, name), { recursive: true, force: true });
   if (settleRestore(dataDir)) log.info("restore: finished moving the restored backup into place");
+  // Unlinked, never shredded: a secret's spare name may still be a link to the live file.
+  const left = readdirSync(dataDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && LEFT_BY_A_CRASH.test(e.name));
+  for (const e of left) rmSync(join(e.parentPath, e.name));
+  if (left.length) log.info("tidy: removed temporary files a crash left", { files: left.length });
 }
 
 /** The request body, failing at its end unless it hashes to the digest the operator signed. */

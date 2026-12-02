@@ -1158,7 +1158,8 @@ The desk takes the backup at one moment and streams it as it seals it:
 - Left out: the store's live files (`desk.sqlite-wal`, `-shm` and `-journal`), `*.lock` and `*.tmp` files, a backup or
   restore under way, and in development mode `dev-seal.key`, the key that opens the archive.
 - The staging folder is removed when the stream ends or the download stops. A folder that a stop left behind is
-  removed at the next start.
+  removed at the next start, and so is the temporary copy of a sealed file (`<file>.sealed.<12 hex>.tmp`) a crash left
+  mid-write, with the log line `tidy: removed temporary files a crash left`.
 
 The CLI writes the stream to `<file>.part` with mode 0600 as it arrives, and renames it to `<file>` only once the last
 frame is the end frame. A stream cut short exits 1 with "The backup did not arrive whole, so nothing was kept:

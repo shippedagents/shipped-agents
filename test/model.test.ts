@@ -14,6 +14,7 @@ import { redactor } from "../src/secrets.ts";
 import type { Connector } from "../src/skills/connectors.ts";
 import type { ToolSpec } from "../src/tools.ts";
 import { transcript, type Transcript } from "../src/transcript.ts";
+import { syncedPaths } from "./synced.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -549,6 +550,15 @@ test("a transcript line the disk cuts short is undone, so the next line does not
   }
   tx.add({ type: "end", stop: "error", detail: "The run stopped on an error." });
   assert.deepEqual(transcript(path).lines().map((l) => l.type), ["brief", "end"]);
+});
+
+test("each transcript line is on disk before the run goes on", (t) => {
+  const path = join(temp(), "t.jsonl");
+  const tx = transcript(path);
+  const synced = syncedPaths(t);
+  tx.add({ type: "brief", text: "Do the work." });
+  tx.add({ type: "model", text: "Done.", stop: "end_turn" });
+  assert.deepEqual(synced, [path, path]);
 });
 
 test("a summary is one low-effort call with no tools, and a refusal is an error", async () => {

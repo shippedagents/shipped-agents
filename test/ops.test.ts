@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
@@ -10,7 +10,7 @@ import { CallsError } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
-import { backupSchedule } from "../src/backup.ts";
+import { backupSchedule, tidy } from "../src/backup.ts";
 import { USDG } from "../src/chain.ts";
 import { logger } from "../src/log.ts";
 import { opsMain } from "../src/operator.ts";
@@ -293,6 +293,28 @@ test("the desk keeps working while a backup is taken, and the archive holds the 
     rmSync(join(dir, ".."), { recursive: true, force: true });
     d.store.db.exec("drop table ballast");
   }
+});
+
+test("a start removes the temporary files a crash left beside sealed files, and nothing else", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-tidy-"));
+  const put = (path: string, text = "x") => {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  put("secrets/7/crm/TOKEN.sealed", "live secret");
+  linkSync(join(dir, "secrets/7/crm/TOKEN.sealed"), join(dir, "secrets/7/crm/TOKEN.sealed.0a1b2c3d4e5f.tmp"));
+  put("record/commit.sealed.00112233aabb.tmp");
+  put("dev-seal.key.abcdefabcdef.tmp");
+  put("seats/7/skills/notes/SKILL.md.sealed.ffeeddccbbaa.tmp");
+  const kept = ["catalog/acme/v1/acme/data.0a1b2c3d4e5f.tmp", "seats/7/skills/notes/draft.tmp", "notes.sealed.tmp", "secrets/7/crm/OLD.sealed.0A1B2C3D4E5F.tmp", "backups/desk.sealed.part"];
+  for (const path of kept) put(path);
+  const lines: { msg: string; files?: number }[] = [];
+  tidy(dir, logger({ write: (line) => void lines.push(JSON.parse(line)) }));
+  const left = (readdirSync(dir, { recursive: true, withFileTypes: true }) as { name: string; parentPath: string; isFile: () => boolean }[]).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(dir.length + 1)).sort();
+  assert.deepEqual(left, [...kept, "secrets/7/crm/TOKEN.sealed"].sort());
+  assert.equal(readFileSync(join(dir, "secrets/7/crm/TOKEN.sealed"), "utf8"), "live secret", "a spare name of the live file is unlinked, never overwritten");
+  assert.deepEqual(lines.map((l) => [l.msg, l.files]), [["tidy: removed temporary files a crash left", 4]]);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("scheduled backups are whole sealed archives kept in their folder, the newest three, and never inside the next one", async () => {
