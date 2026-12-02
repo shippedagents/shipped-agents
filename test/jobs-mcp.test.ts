@@ -791,6 +791,21 @@ test("fund_job funds only a job that matches the terms given, and only its price
   assert.equal(fake.calls.length + fake.simulated.length, 0);
 });
 
+test("a short balance and a spend limit that would also stop the call are named in one answer", async () => {
+  const short = async (limit: bigint | null) => {
+    const fake = fakeChain();
+    fake.job(5n);
+    fake.usdg.set(CLIENT.toLowerCase(), 5_000_000n);
+    return refusal(await call(await connect(fake, { wallet: CLIENT, limit }), "fund_job", agreement));
+  };
+  const balance = "insufficient_usdg: This wallet holds 5 USDG, and funding job 5 needs 10 USDG.";
+  const settings = "The user sets it in the server's settings.";
+  assert.equal(await short(null), `${balance} The spend limit would stop it too: it is not set. ${settings}`);
+  assert.equal(await short(0n), `${balance} The spend limit would stop it too: it is 0 USDG. ${settings}`);
+  assert.equal(await short(4_000_000n), `${balance} The spend limit would stop it too: 4 of its 4 USDG is left. ${settings}`);
+  assert.equal(await short(50_000_000n), balance, "a limit with room is not mentioned");
+});
+
 test("fund_job and check_job ask for the terms the user agreed, never the job's own", async () => {
   const { tools } = await (await connect(fakeChain(), { wallet: CLIENT })).listTools();
   for (const name of ["fund_job", "check_job"]) assert.match(tools.find((t) => t.name === name)!.description ?? "", /Give the terms the user agreed with the worker, as the user gave them\. Never copy them from the job being checked: a job always matches its own terms\./, name);
