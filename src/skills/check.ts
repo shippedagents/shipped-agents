@@ -118,7 +118,8 @@ export function readDir(root: string, open?: (path: string, sealed: Buffer) => B
 
 /**
  * A file's entry, read through one descriptor opened without following a link: what is read is the file that was
- * opened, even if its name is swapped for a link meanwhile.
+ * opened, even if its name is swapped for a link meanwhile. Only the file's own name is guarded: a folder above it
+ * swapped for a link is followed, which takes someone who can write the skill's folder.
  */
 function fileAt(path: string, full: string, open?: (path: string, sealed: Buffer) => Buffer): Entry {
   let fd: number;
