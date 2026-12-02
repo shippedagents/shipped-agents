@@ -212,3 +212,44 @@ test("one checkpoint per head: the same head is refreshed in place, a new head a
   assert.deepEqual(r.checkpoints("1").map((c) => c.n), [0, 1]);
   assert.ok(r.checkpointDoc("1", 0) && r.checkpointDoc("1", 5) === null);
 });
+
+test("a v2 checkpoint attests the skill chain's length and head, the empty chain's from the start, and a new line adds a checkpoint", async () => {
+  let chain = { count: 0, head: zeroHash as Hash };
+  const seen: Hash[] = [];
+  const r = openRecord({ db: new DatabaseSync(":memory:"), books: ledgers, key, agents: () => ["1"], enclave: { attest: async (data) => (seen.push(data), tdxAttest(data)) }, chainId: 4663, identity: async () => identity, skills: { head: () => chain, export: () => "" }, now: () => 1_900_000_000 });
+  await r.checkpoint("1", "schedule");
+  const expected = { chainId: 4663, identityRegistry: identity, agentId: "1", measurement: tdxRuntime.composeHash, appId: tdxRuntime.appId };
+  const first = JSON.parse(r.checkpointDoc("1")!);
+  assert.equal(first.format, "shipped-agents/ledger-checkpoint/v2");
+  assert.deepEqual(first.skills, { count: 0, head: zeroHash }, "an agent with no skill loaded yet states the empty chain");
+  assert.deepEqual(checkCheckpoint(r.checkpointDoc("1")!, expected).checks.filter((c) => !c.ok), []);
+  assert.equal(seen[0], hashJson({ format: "shipped-agents/ledger-checkpoint/v2", chainId: 4663, identityRegistry: identity, agentId: "1", count: first.count, head: first.head, ledgerHead: first.ledgerHead, skillCount: 0, skillHead: zeroHash }));
+
+  chain = { count: 1, head: tx(9) };
+  assert.deepEqual(await r.tick(), ["1"], "a skill line alone moves the head a checkpoint covers");
+  assert.deepEqual(r.checkpoints("1").map((c) => [c.n, c.skills]), [[0, { count: 0, head: zeroHash }], [1, { count: 1, head: tx(9) }]]);
+  const doc = JSON.parse(r.checkpointDoc("1")!);
+  const rewritten = { ...doc, skills: { count: 0, head: zeroHash } };
+  rewritten.data = checkpointData(rewritten);
+  assert.ok(checkCheckpoint(JSON.stringify(rewritten), expected).checks.some((c) => c.name === "checkpoint_report_data" && !c.ok), "the quote covers the skill head it states");
+  assert.ok(checkCheckpoint(JSON.stringify({ ...doc, skills: undefined }), expected).checks.some((c) => c.name === "checkpoint_format" && !c.ok), "a v2 checkpoint names its skill chain");
+});
+
+test("a v1 checkpoint from before the skill chain still verifies, as what it is", async () => {
+  const r = record(async (data) => tdxAttest(data));
+  await r.checkpoint("1", "schedule");
+  const doc = JSON.parse(r.checkpointDoc("1")!);
+  const { skills: _, ...rest } = doc;
+  const v1 = { ...rest, format: "shipped-agents/ledger-checkpoint/v1" };
+  v1.data = checkpointData(v1, "shipped-agents/ledger-checkpoint/v1");
+  v1.attestation = (({ type, quote, attestation }) => ({ type, quote, attestation }))(await tdxAttest(v1.data));
+  const result = checkCheckpoint(JSON.stringify(v1), { chainId: 4663, identityRegistry: identity, agentId: "1", measurement: tdxRuntime.composeHash, appId: tdxRuntime.appId });
+  assert.deepEqual(result.checks.filter((c) => !c.ok), []);
+  assert.equal(result.checks.find((c) => c.name === "checkpoint_format")!.detail, `A v1 checkpoint over ${v1.count} entries, from before skill loads were attested.`);
+
+  // A desk's database from before the skill chain gains its columns on boot, and its rows cover no skill line.
+  const older = new DatabaseSync(":memory:");
+  older.exec("create table record_checkpoints (agent_id text not null, n integer not null, count integer not null, head text not null, ledger_head text not null, at integer not null, reason text not null, type text not null, doc text not null, primary key (agent_id, n))");
+  older.prepare("insert into record_checkpoints (agent_id, n, count, head, ledger_head, at, reason, type, doc) values ('2', 0, 0, ?, ?, 1, 'boot', 'dev', '{}')").run(zeroHash, zeroHash);
+  assert.equal(record(dev, older).checkpoints("2")[0]!.skills, null);
+});
