@@ -588,6 +588,46 @@ test("a rewritten ledger, a payment that never happened and a payment from anoth
   assert.ok(after.unchecked.some((c) => c.name === "unattested_tail"), "entries after the checkpoint are not attested yet");
 });
 
+test("--evidence checks an agent against a copy the verifier holds, with the desk and the record's host both down, and refuses a copy that does not hash to the record before reading it", async (t) => {
+  const path = `/agents/${ids.dev}/evidence.json`;
+  const file = join(dir, "held-evidence.json");
+  writeFileSync(file, served.get(path)!);
+  const down = async () => Promise.reject(new Error("The server answered 503."));
+  const held = (evidence: string, fetchEvidence: (url: string) => Promise<string> = down) => verifyAgent({ agentId: ids.dev, registry: w.registry, rpc: w.url, verifyQuote, fetchEvidence, evidence, allowUnattested: true });
+
+  const fromCopy = await held(file);
+  const fromRecord = await verify(ids.dev, { allowUnattested: true });
+  assert.deepEqual(fromCopy.checks.map((c) => [c.name, c.ok]), fromRecord.checks.map((c) => [c.name, c.ok]), "the same checks, with the same results");
+  assert.deepEqual(fromCopy.unchecked.map((c) => c.name), fromRecord.unchecked.map((c) => c.name));
+  assert.equal(fromCopy.checks.find((c) => c.name === "fetch")!.detail, `Read the evidence from ${file}, given with --evidence, in place of ${base}${path}.`);
+  assert.equal(fromCopy.evidenceSource, file);
+  assert.ok(fromCopy.report.split("\n").some((line) => line.startsWith("Read from") && line.endsWith(file)), "the report names where it was read");
+  assert.equal(fromRecord.evidenceSource, `${base}${path}`);
+
+  const fromUrl = await held(`${base}${path}`, plainFetch);
+  assert.equal(fromUrl.ok, true, "a URL is read as the record's own address would be");
+  assert.equal(fromUrl.evidenceSource, `${base}${path}`);
+
+  writeFileSync(file, served.get(path)!.replace('"type":"dev"', '"type":"tdx"'));
+  const altered = await held(file);
+  assert.deepEqual(altered.failures, ["hash"]);
+  assert.equal(altered.checks.at(-1)!.name, "hash", "nothing in the copy was checked after its hash");
+  assert.match(altered.checks.at(-1)!.detail, /^The document in .+ hashes to 0x[0-9a-f]{64}, not to 0x[0-9a-f]{64}, the evidenceHash on chain, so nothing else in it was read\.$/);
+
+  const missing = await held(join(dir, "none.json"));
+  assert.equal(missing.checks.find((c) => c.name === "fetch")!.detail, `Could not read the evidence from ${join(dir, "none.json")}: No file can be read at ${join(dir, "none.json")}.`);
+
+  writeFileSync(file, served.get(path)!);
+  const out: string[] = [];
+  t.mock.method(console, "log", (line: string) => out.push(line));
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const deskDown = (async () => Promise.reject(new TypeError("fetch failed"))) as typeof fetch;
+  assert.equal(await main(["agent", ids.dev.toString(), "--registry", w.registry, "--rpc", w.url, "--evidence", file, "--allow-unattested"], { fetch: deskDown, fetchEvidence: down, verifyQuote, env: {} }), EXIT.unchecked, "the check runs with the desk down");
+  assert.ok(out.some((line) => line.includes(`Read the evidence from ${file}, given with --evidence`)));
+  assert.equal(await main(["numbers", "--rpc", w.url, "--evidence", file], { fetch: deskDown, verifyQuote, env: {} }), EXIT.usage);
+  assert.equal(out.at(-1), "--evidence is one agent's evidence: use it with verify agent or verify ledger.");
+});
+
 test("evidence older than the limit fails, and a wallet change voids it", async () => {
   assert.ok(!(await verify(ids.dev, { allowUnattested: true, maxAgeDays: 1 })).failures.includes("age"));
   await w.reads.request({ method: "evm_increaseTime", params: [2 * 86_400] } as never);
