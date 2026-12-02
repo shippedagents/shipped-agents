@@ -22,8 +22,9 @@ export interface Facts {
   config: DeskConfig;
 }
 
+// Only these: a resolver may send another .localhost name to the network.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const host = (url: URL) => (LOOPBACK.has(url.hostname) || url.hostname.endsWith(".localhost") ? "loopback" : url.hostname);
+const host = (url: URL) => (LOOPBACK.has(url.hostname) ? "loopback" : url.hostname);
 const path = (url: URL) => url.pathname.replace(/\/+$/, "");
 
 /**

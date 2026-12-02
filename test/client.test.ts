@@ -118,7 +118,8 @@ test("a desk that names another desk's address gets nothing signed that could be
   await assert.rejects(wrongPin.hires(), (e: unknown) => e instanceof CheckFailed && e.message === "The desk at https://desk.test names itself https://desk.test, not the https://other.example you pinned, so what you sign here could be used there. Nothing was signed.");
 
   assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8642/"), true, "every name of this machine is one host");
-  assert.equal(sameDesk("http://[::1]:8642", "http://desk.localhost:8642"), true);
+  assert.equal(sameDesk("http://[::1]:8642", "http://localhost:8642"), true);
+  assert.equal(sameDesk("http://desk.localhost:8642", "http://localhost:8642"), false, "no other .localhost name counts as this machine");
   assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8643"), false);
   assert.equal(sameDesk("https://desk.test", "http://desk.test"), false);
   assert.equal(sameDesk("https://desk.test", "https://desk.test.evil.example"), false);
