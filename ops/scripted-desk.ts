@@ -18,7 +18,7 @@
 // canned work pays.
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
@@ -208,6 +208,22 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
     expect(await cli(["report", jobTask, "--allow-unattested"]), [0], "report");
     expect(await cli(["accept", jobTask, "--reason", "Canned, as the scripted desk says.", "--allow-unattested", "--yes"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! }), [0], "accept");
     assert.equal(vars.CLIENT, privateKeyToAccount(vars.SHIPPED_AGENTS_KEY as Hex).address, "CLIENT is the client wallet's address");
+    // A catalog skill, listed by the client and approved by the operator, loaded by a job that names it: the job's load
+    // goes on the skill chain, and verify ledger checks it against the job's terms.
+    const folder = join(mkdtempSync(join(tmpdir(), "shipped-agents-tour-")), "tour-notes");
+    try {
+      expect(await cli(["skills", "init", folder]), [0], "skills init");
+      writeFileSync(join(folder, "SKILL.md"), readFileSync(join(folder, "SKILL.md"), "utf8").replace(/description: >-\n(  .*\n)+/, "description: Keeps a short note of each source the brief cites. Use it when a brief asks for sources.\n"));
+      writeFileSync(join(folder, "shipped.json"), readFileSync(join(folder, "shipped.json"), "utf8").replace('"hosts": []', '"hosts": ["notes.example.com"]'));
+      const listing = await cli(["catalog", "submit", folder, "--id", "tour-notes", "--name", "Tour Notes", "--description", "Keeps a short note of each source a brief cites.", "--site", "https://notes.example.com", "--yes"]);
+      expect(listing, [0], "catalog submit");
+      expect(await cli(["ops", "approve", row(listing.out, "id", "catalog submit")]), [0], "ops approve");
+    } finally {
+      rmSync(join(folder, ".."), { recursive: true, force: true });
+    }
+    const skilled = await cli(["hire", "job", "--title", "Sources for x402 sellers", "--brief", "List the sources that name the five largest x402 sellers on Base, with a note on each.", "--amount", "5", "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--skill", "tour-notes", "--yes"]);
+    expect(skilled, [0], "hire job --skill");
+    expect(await cli(["status", row(skilled.out, "Task", "hire job --skill"), "--wait", "--timeout", "300"]), [0], "status --wait on the job with a skill");
     // The stand-in shop is the reader's own product here, so the run's canned payment to it is Commissioned.
     const run = await cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--payee", vars.SHOP!, "--max", "5", "--yes", "--wait"]);
     expect(run, [0], "hire run");
@@ -228,7 +244,10 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
     assert.match(results.out, /"status": "settled"/, "the seat's canned payment settled");
     // Exit 3 is "no check failed, and something was left unchecked": a development runtime is not attested.
     expect(await cli(["verify", "agent", pool, "--allow-unattested"]), [0, 3], "verify agent");
-    expect(await cli(["verify", "ledger", pool, "--allow-unattested"]), [0, 3], "verify ledger");
+    const ledger = await cli(["verify", "ledger", pool, "--allow-unattested", "--json"]);
+    expect(ledger, [0, 3], "verify ledger");
+    const checked = (JSON.parse(ledger.out) as { skills: { name: string; status: string }[] }).skills.filter((s) => s.name === "tour-notes");
+    assert.deepEqual(checked.map((s) => s.status), ["checked"], "the job's catalog skill is on the skill chain, covered by a checkpoint, at the hash its terms name");
     expect(await cli(["verify", "numbers", "--allow-unattested"]), [0, 3], "verify numbers");
     const entries = (await (await fetch(`${vars.SHIPPED_AGENTS_URL}/agents/${pool}/ledger.jsonl`)).text()).trim().split("\n").length;
     assert.ok(entries > 4, `the pool agent's public ledger has ${entries} entries`);

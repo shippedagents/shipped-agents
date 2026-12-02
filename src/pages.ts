@@ -1024,7 +1024,7 @@ const missing = (c: Context, json: boolean, what: string) =>
  * The record's routes, for a desk whose api.ts views leave out `agentsIndex`, `agentPage` and `agentData`:
  * - `GET /agents`, `/agents.json` (`?page`, `?provider=shipped|0x…`, `?sort=recent|id`)
  * - `GET /agents/:id`, `/agents/:id/data.json` (`?page`)
- * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`
+ * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/skills.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`
  * - `GET /products/:id`, `/products/:id/data.json` (`?label=earned|commissioned&page`)
  */
 export function mountRecord(app: Hono, { site, record }: { site: Site; record?: PublicRecord }) {
@@ -1051,6 +1051,11 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
     const etag = `"${head}"`;
     if (c.req.header("if-none-match") === etag) return c.body(null, 304, { etag });
     return send(c, text, "application/jsonl; charset=utf-8", 30, { etag, "content-disposition": `inline; filename="agent-${id}-ledger.jsonl"` });
+  });
+  app.get("/agents/:id/skills.jsonl", (c) => {
+    const id = c.req.param("id");
+    if (!record || !site.keeps(id)) return missing(c, true, `This desk does not run agent ${id}, so it publishes no skill chain for it.`);
+    return send(c, record.skillExport(id), "application/jsonl; charset=utf-8", 30, { "content-disposition": `inline; filename="agent-${id}-skills.jsonl"` });
   });
   app.get("/agents/:id/checkpoints.json", (c) => {
     const id = c.req.param("id");

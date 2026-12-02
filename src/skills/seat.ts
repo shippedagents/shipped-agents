@@ -2,12 +2,13 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Hono } from "hono";
 import type { Address, Hex } from "viem";
 import { z } from "zod";
-import { hashJson } from "@shippedcalls/sdk";
+import { canonical, hashJson } from "@shippedcalls/sdk";
 import { blocks, type Policy } from "../policy.ts";
 import type { Sealer } from "../seal.ts";
 import type { Vault } from "../secrets.ts";
 import type { TaskRow } from "../store.ts";
 import type { CatalogPin, Terms } from "../quote.ts";
+import { EMPTY_SKILLS, skillLine, type SkillLoad } from "./chain.ts";
 import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
 import { BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
 import { answer, bodyOf, HttpError, seatMessage, signatures, signedBody, type Verify } from "./signed.ts";
@@ -24,6 +25,11 @@ create table if not exists skill_record (
   source text not null, name text not null, version text not null, hash text not null, product_version integer
 );
 create index if not exists skill_record_agent on skill_record(agent_id, id);
+create table if not exists skill_chain (
+  agent_id text not null, n integer not null, engagement text not null, kind text not null, name text not null,
+  skill_hash text not null, line text not null, hash text not null,
+  primary key (agent_id, n), unique (agent_id, engagement, kind, name, skill_hash)
+);
 `;
 
 /** What happened to a skill on an agent: put there by the client, picked from the catalog, or read from it on a job. */
@@ -88,7 +94,7 @@ export class SeatSkillError extends Error {
   }
 }
 
-type TaskLike = Pick<TaskRow, "product" | "agent_id">;
+type TaskLike = Pick<TaskRow, "product" | "agent_id" | "engagement_id">;
 
 /**
  * A seat's skills: its client's uploads, the catalog skills its client picked (pinned to the version picked until the
@@ -111,6 +117,49 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
   const builtinNames = () => (existsSync(builtinDir) ? readdirSync(builtinDir).filter((n) => !n.startsWith(".")) : []);
 
   const liveOf = (product: string) => catalog.live().find((c) => c.product.id === product) ?? null;
+
+  /** Runs `work` in one transaction, or in a savepoint of the one already open. */
+  function atomic(work: () => void) {
+    const nested = db.isTransaction;
+    db.exec(nested ? "savepoint chain" : "begin");
+    try {
+      work();
+      db.exec(nested ? "release chain" : "commit");
+    } catch (error) {
+      db.exec(nested ? "rollback to chain; release chain" : "rollback");
+      throw error;
+    }
+  }
+
+  const chainHead = (agentId: string) => {
+    const tip = one<{ n: number; hash: Hex }>("select n, hash from skill_chain where agent_id = ? order by n desc limit 1", agentId);
+    return tip ? { count: tip.n + 1, head: tip.hash } : EMPTY_SKILLS;
+  };
+
+  /**
+   * Of the skills `named` by a hire's terms, appends to the skill chain each this load took at the hash the terms give,
+   * once per hire. `record` writes the agent's record of the same load; both go in one transaction, so neither is
+   * written without the other.
+   */
+  function chainLoads(agentId: string, engagement: string | null, named: Omit<SkillLoad, "engagement">[], loaded: Loaded, record: (skill: Loaded["active"][number]) => void = () => {}) {
+    if (engagement === null) return;
+    for (const want of named) {
+      const skill = loaded.active.find((s) => s.source === want.kind && s.name === want.name && s.hash.toLowerCase() === want.skillHash.toLowerCase());
+      if (!skill || one("select 1 from skill_chain where agent_id = ? and engagement = ? and kind = ? and name = ? and skill_hash = ?", agentId, engagement, want.kind, want.name, want.skillHash.toLowerCase())) continue;
+      atomic(() => {
+        record(skill);
+        const { count, head } = chainHead(agentId);
+        const line = skillLine(agentId, count, head, { ...want, engagement });
+        run("insert into skill_chain (agent_id, n, engagement, kind, name, skill_hash, line, hash) values (?, ?, ?, ?, ?, ?, ?, ?)", agentId, line.n, engagement, line.kind, line.name, line.skillHash, canonical(line), line.hash);
+      });
+    }
+  }
+
+  /** What a hire's terms name: a job's or a seat's catalog pins, and a seat's own skills by name and hash. */
+  const namedBy = (terms: Pick<Terms, "catalog" | "uploads"> | undefined): Omit<SkillLoad, "engagement">[] => [
+    ...(terms?.catalog ?? []).map((pin) => ({ kind: "catalog" as const, name: pin.id, skillHash: pin.hash as Hex, catalogVersion: pin.version, version: pin.skillVersion })),
+    ...(terms?.uploads ?? []).map((u) => ({ kind: "upload" as const, name: u.name, skillHash: u.hash as Hex, catalogVersion: null, version: null })),
+  ];
 
   /** Records the built-ins the agent loads whenever their hash changes, so a runtime upgrade shows on the record. */
   function noteBuiltins(agentId: string, loaded: Loaded) {
@@ -162,13 +211,17 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
 
   const api = {
     adopt,
+    chainHead,
+
+    /** The agent's skill chain, one canonical JSON line each. */
+    chainExport: (agentId: string) => all<{ line: string }>("select line from skill_chain where agent_id = ? order by n", agentId).map((r) => `${r.line}\n`).join(""),
 
     /**
      * The skill set for one task, in the shape the worker's `SkillSource` returns, plus MCP servers and the library. A
      * seat's picks from its quote were adopted when it opened, so a client who removed them, or deleted the seat's data,
      * does not get them back here.
      */
-    load(task: TaskLike, terms?: Pick<Terms, "catalog">): Loaded {
+    load(task: TaskLike, terms?: Pick<Terms, "catalog" | "uploads">): Loaded {
       const agentId = task.agent_id;
       let loaded: Loaded;
       if (task.product === "job" && terms?.catalog) {
@@ -178,7 +231,10 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
         const picked = terms.catalog.map((pin) => ({ pin, at: pinned(pin, true) }));
         loaded = loadSkills({ dataDir, builtinDir, catalog: picked.flatMap((p) => (p.at ? [p.at] : [])), policy });
         for (const { pin } of picked.filter((p) => !p.at)) loaded.skipped.push({ name: pin.id, reason: `The catalog no longer offers it at version ${pin.version}, the version this job's terms name.` });
-        for (const { at } of picked) if (at && !one("select 1 from skill_record where agent_id = ? and action = 'used' and name = ? and hash = ?", agentId, at.product.id, at.hash)) note(agentId, "used", "catalog", at.product.id, at.skillVersion, at.hash, at.product.version);
+        const used = (skill: Loaded["active"][number]) => {
+          if (!one("select 1 from skill_record where agent_id = ? and action = 'used' and name = ? and hash = ?", agentId, skill.name, skill.hash)) note(agentId, "used", "catalog", skill.name, skill.version, skill.hash, skill.product!.version);
+        };
+        chainLoads(agentId, task.engagement_id, namedBy(terms), loaded, used);
       } else if (task.product === "seat") {
         const picked: CatalogSkill[] = [];
         for (const s of selections(agentId)) {
@@ -189,6 +245,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
         loaded = loadSkills({ dataDir, agentId, sealer, builtinDir, catalog: picked, secrets, policy });
         const missing = selections(agentId).filter((s) => !picked.some((p) => p.product.id === s.product));
         for (const s of missing) loaded.skipped.push({ name: s.product, reason: "Its publisher withdrew it from the catalog, so it no longer loads." });
+        chainLoads(agentId, task.engagement_id, namedBy(terms), loaded);
       } else {
         loaded = loadSkills({ dataDir, builtinDir, index: catalog.live(), policy });
       }
@@ -210,7 +267,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
 
     /** For `createWorker({ skills })`. */
     source() {
-      return (task: TaskLike, terms: Pick<Terms, "catalog">) => api.load(task, terms);
+      return (task: TaskLike, terms: Pick<Terms, "catalog" | "uploads">) => api.load(task, terms);
     },
 
     list(agentId: string) {

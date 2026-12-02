@@ -1453,3 +1453,22 @@ test("two jobs of one agent settled in the same pass withdraw from Shipped's reg
   await workerIn(w, stub([]).driver).worker.tick();
   assert.equal(collects, 1);
 });
+
+test("a job whose pinned catalog skill did not load does no work: the agent gives it up as a job it cannot do", async () => {
+  const w = await world();
+  const conceded: string[] = [];
+  agentIn(w, "1", { concede: async (id: string, reason: string) => void conceded.push(`${id}: ${reason}`) });
+  const id = taskIn(w, "1", { product: "job", jobId: "21", bond: 1_000_000n });
+  const quote = w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!;
+  const terms = { ...JSON.parse(quote.terms), catalog: [{ id: "acme", version: 3, skillVersion: "1.0.0", hash: `0x${"ab".repeat(32)}` }] };
+  w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify(terms), quote.id);
+  let ran = 0;
+  const { worker } = workerIn(w, { run: async () => (ran++, { text: "", stop: "end_turn", refusal: null }) }, { skills: () => ({ prompt: "", active: [] }) });
+  await worker.tick();
+  await worker.stop();
+  assert.equal(ran, 0, "the model never ran");
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome], ["failed", "conceded"]);
+  assert.equal(task.error, "The job's terms name the catalog skill acme at version 3, which did not load, so the agent did no work and gave the job up.");
+  assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
+});
