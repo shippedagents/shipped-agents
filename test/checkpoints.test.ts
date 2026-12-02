@@ -253,3 +253,16 @@ test("a v1 checkpoint from before the skill chain still verifies, as what it is"
   older.prepare("insert into record_checkpoints (agent_id, n, count, head, ledger_head, at, reason, type, doc) values ('2', 0, 0, ?, ?, 1, 'boot', 'dev', '{}')").run(zeroHash, zeroHash);
   assert.equal(record(dev, older).checkpoints("2")[0]!.skills, null);
 });
+
+test("a skill line moves the next hourly checkpoint, which is dated, as the privacy page says of a hire's first load", async () => {
+  let chain = { count: 0, head: zeroHash as Hash };
+  let clock = 1_900_000_000;
+  const r = openRecord({ db: new DatabaseSync(":memory:"), books: ledgers, key, agents: () => ["1"], enclave: { attest: dev }, chainId: 4663, identity: async () => identity, skills: { head: () => chain, export: () => "" }, now: () => clock });
+  await r.checkpoint("1", "schedule");
+  chain = { count: 1, head: tx(7) };
+  clock += 3_000;
+  assert.deepEqual(await r.tick(), ["1"], "the hourly pass after a load writes a checkpoint");
+  assert.equal(r.latest("1")!.at, clock, "dated when it was made");
+  const page = readFileSync(join(import.meta.dirname, "..", "docs", "hire", "privacy.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(page.includes("A checkpoint is written within the hour after the chain grows, and each checkpoint is dated, so your hire's first load is public to within that hour."));
+});
