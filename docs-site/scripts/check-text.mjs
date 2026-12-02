@@ -42,6 +42,7 @@ function content(node) {
 }
 
 const times = (text, part) => text.split(part).length - 1;
+const often = (n) => `${n} ${n === 1 ? "time" : "times"}`;
 
 const sources = [];
 (function walk(dir) {
@@ -56,9 +57,10 @@ const problems = [];
 let kept = 0;
 for (const source of sources) {
   const slug = relative(CONTENT, source).replace(/\.mdx?$/, "").replace(/^index$/, "");
-  const page = join(DIST, slug, "index.html");
+  // Astro writes the 404 page as 404.html, and every other page as a folder's index.html.
+  const page = [join(DIST, slug, "index.html"), join(DIST, `${slug}.html`)].find((file) => existsSync(file));
   const name = `/${slug}${slug ? "/" : ""}`;
-  if (!existsSync(page)) {
+  if (!page) {
     problems.push(`${name}: not built`);
     continue;
   }
@@ -72,7 +74,7 @@ for (const source of sources) {
   for (const tag of new Set(placeholders(markdown))) {
     const wanted = times(markdown, tag);
     const shown = times(text, tag);
-    if (shown < wanted) problems.push(`${name}: ${tag} is written ${wanted} times and shown ${shown}`);
+    if (shown < wanted) problems.push(`${name}: ${tag} is written ${often(wanted)} and shown ${often(shown)}`);
     else kept += wanted;
   }
   const dashes = times(text, "—") - times(markdown, "—");
