@@ -570,4 +570,18 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .console-page .page-head:has(> .agent) > * { grid-column: 1; }
 .console-page .page-head:has(> .agent) > :is(.caps, h1) { grid-column: 1 / -1; }
 .console-page .page-head > .agent { grid-column: 2; grid-row: 3 / span 3; align-self: start; }
-/* Said where the eye is: beside the agent it explains, and at the button it changes. */
+/* On a phone every control a finger taps is at least 44 px each way, the size a fingertip covers. */
+@media (max-width: 719px) {
+  .btn-sm, .chip button { min-height: 44px; }
+  /* A copy button, the link beside it and a breadcrumb keep their size and take taps over 44 px of height. */
+  :is(.copy, .crumbs) :is(a, button) { position: relative; }
+  :is(.copy, .crumbs) :is(a, button)::after { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)) 0; }
+  /* The order line takes the width in two columns, and the build sheet starts higher, so its first field shows above it. */
+  .order-line { padding-block: 8px 10px; }
+  .order-line dl { grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+  .page { padding-block: 28px 0; }
+  .page-head { margin-bottom: 24px; }
+  .sa-lockup, .footer-row nav a { min-height: 44px; min-width: 44px; }
+  .footer-row nav a { display: inline-flex; align-items: center; justify-content: center; }
+  .footer-row nav { row-gap: 0; }
+}

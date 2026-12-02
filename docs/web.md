@@ -355,4 +355,7 @@ of the build it serves.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
 - `test/web-browser.test.ts`: the flows in Chromium, WebKit and Firefox against the desk on anvil, each hire started
   from the build sheet.
+- `test/web-phone.test.ts`: every step of the build sheet for each engagement, the wallet prompt, the quote and the task
+  page at 390 by 844 and 360 by 800 px, measured: nothing wider than the screen, every tap target at least 44 by 44 px
+  (a link in running text excepted), the first field above the order line, and the wallet's button on the screen.
   Skipped when Playwright's Chromium is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

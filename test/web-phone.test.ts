@@ -1,0 +1,128 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { DESK, fillJob, getQuote, heading, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
+import { until } from "./desk-world.ts";
+import { launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
+
+/**
+ * The build sheet and the task page on two phone screens, measured rather than looked at: nothing wider than the
+ * screen, every tap target at least 44 by 44 px, the first field above the order line, and the wallet prompt in reach.
+ */
+const browser = await launch();
+let world: WebWorld;
+
+before(async () => {
+  if (browser) world = await webWorld({ browser });
+});
+after(async () => {
+  await browser?.close();
+  world?.stop();
+});
+
+type Page = import("playwright-core").Page;
+
+const PHONES = [
+  { width: 390, height: 844 },
+  { width: 360, height: 800 },
+];
+const STEPS = ["engagement", "brief", "skills", "terms", "wallet", "review"] as const;
+const TITLES = { job: "Hire an agent for a job", run: "Commission a run", seat: "Take a monthly seat" };
+
+/**
+ * What a phone screen gets wrong on the page as it stands: the page or anything in it wider than the screen, and
+ * controls a finger cannot hit. A link inside running text is exempt, as WCAG's target size rule exempts it; a radio
+ * or a checkbox counts by the label around it.
+ */
+const MEASURE = `(() => {
+  const width = document.documentElement.clientWidth;
+  const out = [];
+  if (document.documentElement.scrollWidth > width) out.push("the page scrolls sideways: " + document.documentElement.scrollWidth + " px for " + width);
+  const name = (el) => (el.getAttribute("aria-label") || el.textContent || el.getAttribute("placeholder") || el.name || el.id || el.tagName).trim().replace(/\\s+/g, " ").slice(0, 48);
+  const targets = "button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], [tabindex]:not([tabindex='-1'])";
+  for (const el of document.querySelectorAll(targets)) {
+    if (el.closest("[aria-hidden=true], .visually-hidden:not(:focus-within)") && !(el.type === "radio" || el.type === "checkbox")) continue;
+    const own = el.getBoundingClientRect();
+    if (!own.width && !own.height) continue;
+    if (getComputedStyle(el).visibility === "hidden") continue;
+    if (el.tagName === "A" && getComputedStyle(el).display === "inline" && el.closest("p, li, dd, td, figcaption")) continue;
+    const label = (el.type === "radio" || el.type === "checkbox") ? el.closest("label") : null;
+    let box = label ? label.getBoundingClientRect() : own;
+    // A target widened past its border by an absolutely placed ::after counts at the size it takes taps.
+    const after = getComputedStyle(el, "::after");
+    if (!label && after.content !== "none" && after.position === "absolute") {
+      const edge = (v) => (v === "auto" ? 0 : parseFloat(v) || 0);
+      const top = own.top + edge(after.top), bottom = own.bottom - edge(after.bottom), left = own.left + edge(after.left), right = own.right - edge(after.right);
+      box = { top, bottom, left, right, width: right - left, height: bottom - top };
+    }
+    // Placed wholly off the screen until it has focus, as a skip link is.
+    if (box.left >= width || box.right <= 0) continue;
+    if (box.right > width + 0.5 || box.left < -0.5) out.push(el.tagName.toLowerCase() + " \\"" + name(label || el) + "\\" runs off the screen");
+    if (box.width < 43.5 || box.height < 43.5) out.push(el.tagName.toLowerCase() + " \\"" + name(label || el) + "\\" is " + Math.round(box.width) + " by " + Math.round(box.height) + " px");
+  }
+  return out;
+})()`;
+
+const measure = async (page: Page, where: string) => ((await page.evaluate(MEASURE)) as string[]).map((p) => `${where}: ${p}`);
+
+const it = (name: string, run: () => Promise<void>) => test(name, { skip: browser ? false : MISSING, timeout: 240_000 }, run);
+
+it("every step of the build sheet fits a phone: nothing wider than the screen, every tap target 44 px, the first field above the order line", async () => {
+  const found: string[] = [];
+  for (const phone of PHONES) {
+    const at = `${phone.width}x${phone.height}`;
+    const first = await world.open(phone);
+    await first.page.goto(`${DESK}/hire`);
+    await heading(first.page, "Hire an agent");
+    const field = (await first.page.getByText("A job", { exact: true }).first().boundingBox())!;
+    const line = (await first.page.locator(".order-line").boundingBox())!;
+    if (field.y + field.height > line.y) found.push(`${at}: the first field ends at ${Math.round(field.y + field.height)} px, below the order line at ${Math.round(line.y)} px`);
+    found.push(...(await measure(first.page, `${at} empty build`)));
+    assert.deepEqual(first.problems, []);
+    await first.context.close();
+    for (const product of ["job", "run", "seat"] as const) {
+      const { page, problems, context } = await world.open(phone);
+      await page.goto(`${DESK}/hire#product=${product}`);
+      await heading(page, TITLES[product]);
+      for (const step of STEPS) {
+        await openStep(page, step);
+        await page.locator(`#step-${step}-body`).waitFor();
+        found.push(...(await measure(page, `${at} ${product} ${step}`)));
+      }
+      assert.deepEqual(problems, []);
+      await context.close();
+    }
+  }
+  assert.deepEqual([...new Set(found)], []);
+});
+
+it("on a phone the wallet prompt opens in reach, and the task page fits after signing", async () => {
+  const found: string[] = [];
+  for (const phone of PHONES) {
+    const at = `${phone.width}x${phone.height}`;
+    const client = await world.wallet({ usdgUnits: 50_000_000n });
+    const reviewer = await world.wallet();
+    const { page, problems, context } = await world.open({ ...phone, wallet: client });
+    await fillJob(page, { reviewer: reviewer.account.address });
+    await openStep(page, "review");
+    await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    const wallet = dialog.getByRole("button", { name: "Test Wallet" });
+    const box = (await wallet.boundingBox())!;
+    if (box.y < 0 || box.y + box.height > phone.height) found.push(`${at}: the wallet's button is outside the screen at ${Math.round(box.y)} px`);
+    found.push(...(await measure(page, `${at} wallet prompt`)));
+    await pickWallet(page);
+    await getQuote(page).catch(() => undefined);
+    await page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
+    found.push(...(await measure(page, `${at} quote`)));
+    await reviewAndSign(page);
+    const id = await taskId(page);
+    await page.getByRole("heading", { level: 1 }).waitFor();
+    // A string predicate would be compiled in the page, which its policy refuses: poll from here instead.
+    await until(async () => !(await page.evaluate("Boolean(document.querySelector('.spinner'))")), "the task page to settle", 20_000).catch(() => undefined);
+    found.push(...(await measure(page, `${at} task ${id.slice(0, 8)}`)));
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+  assert.deepEqual([...new Set(found)], []);
+});
