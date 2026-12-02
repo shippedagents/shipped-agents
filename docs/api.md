@@ -170,17 +170,17 @@ Answers:
 
 ### `GET /v1/figures/{seed}`
 
-Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version; once a hire is recorded with it, no other order gets that agent, and a quote naming it is refused with figure_taken.
+Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version, and draws a body (a build and seven parts). Once a hire is recorded with a body, no other order gets an agent with that body: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its body; one whose engagement is on the record keeps it, refunded or not.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
 | `seed` | path | uuid | yes |
-| `kit` | query | integer | no |
+| `kit` | query | integer | yes |
 
 Answers:
 
 - `200` Taken by a recorded hire, or free. Fields: `seed`, `kit`, `taken`.
-- `404` This desk cannot draw that figure: not a lowercase UUID, or a kit version it does not hold.
+- `404` This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

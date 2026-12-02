@@ -54,7 +54,7 @@ test("two hires from one shared link get different agents: the second is told th
   assert.equal(refused.status, 409);
   const { error, detail } = await errorOf(refused);
   assert.equal(error, "figure_taken");
-  assert.match(detail, /^Another hire already has this agent, and no two orders share one\. Nothing was recorded or charged\./);
+  assert.match(detail, /^Another recorded hire already has an agent with this body, and no two recorded hires share one\. Nothing was recorded or charged\./);
   const fresh = figure();
   const second = await d.quote(job(client.address, reviewer.address, fresh));
   assert.notEqual(bodyOf(KIT, fresh), bodyOf(KIT, shared));

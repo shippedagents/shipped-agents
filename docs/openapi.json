@@ -2841,7 +2841,7 @@
     },
     "/v1/figures/{seed}": {
       "get": {
-        "summary": "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version; once a hire is recorded with it, no other order gets that agent, and a quote naming it is refused with figure_taken.",
+        "summary": "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version, and draws a body (a build and seven parts). Once a hire is recorded with a body, no other order gets an agent with that body: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its body; one whose engagement is on the record keeps it, refunded or not.",
         "tags": [
           "hire"
         ],
@@ -2859,7 +2859,7 @@
           {
             "name": "kit",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -2899,7 +2899,7 @@
             }
           },
           "404": {
-            "description": "This desk cannot draw that figure: not a lowercase UUID, or a kit version it does not hold.",
+            "description": "This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued.",
             "content": {
               "application/json": {
                 "schema": {

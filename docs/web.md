@@ -216,8 +216,12 @@ The parts kit lives in `web/kit/`: `kit.json` lists every part with its file, sl
 sha256, and the kit version each part arrived in. `node ops/figure-kit.ts --lab <the kit's folder>` rebuilds it from the
 parts kit's own folder, the one holding its `manifest.json`, `assemble.js` and `parts/`. It copies only parts drawn from
 text alone (`source: "original"`) and refuses to copy any other part; it writes each torso's gold core layer smaller
-through `cwebp`; and it refuses any change to a part an issued kit version can pick, so an agent already hired never
-changes. It also writes `src/figure/version.ts`, the version new builds are pinned to, and
+through `cwebp`; and it refuses any change to a part an issued kit version can pick. Each issued version also has a
+frozen digest in `kit.json`: 20,000 agents drawn from fixed draft ids by the code as it is, one sha256 per thousand
+(`src/figure/frozen.ts`). The tool refuses a rebuild that changes it, and `test/figure-kit.test.ts` holds the code to
+it, so neither a new part nor a new rule alters an agent already hired. A refusal writes nothing and leaves no staging
+folder. The tool also writes `src/figure/version.ts`, the version new builds are pinned to and the versions that hold
+agents (a figure at any other version is refused, and the build sheet draws a new agent), and
 `test/fixtures/kit-recipes.json`, the kit's own choices for 500 seeds, which the port is held to.
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
@@ -351,8 +355,11 @@ of the build it serves.
   money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly,
   with the body hash each one's hire claims.
 - `test/figures.test.ts`: two hires from one shared link get different agents, two quotes racing for one agent record
-  one hire and charge the other nothing, two seeds that resolve to the same parts count as one agent, a figure the
-  desk cannot draw is refused, and a run paid over x402 takes its agent as it is recorded. `test/seats.test.ts` holds a
+  one hire and charge the other nothing, two seeds that draw the same body count as one agent whatever their fittings
+  or kit version, a kit version the desk never issued is refused, a seat paid over x402 takes its agent as it is
+  recorded, and a hire whose engagement was never recorded frees its agent while one on the record keeps it.
+  `test/kit-tool.test.ts` runs `ops/figure-kit.ts` on a stand-in kit and holds it to its refusals, leaving nothing
+  behind. `test/seats.test.ts` holds a
   renewal to its seat's agent.
 - `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
   starting again clears the kept builds and keeps every saved hire.

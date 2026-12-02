@@ -194,7 +194,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `busy` | A backup is being restored now. Wait for it to finish before sending another. (and 3 more) | `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
 | `changed` | The stored bundle does not match its hash. | `/v1/catalog` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
-| `figure_taken` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `figure_taken` | Another recorded hire already has an agent with this body, and no two recorded hires share one. Nothing was recorded or charged. Draw a new agent for this order and ask again. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay` |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `hash_mismatch` | These files hash to …, and the quote lists … at …. Check the folder again and ask for a new quote. (and 1 more) | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -211,7 +211,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_pending` | This submission is …. | `/v1/catalog` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `not_started` | This seat's next month starts on …. | `/v1/seats`, renewal quotes, `/v1/ops` |
-| `note_unreadable` | Varies. | `/v1/seats` |
+| `note_unreadable` | This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again. | `/v1/seats` |
 | `nothing_to_retry` | Nothing to retry: the task is ….… | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `payee_taken` | Payments to … count toward …. Sign its release from … with that wallet first. | `/v1/catalog` |
 | `paying` | The payment is still settling. Wait for it to settle or lapse. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -253,7 +253,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `declined` | … Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `figure_unknown` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `figure_unknown` | Varies. | `POST /v1/quotes` |
 | `refused` | The product was not queued: …. …: … (and 1 more) | `/v1/catalog` |
 | `skill_refused` | The skill was not installed: 1 problem. (and 2 more) | `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 

@@ -105,11 +105,11 @@ export const ROUTES: Route[] = [
   {
     method: "get",
     path: "/v1/figures/:seed",
-    summary: "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version; once a hire is recorded with it, no other order gets that agent, and a quote naming it is refused with figure_taken.",
+    summary: "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version, and draws a body (a build and seven parts). Once a hire is recorded with a body, no other order gets an agent with that body: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its body; one whose engagement is on the record keeps it, refunded or not.",
     tag: "hire",
     params: { seed: uuid },
     query: z.strictObject({ kit: z.coerce.number().int().min(1).describe("The parts kit version the figure is drawn at.") }),
-    responses: { 200: { description: "Taken by a recorded hire, or free.", schema: z.strictObject({ seed: z.string(), kit: z.number().int(), taken: z.boolean() }) }, 404: problem("This desk cannot draw that figure: not a lowercase UUID, or a kit version it does not hold."), ...limited },
+    responses: { 200: { description: "Taken by a recorded hire, or free.", schema: z.strictObject({ seed: z.string(), kit: z.number().int(), taken: z.boolean() }) }, 404: problem("This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued."), ...limited },
   },
   { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },
   {
@@ -327,7 +327,8 @@ export function openapi(config: Pick<Config, "publicUrl">) {
     const responses = { ...shared(route), ...route.responses };
     const parameters = [
       ...Object.entries(route.params ?? {}).map(([name, schema]) => ({ name, in: "path", required: true, schema: schemaOf(schema, "input") })),
-      ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: false, schema: schemaOf(schema as z.ZodType, "input") })),
+      // A query parameter is required when the route refuses a request without it.
+      ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: !(schema as z.ZodType).safeParse(undefined).success, schema: schemaOf(schema as z.ZodType, "input") })),
       ...(route.session ? [{ name: "X-Seat-Session", in: "header", required: false, schema: { type: "string" } }] : []),
       ...(route.auth === "wallet" || route.auth === "seat" || route.auth === "operator" ? ["X-Wallet", "X-Wallet-At", ...(route.auth === "operator" || route.nonce ? ["X-Wallet-Nonce"] : [])].map((name) => ({ name, in: "header", required: route.auth === "operator" || route.nonce === true, schema: { type: "string" } })) : []),
     ];

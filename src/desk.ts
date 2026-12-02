@@ -100,8 +100,8 @@ export interface DeskDeps {
   kit?: () => Kit | null;
 }
 
-/** Said when the agent a quote's figure draws belongs to another order already. */
-const FIGURE_TAKEN = "Another hire already has this agent, and no two orders share one. Nothing was recorded or charged. Draw a new agent for this order and ask again.";
+/** Said when the body a quote's figure draws is shown by another recorded hire already. */
+const FIGURE_TAKEN = "Another recorded hire already has an agent with this body, and no two recorded hires share one. Nothing was recorded or charged. Draw a new agent for this order and ask again.";
 
 export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), kit = () => null }: DeskDeps) {
   const reads = chains.reads as PublicClient;
