@@ -1,5 +1,6 @@
 import { CallsError } from "@shippedcalls/sdk";
 import type { Transport } from "viem";
+import { formatTime } from "./checks.ts";
 import { CheckFailed, Declined, ShippedError } from "./errors.ts";
 
 /** What a call to Shipped's job registry was for: it decides what the error says did not happen. */
@@ -110,7 +111,7 @@ export function jobError(error: unknown, { step, address, jobId = null, deadline
     case "NotOpen":
       return own("job_closed", `${step === "fund" ? `Job ${jobId} is closed: it was ruled on or refunded.` : `Job ${jobId} was already ruled on or refunded.`} ${undone}`);
     case "TooEarly":
-      return own("too_early", `Before the deadline the reviewer can only accept. ${undone}${deadline ? ` Reject ${job} after ${new Date(deadline * 1000).toISOString()}.` : ""}`);
+      return own("too_early", `Before the deadline the reviewer can only accept. ${undone}${deadline ? ` Reject ${job} after ${formatTime(deadline)}.` : ""}`);
     case "WindowClosed":
       return own("window_closed", `The review window of ${job} has closed, so it can no longer be ruled on. ${undone} Anyone can now refund the client.`);
     case "NotVerifier":

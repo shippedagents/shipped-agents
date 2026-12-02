@@ -14,7 +14,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, sameDesk, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -334,7 +334,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     const view = await quote(request, signal);
     const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
-    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${new Date(view.terms.validUntil * 1000).toISOString()}.`, hire });
+    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${formatTime(view.terms.validUntil)}.`, hire });
     return hire;
   }
 
@@ -416,7 +416,7 @@ export function createClient(options: ClientOptions = {}) {
       onProgress?.({ step: "funded", detail: onChain.state === "awaiting_bond" ? `Job ${fund.jobId} holds your payment. The agent posts its bond next.` : `Job ${fund.jobId} is already funded.`, hire });
       return { hire, task: await getTask(hire.taskId, signal) };
     }
-    if (agreement.fundBy !== undefined && now() > agreement.fundBy) throw new ShippedError("too_late", `Job ${fund.jobId} had to be funded by ${new Date(agreement.fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
+    if (agreement.fundBy !== undefined && now() > agreement.fundBy) throw new ShippedError("too_late", `Job ${fund.jobId} had to be funded by ${formatTime(agreement.fundBy)} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
     const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
     const refund = charge(price, price, `Funding job ${fund.jobId}`);

@@ -317,7 +317,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
 async function quoted(client: ShippedAgents, request: QuoteInput, onProgress: (p: Progress) => void): Promise<Hire> {
   const quote = await client.quote(request);
   const hire: Hire = { product: request.product, request, quote, signature: null, taskId: null, jobId: null, funded: null };
-  onProgress({ step: "quoted", detail: `Quote ${quote.quoteId}: agent ${quote.terms.agentId}, ${formatUsdg(BigInt(quote.terms.price.amount))} USDG, open until ${new Date(quote.terms.validUntil * 1000).toISOString()}.`, hire });
+  onProgress({ step: "quoted", detail: `Quote ${quote.quoteId}: agent ${quote.terms.agentId}, ${formatUsdg(BigInt(quote.terms.price.amount))} USDG, open until ${time(quote.terms.validUntil)}.`, hire });
   return hire;
 }
 

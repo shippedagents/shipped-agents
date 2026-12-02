@@ -66,7 +66,7 @@ export function parseWhen(value: string, now = Math.floor(Date.now() / 1000)): n
   return Math.floor(at / 1000);
 }
 
-export const time = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000Z", "Z").replace("T", " ");
+export { formatTime as time } from "./checks.ts";
 
 /** Rows of label and value, the labels padded to one column. */
 export const rows = (pairs: [string, string | number | null | undefined][], indent = "  ") => {

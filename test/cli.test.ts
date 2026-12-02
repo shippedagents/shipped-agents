@@ -94,6 +94,9 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.match(t.text(), /State +Your payment is in\. The agent posts its bond once it sees it, usually within a minute, and then starts\./);
   assert.match(t.text(), /^Follow it: npm run cli -- status [0-9a-f-]{36} --wait$/m);
   assert.doesNotMatch(t.text(), /Fund it|--resume|waits for the client's payment/, "a funded job is not offered for funding again");
+  assert.match(t.text(), /open until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z\./);
+  assert.match(t.text(), /^Fund by +\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z|^Updated +\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z$/m);
+  assert.doesNotMatch(t.text(), /\d{4}-\d{2}-\d{2}T\d{2}:/, "every time in one run is written one way");
   assert.doesNotMatch(t.text(), new RegExp(clientKey.slice(2)), "the key is never printed");
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
