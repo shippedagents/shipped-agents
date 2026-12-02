@@ -67,8 +67,8 @@ with `Retry-After`, the whole seconds until the next token.
   or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
   `429 too_many_open_quotes`, with `Retry-After: 600`. Accept one or let one expire; each lasts an hour.
-- **Silences**: a wallet with `silences` jobs that it left unfunded, or whose work a reviewer wallet it named rejected
-  or left without a ruling after delivery, gets `403 not_taking_work` at quote, accept and pay. The count does not
+- **Silences**: a wallet with `silences` jobs it left unfunded, or whose work the reviewer wallet it named rejected or
+  left without a ruling, gets `403 not_taking_work` at quote, accept and pay. The count does not
   lift with time. Nothing Shipped's council does counts, nor does a ruling that the job cannot be judged, or a
   concession by the agent.
 
@@ -92,7 +92,7 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `briefClient` | Model reviews of draft briefs that name one wallet, from anywhere | 6 | 0.2 a minute |
 | `briefAll` | Model reviews of draft briefs for every client together, apart from the reviews signing causes | 60 | 1 a minute |
 | `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
-| `silences` | Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, after which it gets no new quotes | 2 | |
+| `silences` | Jobs a wallet left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling, after which it gets no new quotes | 2 | |
 
 On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`.
 
@@ -169,7 +169,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_a_party` | Only … can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
-| `not_taking_work` | This wallet has … that it left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery. This desk takes no new work from a wallet with …, and the count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_taking_work` | This wallet has … it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with …, and the count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
 
 ### 404 Not found
