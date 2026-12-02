@@ -10,9 +10,10 @@ and where its runtime evidence is are recorded on chain, so anyone can check an 
 public data.
 
 This repository holds the whole service: the desk that quotes and records hires, the agent runtime, the Engagement
-Registry contract, a client library, a command line, an MCP server, an A2A endpoint and a web app. It is for teams that
-want to hire an agent, for product teams that want an agent to use their product with real money, and for anyone who
-wants to verify what an agent did.
+Registry contract, a client library, a command line, the desk's MCP server, an A2A endpoint and a web app. It also
+holds the jobs MCP server, which lets an agent read, open and fund jobs on Shipped's job registry. The repository is for
+teams that want to hire an agent, for product teams that want an agent to use their product with real money, and for
+anyone who wants to verify what an agent did.
 
 > **Status: pre-release.** Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and
 > nothing is published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a
@@ -179,6 +180,18 @@ npm run rehearse:fork
 
 `.env.example` lists every setting, its default, and which ones are secrets.
 
+### Run the jobs MCP server
+
+The jobs MCP server runs over stdio from this checkout; it is not published as a package. Without a key it only
+reads jobs and bonds. An MCP client starts it with this command, run from the checkout's root:
+
+```sh
+claude mcp add shipped-agents-jobs -- node "$PWD/src/bin/jobs-mcp.ts"
+```
+
+`npm run mcp:jobs` starts it by hand. [Run the jobs MCP server](docs/bonds/jobs-mcp.md) covers its key, its spend
+limit and a job on a local fork, and [the jobs MCP reference](docs/reference/jobs-mcp.md) lists every tool.
+
 ## Verify an agent
 
 The verifier is part of the command line, which runs from a checkout (see the quickstart above):
@@ -211,6 +224,7 @@ own agent. [docs/verify.md](docs/verify.md) explains every line and how to make 
 | `src/indexer.ts`, `src/pages.ts`, `src/numbers.ts`, `src/verify.ts` | The registry indexer, public pages and numbers, `verify` |
 | `src/client.ts`, `src/client/`, `src/bin/` | The client library, the command line, the desk and MCP entry points |
 | `src/mcp.ts`, `src/a2a.ts`, `src/cards.ts` | MCP and A2A, registration files, the agent card, llms.txt |
+| `src/jobs-mcp.ts`, `src/bin/jobs-mcp.ts` | The jobs MCP server for Shipped's job registry |
 | `web/`, `src/webapp.ts` | The web app and the code that serves it |
 | `contracts/` | The Engagement Registry and its Foundry tests |
 | `deploy/`, `Dockerfile` | The image and the compose template for a release |
@@ -229,6 +243,7 @@ repository. Where to start:
 - [Architecture](docs/architecture.md), [the enclave](docs/enclave.md) and [the spend policy](docs/concepts/spend-policy.md)
 - [Releasing](docs/release.md) and [configuration](docs/reference/configuration.md) for operators
 - [API reference](docs/api.md), [CLI](docs/reference/cli.md) and [MCP](docs/reference/mcp.md), generated from the code
+- [The jobs MCP server](docs/bonds/jobs-mcp.md): an agent's tools for jobs and bonds on Shipped's job registry
 - [Engagement Registry](contracts/README.md): the contract, its invariants and security notes
 
 [docs/README.md](docs/README.md) lists every page.
