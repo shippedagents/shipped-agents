@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
@@ -315,6 +315,17 @@ test("a start removes the temporary files a crash left beside sealed files, and 
   assert.equal(readFileSync(join(dir, "secrets/7/crm/TOKEN.sealed"), "utf8"), "live secret", "a spare name of the live file is unlinked, never overwritten");
   assert.deepEqual(lines.map((l) => [l.msg, l.files]), [["tidy: removed temporary files a crash left", 4]]);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("the start's cleanup stays in the data folder: a link to a folder outside it is not followed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-tidy-"));
+  const outside = mkdtempSync(join(tmpdir(), "sa-outside-"));
+  writeFileSync(join(outside, "notes.sealed.0a1b2c3d4e5f.tmp"), "someone else's");
+  symlinkSync(outside, join(dir, "linked"));
+  tidy(dir, logger({ write: () => {} }));
+  assert.deepEqual(readdirSync(outside), ["notes.sealed.0a1b2c3d4e5f.tmp"]);
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(outside, { recursive: true, force: true });
 });
 
 test("a restore whose move a restart cut short is finished at the next start, without the alert events it held", () => {

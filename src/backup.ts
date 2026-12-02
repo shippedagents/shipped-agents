@@ -225,10 +225,19 @@ export function tidy(dataDir: string, log: Logger) {
     log.info("restore: finished moving the restored backup into place");
     dropRestoredAlerts(dataDir, log);
   }
+  const left = leftByACrash(dataDir);
   // Unlinked, never shredded: a secret's spare name may still be a link to the live file.
-  const left = readdirSync(dataDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && LEFT_BY_A_CRASH.test(e.name));
-  for (const e of left) rmSync(join(e.parentPath, e.name));
+  for (const path of left) rmSync(path);
   if (left.length) log.info("tidy: removed temporary files a crash left", { files: left.length });
+}
+
+/** The data folder's crash-left temporary files, in folders only: a link to a folder outside it is never followed. */
+function leftByACrash(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return leftByACrash(path);
+    return entry.isFile() && LEFT_BY_A_CRASH.test(entry.name) ? [path] : [];
+  });
 }
 
 /** A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped. */
