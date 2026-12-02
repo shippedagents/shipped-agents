@@ -891,7 +891,7 @@ it("a seat hired on a quote from before skills were staged still uploads them af
   await context.close();
 });
 
-it("the console draws the order's agent: an empty place first, then each part as its step is answered, beside the sheet and above it on a phone; with its images blocked the strip says everything", async () => {
+it("the console draws a picture of the order: an empty place first, then more of it as each step is answered, beside the sheet and above it on a phone, hidden from screen readers; with its images blocked nothing stands in its place", async () => {
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/hire`);
   await heading(page, "Hire an agent");
@@ -924,7 +924,7 @@ it("the console draws the order's agent: an empty place first, then each part as
   await until(async () => ((await pixels(page, narrow))?.lit ?? 0) > 300, "the agent drawn on a phone", 20_000);
   const phone = (await pixels(page, narrow))!;
   assert.ok(phone.height >= 180 && phone.width <= 120, `${phone.width} by ${phone.height}`);
-  assert.ok(await page.getByRole("region", { name: /^The agent so far/ }).evaluate((el) => el.classList.contains("visually-hidden")), "the strip stays for screen readers");
+  assert.equal(await page.locator(narrow).getAttribute("aria-hidden"), "true");
   const fresh = await world.open({ width: 390, height: 844 });
   await fresh.page.goto(`${DESK}/hire`);
   await heading(fresh.page, "Hire an agent");
@@ -933,19 +933,16 @@ it("the console draws the order's agent: an empty place first, then each part as
   assert.ok(field.y + field.height <= line.y, `the first field (${field.y + field.height}) is above the order line (${line.y})`);
   await fresh.context.close();
 
-  // The images do not load: no canvas, and the strip, shown, says what the drawing would.
+  // The images do not load: no canvas, and nothing in its place. The build sheet says where the order stands.
   const blocked = await world.open({ width: 390, height: 844 });
   await blocked.page.route(`${DESK}/web/kit/**`, (route) => (route.request().url().endsWith(".webp") ? route.abort() : route.fallback()));
   await blocked.page.goto(`${DESK}/hire#product=seat`);
   await heading(blocked.page, "Take a monthly seat");
   await openStep(blocked.page, "brief");
   await blocked.page.getByLabel("Brief", { exact: true }).fill("Each week, list the new x402 sellers on Base with what each one charges.");
-  const strip = blocked.page.getByRole("region", { name: /^The agent so far/ });
-  await strip.getByText("Head: fitted, hollow").waitFor();
   await until(async () => (await blocked.page.locator(".agent").count()) === 0, "the drawing to step aside");
-  assert.equal(await strip.evaluate((el) => el.classList.contains("visually-hidden")), false, "the strip is shown in its place");
-  const words = (await strip.textContent()) ?? "";
-  for (const part of ["Head: fitted, hollow", "Torso: fitted, hollow", "Arms: not fitted", "Shoulder guards: not fitted", "Hips: fitted", "Legs: fitted", "Core: fitted, hollow", "Fittings: none", "A monthly seat", "Not signed"]) assert.ok(words.includes(part), `the strip says ${part}`);
+  const words = (await blocked.page.locator("body").textContent()) ?? "";
+  assert.doesNotMatch(words, /fitted|hollow|struck|fitting|agent so far|torso|shoulder/i, "nothing on the page is phrased in the picture's pieces");
   await blocked.context.close();
   assert.deepEqual(problems, []);
   await context.close();
@@ -1015,25 +1012,23 @@ it("a link naming a kit version that holds no agents opens the build sheet with 
   await context.close();
 });
 
-it("the build is kept in the browser and reopened by its link, which never carries the brief; the figure's strip and live line follow it; the earlier forms' addresses open the build sheet", async () => {
+it("the build is kept in the browser and reopened by its link, which never carries the brief; the live line says what changed; the earlier forms' addresses open the build sheet", async () => {
   const reviewer = privateKeyToAccount(generatePrivateKey()).address;
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/hire/job`);
   await heading(page, "Hire an agent for a job");
   await page.waitForURL(/\/hire#product=job/);
-  const strip = page.getByRole("region", { name: /^The agent so far/ });
-  await strip.getByText("A job", { exact: true }).waitFor();
+  const news = page.locator("#order-news");
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("A title that stays here");
   await page.getByLabel("Brief", { exact: true }).fill("A brief that stays in this browser and never goes into a link anyone can copy.");
-  await strip.getByRole("status").getByText(/Head and torso fitted: brief written, hollow until the desk accepts it/).waitFor();
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("7");
   await page.getByRole("button", { name: "In a week" }).click();
   await page.getByText("A second wallet of yours").click();
   await page.getByLabel("Reviewer wallet").fill(reviewer);
-  await strip.getByText("Legs: fitted").waitFor();
-  await strip.getByText("Hips: fitted").waitFor();
+  await news.getByText("Terms set", { exact: true }).waitFor();
+  assert.equal(await news.getAttribute("role"), "status");
   await page.waitForURL(new RegExp(`amount=7.*reviewer=${reviewer}`));
   const link = page.url();
   assert.doesNotMatch(decodeURIComponent(link), /stays|brief that|title/i, "the brief and the title never go into the link");
@@ -1060,12 +1055,12 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await context.close();
 });
 
-it("the desk checks the brief before the signature: a decline under the field with what to change, an acceptance with what the agent would deliver, the head and the live line following, and a decline at signing in the same words", async () => {
+it("the desk checks the brief before the signature: a decline under the field with what to change, an acceptance with what the agent would deliver, the live line saying each, and a decline at signing in the same words", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
   await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
-  const strip = page.getByRole("region", { name: /^The agent so far/ });
+  const news = page.locator("#order-news");
   const brief = page.getByLabel("Brief", { exact: true });
   const fieldError = page.locator("#c-brief-error");
   await openStep(page, "brief");
@@ -1074,18 +1069,17 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await brief.fill("Call the support line of each x402 seller on Base and list the prices they quote.");
   await page.locator("#step-brief-body").getByRole("button", { name: "Continue" }).click();
   await page.locator("#step-brief").getByText("Declined by the desk").waitFor();
-  await strip.getByRole("status").getByText("Head and torso struck: the desk declined the brief").waitFor();
+  await news.getByText("Brief declined by the desk: The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.", { exact: true }).waitFor();
   await openStep(page, "brief");
   await fieldError.getByText("The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.").waitFor();
   assert.equal(await brief.getAttribute("aria-invalid"), "true");
 
   await brief.fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
   await page.getByText("The desk checked an earlier version of this brief. Check this one before you ask for a quote.").waitFor();
-  await strip.getByRole("status").getByText(/Head and torso fitted: brief written, hollow until the desk accepts it/).waitFor();
   await page.getByRole("button", { name: "Check the brief" }).click();
   await page.getByText("The desk takes this brief.").waitFor();
   await page.getByText("What the agent would deliver: A list of five sellers, each with its price, what it sells and a source.").waitFor();
-  await strip.getByRole("status").getByText("Head and torso solid: the desk accepted the brief").waitFor();
+  await news.getByText("Brief accepted by the desk", { exact: true }).waitFor();
   await until(async () => /· accepted by the desk$/.test((await page.locator("#step-brief .build-step-summary").textContent()) ?? ""), "the closed line to say the desk accepted");
 
   await brief.fill("Rank every x402 seller on every chain by price and uptime, with a source for each one.");
@@ -1107,7 +1101,7 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await reviewAndSign(page);
   await fieldError.getByText("No reviewer could check this result against the price. Say what the agent hands over and how a reviewer can check it.").waitFor({ timeout: 20_000 });
   await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-brief", "focus on the brief");
-  await strip.getByRole("status").getByText("Head and torso struck: the desk declined the brief").waitFor();
+  await news.getByText(/^Brief declined by the desk: No reviewer could check this result against the price\./).waitFor();
   const kept = JSON.parse(String(await page.evaluate("localStorage.getItem('sa:build:console')"))) as { quoteId: string | null };
   assert.equal(kept.quoteId, null, "the declined quote is dropped, so the build can change");
   assert.equal(await brief.isDisabled(), false);

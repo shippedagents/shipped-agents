@@ -1,30 +1,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { arrival, buildOf, emptyBuild, linkFor, linkOf, problemsOf, requestOf, restoreBuild, sameRequest, withFigure, withLink, type Build } from "../web/console.ts";
+import { arrival, buildOf, draftOf, emptyBuild, linkFor, linkOf, problemsOf, progressLine, progressOf, requestOf, restoreBuild, sameRequest, withFigure, withLink, type Build } from "../web/console.ts";
 import { isSeed } from "../src/figure/kit.ts";
 import { KIT_VERSION } from "../src/figure/version.ts";
-import { changeLine, figureOf, FITTINGS, fittingWords, PARTS, partWords, type FigureInput } from "../web/figure.ts";
+import { figureOf, type FigureInput, type PartKey } from "../web/figure.ts";
 
 const client = privateKeyToAccount(generatePrivateKey()).address;
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
 const NOW = 1_800_000_000;
 const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1000000", jobMax: "10000000", run: "2000000", seat: "3000000" }, takesWork: true };
 const brief = "Find the five largest x402 sellers on Base and list each with a source.";
-const nothing = { signed: false, accepted: false, paid: false, active: false };
+const nothing = { accepted: false, paid: false };
+const KEYS: PartKey[] = ["head", "torso", "arms", "shoulders", "hips", "legs", "core"];
 
-const input = (build: Build, over: Partial<FigureInput> = {}): FigureInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), limit: 20, network: "Robinhood Chain", wallet: "Up to 5 USDG a payment", hire: nothing, verdict: null, refused: null, ...over });
+const input = (build: Build, over: Partial<FigureInput> = {}): FigureInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), hire: nothing, verdict: null, refused: null, ...over });
 const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "5", deadline: NOW + 7 * 86_400, ...patch } });
-const statuses = (b: Build, over: Partial<FigureInput> = {}) => Object.fromEntries(PARTS.map((p) => [p.key, figureOf(input(b, over)).parts[p.key].status]));
+const statuses = (b: Build, over: Partial<FigureInput> = {}) => Object.fromEntries(KEYS.map((k) => [k, figureOf(input(b, over)).parts[k].status]));
 const upload = { name: "price-notes", version: "1.0.0", hash: "0x01" as const, files: 3, warnings: 0, manifest: {} as never, state: "waiting" as const, reason: null };
 
-test("figure: an empty build has no parts, and every part is named in the strip's order with the step that orders it", () => {
+test("figure: an empty build draws nothing", () => {
   const f = figureOf(input(emptyBuild()));
-  assert.deepEqual(PARTS.map((p) => [p.key, p.step]), [["head", "brief"], ["torso", "brief"], ["arms", "skills"], ["shoulders", "skills"], ["hips", "terms"], ["legs", "terms"], ["core", "wallet"]]);
   assert.deepEqual(Object.values(f.parts).map((p) => [p.target, p.status]), Array(7).fill([0, "absent"]));
-  assert.deepEqual([f.state, f.labels.engagement, f.labels.deliverable, f.fittings], ["draft", null, null, []]);
-  assert.equal(partWords("head", f.parts.head), "Head: not fitted");
-  assert.equal(fittingWords(f), "Fittings: none, one for each skill you pick");
+  assert.deepEqual(f.fittings, []);
 });
 
 test("figure: every state of each step maps to its parts, in pairs", () => {
@@ -57,45 +55,53 @@ test("figure: every state of each step maps to its parts, in pairs", () => {
 });
 
 test("figure: the core lights only when the money is in, and nothing else does", () => {
-  const signedOnly = { ...nothing, signed: true };
-  const recorded = { signed: true, accepted: true, paid: false, active: false };
+  const recorded = { accepted: true, paid: false };
   assert.equal(statuses(emptyBuild()).core, "absent");
   assert.equal(statuses(job()).core, "hollow");
   assert.equal(statuses(job(), { verdict: "accepted" }).core, "hollow", "an accepted brief is not money");
-  assert.equal(statuses(job(), { hire: signedOnly }).core, "hollow", "a signature is not money");
   assert.equal(statuses(job(), { hire: recorded }).core, "hollow", "a recorded engagement is not money");
-  assert.equal(statuses(job(), { hire: { ...recorded, active: true } }).core, "hollow", "an active seat whose money is not in stays hollow");
   assert.equal(statuses(job(), { hire: { ...recorded, paid: true } }).core, "solid");
   const lit = Object.entries(statuses(job(), { hire: { ...recorded, paid: true } })).filter(([, s]) => s === "solid").map(([k]) => k);
   assert.deepEqual(lit, ["head", "torso", "hips", "legs", "core"], "paying changes the core and the brief's accepted state, nothing more");
-  assert.deepEqual([figureOf(input(job(), { hire: signedOnly })).state, figureOf(input(job(), { hire: { ...recorded, active: true } })).state], ["pending", "active"]);
 });
 
-test("figure: a fitting per skill, solid for the catalog, hollow until an upload loads, struck for a refused folder, and the rest counted", () => {
+test("figure: a fitting per skill, solid for the catalog, hollow until an upload loads, struck for a refused folder", () => {
   const seat: Build = { ...emptyBuild(), product: "seat", brief, skills: ["price-history"], uploads: [upload] };
   const f = figureOf(input(seat, { refused: "broken-skill" }));
   assert.deepEqual(f.fittings.map((p) => [p.skill, p.source, p.status]), [["price-history", "catalog", "solid"], ["price-notes", "own", "hollow"], ["broken-skill", "own", "struck"]]);
-  assert.deepEqual(f.labels.skills, { catalog: 1, own: 1, limit: 20, shown: 3 });
-  assert.equal(fittingWords(f), "Fittings: 3 on the agent; hollow until it uploads: price-notes; struck: broken-skill");
-  assert.deepEqual([f.labels.engagement, f.labels.deliverable], ["seat", "Monthly seat"]);
-  const many = figureOf(input({ ...job(), skills: ["a", "b", "c", "d", "e"] }));
-  assert.deepEqual([many.fittings.length, many.labels.skills.shown], [5, FITTINGS]);
-  assert.equal(fittingWords(many), "Fittings: 3 on the agent, 2 more counted under Skills");
   assert.deepEqual(figureOf(input({ ...seat, product: "job" })).fittings.map((x) => x.skill), ["price-history"], "a job's fittings are its catalog skills only");
   assert.deepEqual(figureOf(input({ ...seat, product: "run" })).fittings, [], "a run has none");
 });
 
-test("figure: the live line says what changed, once, and nothing when nothing did", () => {
-  const a = figureOf(input(emptyBuild()));
-  const b = figureOf(input({ ...emptyBuild(), product: "job" }));
-  assert.match(changeLine(a, b)!, /^Engagement: a job/);
-  const c = figureOf(input(job()));
-  assert.match(changeLine(b, c)!, /Head and torso fitted: brief written, hollow until the desk accepts it/);
-  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "accepted" }))), "Head and torso solid: the desk accepted the brief");
-  assert.equal(changeLine(c, figureOf(input(job(), { verdict: "declined" }))), "Head and torso struck: the desk declined the brief");
-  assert.equal(changeLine(c, figureOf(input({ ...job(), skills: ["price-history"] }))), "Arms and shoulder guards fitted. Fitting added: price-history");
-  assert.match(changeLine(c, figureOf(input(job(), { hire: { signed: true, accepted: true, paid: true, active: false } })))!, /Head and torso solid: the desk accepted the brief\. Core filled: the money is in\. Signed, pending until the chain confirms/);
-  assert.equal(changeLine(c, figureOf(input(job()))), null);
+test("the live line: each change to the order once, in the build sheet's words, and nothing for what was only typed", () => {
+  const unsigned = { signed: false, recorded: false, paid: false, active: false };
+  const at = (b: Build, hire = unsigned) => progressOf(b, problemsOf(b, { config, client, now: NOW }), hire);
+  const line = (a: Build, b: Build, hire = unsigned) => progressLine(at(a), at(b, hire));
+  const accepted = { decision: "accepted" as const, code: "accepted", reason: "A clear one-off job.", change: null, deliverable: "A list", by: "model" as const, complete: true, unreviewed: null };
+  const declined = { ...accepted, decision: "declined" as const, code: "standing", reason: "This is standing work.", change: "Ask for one report." };
+  const checked = (b: Build, advice: typeof accepted | typeof declined): Build => ({ ...b, check: { for: draftOf(b)!, advice } });
+
+  assert.equal(line(emptyBuild(), { ...emptyBuild(), product: "job" }), "Engagement: a job");
+  assert.equal(line({ ...emptyBuild(), product: "job" }, { ...emptyBuild(), product: "seat", renew: "7" }), "Engagement: the renewal of seat 7");
+  assert.equal(line(job(), { ...job(), product: null }), "Engagement cleared");
+  assert.equal(line({ ...job(), brief: "" }, job()), null, "a brief typed in is the client's own doing");
+  assert.equal(line(job({ amount: "" }), job()), "Terms set");
+  assert.equal(line(job(), job({ amount: "500" })), "Terms need a fix");
+  assert.equal(line(job(), { ...job(), skills: ["price-history", "crm-lookup"] }), "2 skills chosen");
+  assert.equal(line({ ...job(), skills: ["price-history"] }, job()), "No skills chosen");
+  const seat: Build = { ...emptyBuild(), product: "seat", brief, uploads: [upload] };
+  assert.equal(line(seat, { ...seat, uploads: [{ ...upload, state: "loaded" }] }), "Skill loaded: price-notes");
+  assert.equal(line(job(), job(), { ...unsigned, signed: true }), "Signed, pending until the hire is recorded");
+  assert.equal(line(job(), job(), { signed: true, recorded: true, paid: true, active: false }), "Brief accepted by the desk. Payment in", "a recorded hire's brief was accepted");
+  assert.equal(line(seat, seat, { signed: true, recorded: true, paid: true, active: true }), "Brief accepted by the desk. Seat active");
+  assert.equal(line(job(), job()), null);
+
+  // The desk's answer on the brief, in the words the build sheet gives it.
+  assert.equal(line(job(), checked(job(), accepted)), "Brief accepted by the desk");
+  assert.equal(line(job(), checked(job(), declined)), "Brief declined by the desk: This is standing work. Ask for one report.");
+  assert.equal(line(checked(job(), accepted), { ...checked(job(), accepted), brief: `${brief} Today.` }), null, "an edit sets the answer aside without a word");
+
+  for (const words of [line(emptyBuild(), job()), line(job(), job({ amount: "500" })), line(seat, { ...seat, uploads: [{ ...upload, state: "loaded" }] })]) assert.doesNotMatch(words ?? "", /fitted|hollow|struck|part|fitting|body|head|torso|arm|leg|core/i);
 });
 
 test("link: product, skills and terms go into the link, and the brief, a job's title and a run's docs address never do", () => {

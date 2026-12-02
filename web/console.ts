@@ -6,7 +6,7 @@ import type { Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Advice } from "../src/screen.ts";
 import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
-import { dateTime, usdg } from "./format.ts";
+import { dateTime, plural, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
 import { isSeed } from "../src/figure/kit.ts";
@@ -344,6 +344,53 @@ export function nextStep(from: StepKey, build: Build, problems: Record<StepKey, 
   const at = STEPS.findIndex((s) => s.key === from);
   const later = STEPS.slice(at + 1).find((s) => s.key !== "review" && statusOf(s.key, build, problems) !== "done" && statusOf(s.key, build, problems) !== "none" && statusOf(s.key, build, problems) !== "info");
   return later?.key ?? "review";
+}
+
+/** Where the order stands, step by step, for the line a screen reader hears when it changes. */
+export interface Progress {
+  engagement: string | null;
+  brief: "open" | "accepted" | "declined";
+  /** The desk's decline, the reason and what to change. */
+  declined: string | null;
+  /** Skills chosen, from the catalog and the client's own; null for an engagement that takes none. */
+  skills: number | null;
+  /** The client's own skills the seat has loaded. */
+  loaded: string[];
+  terms: boolean;
+  hire: "unsigned" | "signed" | "paid" | "active";
+}
+
+const ENGAGEMENT: Record<Product, string> = { job: "a job", run: "a commissioned run", seat: "a monthly seat" };
+
+export function progressOf(build: Build, problems: Record<StepKey, Errors>, hire: { signed: boolean; recorded: boolean; paid: boolean; active: boolean }): Progress {
+  const advice = adviceOf(build);
+  const seat = build.product === "seat";
+  return {
+    engagement: build.renew ? `the renewal of seat ${build.renew}` : build.product && ENGAGEMENT[build.product],
+    brief: advice?.decision === "declined" ? "declined" : advice?.complete || hire.recorded ? "accepted" : "open",
+    declined: advice?.decision === "declined" ? declineText(advice) : null,
+    skills: takesSkills(build.product) ? build.skills.length + (seat ? build.uploads.length : 0) : null,
+    loaded: seat ? build.uploads.filter((u) => u.state === "loaded").map((u) => u.name) : [],
+    terms: build.product !== null && Object.keys(problems.terms).length === 0,
+    hire: hire.active ? "active" : hire.paid ? "paid" : hire.signed ? "signed" : "unsigned",
+  };
+}
+
+const HIRE: Record<Progress["hire"], string | null> = { unsigned: null, signed: "Signed, pending until the hire is recorded", paid: "Payment in", active: "Seat active" };
+
+/**
+ * What changed between two states of the order, in the build sheet's words, or null when nothing a client did not just
+ * type changed. A new engagement is the one line for everything it changes.
+ */
+export function progressLine(before: Progress, after: Progress): string | null {
+  if (before.engagement !== after.engagement) return after.engagement ? `Engagement: ${after.engagement}` : "Engagement cleared";
+  const said: string[] = [];
+  if (before.brief !== after.brief && after.brief !== "open") said.push(after.brief === "accepted" ? "Brief accepted by the desk" : `Brief declined by the desk: ${after.declined}`);
+  if (after.skills !== null && before.skills !== after.skills) said.push(after.skills ? `${plural(after.skills, "skill")} chosen` : "No skills chosen");
+  for (const name of after.loaded) if (!before.loaded.includes(name)) said.push(`Skill loaded: ${name}`);
+  if (before.terms !== after.terms) said.push(after.terms ? "Terms set" : "Terms need a fix");
+  if (before.hire !== after.hire && HIRE[after.hire]) said.push(HIRE[after.hire]!);
+  return said.length ? said.join(". ") : null;
 }
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
