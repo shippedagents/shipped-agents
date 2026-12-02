@@ -330,7 +330,10 @@ test("the instructions say what the server does, where it acts, what each state 
   assert.match(none, /^This server reads and runs jobs on Shipped's job registry, the contract 0xD5Da523ee49CB7Fe855B0C6fa38707190A9D531F on Robinhood Chain \(chain 4663\), and acts on nothing else\./);
   assert.match(none, /It holds no key, so it only reads\./);
   for (const state of ["awaiting_funds", "awaiting_bond", "in_progress", "in_review", "refundable", "ruled", "paid", "partly_paid", "refunded"]) assert.match(none, new RegExp(`^- ${state}: `, "m"), state);
-  assert.match(none, /Rulings are final, with no appeal\. The registry cannot be upgraded and has not been audited\. More in https:\/\/docs\.shippedagents\.com\/bonds\/#jobs$/);
+  assert.match(none, /A job this server opens names no appeal panel, so its ruling is final, and check_job reports a panel the user did not accept\. The registry cannot be upgraded and has not been audited\. More in https:\/\/docs\.shippedagents\.com\/bonds\/#jobs$/);
+  // A job waits in "ruled" only when it names an appeal panel; the instructions say which jobs those are.
+  assert.match(none, /^- ruled: Ruled, on a job that names an appeal panel: .* A job that names no panel, as every job this server opens, settles the moment it is ruled\.$/m);
+  assert.doesNotMatch(none, /Rulings are final, with no appeal/);
   assert.doesNotMatch(none, /—|\bCalls?\b|Rounds|calls\.shipped/);
 
   const unset = (await connect(fakeChain(), { wallet: WORKER })).getInstructions() ?? "";

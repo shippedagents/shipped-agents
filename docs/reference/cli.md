@@ -11,18 +11,22 @@ The CLI is not on npm. In a checkout of the repository, with Node 24, run `npm c
 npm run cli -- --help
 ```
 
+<!-- generated:cli-run -->
+
 ```text
 > shipped-agents@0.1.0 cli
 > node --disable-warning=ExperimentalWarning src/bin/cli.ts --help
 
-Usage: shipped-agents <command> [options]
+Usage: npm run cli -- <command> [options]
 …
 ```
 
+<!-- /generated:cli-run -->
+
 `npm run cli -- <command>` runs `src/bin/cli.ts` with Node. npm prints the two lines above first;
-`npm run -s cli -- <command>` leaves them out, as piped output needs (`--json` into `jq`, for example). The help text
-below writes the command as `shipped-agents`: read it as `npm run cli --`. Until `https://desk.shippedagents.com` is live
-([Status](../status.md)), point the CLI at a development desk with `--desk` or `SHIPPED_AGENTS_URL`.
+`npm run -s cli -- <command>` leaves them out, as piped output needs (`--json` into `jq`, for example). Until
+`https://desk.shippedagents.com` is live ([Status](../status.md)), point the CLI at a development desk with `--desk` or
+`SHIPPED_AGENTS_URL`.
 
 ## The wallet
 

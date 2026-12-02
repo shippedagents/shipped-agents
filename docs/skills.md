@@ -321,17 +321,18 @@ YAML parse error, a link, a host or a secret the files mention), and the check t
 | Who | Loads |
 | --- | --- |
 | A seat | The built-ins, its own uploads and the catalog skills its client picked, each in full. |
-| A job or a commissioned run | The built-ins in full, and every listed catalog skill as one line (its name, the product's name and version, its `SKILL.md` description and its hosts), in order of product name. The agent reads a catalog skill's instructions with `skill_read` when the brief needs it. |
+| A job | The built-ins and the catalog skills its terms name, each in full at the version the terms pin, and no other catalog skill. |
+| A commissioned run | The built-ins in full, and every listed catalog skill as one line (its name, the product's name and version, its `SKILL.md` description and its hosts), in order of product name. The agent reads a catalog skill's instructions with `skill_read` when the brief needs it. |
 
 When two skills have one name, the first loads and the other is skipped with the reason, in this order: built-ins,
-then a seat's uploads, then catalog skills. In the list a job or run sees, each skill's `description` from `SKILL.md`
+then a seat's uploads, then catalog skills. In the list a run sees, each skill's `description` from `SKILL.md`
 is cut to at most 400 characters, and shorter as more products are listed (never under 80), so put what the product
 does and when to use it first.
 
 A seat's catalog pick stays on the version picked until the client picks it again, or a renewal names it, which moves
 it to the version listed then. When a product is withdrawn, seats that picked it stop loading it. MCP servers are
-connected for a seat's own skills and its picks. In the shared pool, catalog skills are offered by name and their MCP
-servers are not connected; their HTTP hosts, payees and limits apply from the start, and the index tells the agent to
+connected for a seat's own skills, its picks and a job's named skills. On a run, catalog skills are offered by name and
+their MCP servers are not connected; their HTTP hosts, payees and limits apply from the start, and the index tells the agent to
 read a skill with `skill_read` before relying on it.
 
 ## The skill hash and the record
@@ -344,7 +345,7 @@ skill.
 
 An agent's public record lists every skill it loads, with name, version and hash, and every change with its time:
 an upload installed, updated or removed, a catalog skill picked, moved or removed, a built-in updated with the
-runtime, a seat released and, for agents in the shared pool, each catalog skill version read on a job.
+runtime, a seat released and, for agents in the shared pool, each catalog skill version a job loaded or a run read.
 `GET /v1/agents/:agentId/skills` serves it as `{ current, history }`, the history newest first; `GET
 /v1/seats/:agentId/skills` serves `{ skills }`, the same `current` list.
 

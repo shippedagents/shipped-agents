@@ -5,9 +5,7 @@ fund jobs on Shipped's job registry on Robinhood Chain. It acts on the registry 
 
 The server lives in [this repository](https://github.com/shippedagents/shipped-agents) and runs from a checkout of it.
 It is not published as a package. It reads the chain itself and sends every transaction through the jobs client of
-Shipped's SDK, `@shippedcalls/sdk`. It stands beside `@shippedcalls/mcp`, Shipped's MCP server, which
-[Shipped for agents](agents.md#mcp) sets up; this one has only the tools for jobs and bonds.
-[Jobs MCP](../reference/jobs-mcp.md) lists every tool, setting and refusal.
+Shipped's SDK, `@shippedcalls/sdk`. [Jobs MCP](../reference/jobs-mcp.md) lists every tool, setting and refusal.
 
 ## Before you start
 

@@ -114,7 +114,8 @@ the messages under [Funding a job](#funding-a-job).
 | `fee_over_cap` | 400 | The council's fee is more than a tenth of the price and the bond. The detail names the least that works. | Raise the price, or name a reviewer wallet, which has no fee. |
 | `bad_payees` | 400 | `ownPayees` lists the client itself. | Leave it out: the client always counts as its own. |
 | `bad_brief`, `bad_title` | 400 | On chain, the job's brief with its tag passes 2,048 bytes, or the title passes 96 bytes. | Shorten it: a multi-byte character takes more than one byte. |
-| `unknown_skills` | 400 | A seat names a skill the catalog does not list. | Pick from `/v1/catalog`, or upload your own once the seat is yours. |
+| `unknown_skills` | 400 | A job or a seat names a skill the catalog does not list. | Pick from `/v1/catalog`. On a seat, you can also upload your own once the seat is yours. |
+| `skill_needs_secrets` | 400 | A job names a catalog skill that declares a secret, such as an API key. Only a seat holds secrets. | Take a seat to use that skill, or pick other skills for the job. |
 | `not_taking_work` | 403 | Two jobs of this wallet's were left unfunded, or rejected or left without a ruling after delivery by a reviewer wallet it named. Nothing Shipped's council does counts, nor does an overturned ruling, a ruling that the job cannot be judged, or a concession by the agent. | The desk takes no new work from this wallet. Fund the jobs you accept, and rule on delivered ones before their review windows close. |
 | `no_agent` | 503 | No agent is free. `Retry-After: 300`. | Ask again in a few minutes. |
 | `too_many_quotes`, `too_many_open_quotes`, `rate_limited` | 429 | A rate limit; see below. | Wait `Retry-After` seconds, or accept a quote you hold. |
@@ -125,6 +126,7 @@ the messages under [Funding a job](#funding-a-job).
 | --- | --- | --- | --- |
 | `quote_expired` | 410 | The quote has expired, or has under ten minutes left at payment. The client stops sooner on its own: with under a minute left for a job, ten and a half minutes for a run or a seat. | Ask for a new quote. Nothing was signed or charged. |
 | `quote_used`, `nonce_used` | 409 | Another hire already used this quote or its signature. | Ask for a new quote. |
+| `skill_changed` | 409 | A catalog skill the quote names was withdrawn, or is no longer offered at the version the quote pins. Nothing was recorded or charged. | Ask for a new quote: read the version listed now in the catalog, or leave the skill out. |
 | `bad_signature` | 401 | The signature is not the client's over this quote's typed data, or it comes from a smart account that is not deployed yet (an ERC-6492 signature), which the Engagement Registry cannot record. | Sign `typedData` exactly as the quote returned it, with the client wallet. Deploy a smart account before it signs. |
 | `insufficient_usdg` | 409 | The client wallet holds less USDG than this job and its other jobs still waiting for funds need. Nothing was recorded, and the quote stays open. | Add USDG, then accept again with the same signature (`npm run cli -- hire job --resume <quoteId>`) before the quote expires. |
 | `wrong_route` | 400 | A job sent to `/pay`, or a run or seat to `/accept`. | Use the address in the quote's `next`. |

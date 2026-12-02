@@ -76,6 +76,12 @@ function help(args: string[]): string {
   return `${run.stdout}${run.stderr}`.trimEnd();
 }
 
+/** What `npm run cli -- --help` prints first: npm's two lines for the script, then the CLI's usage line. */
+function cliRunBlock(): string {
+  const pkg = JSON.parse(readFileSync(at("package.json"), "utf8")) as { name: string; version: string; scripts: { cli: string } };
+  return ["```text", `> ${pkg.name}@${pkg.version} cli`, `> ${pkg.scripts.cli} --help`, "", help([]).split("\n")[0], "…", "```"].join("\n");
+}
+
 function cliBlock(): string {
   const common = help([]).split("Every command also takes:")[1]!.split("\n\nExit codes:")[0]!.trimEnd();
   return CLI_COMMANDS.map(([name, args]) => {
@@ -564,7 +570,7 @@ export async function outputs(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   out.set("docs/openapi.json", `${JSON.stringify(openapi({ publicUrl: DESK }), null, 2)}\n`);
   const page = (file: string, blocks: [string, string][]) => out.set(file, blocks.reduce((text, [name, block]) => splice(text, name, block), readFileSync(at(file), "utf8")));
-  page("docs/reference/cli.md", [["cli", cliBlock()]]);
+  page("docs/reference/cli.md", [["cli-run", cliRunBlock()], ["cli", cliBlock()]]);
   page("docs/reference/configuration.md", [["configuration", configBlock()]]);
   page("docs/reference/errors.md", [["errors", errorsBlock()]]);
   page("docs/skills.md", [["skill-rules", rulesBlock()]]);
