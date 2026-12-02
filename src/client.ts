@@ -166,8 +166,9 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product">) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt">) => {
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
 };
@@ -589,6 +590,7 @@ export function createClient(options: ClientOptions = {}) {
   async function waitFor(taskId: string, { until = (t) => TERMINAL.has(t.state), interval = 4_000, timeout, onProgress, signal }: WaitOptions = {}): Promise<TaskView> {
     const deadline = timeout === undefined ? null : Date.now() + timeout * 1000;
     let last: string | null = null;
+    let lastSaid: string | null = null;
     let pause = interval;
     for (;;) {
       let task: TaskView | null = null;
@@ -601,8 +603,11 @@ export function createClient(options: ClientOptions = {}) {
       if (task) {
         const key = `${task.state}:${task.updatedAt}`;
         if (key !== last) {
-          if (last === null || task.state !== last.split(":")[0]) onProgress?.({ step: "state", detail: describeState(task), task });
+          // A job's payment landing changes what its state means, so a new description is news even in the same state.
+          const said = describeState(task);
+          if (said !== lastSaid) onProgress?.({ step: "state", detail: said, task });
           last = key;
+          lastSaid = said;
           pause = interval;
         } else pause = Math.min(15_000, Math.round(pause * 1.5));
         if (until(task)) return task;

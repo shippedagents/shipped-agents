@@ -506,7 +506,7 @@ npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
 
 ```text
 …
-The job is open. It waits for the client's payment, then for the agent's bond.
+The job holds the client's payment and waits for the agent's bond.
 The report is delivered.
 Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 Product     job

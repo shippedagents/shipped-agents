@@ -98,6 +98,13 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
 
+  // The desk notes the payment once it sees it land; the task stays awaiting_funds until the agent's bond.
+  if (h.store.tasks.get(taskId)!.funded_at === null) h.store.tasks.update(taskId, { funded_at: Math.floor(Date.now() / 1000) });
+  const following = terminal(null);
+  assert.equal(await following.run(["status", taskId, "--wait", "--timeout", "1"]), EXIT.waiting, following.text());
+  assert.match(following.text(), /^The job holds the client's payment and waits for the agent's bond\.$/m);
+  assert.doesNotMatch(following.text(), /waits for the client's payment/, "a funded job's wait does not ask for the payment again");
+
   const { envelope } = await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
   await h.postEvidence(taskId, envelope, "envelope");
 

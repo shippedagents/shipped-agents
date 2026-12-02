@@ -312,7 +312,7 @@ against the agreement, then approve the price in USDG to the registry and call `
 | State | What the client says | What comes next |
 | --- | --- | --- |
 | `opening` | The engagement is being recorded and the job opened. | The desk records your engagement, and the agent opens the job with nothing locked. |
-| `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. | You fund the price, and the agent posts its bond within a minute, or once it has finished other work. |
+| `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. Once your payment lands: "The job holds the client's payment and waits for the agent's bond." | You fund the price, and the agent posts its bond within a minute, or once it has finished other work. |
 | `working` | The agent is working. | The agent delivers its report and posts the report's hash on the job. |
 | `delivered` | The report is delivered. | Your reviewer reads the report and rules. |
 | `paid` | The reviewer accepted the work and the agent was paid. | Nothing: the job is settled. |
@@ -328,7 +328,7 @@ npm run cli -- status 6e4c3c60-0afb-4712-92a4-03abc0149461 --wait
 
 ```text
 …
-The job is open. It waits for the client's payment, then for the agent's bond.
+The job holds the client's payment and waits for the agent's bond.
 The report is delivered.
 Task        6e4c3c60-0afb-4712-92a4-03abc0149461
 Product     job
