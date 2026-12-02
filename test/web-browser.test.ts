@@ -382,7 +382,7 @@ it("seat console states: renew while the seat can continue, take back only a pai
   const seatId = world.store.tasks.get(id)!.agent_id;
   const plan = { text: "Every Monday morning, summarise new partner mail.", days: ["mon"], times: ["08:30"], timeZone: "UTC" };
   const at = Math.floor(Date.now() / 1000);
-  const signature = await client.account.signMessage({ message: seatMessage(seatId, at, hashJson({ action: "schedule.add", ...plan })) });
+  const signature = await client.account.signMessage({ message: seatMessage(seatId, DESK, at, hashJson({ action: "schedule.add", ...plan })) });
   const added = await world.fetcher()(new Request(`${DESK}/v1/seats/${seatId}/schedules`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...plan, at, signature }) }));
   assert.equal(added.status, 201, await added.clone().text());
 
@@ -686,7 +686,7 @@ it("seat usage and billing: the statement from the first bill on and a paid top-
   await page.getByRole("heading", { name: "Renewal" }).waitFor({ timeout: 20_000 });
   assert.equal(await page.getByRole("button", { name: "Cancel renewal" }).count(), 0, "no month is paid ahead, so there is nothing to take back");
   const at = Math.floor(Date.now() / 1000);
-  const cancel = await world.fetcher()(new Request(`${DESK}/v1/seats/${seatId}/renewal/cancel`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ at, signature: await client.account.signMessage({ message: seatMessage(seatId, at, hashJson({ action: "renewal.cancel" })) }) }) }));
+  const cancel = await world.fetcher()(new Request(`${DESK}/v1/seats/${seatId}/renewal/cancel`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ at, signature: await client.account.signMessage({ message: seatMessage(seatId, DESK, at, hashJson({ action: "renewal.cancel" })) }) }) }));
   assert.deepEqual([cancel.status, ((await cancel.json()) as { error: string }).error], [409, "no_renewal"]);
   const after = world.store.seats.live(seatId)!;
   assert.deepEqual([after.state, after.ends_at], ["active", holding.ends_at]);

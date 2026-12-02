@@ -1,9 +1,10 @@
 /**
  * The texts a wallet signs (EIP-191, and EIP-712 for a payee's statements) to read or act on what it holds at the desk.
- * No Node-only import, so a browser client signs exactly what the desk checks.
+ * Each names the desk by its public address, so another desk where the same ids mean something cannot take it. No
+ * Node-only import, so a browser client signs exactly what the desk checks.
  */
-export const readMessage = (taskId: string, at: number) => `Shipped Agents\nRead task ${taskId}\nAt ${at}`;
-export const seatReadMessage = (agentId: string, at: number) => `Shipped Agents\nRead seat ${agentId}\nAt ${at}`;
+export const readMessage = (taskId: string, desk: string, at: number) => `Shipped Agents\nRead task ${taskId}\nDesk ${desk}\nAt ${at}`;
+export const seatReadMessage = (agentId: string, desk: string, at: number) => `Shipped Agents\nRead seat ${agentId}\nDesk ${desk}\nAt ${at}`;
 /** A wallet's list of its own hires on one desk, named by its public address: each nonce is taken once. */
 export const hiresMessage = (wallet: string, desk: string, at: number, nonce: string) => `Shipped Agents\nRead the hires of ${wallet}\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
 /**
@@ -16,10 +17,10 @@ export const SESSION_HOURS = 8;
  * The nonce makes every opening its own message, so each is taken once.
  */
 export const sessionMessage = (agentId: string, desk: string, hours: number, at: number, nonce: string) => `Shipped Agents\nRead seat ${agentId} for ${hours} hours\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
-/** An action on a seat: the seat, the unix time, and a hash of what the action asks for. */
-export const seatMessage = (agentId: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\n${at}\n${contentHash}`;
-/** A product owner's submission, update or withdrawal. */
-export const catalogMessage = (productId: string, at: number, contentHash: string) => `Shipped Agents catalog ${productId}\n${at}\n${contentHash}`;
+/** An action on a seat: the seat, the desk, the unix time, and a hash of what the action asks for. */
+export const seatMessage = (agentId: string, desk: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\nDesk ${desk}\n${at}\n${contentHash}`;
+/** A product owner's submission, update or withdrawal on one desk. */
+export const catalogMessage = (productId: string, desk: string, at: number, contentHash: string) => `Shipped Agents catalog ${productId}\nDesk ${desk}\n${at}\n${contentHash}`;
 
 const payeeDomain = (chainId: number) => ({ name: "Shipped Agents", version: "1", chainId }) as const;
 

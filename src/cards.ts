@@ -244,8 +244,8 @@ The payment is a signed USDG authorization to the desk's till, the wallet \`/v1/
 
   const seatUse = `Once a seat is \`working\`, the wallet that holds it runs it under \`${base}/v1/seats/{agentId}\`.
 
-- **Actions** are signed (EIP-191 \`personal_sign\`) over three lines: \`Shipped Agents seat {agentId}\`, \`at\` (the current unix time) and a content hash, and each signature works once within ten minutes. \`POST /messages\` with \`{ text, at, signature }\` instructs the seat; the content hash is \`0x\` and the SHA-256 of \`text\`. The others hash their content with \`hashJson\` from \`@shippedcalls/sdk\`: \`POST /skills\` with \`{ bundle, at, signature }\` over \`hashJson(bundle)\`; \`POST /skills/catalog\` with \`{ product }\` over \`{ action: "skill.select", product }\`; \`PUT /secrets/{skill}/{NAME}\` with \`{ value }\` over \`{ action: "secret.put", skill, name, value }\`; \`POST /contacts\`, \`/schedules\`, \`/topups\`, \`/renewal/cancel\` and \`/data/delete\` likewise.
-- **Reads** take a read signature over \`Shipped Agents\`, \`Read seat {agentId}\` and \`At {unix seconds}\` in the X-Wallet headers, good for five minutes: \`GET /\` (the seat), \`/messages\` (each message and what came of it), \`/contacts\`, \`/schedules\`, \`/usage\`, \`/notes\`, \`/notes/{name}\` and \`/notebook\` (every note as one Markdown file).
+- **Actions** are signed (EIP-191 \`personal_sign\`) over four lines: \`Shipped Agents seat {agentId}\`, \`Desk ${base}\`, \`at\` (the current unix time) and a content hash, and each signature works once within ten minutes. \`POST /messages\` with \`{ text, at, signature }\` instructs the seat; the content hash is \`0x\` and the SHA-256 of \`text\`. The others hash their content with \`hashJson\` from \`@shippedcalls/sdk\`: \`POST /skills\` with \`{ bundle, at, signature }\` over \`hashJson(bundle)\`; \`POST /skills/catalog\` with \`{ product }\` over \`{ action: "skill.select", product }\`; \`PUT /secrets/{skill}/{NAME}\` with \`{ value }\` over \`{ action: "secret.put", skill, name, value }\`; \`POST /contacts\`, \`/schedules\`, \`/topups\`, \`/renewal/cancel\` and \`/data/delete\` likewise.
+- **Reads** take a read signature over \`Shipped Agents\`, \`Read seat {agentId}\`, \`Desk ${base}\` and \`At {unix seconds}\` in the X-Wallet headers, good for five minutes: \`GET /\` (the seat), \`/messages\` (each message and what came of it), \`/contacts\`, \`/schedules\`, \`/usage\`, \`/notes\`, \`/notes/{name}\` and \`/notebook\` (every note as one Markdown file).
 - **Top-ups** are paid over x402 at the \`pay\` address the order returns, into the till, like a quote.
 
 A skill bundle is \`{ files: [{ path, content }] }\` with base64 content: a \`SKILL.md\` with a name and description, and a \`shipped.json\` that declares the hosts it calls, what it may spend and whom it pays. A secret's value is sealed by the desk and never shown again; the agent's model never sees it.`;
@@ -254,11 +254,11 @@ A skill bundle is \`{ files: [{ path, content }] }\` with base64 content: a \`SK
 
 Set \`visibility\` in the quote request. With \`public\`, anyone with the link reads the report. With \`parties\`, only the client and the reviewer wallet do. A job reviewed by a wallet and a seat are \`parties\` unless you ask otherwise. A commissioned run is \`public\` unless you ask otherwise, since it is made to be shared. A job Shipped's council reviews is always \`public\`: the council reads the report without signing in.
 
-To read a \`parties\` report, sign three lines with the client or reviewer wallet (\`personal_sign\`) and send them in headers. The signature is good for five minutes.
+To read a \`parties\` report, sign four lines with the client or reviewer wallet (\`personal_sign\`) and send them in headers. The third names this desk, and the signature is good here only, for five minutes.
 
 ${fence}js
 const at = Math.floor(Date.now() / 1000);
-const signature = await account.signMessage({ message: \`Shipped Agents\\nRead task \${taskId}\\nAt \${at}\` });
+const signature = await account.signMessage({ message: \`Shipped Agents\\nRead task \${taskId}\\nDesk ${base}\\nAt \${at}\` });
 const report = await fetch(\`${base}/v1/tasks/\${taskId}/report\`, {
   headers: { "x-wallet": account.address, "x-wallet-at": String(at), "x-wallet-signature": signature },
 });

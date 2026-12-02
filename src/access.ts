@@ -143,16 +143,16 @@ export async function signedEngagement(reads: Pick<PublicClient, "getCode" | "ca
  * Lets a report through to one of its parties. `parties` are the client and, for a job, a reviewer wallet. Throws 401
  * when the request is not signed or the signature is stale or wrong, and 403 when the signer is not a party.
  */
-export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { taskId, parties, headers, now }: { taskId: string; parties: readonly Address[]; headers: Headers; now: number }): Promise<Address> {
+export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { taskId, desk, parties, headers, now }: { taskId: string; desk: string; parties: readonly Address[]; headers: Headers; now: number }): Promise<Address> {
   const proof = proofOf(headers);
   // Only a job with a reviewer wallet has a second party: a run's or a seat's report is the client's alone.
   const reviewed = parties.length > 1;
   const readers = reviewed ? "the client and the reviewer" : "the client";
-  const how = `Sign the three lines "Shipped Agents", "Read task ${taskId}" and "At <unix seconds>" with the ${reviewed ? "client or reviewer" : "client"} wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature.`;
+  const how = `Sign the four lines "Shipped Agents", "Read task ${taskId}", "Desk ${desk}" and "At <unix seconds>" with the ${reviewed ? "client or reviewer" : "client"} wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. A client that signs three lines, without the Desk line, needs updating.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only ${readers} can read this report. ${how}`);
   if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
   if (!parties.some((p) => p === proof.address)) throw new DeskError(403, "not_a_party", `Only ${readers} can read this report.`);
-  if (!(await signedBy(reads, proof.address, readMessage(taskId, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match X-Wallet. ${how}`);
+  if (!(await signedBy(reads, proof.address, readMessage(taskId, desk, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match X-Wallet. ${how}`);
   return proof.address;
 }
 
@@ -164,14 +164,14 @@ export const verifier = (reads: Pick<PublicClient, "verifyMessage" | "getCode">)
  * X-Wallet headers, or for a page opened in a browser in the query as `wallet`, `at` and `signature`. Reads are not
  * single-use: a proof works for five minutes, like a report read.
  */
-export async function holderOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { agentId, holder, headers, query, now }: { agentId: string; holder: Address; headers: Headers; query: Record<string, string | undefined>; now: number }): Promise<Address> {
+export async function holderOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { agentId, desk, holder, headers, query, now }: { agentId: string; desk: string; holder: Address; headers: Headers; query: Record<string, string | undefined>; now: number }): Promise<Address> {
   const fromQuery = query.wallet || query.at || query.signature ? new Headers({ "x-wallet": query.wallet ?? "", "x-wallet-at": query.at ?? "", "x-wallet-signature": query.signature ?? "" }) : null;
   const proof = proofOf(fromQuery ?? headers);
-  const how = `Sign the three lines "Shipped Agents", "Read seat ${agentId}" and "At <unix seconds>" with the wallet that holds the seat (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature, or add wallet, at and signature to the address.`;
+  const how = `Sign the four lines "Shipped Agents", "Read seat ${agentId}", "Desk ${desk}" and "At <unix seconds>" with the wallet that holds the seat (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature, or add wallet, at and signature to the address. A client that signs three lines, without the Desk line, needs updating.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only the client who holds this seat can read it. ${how}`);
   if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
   if (proof.address !== getAddress(holder)) throw new DeskError(403, "not_the_holder", "Only the client who holds this seat can read it.");
-  if (!(await signedBy(reads, proof.address, seatReadMessage(agentId, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match the wallet. ${how}`);
+  if (!(await signedBy(reads, proof.address, seatReadMessage(agentId, desk, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match the wallet. ${how}`);
   return proof.address;
 }
 
@@ -209,14 +209,14 @@ export async function signOperator(account: LocalAccount, { desk, method, path, 
   return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-nonce": nonce, "x-wallet-signature": signature };
 }
 
-/** The headers a seat's holder sends to read the seat. */
-export async function signSeatRead(account: LocalAccount, agentId: string, now = Math.floor(Date.now() / 1000)) {
-  const signature = await account.signMessage({ message: seatReadMessage(agentId, now) });
+/** The headers a seat's holder sends to read the seat on the desk at `desk`. */
+export async function signSeatRead(account: LocalAccount, agentId: string, desk: string, now = Math.floor(Date.now() / 1000)) {
+  const signature = await account.signMessage({ message: seatReadMessage(agentId, desk, now) });
   return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-signature": signature };
 }
 
-/** The headers a client or reviewer sends to read a report. */
-export async function signRead(account: LocalAccount, taskId: string, now = Math.floor(Date.now() / 1000)) {
-  const signature = await account.signMessage({ message: readMessage(taskId, now) });
+/** The headers a client or reviewer sends to read a report on the desk at `desk`. */
+export async function signRead(account: LocalAccount, taskId: string, desk: string, now = Math.floor(Date.now() / 1000)) {
+  const signature = await account.signMessage({ message: readMessage(taskId, desk, now) });
   return { "x-wallet": account.address, "x-wallet-at": String(now), "x-wallet-signature": signature };
 }

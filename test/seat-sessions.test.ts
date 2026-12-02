@@ -102,7 +102,7 @@ test("a session ends when the client ends it, when every session is ended, and w
   const b = (await open(client, agentId, now() + 1)).body.token;
   const c = (await open(client, agentId, now() + 2)).body.token;
   const at = now();
-  const all = await d.post(`/v1/seats/${agentId}/sessions/end-all`, { at, signature: await client.signMessage({ message: seatMessage(agentId, at, hashJson({ action: "sessions.end" })) }) });
+  const all = await d.post(`/v1/seats/${agentId}/sessions/end-all`, { at, signature: await client.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, hashJson({ action: "sessions.end" })) }) });
   assert.deepEqual(await all.json(), { ended: 2 });
   for (const t of [b, c]) assert.deepEqual((await get(`/v1/seats/${agentId}/messages`, t)).body?.error, "session_ended");
 
@@ -153,16 +153,16 @@ test("the library reads a seat's lists on one signature, opens a new session whe
   assert.match(signed[0]!, new RegExp(`^Shipped Agents\\nRead seat ${agentId} for 8 hours\\nDesk http://desk\\.test\\nAt \\d+\\nNonce [0-9a-f]{32}$`));
 
   await reader.seat.notes.export(agentId);
-  assert.match(signed[1]!, new RegExp(`^Shipped Agents\\nRead seat ${agentId}\\nAt \\d+$`), "the export signs a proof of its own");
+  assert.match(signed[1]!, new RegExp(`^Shipped Agents\\nRead seat ${agentId}\\nDesk http://desk\\.test\\nAt \\d+$`), "the export signs a proof of its own");
 
   await reader.seat.sessions.end(agentId);
   await reader.seat.results(agentId);
   assert.equal(signed.length, 3, "a new session after the client ended the last one");
   const [token] = [...kept.values()].map((s) => s.token);
   const at = now();
-  await d.post(`/v1/seats/${agentId}/sessions/end-all`, { at, signature: await client.signMessage({ message: seatMessage(agentId, at, hashJson({ action: "sessions.end" })) }) });
+  await d.post(`/v1/seats/${agentId}/sessions/end-all`, { at, signature: await client.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, hashJson({ action: "sessions.end" })) }) });
   await reader.seat.results(agentId);
   assert.equal(signed.length, 4, "a session ended elsewhere is opened again, once");
   assert.notEqual([...kept.values()][0]!.token, token);
-  assert.equal((await d.request(`/v1/seats/${agentId}/messages`, { headers: await signSeatRead(client, agentId) })).status, 200, "a read proof still works without a session");
+  assert.equal((await d.request(`/v1/seats/${agentId}/messages`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) })).status, 200, "a read proof still works without a session");
 });

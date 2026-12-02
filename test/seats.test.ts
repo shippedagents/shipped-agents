@@ -49,7 +49,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const brief = "Answer our partner inbox and keep notes on every thread.";
 const act = async (account: PrivateKeyAccount, agentId: string, contentHash: string) => {
   const at = now();
-  return { at, signature: await account.signMessage({ message: seatMessage(agentId, at, contentHash) }) };
+  return { at, signature: await account.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, contentHash) }) };
 };
 /** Passes of the seats loop and the till's loop, as the desk runs them, until `check` holds. */
 const settled = (check: () => boolean, what: string) =>
@@ -58,7 +58,7 @@ const settled = (check: () => boolean, what: string) =>
     await d.till.push();
     return check();
   }, what);
-const read = async (account: PrivateKeyAccount, agentId: string, path: string) => d.request(path, { headers: await signSeatRead(account, agentId) });
+const read = async (account: PrivateKeyAccount, agentId: string, path: string) => d.request(path, { headers: await signSeatRead(account, agentId, d.config.publicUrl) });
 const send = async (account: PrivateKeyAccount, agentId: string, text: string) => d.post(`/v1/seats/${agentId}/messages`, { text, ...(await act(account, agentId, messageHash(text))) });
 const pay = (account: PrivateKeyAccount, path: string, body?: unknown) => d.payer(account)(`http://desk.test${path}`, { method: "POST", headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
@@ -167,7 +167,7 @@ test("every signed seat action takes effect once, however its signature is spell
   const bundle = toBundle(skillFiles("acme-notes", { publisher: owner.address }));
   const product: ProductInput = { id: "acme-notes", name: "Acme Notes", description: "Acme Notes keeps meeting notes that agents can search.", site: "https://acme-notes.example.com", owner: owner.address, payees: [] };
   const at = now();
-  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
   d.catalog.approve(queued.id);
 
   const upload = toBundle(skillFiles("partner-desk"));
@@ -245,7 +245,7 @@ test("usage warns at 80% of the month's allowance, refuses new messages at the c
   const again = await pay(client, `/v1/seats/${agentId}/topups/${topup.id}/pay`);
   assert.equal(again.status, 200, "paying a top-up again charges nothing");
   assert.equal((await d.request(`/seats/${agentId}/usage`)).status, 401);
-  const proof = await signSeatRead(client, agentId);
+  const proof = await signSeatRead(client, agentId, d.config.publicUrl);
   const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Usage of seat/);
@@ -253,7 +253,7 @@ test("usage warns at 80% of the month's allowance, refuses new messages at the c
 
 test("the usage statement page carries the policy every record page does, for its own stylesheet", async () => {
   const { client, agentId } = await buy();
-  const proof = await signSeatRead(client, agentId);
+  const proof = await signSeatRead(client, agentId, d.config.publicUrl);
   const page = await d.request(`/seats/${agentId}/usage?wallet=${proof["x-wallet"]}&at=${proof["x-wallet-at"]}&signature=${proof["x-wallet-signature"]}`);
   assert.equal(page.status, 200);
   const style = (await page.text()).match(/<style>([\s\S]*?)<\/style>/)![1]!;
@@ -784,7 +784,7 @@ test("a seat quote's catalog skills must be listed, and a pick made at purchase 
   const bundle = toBundle(files);
   const product: ProductInput = { id: "acme-prices", name: "Acme Prices", description: "Acme Prices sells daily closes for tokens and listed stocks.", site: "https://acme-prices.example.com", owner: owner.address, payees: [] };
   const at = now();
-  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
   const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
   const approved = await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) });
   assert.equal(approved.status, 200, await approved.clone().text());
@@ -798,7 +798,7 @@ async function listProduct(id: string) {
   const bundle = toBundle(skillFiles(id, { publisher: owner.address }));
   const product: ProductInput = { id, name: id, description: `${id} sells daily figures agents can read while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: [] };
   const at = now();
-  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, at, submitHash(product, bundle)) }) });
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
   const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
   assert.equal((await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) })).status, 200);
 }

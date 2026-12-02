@@ -55,7 +55,7 @@ export function signatures(db: DatabaseSync, { verify = verifyMessage as Verify,
         if (error instanceof DeskError) throw error;
         return false;
       });
-      if (!ok) throw new HttpError(401, "bad_signature", `The signature is not ${getAddress(signer)}'s over this message. Sign it with that wallet.`);
+      if (!ok) throw new HttpError(401, "bad_signature", `The signature is not ${getAddress(signer)}'s over this message. Sign it with that wallet. The signed message names the desk on its second line, "Desk <the desk's public address>"; a client that leaves it out needs updating.`);
       prune.run(now() - 3600);
       if (used.run(signedKey(signer, message), now()).changes === 0) throw new HttpError(409, "replayed", "This signed request was already used. Sign it again.");
     },

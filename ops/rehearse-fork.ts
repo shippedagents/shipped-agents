@@ -268,7 +268,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(keccak256(stringToBytes(envelope)), posted[0]!.args.contentHash, "the hash on chain is the served envelope's");
       assert.ok(!envelope.includes("The rehearsal ran."), "the envelope carries no body");
       assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 401, "the report needs a party's signature");
-      const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId) });
+      const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, API) });
       assert.equal(party.status, 200);
       assert.deepEqual(checkReport(await party.text(), envelope), [], "the report the reviewer read is the one the envelope describes");
 
@@ -1238,7 +1238,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       ]);
       const product = { id: name, name: "Acme Prices", description: "Acme Prices sells daily closes for tokens and listed stocks.", site: "https://acme-prices.example", owner: owner.address, payees: [] as Address[] };
       const submittedAt = nowS();
-      const submission = (await call("/v1/catalog/submissions", { product, bundle: productBundle, at: submittedAt, signature: await owner.signMessage({ message: catalogMessage(product.id, submittedAt, submitHash(product, productBundle)) }) })) as { id: string };
+      const submission = (await call("/v1/catalog/submissions", { product, bundle: productBundle, at: submittedAt, signature: await owner.signMessage({ message: catalogMessage(product.id, API, submittedAt, submitHash(product, productBundle)) }) })) as { id: string };
       const approvePath = `/v1/ops/catalog/submissions/${submission.id}/approve`;
       await call(approvePath, {}, await signOperator(operator, { desk: API, method: "POST", path: approvePath, body: "{}" }));
       await call(`/v1/seats/${seatId}/skills/catalog`, { product: name, ...(await seat.signed(hashJson({ action: "skill.select", product: name }))) });
@@ -1636,9 +1636,9 @@ async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner i
   if (funded) await treasury();
   const signed = async (hash: string) => {
     const at = nowS();
-    return { at, signature: await holder.signMessage({ message: seatMessage(seatId, at, hash) }) };
+    return { at, signature: await holder.signMessage({ message: seatMessage(seatId, API, at, hash) }) };
   };
-  const read = async (route: string) => call(route, undefined, await signSeatRead(holder, seatId));
+  const read = async (route: string) => call(route, undefined, await signSeatRead(holder, seatId, API));
   const message = async (text: string) => (await call(`/v1/seats/${seatId}/messages`, { text, ...(await signed(messageHash(text))) })) as { taskId: string; warnings: string[] };
   const result = async (id: string) => {
     await drive(id, "delivered", "the seat's message");

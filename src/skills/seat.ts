@@ -310,6 +310,8 @@ export const skillRecord = (skills: SeatSkills) => (agentId: string) => skills.r
 export interface SeatSkillRoutes {
   skills: SeatSkills;
   db: DatabaseSync;
+  /** The desk's public address, which every action names. */
+  desk: string;
   /** The wallet that holds the seat now. Throw an error with status and code when nobody does. */
   seatClient: (agentId: string) => Promise<Address>;
   verify?: Verify;
@@ -323,11 +325,11 @@ export interface SeatSkillRoutes {
  * - `POST /v1/seats/:agentId/skills/:name/remove` `{ at, signature }` over `hashJson({ action: "skill.remove", name })`
  * Public: `GET /v1/seats/:agentId/skills` (what the seat loads) and `GET /v1/agents/:agentId/skills` (the record).
  */
-export function mountSeatSkills(app: Hono, { skills, db, seatClient, verify, now }: SeatSkillRoutes) {
+export function mountSeatSkills(app: Hono, { skills, db, desk, seatClient, verify, now }: SeatSkillRoutes) {
   const signed = signatures(db, { verify, now });
   const authorize = async (agentId: string, at: number, signature: string, contentHash: string) => {
     if (!/^\d+$/.test(agentId)) throw new HttpError(404, "no_seat", "No seat has that id.");
-    await signed.check(await seatClient(agentId), seatMessage(agentId, at, contentHash), at, signature);
+    await signed.check(await seatClient(agentId), seatMessage(agentId, desk, at, contentHash), at, signature);
   };
   const fail = (c: Parameters<typeof answer>[0], error: unknown) => {
     if (error instanceof SeatSkillError) return c.json({ error: error.code, detail: error.message, ...(error.problems.length ? { problems: error.problems } : {}) }, error.status as 400);

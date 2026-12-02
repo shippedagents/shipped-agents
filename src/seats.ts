@@ -182,7 +182,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
   async function act(agentId: string, h: HoldingRow, body: { at: number; signature: string }, contentHash: string) {
     try {
-      await signed.check(getAddress(h.client as Address), seatMessage(agentId, body.at, contentHash), body.at, body.signature);
+      await signed.check(getAddress(h.client as Address), seatMessage(agentId, config.publicUrl, body.at, contentHash), body.at, body.signature);
     } catch (error) {
       if (error instanceof HttpError) throw new DeskError(error.status, error.code, error.message);
       throw error;
@@ -317,7 +317,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       sessions.check(token, h);
       return h;
     }
-    await holderOf(reads, { agentId, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: c.req.query(), now: now() });
+    await holderOf(reads, { agentId, desk: config.publicUrl, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: c.req.query(), now: now() });
     return h;
   };
   const parse = <T>(schema: z.ZodType<T>, value: unknown, shape: string): T => {
@@ -374,9 +374,9 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const { holding: h, period } = current(agentId);
       if (Math.abs(now() - body.at) > FRESH) throw new DeskError(401, "stale", "The signed time is more than ten minutes off. Sign again with the current time.");
       const holder = getAddress(h.client as Address);
-      const message = seatMessage(agentId, body.at, messageHash(body.text));
+      const message = seatMessage(agentId, config.publicUrl, body.at, messageHash(body.text));
       if (!(await verifier(reads)({ address: holder, message, signature: body.signature as `0x${string}` }))) {
-        throw new DeskError(401, "bad_signature", "The signature is not the seat client's over this message and time.");
+        throw new DeskError(401, "bad_signature", `The signature is not the seat client's over this message, desk and time. The signed message names this desk on its second line, "Desk ${config.publicUrl}"; a client that leaves it out needs updating.`);
       }
       // What was signed is the message's id, so a replay in any spelling of the signature is refused by the unique key, and answered with the task.
       const key = `msg:${signedKey(holder, message)}`;

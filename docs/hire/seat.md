@@ -129,8 +129,8 @@ first month is 30 days plus whatever was left of that hour.
 
 ## Read the seat
 
-Everything a seat holds is read with a signature from the wallet that holds it: the three lines `Shipped Agents`,
-`Read seat <agentId>` and `At <unix seconds>`, signed with `personal_sign`. A read signature grants nothing else and
+Everything a seat holds is read with a signature from the wallet that holds it: the four lines `Shipped Agents`,
+`Read seat <agentId>`, `Desk <publicUrl>` and `At <unix seconds>`, signed with `personal_sign`. A read signature grants nothing else and
 works for five minutes. The CLI signs one for each command; the web app signs one when you choose **Sign and open
 the console** and reuses it for about four and a half minutes, then shows **Updates paused** with **Sign and
 refresh**. [Signatures and authentication](../reference/authentication.md#seats) gives the exact formats.
@@ -192,8 +192,8 @@ const seat = await shipped.seat.status(seatId);
 
 A message is one instruction, 1 to 10,000 characters. It becomes a task of its own that the agent works on at once,
 and it counts against the month's allowances. Each message's run stops after two hours unless the desk sets another
-limit. Sending signs `Shipped Agents seat <agentId>`, the unix time and
-`0x` plus the SHA-256 of the text, on three lines. The signed time must be within ten minutes of the desk's clock,
+limit. Sending signs `Shipped Agents seat <agentId>`, `Desk <publicUrl>`, the unix time and
+`0x` plus the SHA-256 of the text, on four lines. The signed time must be within ten minutes of the desk's clock,
 and each signature is accepted once.
 
 <!-- tabs -->

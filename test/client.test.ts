@@ -106,7 +106,7 @@ test("a desk that names another desk's address gets nothing signed that could be
   const store = { get: (k: string) => (sessions.get(k) as never) ?? null, set: (k: string, v: unknown) => void sessions.set(k, v) };
   const lookalike = createClient({ desk: "https://evil.example", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000", seatSessions: store });
   const refusal = "The desk at https://evil.example names itself https://desk.test, so what you sign here could be used there. Nothing was signed.";
-  for (const attempt of [() => lookalike.seat.sessions.open("12"), () => lookalike.hires(), () => lookalike.catalog.signPayee("acme", reviewer), () => lookalike.catalog.releasePayee("acme"), () => lookalike.hireJob(jobOf(signer.address))]) {
+  for (const attempt of [() => lookalike.seat.sessions.open("12"), () => lookalike.hires(), () => lookalike.catalog.signPayee("acme", reviewer), () => lookalike.catalog.releasePayee("acme"), () => lookalike.hireJob(jobOf(signer.address)), () => lookalike.seat.notes.export("12"), () => lookalike.seat.message("12", "Send the notes."), () => lookalike.seat.secrets.list("12"), () => lookalike.catalog.withdraw("acme")]) {
     await assert.rejects(attempt(), (e: unknown) => e instanceof CheckFailed && e.check === "desk" && e.message === refusal);
   }
   assert.equal(signer.signed.length, 0);
@@ -118,10 +118,14 @@ test("a desk that names another desk's address gets nothing signed that could be
   await assert.rejects(wrongPin.hires(), (e: unknown) => e instanceof CheckFailed && e.message === "The desk at https://desk.test names itself https://desk.test, not the https://other.example you pinned, so what you sign here could be used there. Nothing was signed.");
 
   assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8642/"), true, "every name of this machine is one host");
-  assert.equal(sameDesk("http://[::1]:8642", "http://desk.localhost:8642"), true);
+  assert.equal(sameDesk("http://[::1]:8642", "http://localhost:8642"), true);
+  assert.equal(sameDesk("http://desk.localhost:8642", "http://localhost:8642"), false, "no other .localhost name counts as this machine");
   assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8643"), false);
   assert.equal(sameDesk("https://desk.test", "http://desk.test"), false);
   assert.equal(sameDesk("https://desk.test", "https://desk.test.evil.example"), false);
+  assert.equal(sameDesk("https://gw.example/desk-b", "https://gw.example/desk-a"), false, "two desks behind one gateway are two desks");
+  assert.equal(sameDesk("https://gw.example/desk-a/", "https://gw.example/desk-a"), true);
+  assert.equal(sameDesk("https://gw.example/desk-a", "https://gw.example"), false);
 });
 
 test("shows the confirm callback what will be signed and paid, and stops when it says no", async () => {

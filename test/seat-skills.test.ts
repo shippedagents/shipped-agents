@@ -44,7 +44,7 @@ async function listed(catalog: ReturnType<typeof openCatalog>, owner: PrivateKey
   const product: ProductInput = { id, name: id.toUpperCase(), description: `${id} is a product agents can use while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: options.payees ?? [] };
   clock += 1;
   const at = clock;
-  const queued = await catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, at, submitHash(product, bundle)) }) });
+  const queued = await catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, "https://desk.test", at, submitHash(product, bundle)) }) });
   return catalog.approve(queued.id);
 }
 
@@ -98,7 +98,7 @@ test("a pick stays on the version picked until the client moves it, and a withdr
   assert.match(skills.load(seat).prompt, /VERSION-TWO/);
 
   clock += 1;
-  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
+  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", "https://desk.test", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
   const loaded = skills.load(seat);
   assert.doesNotMatch(loaded.prompt, /VERSION-TWO/);
   assert.deepEqual(loaded.skipped, [{ name: "acme", reason: "Its publisher withdrew it from the catalog, so it no longer loads." }]);
@@ -161,7 +161,7 @@ test("a job loads exactly the catalog skills its terms name, at their versions a
   assert.deepEqual(skills.load(job).active.filter((s) => !s.builtIn).map((s) => s.mode), ["index", "index"], "terms from before jobs named skills read the index as before");
 
   clock += 1;
-  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
+  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", "https://desk.test", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
   const agreed = skills.load(job, terms);
   assert.match(agreed.prompt, /ACME-ONE/, "a job whose agent is working keeps the version its terms name");
   assert.deepEqual(agreed.skipped, []);
@@ -176,7 +176,7 @@ test("a seat paid before its pick was withdrawn records the pick, then does not 
   await listed(catalog, owner, "acme", { body: "ACME-ONE" });
   const pin = pinOf(catalog, "acme", 1);
   clock += 1;
-  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
+  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", "https://desk.test", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
   skills.adopt("8", [pin]);
   assert.deepEqual(skills.list("8").catalog.map((c) => [c.name, c.version, c.loads]), [["acme", 1, false]], "listed on the seat, not loading");
   assert.deepEqual(skills.record("8").history.filter((r) => r.action === "selected").map((r) => [r.name, r.productVersion]), [["acme", 1]], "and on its record");
@@ -260,8 +260,8 @@ test("the seat's skill routes take the seat client's signature and serve the pub
   const { db, catalog, skills } = setup();
   await listed(catalog, owner, "acme");
   const app = new Hono();
-  mountSeatSkills(app, { skills, db, seatClient: async () => client.address, now });
-  const sign = async (hash: string, signer = client) => ({ at: clock, signature: await signer.signMessage({ message: seatMessage("7", clock, hash) }) });
+  mountSeatSkills(app, { skills, db, desk: "https://desk.test", seatClient: async () => client.address, now });
+  const sign = async (hash: string, signer = client) => ({ at: clock, signature: await signer.signMessage({ message: seatMessage("7", "https://desk.test", clock, hash) }) });
   const post = (path: string, payload: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
 
   const bundle = toBundle(entries("mine"));

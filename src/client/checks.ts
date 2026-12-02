@@ -22,17 +22,20 @@ export interface Facts {
   config: DeskConfig;
 }
 
+// Only these: a resolver may send another .localhost name to the network.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const host = (url: URL) => (LOOPBACK.has(url.hostname) || url.hostname.endsWith(".localhost") ? "loopback" : url.hostname);
+const host = (url: URL) => (LOOPBACK.has(url.hostname) ? "loopback" : url.hostname);
+const path = (url: URL) => url.pathname.replace(/\/+$/, "");
 
 /**
- * Whether two addresses are one desk: the same scheme, host and port. Every name of this machine counts as one host,
- * so a development desk that names itself localhost is the desk reached at 127.0.0.1.
+ * Whether two addresses are one desk: the same scheme, host, port and path. The path counts because one gateway can
+ * serve several desks, each under its own. Every name of this machine counts as one host, so a development desk that
+ * names itself localhost is the desk reached at 127.0.0.1.
  */
 export function sameDesk(a: string, b: string): boolean {
   if (!URL.canParse(a) || !URL.canParse(b)) return false;
   const [x, y] = [new URL(a), new URL(b)];
-  return x.protocol === y.protocol && x.port === y.port && host(x) === host(y);
+  return x.protocol === y.protocol && x.port === y.port && host(x) === host(y) && path(x) === path(y);
 }
 
 /** Seconds a quote must still be open for each step: the desk itself refuses to take a payment in its last ten minutes. */

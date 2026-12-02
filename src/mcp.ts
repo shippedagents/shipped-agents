@@ -53,7 +53,7 @@ const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 h
 const taskId = z.uuid().describe("The task id: hiring returns it, and every task has one.");
 const agentId = z.string().regex(/^\d+$/, "a decimal agent id").describe("The agent's number, such as 12. A seat's id is its agent's id.");
 
-const READ_PROOF = `personal_sign over the three lines "Shipped Agents", "Read task <taskId>", "At <unix seconds>", passed as wallet, at and signature`;
+const READ_PROOF = `personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature`;
 const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
 const VERDICT = "verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. With allowUnattested, a development runtime's failed enclave check leaves verdict.ok true: it stays failed in verdict.checks and verdict.warnings says it was allowed. Items in verdict.notChecked were not checked and did not pass.";
 

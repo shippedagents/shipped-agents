@@ -231,7 +231,7 @@ test("what comes back is scrubbed of the secret in every common encoding, errors
 });
 
 test("the seat message is the one src/seats.ts signs", () => {
-  assert.equal(seatMessage("7", 123, "0xabc"), seatsMessage("7", 123, "0xabc"));
+  assert.equal(seatMessage("7", "https://desk.test", 123, "0xabc"), seatsMessage("7", "https://desk.test", 123, "0xabc"));
 });
 
 test("the client's secret routes need the seat client's fresh signature, once, and never return a value", async () => {
@@ -239,8 +239,8 @@ test("the client's secret routes need the seat client's fresh signature, once, a
   const stranger = privateKeyToAccount(generatePrivateKey());
   const app = new Hono();
   const v = vault(dir(), seal, { now });
-  mountSecrets(app, { vault: v, db: new DatabaseSync(":memory:"), seatClient: async (agentId) => (agentId === "7" ? client.address : Promise.reject(Object.assign(new Error("No active seat has that id."), { status: 404, code: "no_seat" }))), now });
-  const sign = async (signer = client, action: Record<string, unknown>, at = clock, agentId = "7") => ({ at, signature: await signer.signMessage({ message: seatMessage(agentId, at, hashJson(action)) }) });
+  mountSecrets(app, { vault: v, db: new DatabaseSync(":memory:"), desk: "https://desk.test", seatClient: async (agentId) => (agentId === "7" ? client.address : Promise.reject(Object.assign(new Error("No active seat has that id."), { status: 404, code: "no_seat" }))), now });
+  const sign = async (signer = client, action: Record<string, unknown>, at = clock, agentId = "7") => ({ at, signature: await signer.signMessage({ message: seatMessage(agentId, "https://desk.test", at, hashJson(action)) }) });
   const call = (method: string, path: string, body: unknown) => app.request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
   const put = { action: "secret.put", skill: "acme", name: "ACME_KEY", value: KEY };

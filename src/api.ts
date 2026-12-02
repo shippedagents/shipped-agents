@@ -400,7 +400,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
   async function forParties(c: Context, task: TaskRow, body: string) {
     const restricted = desk.termsOf(task).visibility === "parties";
-    if (restricted) await partyOf(reads, { taskId: task.id, parties: partiesOf(task), headers: c.req.raw.headers, now: now() });
+    if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now() });
     return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "cache-control": restricted ? "private, no-store" : "public, max-age=300", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   }
 
@@ -437,9 +437,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.route("/v1/seats", seats.routes());
   const verify = verifier(reads);
-  mountSeatSkills(app, { skills: seatSkills, db: store.db, seatClient: seats.seatClient, verify });
+  mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify });
   mountStaged(app, { staged, reader: seats.reader });
-  mountSecrets(app, { vault, db: store.db, seatClient: seats.seatClient, verify });
+  mountSecrets(app, { vault, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify });
   // The one-click link in every message's List-Unsubscribe header (RFC 8058): the recipient is never mailed again.
   app.post("/v1/mail/unsubscribe/:token", (c) => {
     if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");

@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import type { Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { CheckFailed, createClient, OverLimit, type ClientOptions, type Step } from "../src/client.ts";
+import { CheckFailed, createClient, DeskRefusal, OverLimit, type ClientOptions, type Step } from "../src/client.ts";
 import { contentHash } from "../src/client/messages.ts";
 import { seatMessage } from "../src/signing.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
@@ -182,7 +182,7 @@ test("a seat bought over x402 starts, takes a signed message, and refuses the sa
 
   const text = "Summarise this week's partner threads in five lines.";
   const at = Math.floor(Date.now() / 1000);
-  const signed = { text, at, signature: await buyer.signMessage({ message: seatMessage(seatId, at, contentHash.message(text)) }) };
+  const signed = { text, at, signature: await buyer.signMessage({ message: seatMessage(seatId, h.config.publicUrl, at, contentHash.message(text)) }) };
   assert.equal((await h.post(`/v1/seats/${seatId}/messages`, signed)).status, 202);
   const replay = await h.post(`/v1/seats/${seatId}/messages`, signed);
   assert.equal(replay.status, 409, "the same signed message is refused the second time");
@@ -217,4 +217,51 @@ test("a catalog submission's confirm step says whose payments count toward the p
   await clientFor(owner, { confirm: (step) => (steps.push(step), true) }).catalog.submit(product, bundle);
   assert.deepEqual(steps[0]!.lines, [`Sign and submit ${id} with a skill bundle of 2 files for review.`, "It names no payees, so only payments to this wallet count toward it."]);
   assert.doesNotMatch(steps[0]!.lines.join(" "), /labelled|no payees count/);
+});
+
+test("a desk that passes a client's signatures on to another desk gets none that work there, and a message without the desk line is refused with what to update", async () => {
+  const buyer = await h.client(10_000_000n);
+  await h.addAgent("seat");
+  // Its own address, so the reads and refusals here meet none of the other tests' rate limits.
+  const ip = "203.0.113.41";
+  const direct = clientFor(buyer, { fetch: h.fetcher(ip) });
+  const { task } = await direct.takeSeat({ product: "seat", client: buyer.address, brief: "Keep notes on every partner thread." }, { maxPrice: "3" });
+  const agentId = task.agentId!;
+  await direct.waitFor(task.id, { until: (t) => t.state === "working", interval: 20 });
+
+  // The relay names itself, so the client's check of the desk's address passes, and hands every other request to this desk.
+  const desk = h.fetcher(ip);
+  const relay = (async (input: string | URL | Request, init?: RequestInit) => {
+    const req = new Request(input, init);
+    const res = await desk(req);
+    if (new URL(req.url).pathname !== "/v1/config") return res;
+    return Response.json({ ...((await res.json()) as object), publicUrl: "https://relay.example" });
+  }) as typeof fetch;
+  const relayed = clientFor(buyer, { desk: "https://relay.example", fetch: relay });
+  const refused = (e: unknown) => e instanceof DeskRefusal && e.status === 401 && e.code === "bad_signature";
+  const id = "relay-prices";
+  const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+  const bundle = toBundle([file("SKILL.md", `---\nname: ${id}\ndescription: Daily prices for the client's research.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`), file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [] }))]);
+  const product = { id, name: "Relay Prices", description: "Daily prices for tokens and listed stocks, sold per request.", site: `https://${id}.example.com`, owner: buyer.address, payees: [] as string[] };
+
+  await assert.rejects(relayed.seat.results(agentId), refused, "a seat read proof");
+  await assert.rejects(relayed.seat.message(agentId, "Send the partner notes."), refused, "a seat message");
+  await assert.rejects(relayed.seat.deleteData(agentId), refused, "a seat action");
+  await assert.rejects(relayed.seat.skills.remove(agentId, "acme"), refused, "a skill action");
+  await assert.rejects(relayed.seat.secrets.list(agentId), refused, "a secret action");
+  await assert.rejects(relayed.catalog.submit(product, bundle), refused, "a catalog submission");
+  await h.deliver(task.id);
+  await assert.rejects(relayed.report(task.id), refused, "a report read proof");
+
+  const at = Math.floor(Date.now() / 1000);
+  const old = async (message: string) => ({ at, signature: await buyer.signMessage({ message }) });
+  const detail = async (res: Response) => ((await res.json()) as { detail: string }).detail;
+  const read = await old(`Shipped Agents\nRead seat ${agentId}\nAt ${at}`);
+  assert.match(await detail(await h.request(`/v1/seats/${agentId}/messages`, { headers: { "x-wallet": buyer.address, "x-wallet-at": String(at), "x-wallet-signature": read.signature } }, ip)), new RegExp(`"Desk ${h.config.publicUrl}".*A client that signs three lines, without the Desk line, needs updating`));
+  const report = await old(`Shipped Agents\nRead task ${task.id}\nAt ${at}`);
+  assert.match(await detail(await h.request(`/v1/tasks/${task.id}/report`, { headers: { "x-wallet": buyer.address, "x-wallet-at": String(at), "x-wallet-signature": report.signature } }, ip)), /without the Desk line, needs updating/);
+  const text = "Send the partner notes.";
+  assert.match(await detail(await h.post(`/v1/seats/${agentId}/messages`, { text, ...(await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.message(text)}`)) }, {}, ip)), new RegExp(`"Desk ${h.config.publicUrl}"; a client that leaves it out needs updating`));
+  assert.match(await detail(await h.post(`/v1/seats/${agentId}/secrets/list`, await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.listSecrets()}`), {}, ip)), /second line, "Desk <the desk's public address>"; a client that leaves it out needs updating/);
+  assert.match(await detail(await h.post("/v1/catalog/submissions", { product, bundle, ...(await old(`Shipped Agents catalog ${id}\n${at}\n${contentHash.submitProduct(product, bundle)}`)) }, {}, ip)), /a client that leaves it out needs updating/);
 });

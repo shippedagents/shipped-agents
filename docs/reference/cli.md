@@ -72,6 +72,7 @@ reads these from the environment when the flag is left out:
 | `SHIPPED_AGENTS_RPC` | `--rpc` | A Robinhood Chain RPC. Public endpoints by default. |
 | `SHIPPED_AGENTS_REGISTRY` | `--registry` | Pins the Engagement Registry; a desk that publishes another is refused. |
 | `SHIPPED_AGENTS_TILL` | `--till` | Pins the till x402 payments go to. |
+| `SHIPPED_AGENTS_PUBLIC_URL` | | The address the desk names itself by, when you reach it through another, such as a gateway you run. What the wallet signs names the desk, so nothing is signed unless the desk names this address, or `SHIPPED_AGENTS_URL` when this is not set. Set it only from your own configuration, never from what a desk or a link gives you. |
 | `SHIPPED_AGENTS_CHAIN_ID` | | The chain the desk must be on. 4663 by default. |
 | `SHIPPED_AGENTS_KEY`, `SHIPPED_AGENTS_KEYSTORE`, `SHIPPED_AGENTS_PASSPHRASE` | `--keystore` | The wallet, as above. |
 | `SHIPPED_AGENTS_HOME` | | Where saved hires go. `~/.shipped-agents` by default. |

@@ -34,7 +34,7 @@ async function list(id: string, { version = "1.0.0", secrets = [] as string[] } 
   ]);
   const product: ProductInput = { id, name: id, description: `${id} sells daily figures agents can read while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: [] };
   const at = now();
-  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, at, submitHash(product, bundle)) }) });
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
   const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
   const res = await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) });
   assert.equal(res.status, 200, await res.clone().text());
@@ -43,7 +43,7 @@ async function list(id: string, { version = "1.0.0", secrets = [] as string[] } 
 async function withdraw(id: string) {
   const owner = owners.get(id)!;
   const at = now();
-  await d.catalog.withdraw(id, { at, signature: await owner.signMessage({ message: catalogMessage(id, at, hashJson({ action: "catalog.withdraw", product: id })) }) });
+  await d.catalog.withdraw(id, { at, signature: await owner.signMessage({ message: catalogMessage(id, d.config.publicUrl, at, hashJson({ action: "catalog.withdraw", product: id })) }) });
 }
 
 test("a job's quote names its catalog skills at the versions listed, each with its skill hash, and a run's takes none", async () => {

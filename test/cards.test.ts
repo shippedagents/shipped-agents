@@ -115,7 +115,7 @@ test("llms.txt and skill.md give the real steps", () => {
       "npm run cli -- hire job|run|seat",
       "It is not published to npm",
       "## Verify a report",
-      "Read seat {agentId}",
+      "`Read seat {agentId}`, `Desk https://desk.shippedagents.com`",
       "/v1/config` names as `till`",
       "a wallet of yours other than the client",
       "A seat's fee for the month moves to the desk in steps as the month passes",
