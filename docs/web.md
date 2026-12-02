@@ -286,11 +286,14 @@ seconds of its five. Background refreshes never open the wallet: they wait for a
 
 The quickest full setup is the test world: anvil, the desk with the till and x402, a wallet injected into the page.
 The flows drive Playwright's Chromium, so install it once with `npx playwright-core install chromium` (add
-`--with-deps` on Linux). Without it every flow is skipped and the command still passes.
+`--with-deps` on Linux). Without it every flow is skipped and the command still passes. `WEB_BROWSER=webkit` or
+`WEB_BROWSER=firefox` runs the same flows in that engine, installed the same way (`npx playwright-core install webkit`);
+CI runs all three.
 
 ```sh
 node ops/build-web.ts
 node --test test/web-browser.test.ts            # the flows, headless
+WEB_BROWSER=webkit node --test test/web-browser.test.ts
 node test/web-screens.ts ../web-screens         # every screen at 1440 and 390 px, with its words
 ```
 
@@ -350,5 +353,6 @@ of the build it serves.
   `index.html` has no inline code and pins its files, the policy forbids inline script, eval and foreign origins, the
   mount serves the right paths with the right headers and leaves the desk's own alone.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
-- `test/web-browser.test.ts`: the flows in Chromium against the desk on anvil, each hire started from the build sheet.
+- `test/web-browser.test.ts`: the flows in Chromium, WebKit and Firefox against the desk on anvil, each hire started
+  from the build sheet.
   Skipped when Playwright's Chromium is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

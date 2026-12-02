@@ -13,7 +13,7 @@ import { mountWebapp } from "../src/webapp.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
 /**
- * The desk world with the web app mounted, a Chromium from Playwright's cache, and an EIP-1193 wallet injected into
+ * The desk world with the web app mounted, a browser from Playwright's cache, and an EIP-1193 wallet injected into
  * the page that signs with a viem local account and reads anvil. Pages load from http://desk.test, answered in
  * process by the desk's own app, so the policy and headers are the desk's.
  */
@@ -38,7 +38,17 @@ export interface JobCall {
   args: unknown[];
 }
 
-/** Playwright's Chromium from the local cache (npx playwright-core install chromium), or null when it is not there. */
+/** The engine the browser tests run in: Chromium, or WebKit or Firefox with WEB_BROWSER=webkit or firefox. */
+export const ENGINE = (() => {
+  const name = process.env.WEB_BROWSER || "chromium";
+  if (name !== "chromium" && name !== "webkit" && name !== "firefox") throw new Error(`WEB_BROWSER is ${name}; use chromium, webkit or firefox.`);
+  return name;
+})();
+
+/** Why a browser test skips when the engine is not in Playwright's cache. */
+export const MISSING = `Playwright's ${ENGINE} is not in the local cache (npx playwright-core install ${ENGINE})`;
+
+/** Playwright's browser for ENGINE from the local cache, or null when it is not there. */
 export async function launch(): Promise<Browser | null> {
   let pw: typeof import("playwright-core");
   try {
@@ -46,8 +56,8 @@ export async function launch(): Promise<Browser | null> {
   } catch {
     return null;
   }
-  if (!existsSync(pw.chromium.executablePath())) return null;
-  return pw.chromium.launch({ headless: true });
+  if (!existsSync(pw[ENGINE].executablePath())) return null;
+  return pw[ENGINE].launch({ headless: true });
 }
 
 const PROVIDER = `(() => {
@@ -202,7 +212,9 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     // The browser logs every non-2xx response; a 402 before an x402 payment and a 404 for evidence a dev desk lacks are expected.
     page.on("console", (message) => {
       const text = message.text();
-      if (message.type() === "error" && !text.startsWith("Failed to load resource") && !text.includes("Cross-Origin-Opener-Policy")) problems.push(`console: ${text}`);
+      // Firefox reports a font load cut short by the next page as an error (NS_BINDING_ABORTED); the page lost nothing.
+      const cut = text.includes("downloadable font: download failed") && text.includes("status=2152398850");
+      if (message.type() === "error" && !text.startsWith("Failed to load resource") && !text.includes("Cross-Origin-Opener-Policy") && !cut) problems.push(`console: ${text}`);
     });
     await page.route("http://desk.test/**", async (route) => {
       const request = route.request();

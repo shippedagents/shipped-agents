@@ -8,12 +8,12 @@ import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { KIT, until } from "./desk-world.ts";
-import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
+import { launch, MISSING, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
- * Real flows in Chromium against the desk on anvil: the page signs with an injected EIP-1193 wallet backed by a
- * local account, pays over x402 into the desk's till, and checks reports in the page. Skipped when Playwright's
- * Chromium is not in the local cache.
+ * Real flows against the desk on anvil, in Chromium, or in WebKit or Firefox with WEB_BROWSER: the page signs with an
+ * injected EIP-1193 wallet backed by a local account, pays over x402 into the desk's till, and checks reports in the
+ * page. Skipped when Playwright's browser is not in the local cache.
  */
 const browser = await launch();
 let world: WebWorld;
@@ -29,7 +29,7 @@ after(async () => {
 
 /** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
 const it = (name: string, run: () => Promise<void>) =>
-  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache (npx playwright-core install chromium)", timeout: 120_000 }, async () => {
+  test(name, { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
     try {
       await run();
     } catch (error) {
