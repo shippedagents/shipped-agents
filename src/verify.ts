@@ -52,7 +52,7 @@ export interface Verification {
   /** What the evidence does not measure at all. */
   uncovered: Check[];
   quote: QuoteVerdict | null;
-  engagements: { id: string; client: Address; provider: Address; start: number; end: number | null; openedAt: number; active: boolean; termsHash: Hash }[];
+  engagements: { id: string; client: Address; provider: Address; start: number; end: number | null; openedAt: number; active: boolean; ended: boolean; termsHash: Hash }[];
   /** Names of the checks that failed. Empty exactly when `ok`. */
   failures: string[];
   warnings: string[];
@@ -157,6 +157,7 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
     end: e.end === 0n ? null : Number(e.end),
     openedAt: Number(e.openedAt),
     active: Number(e.start) <= now && (e.end === 0n || now < Number(e.end)),
+    ended: e.end !== 0n && Number(e.end) <= now,
     termsHash: e.termsHash,
   }));
 
@@ -369,7 +370,12 @@ export interface SkillCheck {
   kind: SkillLine["kind"];
   name: string;
   skillHash: Hash;
-  status: "checked" | "mismatched" | "unchecked";
+  /**
+   * `not run` and `not loaded` are what an ended hire with no load shows, and neither holds a check back: a job ended
+   * without loading did no work, since a job works only with every skill its terms name; a seat month's client may
+   * also have changed a skill of its own first.
+   */
+  status: "checked" | "mismatched" | "unchecked" | "not run" | "not loaded";
   detail: string;
 }
 
@@ -681,7 +687,10 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
       if (exact) result(hire, exact.n < covered ? "checked" : "unchecked", exact.n < covered ? `Line ${exact.n} records it loaded at the hash its terms name, and the latest checkpoint covers it.` : `Line ${exact.n} records it at the hash its terms name, after the latest checkpoint, so no checkpoint covers it yet.`);
       else if (same.length) result(hire, "mismatched", `Line ${same[0]!.n} records it at ${same[0]!.skillHash}, and the terms name ${want.skillHash}.`);
       else if (since !== null && e.openedAt < since) result(hire, "unchecked", `The hire began before this desk recorded skill loads, from ${time(since)}, so a load before then is not on the chain.`);
-      else result(hire, "unchecked", terms.product === "seat" ? "No line records it: the seat has run no task since it opened, or its client changed or removed the skill first." : "No line records it: the job has not started its work yet.");
+      else if (terms.product === "job" && mine.length) result(hire, "mismatched", "The job loaded other skills its terms name without this one, and a job works only with every one of them.");
+      else if (terms.product === "job" && e.ended) result(hire, "not run", "The job ended without loading the skills its terms name, so it did no work: a job works only with every skill its terms name.");
+      else if (terms.product === "seat" && (mine.length || e.ended)) result(hire, "not loaded", mine.length ? "The month's loads did not take it at the hash its terms name: its client changed or removed it." : "The month ended without loading it at the hash its terms name: no task ran in it, or its client changed or removed it first.");
+      else result(hire, "unchecked", terms.product === "seat" ? "No line records it yet: the seat has run no task in this month." : "No line records it yet: the job has not started its work.");
     }
     for (const l of mine) if (!named.some((n) => n.kind === l.kind && n.name === l.name)) result(l, "mismatched", `Line ${l.n} records ${l.kind === "catalog" ? "the catalog skill" : "a seat's own skill"} ${l.name} for this hire, which its terms do not name.`);
   }

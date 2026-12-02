@@ -689,12 +689,24 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   const status = (name: string) => v.skills.find((s) => s.name === name)!;
   assert.deepEqual(v.skills.map((s) => [s.engagement, s.kind, s.name, s.status]), [[job.toString(), "catalog", "acme", "checked"], [seat.toString(), "upload", "notes", "mismatched"], [waiting.toString(), "catalog", "zeta", "unchecked"]]);
   assert.equal(status("notes").detail, `Line 1 records it at ${hash(9)}, and the terms name ${hash(2)}.`);
-  assert.equal(status("zeta").detail, "No line records it: the job has not started its work yet.");
+  assert.equal(status("zeta").detail, "No line records it yet: the job has not started its work.");
   for (const name of ["skills_chain", "skills_head", "skills_terms"]) assert.ok(v.checks.find((c) => c.name === name)?.ok, name);
   assert.deepEqual(v.failures.filter((f) => f.startsWith("skills")), ["skills_loaded"]);
   assert.ok(v.unchecked.some((c) => c.name === "skills_unchecked"));
   assert.match(v.report, /^Skills the hires' terms name \(3\)$/m);
   assert.match(v.report, new RegExp(`^  mismatched +#${seat} +upload +notes  ${hash(2)}\n +Line 1 records it at ${hash(9)}`, "m"), "the hash its terms name, then what the chain records");
+
+  // Hires that ended without loading: a job did no work, and a seat month ran no task or its client changed the skill.
+  const idleJob = await w.hire(ids.tdx, clientB, 3_600n, serveTerms(terms({ product: "job", catalog: [pin("ledger-notes", hash(4))], nonce: 5 })));
+  const idleSeat = await w.hire(ids.tdx, clientB, 3_600n, serveTerms(terms({ product: "seat", catalog: [], uploads: [{ name: "inbox", hash: hash(5) }], nonce: 6 })));
+  await w.reads.request({ method: "evm_increaseTime", params: [7_200] } as never);
+  await w.reads.request({ method: "evm_mine", params: [] } as never);
+  const ended = await run();
+  const of = (engagement: bigint) => ended.skills.find((s) => s.engagement === engagement.toString())!;
+  assert.deepEqual([of(idleJob).status, of(idleJob).detail], ["not run", "The job ended without loading the skills its terms name, so it did no work: a job works only with every skill its terms name."]);
+  assert.deepEqual([of(idleSeat).status, of(idleSeat).detail], ["not loaded", "The month ended without loading it at the hash its terms name: no task ran in it, or its client changed or removed it first."]);
+  assert.match(ended.unchecked.find((c) => c.name === "skills_unchecked")!.detail, /^1 skill the hires' terms name is not checked/, "only the job still waiting counts as unchecked");
+  assert.match(ended.report, new RegExp(`^  not run +#${idleJob} +catalog +ledger-notes`, "m"));
 
   // A hire that began before the desk recorded skill loads, as on a desk upgraded while it ran, says so.
   const later = 10_000_000;

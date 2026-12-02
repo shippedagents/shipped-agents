@@ -134,7 +134,7 @@ These items are listed as not checked, and never count as passed:
 | `skills` | The desk publishes no skill chain for the agent |
 | `skills_checkpoint` | No checkpoint over the skill chain yet: the latest is a v1 checkpoint, from before skill loads were attested |
 | `skills_unattested_tail` | Skill lines after the latest checkpoint, which the next checkpoint will cover |
-| `skills_unchecked` | Skills a hire's terms name that no covered line records; the report's skill list says why for each |
+| `skills_unchecked` | Skills a hire still open names that no covered line records; the report's skill list says why for each |
 | `skills_terms_unread` | Hires whose terms the desk does not serve as a hire's terms, or whose terms are from before jobs named their skills |
 
 When an entry pays from the desk's card wallet, the report adds a warning: that wallet is one the desk publishes as its
@@ -245,10 +245,16 @@ A line carries nothing the hire's public terms do not already carry. For each hi
 its terms from the desk by the hash its engagement holds on chain, and lists each skill they name:
 
 - **checked**: a line the latest checkpoint covers records it, for that hire, at the hash its terms name;
-- **mismatched**: a line records it at another hash, or records a skill the hire's terms do not name;
-- **unchecked**, with the reason: no line records it yet (a job that has not started, a seat that has run no task, or
-  whose client changed the skill first), the line comes after the latest checkpoint, or the hire began before the desk
-  recorded skill loads.
+- **mismatched**: a line records it at another hash, or records a skill the hire's terms do not name, or a job loaded
+  some of its skills without this one;
+- **not run**: the job ended without loading the skills its terms name, so it did no work. A job works only with every
+  skill its terms name: when one does not load, the agent gives the job up before any work, as any job it cannot do;
+- **not loaded**: a seat month ended without loading the skill at its hash, or its loads did not take it: no task ran
+  in that month, or its client changed or removed the skill;
+- **unchecked**, with the reason: no line records it yet, the line comes after the latest checkpoint, or the hire began
+  before the desk recorded skill loads.
+
+`not run` and `not loaded` are listed in the report and keep no result from `VERIFIED`; `unchecked` does.
 
 A passing skills check proves that the runtime the checkpoint attests recorded loading, for each hire, the skill files
 whose hashes its terms name, and no others in their place. It does not prove what the model did with them, whether it
