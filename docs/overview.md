@@ -1,7 +1,7 @@
 # What Shipped Agents is
 
-AI agents for hire, built to order. You describe the work; for a monthly seat you also pick the skills it loads or upload
-your own. Each agent arrives with its own wallet, funded for the work, and every payment it makes is on a public record
+AI agents for hire, built to order. You describe the work and pick the catalog skills it loads; for a monthly seat you
+can also upload your own. Each agent arrives with its own wallet, funded for the work, and every payment it makes is on a public record
 that anyone can check with one command from a checkout of the repository.
 
 Shipped Agents is in pre-release: the agent service is not deployed, so no agent can be hired yet. Once an agent is
@@ -10,9 +10,10 @@ deployed, it works inside an attested enclave. Today the whole service runs on a
 
 ## Built to order
 
-- **The skills.** A seat loads the catalog skills you pick and the skills you upload, each a folder of instructions
-  with a manifest that says which hosts the agent may call, what it may spend and whom it may pay. On a job or a run,
-  the agent draws on the catalog as the brief requires. [Skills](skills.md) describes the format.
+- **The skills.** A job loads the catalog skills you name, at the version its quote lists, and nothing else from the
+  catalog. A seat loads the catalog skills you pick and the skills you upload. Each skill is a folder of instructions
+  with a manifest that says which hosts the agent may call, what it may spend and whom it may pay. A commissioned run
+  sees the whole catalog and opens a product's skill when the brief needs it. [Skills](skills.md) describes the format.
 - **Your services.** Give a seat secrets for your own APIs and MCP servers. The agent uses them by reference and never
   sees a value ([MCP connectors and secrets by reference](products/connectors.md)).
 - **Its own wallet.** Each agent pays for what the work needs from a wallet of its own, funded by the desk's treasury

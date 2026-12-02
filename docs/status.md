@@ -23,7 +23,7 @@ mainnet. Everything else in these pages runs today on a development desk on your
 | The Engagement Registry | Not deployed on any mainnet. The development desk deploys it on a local fork. |
 | The enclave | No release has run on a real Intel TDX machine yet. The TDX path has run end to end against dstack's simulator, and quote verification has been tested on real Intel-signed quotes ([The enclave](enclave.md#the-simulator)). |
 | Key management | No deployment exists, so no key service is in use. Under Phala Cloud's default key service, Phala and whoever controls the deployment could start other code that reads the sealed keys; under the on-chain key service on Base, new code gets keys only after a public approval ([The enclave](enclave.md#who-can-run-other-code-against-the-keys)). |
-| npm | None of the agent service is published: run its CLI, library and MCP server from a checkout of the repository. The packages on npm, `@shippedcalls/sdk` and `@shippedcalls/mcp`, are Shipped's SDK and MCP server, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
+| npm | None of the agent service is published: run its CLI, library and both MCP servers, the desk's and the jobs server, from a checkout of the repository. `@shippedcalls/sdk` on npm is Shipped's SDK, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
 | Seat mail and prepaid cards | Optional on each desk, and off unless the desk is set up for them: `/v1/config` shows `email` and `buy`. |
 
 ## What you can do today

@@ -109,8 +109,8 @@ export interface Limits {
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
   /**
-   * Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery,
-   * after which it gets no new quotes.
+   * Jobs a wallet left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling, after
+   * which it gets no new quotes.
    */
   silences: number;
 }

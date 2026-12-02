@@ -915,6 +915,14 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
   const { values, positionals } = parsed;
   const [command, agentId, ...rest] = positionals;
   const needsId = command === "agent" || command === "ledger";
+  if (!values.help && command && !["agent", "ledger", "numbers"].includes(command)) {
+    console.error(`There is no verify command ${command}. Run ${CLI} verify --help.`);
+    return EXIT.usage;
+  }
+  if (!values.help && needsId && agentId && !/^\d{1,78}$/.test(agentId)) {
+    console.error(`An agent id is a number, and ${agentId} is not one. Run ${CLI} verify ${command} <agentId>.`);
+    return EXIT.usage;
+  }
   if (values.help || !command || !["agent", "ledger", "numbers"].includes(command) || rest.length || (needsId ? !agentId || !/^\d{1,78}$/.test(agentId) : agentId !== undefined)) {
     console.error(USAGE);
     return values.help ? EXIT.verified : EXIT.usage;

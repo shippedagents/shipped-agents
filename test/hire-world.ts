@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, stringToBytes, toEventSelector, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { canonical, DEEDS } from "@shippedcalls/sdk";
+import { CallsError, canonical, DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { envelopeOf, type Deliverable } from "../src/envelope.ts";
@@ -40,6 +40,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
   let bonded = false;
   const jobs: Jobs = {
     open: async (input: never) => {
+      if ((input as { title: string }).title.includes("(refused at opening)")) throw new CallsError("The deadline has to be at least ten minutes away and within three years.", "InvalidDeadline");
       opened.push(input);
       return { id: String(100 + opened.length), tx: { hash: `0x${String(opened.length).padStart(64, "0")}` } };
     },

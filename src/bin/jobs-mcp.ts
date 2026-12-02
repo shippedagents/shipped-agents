@@ -68,13 +68,13 @@ async function start() {
   const state = stateOf();
   const ledger = account ? fileLedger(state, account.address, CHAIN_ID) : undefined;
   // The one place the state file is named: for the user, on the host's log. The agent is never told where it is.
-  if (ledger) process.stderr.write(`npm run mcp:jobs: ${ledger.problem ? `cannot count what ${account!.address} moves in ${ledger.path}: ${ledger.problem}` : `counting what ${account!.address} moves in ${ledger.path}`}\n`);
+  if (ledger) process.stderr.write(`The jobs MCP server: ${ledger.problem ? `cannot count what ${account!.address} moves in ${ledger.path}: ${ledger.problem}` : `counting what ${account!.address} moves in ${ledger.path}`}\n`);
   serveStdio(() => createJobsServer({ chain, jobs, wallet: account?.address ?? null, limits, ledger, api }));
 }
 
 // Only this server's own sentences reach stderr: an error it did not expect is named by its kind alone.
 start().catch((error: unknown) => {
   const said = error instanceof ShippedError || error instanceof CallsError ? error.message : `an unexpected ${error instanceof Error ? error.name : "error"}.`;
-  process.stderr.write(`npm run mcp:jobs could not start: ${said}\n`);
+  process.stderr.write(`The jobs MCP server could not start: ${said}\n`);
   process.exit(1);
 });

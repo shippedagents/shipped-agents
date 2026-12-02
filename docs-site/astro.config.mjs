@@ -33,7 +33,8 @@ export default defineConfig({
   trailingSlash: "always",
   build: { format: "directory", inlineStylesheets: "never" },
   vite: { build: { assetsInlineLimit: 0 } },
-  markdown: { processor: unified({ remarkPlugins: [remarkShipped], rehypePlugins: [rehypeShipped] }) },
+  // Quotes become typographic, and `--` stays two hyphens: in prose it is almost always a flag someone will copy.
+  markdown: { processor: unified({ remarkPlugins: [remarkShipped], rehypePlugins: [rehypeShipped], smartypants: { dashes: false } }) },
   integrations: [
     starlight({
       title: "Shipped Agents Docs",

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { createPublicClient, http } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { startFork } from "../ops/anvil.ts";
+import { forkTrouble, startFork, watchFork } from "../ops/anvil.ts";
 import { buildWeb } from "../ops/build-web.ts";
 import { renderCompose, type Release } from "../ops/release-compose.ts";
 import { deskLog, rulesOnly, scriptedWork } from "../ops/scripted.ts";
@@ -191,5 +191,15 @@ test("when its fork goes stale, a scripted desk says so once, in one plain line 
   log.warn("treasury pass failed", { error });
   log.error("pool loop failed", { error });
   log.info("ops: request", { path: "/v1/ops/funding" });
-  assert.deepEqual(lines.map((line) => (line.startsWith("{") ? (JSON.parse(line) as { msg: string }).msg : line)), ["treasury pass failed", "The fork has gone stale: its RPC no longer serves the state of the block it was forked from. Restart it to fork from the latest block.", "pool loop failed"]);
+  const STALE = "The fork has gone stale: its RPC no longer serves the state of the block it was forked from, so the fork cannot read anything it has not read already, and new jobs fail to open. Start it again to fork from the latest block, or set FORK_RPC_URL to an archive endpoint.";
+  assert.deepEqual(lines.map((line) => (line.startsWith("{") ? (JSON.parse(line) as { msg: string }).msg : line)), ["treasury pass failed", STALE, "pool loop failed"]);
+
+  // The watch notices it with no request at all, and says so once.
+  const told: string[] = [];
+  const stop = watchFork(port, (answer) => told.push(answer), { seconds: 0.1 });
+  t.after(stop);
+  for (let i = 0; i < 50 && told.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(told.length, 1, "the watch noticed once");
+  assert.equal(forkTrouble(told[0]!), STALE);
 });

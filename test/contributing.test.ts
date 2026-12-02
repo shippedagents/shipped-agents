@@ -24,3 +24,14 @@ test("CONTRIBUTING names the Foundry and the anvil CI pins", () => {
   assert.ok(page.includes(`tested on anvil ${anvil}, which the Fork rehearsal job pins`), `anvil ${anvil}`);
   assert.ok(page.includes(`ANVIL_BIN=<path to anvil ${anvil}>`));
 });
+
+test("npm stops before installing on a Node older than 24, with one line that names both versions and .nvmrc", async () => {
+  const module = "../ops/node-version.mjs";
+  const { tooOld, NEEDED } = (await import(module)) as { tooOld: (version: string) => string | null; NEEDED: number };
+  assert.equal(tooOld(process.versions.node), null);
+  assert.equal(tooOld("22.12.0"), "Shipped Agents runs on Node 24 or later, and this is Node 22.12.0. Install Node 24 (nvm install reads it from .nvmrc), then run npm ci again.");
+  const pkg = JSON.parse(read("package.json")) as { scripts: Record<string, string>; engines: { node: string } };
+  assert.equal(pkg.scripts.preinstall, "node ops/node-version.mjs");
+  assert.equal(pkg.engines.node, `>=${NEEDED}`);
+  assert.equal(read(".nvmrc").trim(), String(NEEDED));
+});
