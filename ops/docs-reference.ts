@@ -347,7 +347,7 @@ function sdkFailures(): Failure[] {
 /**
  * Every error code the desk answers with, found where it is thrown. ROUTES and API_ROUTES say where a caller meets it.
  */
-function failures(): Failure[] {
+export function failures(): Failure[] {
   const out: Failure[] = [];
   for (const file of files("src", /\.ts$/)) {
     const text = readFileSync(at(file), "utf8");
@@ -373,7 +373,7 @@ const CODE_ROUTES: Record<string, string> = {
   "src/desk.ts figure_unknown": "`POST /v1/quotes`",
 };
 
-function routesOf(f: Failure): string {
+export function routesOf(f: Failure): string {
   if (CODE_ROUTES[`${f.file} ${f.code}`]) return CODE_ROUTES[`${f.file} ${f.code}`]!;
   if (f.file === "src/api.ts") {
     const route = API_ROUTES[f.code];
