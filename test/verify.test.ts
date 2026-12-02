@@ -53,6 +53,8 @@ const termsDocs = new Map<string, string>();
 /** Serves a terms document as the desk's `/v1/terms/<hash>` does, and returns it for a hire to sign. */
 const serveTerms = (doc: string) => (termsDocs.set(keccak256(stringToBytes(doc)), doc), doc);
 const terms = (fields: Record<string, unknown>) => JSON.stringify({ format: "shipped-agents/terms/v1", ...fields });
+/** How many terms requests the desk refuses with 429 next, and the Retry-After it sends. */
+const termsLimit = { refuse: 0, after: "1" };
 /** Each agent's skill chain, as the desk's record keeps it. */
 const skillLines = new Map<string, SkillLine[]>();
 const chainOfAgent = (agentId: string) => skillLines.get(agentId) ?? [];
@@ -167,6 +169,10 @@ before(async () => {
   const site = pages({ config, reads: w.reads, store, index, recordOf: shippedRecords({ fetch: (async () => Promise.reject(new Error("off"))) as unknown as typeof fetch }), books: ledgers, record, products: [], desk: w.accounts.desk.address, verifyQuote: async () => ({ ok: true, status: "UpToDate", advisories: [] }) });
   app = new Hono();
   app.get("/v1/terms/:hash", (c) => {
+    if (termsLimit.refuse > 0) {
+      termsLimit.refuse--;
+      return c.json({ error: "rate_limited", detail: "Too many requests from this address." }, 429, { "retry-after": termsLimit.after });
+    }
     const doc = termsDocs.get(c.req.param("hash"));
     return doc ? c.body(doc, 200, { "content-type": "application/json; charset=utf-8" }) : c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
   });
@@ -728,4 +734,22 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   assert.ok(altered.failures.includes("skills_terms"));
   assert.match(altered.checks.find((c) => c.name === "skills_terms")!.detail, new RegExp(`for 1 engagement \\(${waiting}\\) do not hash to the termsHash on chain`));
   termsDocs.set(zetaTerms[0], zetaTerms[1]);
+});
+
+test("verify ledger waits out the desk's limit on terms as Retry-After says, and past its bound says which hires it left", async () => {
+  const run = () => verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
+  const before = await run();
+  Object.assign(termsLimit, { refuse: 2, after: "1" });
+  const started = Date.now();
+  const waited = await run();
+  assert.ok(Date.now() - started >= 2_000, "it waited as asked");
+  assert.equal(termsLimit.refuse, 0);
+  assert.deepEqual(waited.skills.map((s) => s.status), before.skills.map((s) => s.status), "every hire's terms were read");
+  assert.ok(!waited.unchecked.some((c) => c.name === "skills_terms_limited"));
+
+  Object.assign(termsLimit, { refuse: 1_000, after: "300" });
+  const refused = await run();
+  termsLimit.refuse = 0;
+  assert.match(refused.unchecked.find((c) => c.name === "skills_terms_limited")!.detail, /^The desk kept asking to wait before serving more terms, past the 120 seconds this check waits in all, so the skills of \d+ hires? were not checked\. Run verify ledger again in a few minutes\.$/);
+  assert.equal(refused.skills.filter((s) => s.status === "checked").length, 0, "no hire is called checked without its terms");
 });

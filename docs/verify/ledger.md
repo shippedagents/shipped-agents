@@ -80,7 +80,9 @@ never add the two labels together.
    own.
 5. Intel's collateral for the latest checkpoint's quote.
 6. `/agents/<agentId>/skills.jsonl` from `--desk`, and for each of the agent's engagements the terms the desk serves at
-   `/v1/terms/<termsHash>`, with the hash the engagement holds on chain ([The skill chain](#the-skill-chain)).
+   `/v1/terms/<termsHash>`, with the hash the engagement holds on chain ([The skill chain](#the-skill-chain)). One
+   request per hire meets the desk's rate limit on an agent with many hires: each `429` is waited out as its
+   `Retry-After` says, up to 120 seconds in all.
 
 ## Every line
 
@@ -135,6 +137,7 @@ These items are listed as not checked, and never count as passed:
 | `skills_checkpoint` | No checkpoint over the skill chain yet: the latest is a v1 checkpoint, from before skill loads were attested |
 | `skills_unattested_tail` | Skill lines after the latest checkpoint, which the next checkpoint will cover |
 | `skills_unchecked` | Skills a hire still open names that no covered line records; the report's skill list says why for each |
+| `skills_terms_limited` | Hires whose terms were not read because the desk still asked to wait after 120 seconds of waiting; run the check again later |
 | `skills_terms_unread` | Hires whose terms the desk does not serve as a hire's terms, or whose terms are from before jobs named their skills |
 
 When an entry pays from the desk's card wallet, the report adds a warning: that wallet is one the desk publishes as its

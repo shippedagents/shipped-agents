@@ -344,11 +344,19 @@ const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a
 /** A desk export that answered with an error status. */
 class Answered extends Error {
   status = 0;
+  /** Seconds the desk asked to wait before asking again, for a 429 that said. */
+  retryAfter: number | null = null;
 }
+
+/** How long, in all, the skill check waits out the desk's rate limit while it reads hires' terms. */
+const TERMS_PATIENCE = 120;
 
 async function fetchText(get: Fetch, url: string, what: string): Promise<string> {
   const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status });
+  if (!response.ok) {
+    const after = Number(response.headers.get("retry-after"));
+    throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status, retryAfter: Number.isFinite(after) && after >= 0 && response.headers.has("retry-after") ? after : null });
+  }
   return response.text();
 }
 
@@ -648,13 +656,29 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
   for (const l of lines) if (!ours.has(l.engagement)) result(l, "mismatched", `Line ${l.n} records a load for engagement ${l.engagement}, which is not one of this agent's hires.`);
   const badTerms: string[] = [];
   const unread: string[] = [];
+  const limited: string[] = [];
+  // One request per hire meets the desk's per-address limit on an agent with many hires: each refusal is waited out as
+  // its Retry-After says, up to TERMS_PATIENCE seconds in all, and the hires left after that are said to be unchecked.
+  let waited = 0;
+  const termsOf = async (hash: Hash): Promise<string> => {
+    for (;;) {
+      try {
+        return await fetchText(get, `${base}/v1/terms/${hash}`, "The terms");
+      } catch (error) {
+        const wait = error instanceof Answered && error.status === 429 ? error.retryAfter : null;
+        if (wait === null || waited + wait > TERMS_PATIENCE) throw error;
+        waited += wait;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      }
+    }
+  };
   for (const e of engagements) {
     let text: string;
     try {
-      text = await fetchText(get, `${base}/v1/terms/${e.termsHash}`, "The terms");
+      text = await termsOf(e.termsHash);
     } catch (error) {
       if (error instanceof Unreached) throw error;
-      unread.push(e.id);
+      (error instanceof Answered && error.status === 429 ? limited : unread).push(e.id);
       continue;
     }
     if (keccak256(stringToBytes(text)) !== e.termsHash.toLowerCase()) {
@@ -700,6 +724,7 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
   add("skills_loaded", wrong.length === 0, wrong.length ? `${plural(wrong.length, "skill")} on the chain ${wrong.length === 1 ? "does" : "do"} not match ${wrong.length === 1 ? "its" : "their"} hire's terms. The first: ${wrong[0]!.detail}` : `No line records a skill at another hash than its hire's terms name, or a skill they do not name.`);
   const open = results.filter((r) => r.status === "unchecked").length;
   if (open) unchecked.push({ name: "skills_unchecked", ok: false, detail: `${plural(open, "skill")} the hires' terms name ${open === 1 ? "is" : "are"} not checked; the Skills list below says why for each.` });
+  if (limited.length) unchecked.push({ name: "skills_terms_limited", ok: false, detail: `The desk kept asking to wait before serving more terms, past the ${TERMS_PATIENCE} seconds this check waits in all, so the skills of ${plural(limited.length, "hire")} were not checked. Run verify ledger again in a few minutes.` });
   if (unread.length) unchecked.push({ name: "skills_terms_unread", ok: false, detail: `The skills of ${plural(unread.length, "hire")} (${unread.join(", ")}) were not checked: the desk serves no terms for ${unread.length === 1 ? "it" : "them"} that read as a hire's terms, or ${unread.length === 1 ? "its terms are" : "their terms are"} from before jobs named their skills.` });
   return results;
 }
