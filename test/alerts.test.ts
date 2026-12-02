@@ -143,7 +143,16 @@ test("webhook events the receiver missed wait in the store through a restart, a 
   const after = setup({ store: before.store });
   await after.alerts.pass();
   await after.alerts.pass();
-  assert.deepEqual(after.sent.map((s) => JSON.parse(s.body) as { event: string; alert: Alert }).map((e) => [e.event, e.alert.key]), [["raised", "mail:12"]], "sent once, by the restarted desk");
+  assert.deepEqual(after.sent.map((s) => JSON.parse(s.body) as { event: string; alert: Alert }).map((e) => [e.event, e.alert.key]), [["raised", "mail:12"], ["cleared", "mail:12"]], "sent once by the restarted desk, then cleared, since the pause ended during the restart");
+
+  const holding = setup();
+  holding.state.pauses = [{ agentId: "12", reason: "three hard bounces in a week", at: NOW }];
+  await holding.alerts.pass();
+  const restarted = setup({ store: holding.store });
+  restarted.state.pauses = holding.state.pauses;
+  await restarted.alerts.pass();
+  assert.deepEqual(restarted.sent, [], "a condition that still holds is not raised a second time");
+  assert.equal(restarted.alerts.list().alerts.length, 1);
 
   const busy = setup();
   busy.state.receiver = "down";

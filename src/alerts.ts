@@ -32,6 +32,8 @@ const FUNDING_EVERY = 600;
 /** Webhook events kept in the store for another try while the receiver is down, a restart included. */
 const PENDING = 100;
 const EVENTS = "create table if not exists alert_events (id integer primary key autoincrement, body text not null)";
+/** What the last pass found raised, kept beside the events so a restart neither repeats nor forgets them. */
+const RAISED = "create table if not exists alert_raised (key text primary key, alert text not null)";
 
 /** Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. */
 export function dropWaitingEvents(db: DatabaseSync): number {
@@ -67,10 +69,12 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   const loops = new Map<string, { failures: number; since: number; error: string }>();
   const checkpoints = new Map<string, { failures: number; since: number; error: string }>();
   const started = now();
-  let raised = new Map<string, Alert>();
+  store.db.exec(EVENTS);
+  store.db.exec(RAISED);
+  // A condition raised before a restart that cleared meanwhile is sent as cleared; one that still holds is not raised again.
+  let raised = new Map((store.db.prepare("select alert from alert_raised").all() as { alert: string }[]).map((r) => JSON.parse(r.alert) as Alert).map((a) => [a.key, a]));
   let needs: { at: number; list: Need[] } | null = null;
   let checkedAt: number | null = null;
-  store.db.exec(EVENTS);
 
   async function current(): Promise<Alert[]> {
     const at = now();
@@ -144,8 +148,12 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     const next = passing.catch(() => {}).then(async () => {
       try {
         const found = new Map((await current()).map((a) => [a.key, a]));
-        for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
-        for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
+        store.tx(() => {
+          for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
+          for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
+          store.db.exec("delete from alert_raised");
+          for (const [key, alert] of found) store.db.prepare("insert into alert_raised (key, alert) values (?, ?)").run(key, JSON.stringify(alert));
+        });
         raised = found;
         checkedAt = now();
       } finally {
