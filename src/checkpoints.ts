@@ -9,9 +9,13 @@ import type { Enclave } from "./enclave.ts";
 import type { Books, Entry, Kind } from "./ledger.ts";
 import type { Mark } from "./marks.ts";
 import { writeAtomic, type Sealer } from "./seal.ts";
+import { EMPTY_SKILLS } from "./skills/chain.ts";
 
 export const PROJECTION_FORMAT = "shipped-agents/ledger-projection/v1";
-export const CHECKPOINT_FORMAT = "shipped-agents/ledger-checkpoint/v1";
+/** A checkpoint over the public ledger alone, as desks wrote them before the skill chain. Still read and verified. */
+export const CHECKPOINT_V1 = "shipped-agents/ledger-checkpoint/v1";
+/** A checkpoint over the public ledger and the skill chain (src/skills/chain.ts). */
+export const CHECKPOINT_FORMAT = "shipped-agents/ledger-checkpoint/v2";
 /**
  * `enclave.attest` tags everything it attests besides an agent's binding as `deliverable`. A checkpoint's 32 bytes
  * are the hash of a document that starts with its own format, so they cannot be read as a delivery's.
@@ -154,10 +158,12 @@ export interface CheckpointSubject {
   head: Hash;
   /** The private ledger's head after the same entries, as delivery envelopes report it. */
   ledgerHead: Hash;
+  /** The skill chain's length and head; a v1 checkpoint has none. */
+  skills?: { count: number; head: Hash };
 }
 
 export interface Checkpoint extends CheckpointSubject {
-  format: typeof CHECKPOINT_FORMAT;
+  format: typeof CHECKPOINT_V1 | typeof CHECKPOINT_FORMAT;
   /** The 32 bytes the quote's report data starts with. */
   data: Hash;
   at: number;
@@ -165,8 +171,11 @@ export interface Checkpoint extends CheckpointSubject {
   attestation: { type: "tdx" | "dev"; quote: Hex | null; attestation: Hex | null };
 }
 
-export const checkpointData = (s: CheckpointSubject): Hash =>
-  hashJson({ format: CHECKPOINT_FORMAT, chainId: s.chainId, identityRegistry: getAddress(s.identityRegistry), agentId: s.agentId, count: s.count, head: s.head, ledgerHead: s.ledgerHead });
+/** The 32 bytes a checkpoint's quote carries: v2 adds the skill chain's length and head to what v1 states. */
+export function checkpointData(s: CheckpointSubject, format: Checkpoint["format"] = CHECKPOINT_FORMAT): Hash {
+  const base = { format, chainId: s.chainId, identityRegistry: getAddress(s.identityRegistry), agentId: s.agentId, count: s.count, head: s.head, ledgerHead: s.ledgerHead };
+  return format === CHECKPOINT_V1 ? hashJson(base) : hashJson({ ...base, skillCount: s.skills!.count, skillHead: s.skills!.head });
+}
 
 const lower = (value: string | null | undefined) => (value ?? "").replace(/^0x/i, "").toLowerCase();
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
@@ -184,15 +193,16 @@ export function checkCheckpoint(raw: string, expected: { chainId: number; identi
   let doc: Checkpoint;
   try {
     doc = JSON.parse(raw) as Checkpoint;
-    if (doc?.format !== CHECKPOINT_FORMAT || !Number.isInteger(doc.count) || doc.count < 0 || !HASH.test(doc.head) || !HASH.test(doc.ledgerHead) || !doc.attestation) throw new Error();
+    const skills = doc?.format === CHECKPOINT_V1 || (Number.isInteger(doc?.skills?.count) && doc.skills!.count >= 0 && HASH.test(doc.skills!.head));
+    if ((doc?.format !== CHECKPOINT_V1 && doc?.format !== CHECKPOINT_FORMAT) || !skills || !Number.isInteger(doc.count) || doc.count < 0 || !HASH.test(doc.head) || !HASH.test(doc.ledgerHead) || !doc.attestation) throw new Error();
   } catch {
     add("checkpoint_format", false, "The checkpoint is not a ledger checkpoint document.");
     return { checkpoint: null, checks, open };
   }
-  add("checkpoint_format", true, `Checkpoint over ${doc.count} entries.`);
+  add("checkpoint_format", true, doc.format === CHECKPOINT_V1 ? `A v1 checkpoint over ${doc.count} entries, from before skill loads were attested.` : `Checkpoint over ${doc.count} entries and ${doc.skills!.count} skill lines.`);
   add("checkpoint_subject", doc.chainId === expected.chainId && doc.agentId === expected.agentId && lower(doc.identityRegistry) === lower(expected.identityRegistry), `It is for agent ${doc.agentId} of the Identity Registry ${doc.identityRegistry} on chain ${doc.chainId}.`);
-  const data = checkpointData(doc);
-  add("checkpoint_data", data === doc.data, "Its 32 bytes follow from the agent, the entry count and the heads it states.");
+  const data = checkpointData(doc, doc.format);
+  add("checkpoint_data", data === doc.data, "Its 32 bytes follow from the agent, the counts and the heads it states.");
 
   const { type, quote: quoteHex, attestation } = doc.attestation;
   if (type !== "tdx" || !quoteHex || !attestation) {
@@ -259,6 +269,17 @@ create table if not exists record_checkpoints (
 );
 `;
 
+/** Columns a database from before the skill chain gets on boot; its v1 rows keep them null. */
+const ADDED = { skill_count: "integer", skill_head: "text" };
+
+export interface SkillChain {
+  head(agentId: string): { count: number; head: Hash };
+  export(agentId: string): string;
+}
+
+/** For a record kept with no skill chain, as a desk's numbers page keeps one: every head is the empty chain's. */
+const NO_SKILLS: SkillChain = { head: () => EMPTY_SKILLS, export: () => "" };
+
 export type PaymentStatus = "pending" | "sent" | "settled" | "failed";
 
 export interface RecordPayment {
@@ -284,6 +305,8 @@ export interface CheckpointRow {
   count: number;
   head: Hash;
   ledgerHead: Hash;
+  /** The skill chain's length and head it covers; null for a v1 checkpoint. */
+  skills: { count: number; head: Hash } | null;
   at: number;
   reason: Checkpoint["reason"];
   type: "tdx" | "dev";
@@ -301,7 +324,7 @@ export interface ProductFilter {
  *
  * `books` has to be the process's shared instance. `agents` lists the agents whose ledgers this desk keeps.
  */
-export function openRecord({ db, books, key, agents, enclave, chainId, identity, now = () => Math.floor(Date.now() / 1000), log = () => {}, outcome = () => {} }: {
+export function openRecord({ db, books, key, agents, enclave, chainId, identity, skills = NO_SKILLS, now = () => Math.floor(Date.now() / 1000), log = () => {}, outcome = () => {} }: {
   db: DatabaseSync;
   books: Books;
   key: Uint8Array;
@@ -309,12 +332,16 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
   enclave: Pick<Enclave, "attest">;
   chainId: number;
   identity: () => Promise<Address>;
+  /** Each agent's skill chain: its head, which checkpoints attest, and its export. */
+  skills?: SkillChain;
   now?: () => number;
   log?: (message: string, fields?: Record<string, unknown>) => void;
   /** Each checkpoint of an agent that was written, or failed with `error`, so failures in a row can reach a person. */
   outcome?: (agentId: string, error?: unknown) => void;
 }) {
   db.exec(SCHEMA);
+  const have = new Set((db.prepare("pragma table_info(record_checkpoints)").all() as { name: string }[]).map((c) => c.name));
+  for (const [name, type] of Object.entries(ADDED)) if (!have.has(name)) db.exec(`alter table record_checkpoints add column ${name} ${type}`);
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
@@ -392,9 +419,12 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
     return { count: last ? last.seq + 1 : 0, head: last?.hash ?? zeroHash };
   };
 
-  const checkpointRow = (r: Record<string, string | number>): CheckpointRow => ({ n: r.n as number, count: r.count as number, head: r.head as Hash, ledgerHead: r.ledger_head as Hash, at: r.at as number, reason: r.reason as Checkpoint["reason"], type: r.type as "tdx" | "dev" });
+  const checkpointRow = (r: Record<string, string | number | null>): CheckpointRow => ({ n: r.n as number, count: r.count as number, head: r.head as Hash, ledgerHead: r.ledger_head as Hash, skills: r.skill_head === null ? null : { count: r.skill_count as number, head: r.skill_head as Hash }, at: r.at as number, reason: r.reason as Checkpoint["reason"], type: r.type as "tdx" | "dev" });
+  /** Whether the latest checkpoint covers the ledger and the skill chain as they are. */
+  const covers = (latest: CheckpointRow | null, current: { count: number; head: Hash }, chain: { count: number; head: Hash }) =>
+    latest !== null && latest.head === current.head && latest.count === current.count && latest.skills?.head === chain.head && latest.skills.count === chain.count;
   const latestRow = (agentId: string) => {
-    const r = one<Record<string, string | number>>("select * from record_checkpoints where agent_id = ? order by n desc limit 1", agentId);
+    const r = one<Record<string, string | number | null>>("select * from record_checkpoints where agent_id = ? order by n desc limit 1", agentId);
     return r ? checkpointRow(r) : null;
   };
 
@@ -409,15 +439,16 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
     const { count, head: publicHead } = head(agentId);
     const entries = books(agentId).entries();
     const ledgerHead = count === 0 ? zeroHash : entries[count - 1]!.hash;
-    const subject: CheckpointSubject = { chainId, identityRegistry: getAddress(await identity()), agentId, count, head: publicHead, ledgerHead };
+    const chain = skills.head(agentId);
+    const subject: CheckpointSubject = { chainId, identityRegistry: getAddress(await identity()), agentId, count, head: publicHead, ledgerHead, skills: chain };
     const data = checkpointData(subject);
     const attested = await enclave.attest(data);
     const doc: Checkpoint = { format: CHECKPOINT_FORMAT, ...subject, data, at: now(), reason, attestation: { type: attested.type, quote: attested.quote, attestation: attested.attestation } };
     const latest = latestRow(agentId);
-    const n = latest && latest.head === publicHead && latest.count === count ? latest.n : (latest?.n ?? -1) + 1;
+    const n = latest && covers(latest, { count, head: publicHead }, chain) ? latest.n : (latest?.n ?? -1) + 1;
     run(
-      "insert into record_checkpoints (agent_id, n, count, head, ledger_head, at, reason, type, doc) values (?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (agent_id, n) do update set at = excluded.at, reason = excluded.reason, type = excluded.type, doc = excluded.doc",
-      agentId, n, count, publicHead, ledgerHead, doc.at, reason, attested.type, canonical(doc),
+      "insert into record_checkpoints (agent_id, n, count, head, ledger_head, skill_count, skill_head, at, reason, type, doc) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (agent_id, n) do update set at = excluded.at, reason = excluded.reason, type = excluded.type, doc = excluded.doc",
+      agentId, n, count, publicHead, ledgerHead, chain.count, chain.head, doc.at, reason, attested.type, canonical(doc),
     );
     return latestRow(agentId)!;
   }
@@ -439,8 +470,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
       try {
         sync(agentId);
         const latest = latestRow(agentId);
-        const current = head(agentId);
-        if (latest && latest.head === current.head && latest.count === current.count && now() - latest.at < refreshAfter) continue;
+        if (covers(latest, head(agentId), skills.head(agentId)) && now() - latest!.at < refreshAfter) continue;
         await checkpoint(agentId, reason);
         made.push(agentId);
       } catch (error) {
@@ -491,7 +521,9 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
     allPayments: (): RecordPayment[] => all<Record<string, string | number | null>>(`select * from record_payments where ${counted} order by at, agent_id, seq`).map(paymentOf),
     checkpoint,
     tick,
-    checkpoints: (agentId: string): CheckpointRow[] => all<Record<string, string | number>>("select * from record_checkpoints where agent_id = ? order by n", agentId).map(checkpointRow),
+    /** The agent's skill chain, one canonical JSON line each. */
+    skillExport: (agentId: string) => skills.export(agentId),
+    checkpoints: (agentId: string): CheckpointRow[] => all<Record<string, string | number | null>>("select * from record_checkpoints where agent_id = ? order by n", agentId).map(checkpointRow),
     checkpointDoc: (agentId: string, n?: number): string | null =>
       (n === undefined ? one<{ doc: string }>("select doc from record_checkpoints where agent_id = ? order by n desc limit 1", agentId) : one<{ doc: string }>("select doc from record_checkpoints where agent_id = ? and n = ?", agentId, n))?.doc ?? null,
     latest: latestRow,

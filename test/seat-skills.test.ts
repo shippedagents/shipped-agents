@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +13,7 @@ import { openCatalog, submitHash, type ProductInput } from "../src/catalog.ts";
 import { sealer } from "../src/seal.ts";
 import { vault } from "../src/secrets.ts";
 import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
+import { EMPTY_SKILLS, parseSkillExport, skillsBrokenAt } from "../src/skills/chain.ts";
 import { skillRead } from "../src/skills/read.ts";
 import { mountSeatSkills, SeatSkillError, seatSkills, skillRecord } from "../src/skills/seat.ts";
 import { catalogMessage, seatMessage } from "../src/skills/signed.ts";
@@ -57,8 +58,8 @@ function setup() {
   return { db, dataDir, catalog, secrets, skills };
 }
 
-const seat = { product: "seat" as const, agent_id: "7" };
-const job = { product: "job" as const, agent_id: "3" };
+const seat = { product: "seat" as const, agent_id: "7", engagement_id: "70" };
+const job = { product: "job" as const, agent_id: "3", engagement_id: "30" };
 
 test("a seat loads its uploads and its picks whole; the pool offers the catalog by name", async () => {
   const owner = privateKeyToAccount(generatePrivateKey());
@@ -291,4 +292,62 @@ test("the seat's skill routes take the seat client's signature and serve the pub
   assert.ok(current.includes("acme") && !current.includes("mine"));
   const record = (await (await app.request("/v1/agents/7/skills")).json()) as { history: { action: string }[] };
   assert.deepEqual(record.history.slice(0, 3).map((r) => r.action), ["removed", "selected", "installed"]);
+});
+
+test("each hire's load puts the skills its terms name on the skill chain, once per hire, with nothing its terms do not carry", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme", { body: "ACME-ONE" });
+  const terms = { catalog: [pinOf(catalog, "acme", 1)] };
+  skills.load(job, terms);
+  skills.load(job, terms);
+  skills.load({ ...job, engagement_id: "31" }, terms);
+  const lines = parseSkillExport(skills.chainExport("3"));
+  assert.deepEqual(lines.map((l) => [l.n, l.engagement, l.kind, l.name, l.skillHash, l.catalogVersion, l.version]), [[0, "30", "catalog", "acme", terms.catalog[0]!.hash.toLowerCase(), 1, "1.0.0"], [1, "31", "catalog", "acme", terms.catalog[0]!.hash.toLowerCase(), 1, "1.0.0"]], "one line per hire, however often it loads");
+  assert.deepEqual(Object.keys(lines[0]!).sort(), ["agentId", "catalogVersion", "engagement", "hash", "kind", "n", "name", "prev", "skillHash", "version"], "only what the terms carry, besides the chain's own fields");
+  assert.equal(skillsBrokenAt(lines, "3"), null);
+  assert.deepEqual(skills.chainHead("3"), { count: 2, head: lines[1]!.hash });
+  assert.deepEqual(skills.chainHead("4"), EMPTY_SKILLS);
+
+  skills.load({ ...job, engagement_id: "32" }, { catalog: [] });
+  skills.load({ ...job, engagement_id: "33" });
+  assert.equal(skills.chainHead("3").count, 2, "a job that names no skill, and terms from before skills were named, add nothing");
+
+  // A seat: its picks and its own skills as the terms name them; a skill loaded at another hash than the terms give is not put on it.
+  skills.install("7", entries("mine", { body: "MINE-BODY" }));
+  skills.install("7", entries("other", { body: "OTHER-BODY" }));
+  skills.select("7", "acme");
+  const mine = skills.list("7").uploads.find((u) => u.name === "mine")!.hash!;
+  skills.load(seat, { catalog: terms.catalog, uploads: [{ name: "mine", hash: mine }, { name: "other", hash: `0x${"ab".repeat(32)}` }] });
+  assert.deepEqual(parseSkillExport(skills.chainExport("7")).map((l) => [l.engagement, l.kind, l.name, l.catalogVersion, l.version]), [["70", "catalog", "acme", 1, "1.0.0"], ["70", "upload", "mine", null, null]]);
+});
+
+test("a skill line is written in the transaction that records its load: a stop between them leaves neither", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { db, catalog, skills } = setup();
+  await listed(catalog, owner, "acme", { body: "ACME-ONE" });
+  const terms = { catalog: [pinOf(catalog, "acme", 1)] };
+  const used = () => db.prepare("select count(*) as n from skill_record where agent_id = '3' and action = 'used'").get() as { n: number };
+  db.exec("create trigger stopped before insert on skill_chain begin select raise(abort, 'stopped before the line was written'); end");
+  assert.throws(() => skills.load(job, terms), /stopped before the line was written/);
+  assert.equal(used().n, 0, "the record of the load was rolled back with it");
+  assert.equal(skills.chainHead("3").count, 0);
+  db.exec("drop trigger stopped");
+  skills.load(job, terms);
+  assert.equal(used().n, 1);
+  assert.equal(skills.chainHead("3").count, 1, "the next load writes both");
+});
+
+test("a seat's own skill its client replaces after the month's first load leaves the chain at that first load, as the ledger page says", async () => {
+  const { skills } = setup();
+  skills.install("7", entries("mine", { body: "FIRST" }));
+  const first = skills.list("7").uploads.find((u) => u.name === "mine")!.hash!;
+  const terms = { catalog: [], uploads: [{ name: "mine", hash: first }] };
+  skills.load(seat, terms);
+  skills.install("7", entries("mine", { body: "REPLACED BY THE CLIENT" }));
+  skills.load(seat, terms);
+  assert.deepEqual(parseSkillExport(skills.chainExport("7")).map((l) => [l.engagement, l.name, l.skillHash]), [["70", "mine", first.toLowerCase()]], "only the first load, at the hash the terms name");
+  const page = readFileSync(join(import.meta.dirname, "..", "docs", "verify", "ledger.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(page.includes("recorded loading, at each hire's first load, the skill files whose hashes its terms name"));
+  assert.ok(page.includes("A seat's client can change the seat's own skills later in the month; those changes are on the agent's skill record, not on the chain."));
 });

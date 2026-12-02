@@ -61,7 +61,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
     views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, alerts, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });
       index = registry;
-      record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity(), log: (message, fields) => log.error(message, fields), outcome: (agentId, error) => alerts.checkpoint(agentId, error) });
+      record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity(), skills: { head: seatSkills.chainHead, export: seatSkills.chainExport }, log: (message, fields) => log.error(message, fields), outcome: (agentId, error) => alerts.checkpoint(agentId, error) });
       site = pages({ config, reads: chains.reads, store, index: registry, recordOf: shippedRecords(), books, record, excluded: () => excluded(), products: () => catalog.products(), listing: (id) => catalog.get(id), skills: skillRecord(seatSkills), desk: deskAccount.address, kit });
       // The agent, product and export routes come from `mountRecord` below, so the API's plain agent routes stay off.
       return createCards({ config, store });

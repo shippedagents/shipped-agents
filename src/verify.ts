@@ -1,12 +1,13 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, keccak256, stringToBytes, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
 import { canonical } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 import { connect } from "./chain.ts";
 import { chainRegistry } from "./chains.ts";
-import { brokenAt, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
+import { brokenAt, CHECKPOINT_FORMAT, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
+import { parseSkillExport, skillsBrokenAt, type SkillLine } from "./skills/chain.ts";
 import { CLI } from "./cli-name.ts";
 import type { Kind } from "./ledger.ts";
 import { checkEvidence, CollateralError, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
@@ -51,7 +52,7 @@ export interface Verification {
   /** What the evidence does not measure at all. */
   uncovered: Check[];
   quote: QuoteVerdict | null;
-  engagements: { id: string; client: Address; provider: Address; start: number; end: number | null; openedAt: number; active: boolean }[];
+  engagements: { id: string; client: Address; provider: Address; start: number; end: number | null; openedAt: number; active: boolean; ended: boolean; termsHash: Hash }[];
   /** Names of the checks that failed. Empty exactly when `ok`. */
   failures: string[];
   warnings: string[];
@@ -156,6 +157,8 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
     end: e.end === 0n ? null : Number(e.end),
     openedAt: Number(e.openedAt),
     active: Number(e.start) <= now && (e.end === 0n || now < Number(e.end)),
+    ended: e.end !== 0n && Number(e.end) <= now,
+    termsHash: e.termsHash,
   }));
 
   const ownerWallet = wallet && wallet !== zeroAddress ? getAddress(wallet) : null;
@@ -341,11 +344,19 @@ const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a
 /** A desk export that answered with an error status. */
 class Answered extends Error {
   status = 0;
+  /** Seconds the desk asked to wait before asking again, for a 429 that said. */
+  retryAfter: number | null = null;
 }
+
+/** How long, in all, the skill check waits out the desk's rate limit while it reads hires' terms. */
+const TERMS_PATIENCE = 120;
 
 async function fetchText(get: Fetch, url: string, what: string): Promise<string> {
   const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status });
+  if (!response.ok) {
+    const after = Number(response.headers.get("retry-after"));
+    throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status, retryAfter: Number.isFinite(after) && after >= 0 && response.headers.has("retry-after") ? after : null });
+  }
   return response.text();
 }
 
@@ -362,6 +373,20 @@ export interface PaymentCheck {
   detail: string;
 }
 
+export interface SkillCheck {
+  engagement: string;
+  kind: SkillLine["kind"];
+  name: string;
+  skillHash: Hash;
+  /**
+   * `not run` and `not loaded` are what an ended hire with no load shows, and neither holds a check back: a job ended
+   * without loading did no work, since a job works only with every skill its terms name; a seat month's client may
+   * also have changed a skill of its own first.
+   */
+  status: "checked" | "mismatched" | "unchecked" | "not run" | "not loaded";
+  detail: string;
+}
+
 export interface LedgerVerification {
   ok: boolean;
   verified: boolean;
@@ -374,6 +399,8 @@ export interface LedgerVerification {
   checks: Check[];
   unchecked: Check[];
   payments: PaymentCheck[];
+  /** Each skill a hire's terms name, and whether the skill chain shows it loaded for that hire. */
+  skills: SkillCheck[];
   /** Settled purchases by label and asset, from the entries checked. */
   totals: Record<Mark, Amount[]>;
   /** The settled purchases, for figures summed over several ledgers. */
@@ -386,7 +413,7 @@ export interface LedgerVerification {
 /** The checkpoint list the desk serves for one agent. */
 const checkpointsSchema = z.object({
   agentId: z.string(),
-  checkpoints: z.array(z.object({ n: z.number(), count: z.number(), head: z.string(), ledgerHead: z.string(), at: z.number(), reason: z.string(), type: z.string() })),
+  checkpoints: z.array(z.object({ n: z.number(), count: z.number(), head: z.string(), ledgerHead: z.string(), skills: z.object({ count: z.number(), head: z.string() }).nullable().optional(), at: z.number(), reason: z.string(), type: z.string() })),
   latest: z.unknown().nullable(),
   fromBlock: z.string().optional(),
 });
@@ -397,7 +424,7 @@ const checkpointsSchema = z.object({
  * up each settled entry's transaction: amount, asset, payee, and that the agent's wallet (or the desk's card wallet
  * the entry names) sent it.
  */
-export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, agent: known, evidence }: {
+export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, agent: known, evidence, skills: withSkills = true }: {
   agentId: string;
   registry: Address;
   rpc?: string;
@@ -418,6 +445,8 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   agent?: Verification;
   /** A file or URL holding the agent's evidence, read in place of the address its runtime record points to. */
   evidence?: string;
+  /** Whether to compare each hire's skills with the skill chain; `verify numbers` leaves that to `verify ledger`. */
+  skills?: boolean;
 }): Promise<LedgerVerification> {
   const reads = given ?? connect({ rpc }).reads;
   const base = desk.replace(/\/$/, "");
@@ -429,6 +458,9 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
   let entries: PublicEntry[] = [];
   let checkpoint: LedgerVerification["checkpoint"] = null;
+  let skills: SkillCheck[] = [];
+  /** How many skill lines the latest checkpoint covers; none before a v2 checkpoint. */
+  let skillsCovered = 0;
 
   const finish = (): LedgerVerification => {
     const failures = checks.filter((c) => !c.ok).map((c) => c.name);
@@ -446,6 +478,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
       checks,
       unchecked,
       payments,
+      skills,
       totals,
       settled,
       failures,
@@ -496,6 +529,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     unchecked.push(...result.open);
     if (doc) {
       checkpoint = { count: doc.count, head: doc.head, ledgerHead: doc.ledgerHead, at: doc.at, reason: doc.reason, type: doc.attestation.type };
+      if (doc.skills) skillsCovered = doc.skills.count;
       add("checkpoint_head", doc.count <= entries.length && headAt(doc.count) === doc.head, `The latest checkpoint covers ${plural(doc.count, "entry", "entries")} and its head is the export's head after ${doc.count === 1 ? "it" : "them"}.`);
       if (entries.length > doc.count) unchecked.push({ name: "unattested_tail", ok: false, detail: `${plural(entries.length - doc.count, "entry", "entries")} after the latest checkpoint ${entries.length - doc.count === 1 ? "is" : "are"} not covered by an attested checkpoint yet.` });
       if (doc.attestation.type === "tdx" && doc.attestation.quote && result.checks.every((c) => c.ok)) {
@@ -508,6 +542,12 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
         }
       }
     }
+  }
+
+  if (withSkills) {
+    const latest = list.latest as Checkpoint | null;
+    const since = list.checkpoints.filter((c) => c.skills).reduce<number | null>((first, c) => (first === null || c.at < first ? c.at : first), null);
+    skills = await checkSkills({ get, base, agentId, engagements: agent.engagements, attested: latest?.format === CHECKPOINT_FORMAT ? (latest.skills ?? null) : null, covered: skillsCovered, since, add, unchecked });
   }
 
   const clients = new Map<number, PublicClient | null>([[agent.chainId, reads]]);
@@ -562,6 +602,131 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   if (unreachable) unchecked.push({ name: "other_chains", ok: false, detail: `${unreachable} settled entries are on chains with no RPC given. Pass --chain-rpc <chainId>=<url>.` });
   if (entries.some((e) => e.type === "authorized" && e.via)) warnings.push("Some payments were made from the desk's card wallet named in each entry, which the desk publishes as one of its own wallets.");
   return finish();
+}
+
+/** What a hire's terms name: a job's or a seat's catalog skills by version and hash, and a seat's own by name and hash. */
+const termsSchema = z.object({
+  product: z.enum(["job", "run", "seat"]),
+  catalog: z.array(z.object({ id: z.string(), version: z.number(), skillVersion: z.string(), hash: z.string() })).optional(),
+  uploads: z.array(z.object({ name: z.string(), hash: z.string() })).optional(),
+});
+
+/**
+ * For each hire, compares the skills its terms name with the skill chain's lines for it. The terms are read from the
+ * desk by the hash the engagement holds on chain and must hash to it. A skill is checked when a line covered by the
+ * latest checkpoint records it at the hash its terms name, mismatched when a line records it at another hash or records
+ * a skill its terms do not name, and unchecked, with the reason, otherwise. A run's terms name no skills.
+ */
+async function checkSkills({ get, base, agentId, engagements, attested, covered, since, add, unchecked }: {
+  get: Fetch;
+  base: string;
+  agentId: string;
+  engagements: Verification["engagements"];
+  /** The skill chain's length and head the latest checkpoint attests; null when it is a v1 checkpoint, or there is none. */
+  attested: { count: number; head: Hash } | null;
+  covered: number;
+  /** When the earliest checkpoint over a skill chain was made: loads before then are not on the chain. */
+  since: number | null;
+  add: (name: string, ok: boolean, detail: string) => void;
+  unchecked: Check[];
+}): Promise<SkillCheck[]> {
+  let lines: SkillLine[];
+  try {
+    lines = parseSkillExport(await fetchText(get, `${base}/agents/${agentId}/skills.jsonl`, "The skill chain"));
+  } catch (error) {
+    if (error instanceof Unreached) throw error;
+    if (error instanceof Answered && error.status === 404) unchecked.push({ name: "skills", ok: false, detail: "The desk publishes no skill chain for this agent, so no hire's skills were checked." });
+    else add("skills_chain", false, `The skill chain could not be read: ${reasonOf(error)}`);
+    return [];
+  }
+  const broken = skillsBrokenAt(lines, agentId);
+  add("skills_chain", broken === null, broken ? broken.reason : lines.length ? `Every skill line follows from the one before it, from line 0 to line ${lines.length - 1}.` : "No hire has loaded a skill its terms name yet.");
+  if (broken) return [];
+  if (attested) {
+    const head = attested.count === 0 ? zeroHash : lines[attested.count - 1]?.hash;
+    add("skills_head", attested.count <= lines.length && head === attested.head, `The latest checkpoint covers ${plural(attested.count, "skill line")} and its skill head is the chain's after ${attested.count === 1 ? "it" : "them"}.`);
+    if (lines.length > attested.count) unchecked.push({ name: "skills_unattested_tail", ok: false, detail: `${plural(lines.length - attested.count, "skill line")} after the latest checkpoint ${lines.length - attested.count === 1 ? "is" : "are"} not covered by an attested checkpoint yet.` });
+  } else {
+    unchecked.push({ name: "skills_checkpoint", ok: false, detail: "No checkpoint over the skill chain has been published yet: the latest is a v1 checkpoint, from before skill loads were attested, or there is none." });
+  }
+
+  const results: SkillCheck[] = [];
+  const result = (line: Pick<SkillLine, "engagement" | "kind" | "name" | "skillHash">, status: SkillCheck["status"], detail: string) => results.push({ engagement: line.engagement, kind: line.kind, name: line.name, skillHash: line.skillHash, status, detail });
+  const ours = new Set(engagements.map((e) => e.id));
+  for (const l of lines) if (!ours.has(l.engagement)) result(l, "mismatched", `Line ${l.n} records a load for engagement ${l.engagement}, which is not one of this agent's hires.`);
+  const badTerms: string[] = [];
+  const unread: string[] = [];
+  const limited: string[] = [];
+  // One request per hire meets the desk's per-address limit on an agent with many hires: each refusal is waited out as
+  // its Retry-After says, up to TERMS_PATIENCE seconds in all, and the hires left after that are said to be unchecked.
+  let waited = 0;
+  const termsOf = async (hash: Hash): Promise<string> => {
+    for (;;) {
+      try {
+        return await fetchText(get, `${base}/v1/terms/${hash}`, "The terms");
+      } catch (error) {
+        const wait = error instanceof Answered && error.status === 429 ? error.retryAfter : null;
+        if (wait === null || waited + wait > TERMS_PATIENCE) throw error;
+        waited += wait;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      }
+    }
+  };
+  for (const e of engagements) {
+    let text: string;
+    try {
+      text = await termsOf(e.termsHash);
+    } catch (error) {
+      if (error instanceof Unreached) throw error;
+      (error instanceof Answered && error.status === 429 ? limited : unread).push(e.id);
+      continue;
+    }
+    if (keccak256(stringToBytes(text)) !== e.termsHash.toLowerCase()) {
+      badTerms.push(e.id);
+      continue;
+    }
+    let parsed: ReturnType<typeof termsSchema.safeParse>;
+    try {
+      parsed = termsSchema.safeParse(JSON.parse(text));
+    } catch {
+      unread.push(e.id);
+      continue;
+    }
+    if (!parsed.success) {
+      unread.push(e.id);
+      continue;
+    }
+    if (parsed.data.product === "run") continue;
+    const terms = parsed.data;
+    if (terms.product === "job" && !terms.catalog) {
+      unread.push(e.id);
+      continue;
+    }
+    const named = [...(terms.catalog ?? []).map((p) => ({ kind: "catalog" as const, name: p.id, skillHash: p.hash.toLowerCase() as Hash })), ...(terms.uploads ?? []).map((u) => ({ kind: "upload" as const, name: u.name, skillHash: u.hash.toLowerCase() as Hash }))];
+    const mine = lines.filter((l) => l.engagement === e.id);
+    for (const want of named) {
+      const same = mine.filter((l) => l.kind === want.kind && l.name === want.name);
+      const exact = same.find((l) => l.skillHash === want.skillHash);
+      const hire = { engagement: e.id, ...want };
+      if (exact) result(hire, exact.n < covered ? "checked" : "unchecked", exact.n < covered ? `Line ${exact.n} records it loaded at the hash its terms name, and the latest checkpoint covers it.` : `Line ${exact.n} records it at the hash its terms name, after the latest checkpoint, so no checkpoint covers it yet.`);
+      else if (same.length) result(hire, "mismatched", `Line ${same[0]!.n} records it at ${same[0]!.skillHash}, and the terms name ${want.skillHash}.`);
+      else if (since !== null && e.openedAt < since) result(hire, "unchecked", `The hire began before this desk recorded skill loads, from ${time(since)}, so a load before then is not on the chain.`);
+      else if (terms.product === "job" && mine.length) result(hire, "mismatched", "The job loaded other skills its terms name without this one, and a job works only with every one of them.");
+      else if (terms.product === "job" && e.ended) result(hire, "not run", "The job ended without loading the skills its terms name, so it did no work: a job works only with every skill its terms name.");
+      else if (terms.product === "seat" && (mine.length || e.ended)) result(hire, "not loaded", mine.length ? "The month's loads did not take it at the hash its terms name: its client changed or removed it." : "The month ended without loading it at the hash its terms name: no task ran in it, or its client changed or removed it first.");
+      else result(hire, "unchecked", terms.product === "seat" ? "No line records it yet: the seat has run no task in this month." : "No line records it yet: the job has not started its work.");
+    }
+    for (const l of mine) if (!named.some((n) => n.kind === l.kind && n.name === l.name)) result(l, "mismatched", `Line ${l.n} records ${l.kind === "catalog" ? "the catalog skill" : "a seat's own skill"} ${l.name} for this hire, which its terms do not name.`);
+  }
+
+  add("skills_terms", badTerms.length === 0, badTerms.length ? `The terms the desk serves for ${plural(badTerms.length, "engagement")} (${badTerms.join(", ")}) do not hash to the termsHash on chain.` : `The terms of each hire read hash to the termsHash its engagement holds on chain.`);
+  const wrong = results.filter((r) => r.status === "mismatched");
+  add("skills_loaded", wrong.length === 0, wrong.length ? `${plural(wrong.length, "skill")} on the chain ${wrong.length === 1 ? "does" : "do"} not match ${wrong.length === 1 ? "its" : "their"} hire's terms. The first: ${wrong[0]!.detail}` : `No line records a skill at another hash than its hire's terms name, or a skill they do not name.`);
+  const open = results.filter((r) => r.status === "unchecked").length;
+  if (open) unchecked.push({ name: "skills_unchecked", ok: false, detail: `${plural(open, "skill")} the hires' terms name ${open === 1 ? "is" : "are"} not checked; the Skills list below says why for each.` });
+  if (limited.length) unchecked.push({ name: "skills_terms_limited", ok: false, detail: `The desk kept asking to wait before serving more terms, past the ${TERMS_PATIENCE} seconds this check waits in all, so the skills of ${plural(limited.length, "hire")} were not checked. Run verify ledger again in a few minutes.` });
+  if (unread.length) unchecked.push({ name: "skills_terms_unread", ok: false, detail: `The skills of ${plural(unread.length, "hire")} (${unread.join(", ")}) were not checked: the desk serves no terms for ${unread.length === 1 ? "it" : "them"} that read as a hire's terms, or ${unread.length === 1 ? "its terms are" : "their terms are"} from before jobs named their skills.` });
+  return results;
 }
 
 /** The public endpoints known for a chain other than the registry's, or none. */
@@ -646,6 +811,10 @@ export function ledgerReport(v: LedgerVerification): string {
     line("Agent", v.agent.ok ? (v.agent.verified ? "runtime evidence verified" : `runtime evidence passed, ${plural(v.agent.unchecked.length, "item")} not checked`) : `runtime evidence failed: ${v.agent.failures.join(", ")}`),
   ];
   out.push(...checkLines(v.checks, v.unchecked));
+  if (v.skills.length) {
+    out.push("", `Skills the hires' terms name (${v.skills.length})`);
+    for (const s of v.skills) out.push(`  ${s.status.padEnd(10)} #${s.engagement.padEnd(6)} ${s.kind.padEnd(7)} ${s.name}  ${s.skillHash}`, ...(s.status === "checked" ? [] : [`             ${s.detail}`]));
+  }
   if (v.payments.length) {
     out.push("", `Settled entries (${v.payments.length})`);
     for (const p of v.payments) out.push(`  ${p.ok ? "ok  " : "FAIL"}  #${String(p.seq).padEnd(5)} ${(p.label ?? p.kind).padEnd(13)} ${p.amount.padStart(14)}  ${p.payee}  ${p.tx}`);
@@ -863,7 +1032,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const settled: LedgerVerification["settled"] = [];
   const derived: ShippedWallet[] = [...doc.providers.map((address) => ({ address: getAddress(address), role: "desk" as const })), ...(till ? [{ address: till, role: "till" as const }] : [])];
   for (const { agentId } of doc.ledgers) {
-    const v = await verifyLedger({ agentId, registry, reads, desk, allowUnattested, pccsUrl, pins, maxAgeDays, chainRpcs, fromBlock, fetch: get, fetchEvidence, verifyQuote });
+    const v = await verifyLedger({ agentId, registry, reads, desk, allowUnattested, pccsUrl, pins, maxAgeDays, chainRpcs, fromBlock, fetch: get, fetchEvidence, verifyQuote, skills: false });
     ledgers.push({ agentId, ok: v.ok, verified: v.verified, failures: v.failures });
     if (v.agent.wallet) derived.push({ address: v.agent.wallet, role: "agent" });
     if (v.ok) settled.push(...v.settled);

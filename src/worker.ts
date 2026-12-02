@@ -570,6 +570,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A seat's run may spend only what is left of the month's allowance; the ledger counts every payment from here on.
     const allowance = seat ? { left: seatAllowance(seat), from: book.entries().length } : null;
     const set = skills(task, terms);
+    // A job works only with every catalog skill its terms name, at the version they pin, so a skill that did not load
+    // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
+    const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
+    if (unloaded.length) return `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
     const budget = (): Budget => ({
       deadline: limits.deadline,
       cutoff: limits.cutoff,
