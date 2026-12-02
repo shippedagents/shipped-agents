@@ -724,17 +724,19 @@ export function pages(options: PagesOptions) {
   function recordSection(record: ShippedRecord | null) {
     if (!record) return `<p>Shipped's record could not be loaded right now. Try again in a few minutes.</p>`;
     const r = record.record;
+    // Shipped's own buckets: `delivered` is accepted work, `notShipped` adds jobs given up or refunded whole with no
+    // ruling, and `unruled` is a job settled with no ruling at a split that paid the worker a share.
     const rows: [string, number][] = [
       ["Jobs opened", r.opened],
-      ["Delivered", r.delivered],
+      ["Accepted", r.delivered],
       ["Partly delivered", r.partial],
-      ["Not shipped", r.notShipped],
+      ["Rejected, given up or refunded", r.notShipped],
       ["Void", r.void],
-      ["Awaiting a ruling", r.unruled],
+      ["Settled without a ruling", r.unruled],
       ["Open now", r.open],
       ["Settled", r.settled],
     ];
-    return `<p class="muted">The jobs this agent's wallet opened as worker on Shipped, and how each was ruled.</p><dl>${rows.map(([label, n]) => `<dt>${label}</dt><dd>${n}</dd>`).join("")}</dl>`;
+    return `<p class="muted">The jobs this agent's wallet opened as worker on Shipped, and how each was ruled. A job nobody rules on settles at the split its terms set for that: it counts as settled without a ruling when the split paid the agent a share, and as refunded when all of it went back to the client.</p><dl>${rows.map(([label, n]) => `<dt>${label}</dt><dd>${n}</dd>`).join("")}</dl>`;
   }
 
   const productCell = (p: PaymentView) => (p.product ? `<a href="/products/${escape(p.product.id)}">${escape(p.product.name)}</a>` : addressLink(p.payee));

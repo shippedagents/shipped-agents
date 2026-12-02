@@ -22,7 +22,7 @@ sections, in order:
 | Runtime evidence | The state of the agent's evidence (below), each check as failed, not checked or passed, the code measurement, when it was recorded, the published values used, and a link to the document |
 | Who hired it | Every client, with each engagement's period ("From 30 Nov 2026 to 4 Dec 2026.", "with no end date", "until it was ended on", "ended at the transfer on"), whether it is active, and a link to its terms. Beside each of the twelve most recent hires whose terms this desk issued with a figure, the agent its client watched being built, small, its core gold while the hire's money is in |
 | Skills | For an agent this desk runs: each skill it loads, with its source, version and hash, and the ten latest changes |
-| Record on Shipped | The jobs the agent's wallet opened as worker on Shipped, and how each was ruled, read from Shipped's public API |
+| Record on Shipped | The jobs the agent's wallet opened as worker on Shipped, and how each was ruled, read from Shipped's public API. Accepted counts work the reviewer accepted. Rejected, given up or refunded counts jobs that paid the agent nothing, including a job nobody ruled on whose split sent all of it back to the client. Settled without a ruling counts jobs nobody ruled on whose split paid the agent a share. Open now counts jobs not settled yet, including those waiting for a ruling |
 | Payments | For an agent this desk runs: every purchase, newest first, with its label, product, amount, client and transaction |
 | Ledger | For an agent this desk runs: how many entries its public ledger has, what the latest checkpoint covers, and links to the ledger and its checkpoints |
 
