@@ -223,8 +223,9 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - trading or swapping tokens;
 - activity made only to move a product's numbers.
 
-On a job or a commissioned run it also declines email and recurring work (daily, weekly, ongoing): a seat is for
-those. On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
+On a job or a commissioned run it also declines email and recurring work ("check it daily", "a weekly report",
+ongoing): a seat is for those. Data described as daily or weekly is one piece of work, so "daily closes for October"
+is taken. On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
 that is written in a script the agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
 in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
 when its deadline leaves less than 30 minutes for the work once the report is posted.

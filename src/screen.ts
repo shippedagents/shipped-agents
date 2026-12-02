@@ -139,6 +139,25 @@ const PAYMENT = /\b(pay|buy|purchase|send|transfer|tip)\b/i;
 const DOLLAR_UNIT = /^(usd|usdg|usdc|usdt|dollars?)$/i;
 const SCRIPTS = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Gujarati}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Gurmukhi}\p{Script=Armenian}\p{Script=Georgian}]/u;
 
+const HOW_OFTEN = "hourly|daily|weekly|monthly|quarterly|yearly";
+const GROUPED = "aggregated|grouped|bucketed|binned|resampled|sampled|summed|averaged|totaled|totalled|broken down|rolled up";
+
+/**
+ * Work that recurs. "Daily" and "weekly" make a schedule only where they say when the work happens: "check it daily",
+ * "a weekly report", "on a daily basis". Data they describe is one piece of work: "daily closes for October",
+ * "hourly, daily and weekly candles", "volume aggregated weekly", "the close for each day of the month".
+ */
+const RECURS = new RegExp(
+  [
+    String.raw`(?<!\b(for|of|on|from|in) )\b(every (day|morning|evening|hour|week|month)|each (day|morning|week))\b`,
+    String.raw`(?<!\b(${HOW_OFTEN}|${GROUPED})(,| and| or|, and|, or)?( by| into| to)? )\b(daily|weekly)\b(?!,? (and |or |to )?(${HOW_OFTEN})\b)(?=\s*([.,;:!?]|$)| (and|or|so|to|at|until|till|if|when|while|from now|starting|going forward|for the (next|coming|rest)|for (a|an|one|two|three|four|a few|several|\d+) (days?|weeks?|months?)|on \w*days)\b)`,
+    String.raw`\bon an? (daily|weekly) (basis|schedule|cadence)\b`,
+    String.raw`\b(a|(send|give|bring) (me|us)) (daily|weekly) (report|summary|update|digest|briefing|newsletter|email|post|roundup|recap|check|alert|scan|review|reminder)s?\b`,
+    String.raw`\b(for the next \d+ (days|weeks|months)|ongoing|continuously|24\/7|around the clock|until further notice)\b`,
+  ].join("|"),
+  "i",
+);
+
 /**
  * Work the runtime cannot do, each with what the client reads. Patterns are narrow on purpose: a brief that only
  * mentions a thing passes, and the model's review judges the rest.
@@ -152,7 +171,7 @@ const CANNOT: { code: string; reason: string; pattern: RegExp; products?: Terms[
   { code: "no_trading", reason: "The agent cannot trade or swap tokens.", pattern: /\b(swap (\S+ ){1,3}(for|into|to) |trade (the|my|our|some|\$?[a-z]{2,10}) |(buy|sell) (some |the |our |my )?(tokens?|coins?|memecoins?|\$[a-z]{2,10})\b|provide liquidity|liquidity pool|leveraged? (long|short|position)|open a (long|short)|perps?\b|limit order|market order)/i },
   { code: "bulk_mail", reason: "The agent sends no bulk or cold mail.", pattern: /\b(cold (email|outreach|mail)|mass (email|mail)|email blast|newsletter to|mailing list|send (it |this )?to (all|every)( of)? (our|my|the) (users|customers|subscribers|contacts|list)|spam)\b/i },
   { code: "no_inbox", reason: "Jobs and runs have no inbox. Email is part of a seat.", pattern: /\b(send (an |a )?e-?mails?|e-?mail (them|him|her|the|our|my|it|this)|reply to (the |their |my )?e-?mails?|check (my|our|the) (inbox|e-?mail))\b/i, products: ["job", "run"] },
-  { code: "one_off", reason: "A job or a commissioned run is one piece of work, done once.", pattern: /\b(every (day|morning|evening|hour|week|month)|each (day|morning|week)|daily|weekly|for the next \d+ (days|weeks|months)|ongoing|continuously|24\/7|around the clock|until further notice)\b/i, products: ["job", "run"] },
+  { code: "one_off", reason: "A job or a commissioned run is one piece of work, done once.", pattern: RECURS, products: ["job", "run"] },
   { code: "manufactured_demand", reason: "The desk sells work with a result, never activity made to move a product's numbers.", pattern: /\b((generate|create|boost|inflate|pump|fake|drive|manufacture) (\w+ ){0,3}(volume|transactions|activity|users|holders|metrics|numbers|traction|demand|engagement|reviews)|wash[- ]trad\w*|(look|looks|appear|appears|seem|seems) (organic|independent|like (real|outside|organic))|(do not|don't|never) (disclose|mention|say|reveal) (that )?(we|you were|this was|it was) (paid|hired|commissioned)|as (an )?(independent|organic|outside) (user|customer|buyer))\b/i },
 ];
 

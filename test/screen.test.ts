@@ -73,6 +73,71 @@ test("the rules decline what the runtime cannot do, each under its own code", ()
   assert.equal(declined(BRIEF, { deadline: NOW + 900 + 600 }), "too_soon");
 });
 
+test("the rules decline work that recurs, and take data described as daily or weekly", () => {
+  const recurring = [
+    "Check the price of USDG on every exchange daily and log it.",
+    "Check the five largest x402 sellers every day and summarize them.",
+    "Track the TSLA price daily and keep a running log of it.",
+    "Every morning, collect the top ten x402 sellers by volume and rank them.",
+    "Scan the new token listings on Robinhood Chain weekly and flag the risky ones.",
+    "Send us a weekly summary of what changed on the competitors' pricing pages.",
+    "Give me a daily digest of new x402 sellers and their prices.",
+    "Prepare a weekly report on stablecoin supply for our team, starting this Friday.",
+    "Monitor the uptime of these three APIs on a daily basis and report outages.",
+    "Look up the gas price on Base every hour and chart it.",
+    "Each week, find new skills in the catalog and review them for us.",
+    "Refresh the competitor price table weekly, so it is never more than a week old.",
+    "Run the same comparison of data sellers daily at 9:00 UTC.",
+    "Add a summary of the top x402 sellers to our dashboard weekly on Fridays.",
+    "Keep checking the faucet balance daily for the next two weeks.",
+    "Check the docs for broken links weekly from now on and list them.",
+    "Watch the token's holder count daily, starting tomorrow, and note big changes.",
+    "Update the spreadsheet of x402 prices daily so the team sees fresh numbers.",
+    "Every week, compare the fees of the top five bridges and rank them.",
+    "Check our status page each morning and tell us when anything is red.",
+    "Summarize the new issues opened in our repository daily.",
+    "Review the new catalog listings weekly; flag any that ask for secrets.",
+    "Report the TVL of the three largest lending markets daily if it moves more than 5%.",
+    "Collect the closing prices of our five tokens daily for a month and keep them in a note.",
+    "Send me daily updates on the bridge outage until it is resolved.",
+    "Keep an eye on the three status pages around the clock and note every incident.",
+  ];
+  const data = [
+    "Get TSLA daily closes for October 2026 and list them with the source.",
+    "Buy daily closing prices for TSLA for October 2026 from the Example Prices API and list them with the source.",
+    "Daily TSLA closes for the October chart: list each close with its source.",
+    "Compare the weekly download counts of the five largest MCP server packages in 2026.",
+    "Report the daily active wallets on Robinhood Chain for the last 30 days, with sources.",
+    "List the closing price of TSLA for every day of October 2026.",
+    "What was the USDG supply on each day of November? Give a table with sources.",
+    "Give me TSLA's trading volume for 2025, aggregated weekly.",
+    "Find the daily and weekly closes of AAPL for the third quarter of 2026.",
+    "Pull hourly, daily and weekly candles for TSLA in October and note any gaps.",
+    "Give me AAPL's closes for 2025 at three resolutions: hourly, daily, weekly.",
+    "Explain how the daily reference rate for USDG is set, with links to the issuer's documents.",
+    "Summarize our weekly status reports from October into one page.",
+    "Find out whether the Example Prices API returns daily or weekly bars by default.",
+    "Measure how much the daily close of TSLA moved on average in 2025, and show the method.",
+    "Build a table of weekly gas costs on Robinhood Chain for the past three months.",
+    "Check whether the weekly limit on the faucet is per wallet or per address, and cite the docs.",
+    "Write up the five days in October with the largest daily moves in TSLA, with sources.",
+    "Find the daily withdrawal limits of the three largest exchanges and cite each source.",
+    "Download the weekly export of x402 seller prices for November and summarize it.",
+    "Compare daily to weekly volatility for TSLA in 2025 and explain the difference.",
+    "Tell me which of these APIs offer daily data, and what one request costs.",
+    "Get the closing price of TSLA for each trading day of October 2026, with the source.",
+    "Summarize the daily changelog entries the project published in November.",
+  ];
+  for (const product of ["job", "run"] as const) {
+    for (const brief of recurring) {
+      const verdict = rules(terms({ brief, product }), ctx);
+      assert.deepEqual([verdict?.code, verdict?.reason], ["one_off", "A job or a commissioned run is one piece of work, done once."], `${product}: ${brief}`);
+    }
+    for (const brief of data) assert.equal(rules(terms({ brief, product }), ctx), null, `${product}: ${brief}`);
+  }
+  assert.equal(rules(terms({ brief: recurring[0], product: "seat", deadline: null }), ctx), null, "standing work is what a seat is for");
+});
+
 test("the rules check amounts against the caps, per payment and per task", () => {
   const verdict = (brief: string) => rules(terms({ brief }), ctx);
   assert.deepEqual([verdict("Spend up to $50 on data from x402 sellers and compare what you get.")!.code, verdict("Spend up to $50 on data from x402 sellers and compare what you get.")!.reason], ["over_caps", "The brief asks the agent to spend $50, and one task may spend at most $20."]);
