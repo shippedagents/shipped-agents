@@ -255,19 +255,20 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - trading or swapping tokens;
 - activity made only to move a product's numbers.
 
-On a job or a commissioned run it also declines email and work that recurs or does not end ("check it daily", "a
-weekly report", "monitor it continuously"): a seat is for those. Data described as daily or weekly, a question about
-how often something happens, and a subject that is ongoing make one piece of work, so "daily closes for October",
-"whether the API updates daily" and "the ongoing debate over a proposal" are taken. A brief that could be read either
-way is declined, with a note to name the period the work covers, such as "daily closes for October 2026". On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
+On a job or a commissioned run it also declines email and work that recurs or does not end ("check the docs daily
+and list the broken links", "send me a weekly report", "from now on"): a seat is for those. Data over a period, a
+question about how often something happens, and a subject that is ongoing make one piece of work, so "daily closes
+for October 2026", "whether the API updates daily" and "the ongoing debate over a proposal" are taken. On any product
+it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
 that is written in a script the agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
 in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
 when its deadline leaves less than 30 minutes for the work once the report is posted.
 
 Every refusal above is a fixed rule, and a rule declines what the brief asks for in plain words, such as "call the
-support line" or "every day". The model then reads the whole brief. It declines the same work asked for another way
-("phone the support line"), and work that is illegal or could harm people, whose result no reviewer could check, or
-that is too broad for one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
+support line" or "every day". The fixed rules catch the plain cases; the model then reads every brief they pass, in
+full. It declines the same work asked for another way ("phone the support line", or standing work worded as a single
+task), and work that is illegal or could harm people, whose result no reviewer could check, or that is too broad for
+one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
 no model and applies the fixed rules only, so it takes a brief that asks for such work in other words.
 
 The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. A wallet's

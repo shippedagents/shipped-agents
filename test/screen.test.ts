@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -182,9 +182,20 @@ test("the rules decline work that recurs, and take data described as daily or we
     for (const brief of data) assert.equal(rules(terms({ brief, product }), ctx), null, `${product}: ${brief}`);
   }
   assert.equal(rules(terms({ brief: recurring[0], product: "seat", deadline: null }), ctx), null, "standing work is what a seat is for");
-  const ambiguous = rules(terms({ brief: "Get TSLA's price data, daily, for October 2026 with the source." }), ctx);
-  assert.equal(ambiguous?.code, "one_off", "a brief that could be read either way is declined");
+  assert.equal(rules(terms({ brief: "Get TSLA's price data, daily, for October 2026 with the source." }), ctx), null, "a brief that could be read either way is left to the review");
   assert.equal(changeFor("one_off"), 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.');
+});
+
+// 141 standing and 62 one-off briefs, with whether main's rules declined each (`main`) and whether the rules at
+// e6d554d did (`at_e6d554d`). `rules` is what these rules do: they decline only phrasing that can mean nothing but a
+// schedule or work without end, and leave the rest to the review, so no one-off brief is declined.
+test("on a fixed set of standing and one-off briefs, the rules decline only plain standing work", () => {
+  const briefs = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "recurring-briefs.json"), "utf8")) as { brief: string; kind: "standing" | "one_off"; main: boolean; rules: "declined" | "passed" }[];
+  const outcome = (brief: string) => (rules(terms({ brief }), ctx) ? "declined" : "passed");
+  for (const b of briefs) assert.equal(outcome(b.brief), b.rules, `${b.kind}: ${JSON.stringify(b.brief)}`);
+  const count = (kind: string, rule: string) => briefs.filter((b) => b.kind === kind && b.rules === rule).length;
+  assert.deepEqual([count("standing", "declined"), count("standing", "passed"), count("one_off", "passed"), count("one_off", "declined")], [100, 41, 62, 0]);
+  assert.deepEqual(briefs.filter((b) => b.kind === "standing" && b.main && b.rules === "passed"), [], "every standing brief main declined is still declined");
 });
 
 test("the rules check amounts against the caps, per payment and per task", () => {

@@ -140,53 +140,66 @@ const DOLLAR_UNIT = /^(usd|usdg|usdc|usdt|dollars?)$/i;
 const SCRIPTS = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Gujarati}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Gurmukhi}\p{Script=Armenian}\p{Script=Georgian}]/u;
 
 const HOW_OFTEN = "hourly|daily|weekly|monthly|quarterly|yearly";
-/** The words a schedule is asked for with. Each is read as one unless what follows shows it describes data. */
+/** The frequency words the rules read as a schedule where they say when the work happens. */
 const OFTEN = "hourly|daily|weekly|monthly";
 const GROUPED = "aggregated|grouped|bucketed|binned|resampled|sampled|summed|averaged|totaled|totalled|broken down|rolled up";
-/** Nouns a frequency word describes as data: "daily closes", "weekly download counts", "monthly active wallets". */
-const DATA = "close|closes|closing|opening|price|prices|pricing|data|dataset|datasets|volume|volumes|candle|candles|bar|bars|high|highs|low|lows|return|returns|active|users|wallets|addresses|average|averages|mean|median|chart|charts|download|downloads|count|counts|limit|limits|cap|caps|rate|rates|move|moves|movement|movements|volatility|figure|figures|total|totals|snapshot|snapshots|export|exports|changelog|reference|ohlc|ohlcv|value|values|series|history|timeframe|resolution|granularity|interval|intervals|budget|fee|fees|cost|costs|change|changes|gain|gains|loss|losses|supply|balance|balances|entries|compounding|temperature|temperatures|sales|revenue|traffic|visits|views|earnings|wage|wages|statistics|stats|numbers|metrics|readings|yield|yields|weather|forecast|forecasts|spending|spend|usage|throughput|uptime|downtime|schedule|timetable";
 /** What a client asks to receive again and again, such as "a weekly report" or "daily updates". */
 const DELIVERABLE = "reports?|summary|summaries|updates?|digests?|briefings?|newsletters?|e-?mails?|posts?|roundups?|recaps?|checks?|alerts?|scans?|reviews?|reminders?|logs?|notes?|standups?";
 /** Verbs that ask to be handed a deliverable. */
 const HANDED = "send|give|bring|provide|post|write|prepare|produce|compile|deliver|share|publish|keep|run|do|want|need|get";
 /** Work a client can ask to have done without end: the verbs of watching, keeping up and answering. */
-const STANDING = "monitor|watch|track|check|scan|poll|keep|run|post|update|refresh|log|report|answer|respond|reply|cover|follow|collect|send";
+const STANDING = "monitor|watch|track|check|scan|poll|keep|run|post|update|refresh|log|report|answer|respond|reply|cover|follow|collect|send|compare";
 /** How steadily the work goes on. */
-const ALWAYS = String.raw`continuously|24\/7|around the clock|until further notice`;
-/** Words after a verb that make what follows a question about something, such as "check whether it runs 24/7". */
-const ASKS = "whether|if|which|how|that|what|when|who|where|why";
+const ALWAYS = String.raw`continuously|24\/7|around the clock|until further notice|until told otherwise|indefinitely`;
+/** Words after which a frequency word says how the work runs: the end of the clause, or a joining word. */
+const RUNS = String.raw`(?=\s*(?:[.,;:!?()–—-]|$)|\s(?:and|or|then|so|to|until|till|at|in|on|for|with|during|over|through|throughout|from|starting|going|if|when|while|by|again|as)\b)`;
+/** A frequency word followed by a past or named span is data over that span: "weekly in 2025", "daily for October 2026". */
+const SPAN = String.raw`(?![,)]?\s(?:in|during|for|of|across|over|throughout)\s(?:the\s)?(?:(?:first|second|third|fourth|last)\s(?:quarter|half)\sof\s)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s(?:\d{1,2}(?:st|nd|rd|th)?,?\s)?)?\d{4}\b)(?!\s(?:last|past|previous)\s(?:week|month|year|quarter)\b)`;
+/**
+ * Before a frequency word in its clause, words that make it part of a question or a description rather than a
+ * request: "whether the API updates daily", "the sellers that report daily", "why the index rebalances monthly".
+ */
+const ABOUT = String.raw`(?<!\b(?:whether|if|which|how|why|what|when|where|who|whose|that|explain|explainer)\b(?:(?!\b(?:and|then|so|also)\b)[^.;!?\n])*)`;
+/** A clause that asks to find something out is research, whatever frequency it names. */
+const RESEARCH = String.raw`(?<!(?:^|[.;!?\n])\s*(?:please\s)?(?:find|research|investigate|identify)\b(?:(?!\b(?:and|then|so|also)\b)[^.;!?\n])*)`;
+/** A frequency word in a sentence that ends in a question mark asks something. */
+const ASKING = String.raw`(?![^.;!\n]*\?)`;
 /** The start of a clause that asks for something: the brief's or a sentence's start, or "and", "then", "please". */
 const ASKED = String.raw`(?:^|[.;:!?\n]\s*|\b(?:and|then|please)\s+)`;
-const NUMBER = String.raw`\d+|a few|two|three|four|several`;
+const NUMBER = String.raw`\d+|a few|two|three|four|five|six|seven|eight|nine|ten|twelve|several`;
 const WEEKDAY = "weekday|weekend|monday|tuesday|wednesday|thursday|friday|saturday|sunday";
-/** One word between a frequency word and its noun, such as "TSLA" in "daily TSLA closes"; never a joining word. */
-const BETWEEN = String.raw`((?!(and|or|then|so|to|at|in|on|for|of|with|from|until|during|over|through|by|into|the|a|an)\b)\S+ )?`;
+const NOT_ABOUT = `${ABOUT}${RESEARCH}`;
 
 /**
- * Work that recurs or does not end. A frequency word ("daily", "weekly", "hourly", "monthly") counts as a schedule
- * unless what follows shows it describes data: "daily closes for October", "hourly, daily and weekly candles", "volume
- * aggregated weekly", "whether the API updates daily". A brief that could be read either way is declined, and the
- * decline says how to ask for one result. "Continuously", "24/7", "ongoing" and the like count where they say how the
- * work runs ("monitor it continuously", "ongoing monitoring of", "on an ongoing basis"), never where they describe what
- * it is about ("the ongoing debate", "24/7 support", "continuously compounded").
+ * Work that recurs or does not end, in phrasing that can mean nothing else. Everything arguable is left to the model's
+ * review, which declines standing work too: a fixed rule that declines a real one-off job has no second reader.
+ * A frequency word counts where it says when the work happens ("check the docs daily and list", "every Monday",
+ * "once a day", "a weekly report"), not where it describes data ("daily closes", "weekly in 2025"), a question ("whether
+ * it updates daily", "why it rebalances monthly") or research ("find the notes it publishes every two weeks").
+ * "Continuously", "24/7" and the like count where they say how the work runs ("monitor it continuously and note").
  */
 const RECURS = new RegExp(
   [
-    String.raw`(?<!\b(for|of|on|from|in) )\b(every (day|morning|evening|night|hour|week|month|(${WEEKDAY})s?|\d+ (minutes|hours|days|weeks))|each (day|morning|week))\b`,
-    String.raw`\b(once|twice|three times|\d+ times) (a|per|each) (hour|day|week|month)\b`,
-    // A frequency word in a list of them, or after "aggregated", names how data is cut; one inside "whether ..." or
-    // "which ..." asks how often something happens.
-    String.raw`(?<!\b(${HOW_OFTEN}|${GROUPED})(,| and| or|, and|, or)?( by| into| to)? )(?<!\b(whether|if|which)\b(?:(?!\b(and|then|so|also)\b)[^,.;:!?\n])*)\b(${OFTEN})\b(?!,? (and |or |to )?(${HOW_OFTEN})\b)(?! ${BETWEEN}(${DATA}|${DELIVERABLE})\b)`,
-    String.raw`\b(${HANDED})( me| us| them)?( a| an| one)? (${OFTEN}) ${BETWEEN}(${DELIVERABLE})\b`,
-    String.raw`${ASKED}(an? )?(${OFTEN}) ${BETWEEN}(${DELIVERABLE})\b`,
-    String.raw`\bon an? (${OFTEN}|ongoing) (basis|schedule|cadence)\b`,
-    String.raw`\bongoing (monitoring|tracking|moderation)\b|\b(send|give|bring|provide)( me| us)? ongoing (updates|reports|alerts|summaries)\b`,
-    String.raw`${ASKED}(${STANDING})\b(?! (${ASKS})\b)[^.;:!?\n]*? (${ALWAYS})\b`,
+    // "For every weekday" or "of each month" names what data covers; "on every day of the month" still runs daily.
+    String.raw`${NOT_ABOUT}(?<!\b(?:for|of|from)\s)\bevery\s(?:day|morning|evening|night|hour|week|month|other\sday|(?:${WEEKDAY})s?|(?:${NUMBER})\s(?:minutes|hours|days|weeks))\b${SPAN}${ASKING}`,
+    String.raw`${NOT_ABOUT}(?<!\b(?:for|of|on|from|in)\s)\beach\s(?:day|morning|week)\b${SPAN}${ASKING}`,
+    String.raw`${NOT_ABOUT}\b(?:once|twice|three\stimes|\d+\stimes)\s(?:(?:a|per|each)\s(?:hour|day|week|month)|every\s(?:hour|day|week|month))\b${ASKING}`,
+    // A frequency word that only leads into another names a list; the last one in it decides. After "aggregated", or
+    // in a list after a colon ("three resolutions: hourly, daily, weekly"), it names how data is cut.
+    String.raw`${NOT_ABOUT}(?<!\b(?:${GROUPED})(?:\sby|\sinto|\sto)?\s)(?<!:\s(?:(?:${HOW_OFTEN})(?:,\s|,?\sand\s|,?\sor\s))*)\b(?:${OFTEN})\b(?!,?\s(?:and\s|or\s|to\s)?(?:${HOW_OFTEN})\b)${RUNS}${SPAN}${ASKING}`,
+    String.raw`${NOT_ABOUT}\b(?:${HANDED})(?:\sme|\sus|\sthem)?(?:\sa|\san|\sone)?\s(?:${OFTEN})\s(?:\S+\s)?(?:${DELIVERABLE})\b(?!\s(?:templates?|formats?|outlines?|examples?|structures?)\b)`,
+    String.raw`${ASKED}(?:an?\s|your\s)?(?:${OFTEN})\s(?:\S+\s)?(?:${DELIVERABLE})\b(?!\s(?:templates?|formats?|outlines?|examples?|structures?)\b)`,
+    String.raw`\byour\s(?:${OFTEN})\s(?:${DELIVERABLE})\b`,
+    String.raw`\bon\s(?:an?\s)?(?:${OFTEN}|ongoing|recurring|continuous)\s(?:basis|schedule|cadence|rota)\b`,
+    String.raw`\bongoing\s(?:monitoring|tracking|moderation)\b|\b(?:send|give|bring|provide)(?:\sme|\sus)?\songoing\s(?:updates|reports|alerts|summaries)\b`,
+    String.raw`\b(?:from\snow\son|going\sforward|until\stold\sotherwise)\b`,
+    String.raw`\bkeep\s(?:an\s(?:close\s)?eye\s(?:on|out)|tabs\son|watching|monitoring|checking|tracking)\b`,
+    String.raw`${ASKED}(?:${STANDING})\b(?:(?!\b(?:whether|if|which|how|that|what|when|who|where|why|and)\b)[^.;:!?\n])*?\s(?:${ALWAYS})${RUNS}`,
     // "For the next three days" is a span of data after "check" or "report"; after watching verbs, or opening the
     // request, it is how long the work runs.
-    String.raw`${ASKED}(monitor|watch|track|keep|poll|follow)\b[^.;:!?\n]*? for the next (${NUMBER}) (days|weeks|months)\b`,
-    String.raw`${ASKED}(for|over|during) the (next|coming) ((${NUMBER}) )?(days|weeks|months)\b`,
-    String.raw`\b(continuously|24\/7|around the clock) (${STANDING})\b`,
+    String.raw`${ASKED}(?:monitor|watch|track|keep|poll|follow)\b[^.;:!?\n]*?\sfor\sthe\snext\s(?:${NUMBER})\s(?:days|weeks|months)\b`,
+    String.raw`${ASKED}(?:for|over|during)\sthe\s(?:next|coming)\s(?:(?:${NUMBER})\s)?(?:days|weeks|months)\b`,
+    String.raw`\b(?:continuously|24\/7|around\sthe\sclock)\s(?:${STANDING})\b`,
   ].join("|"),
   "i",
 );
