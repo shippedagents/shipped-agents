@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, type Address, type Hash, type PrivateKeyAccount } from "viem";
+import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, keccak256, stringToBytes, type Address, type Hash, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -21,6 +21,7 @@ import { deskVerifier } from "../src/mcp.ts";
 import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts, type NumbersDocument } from "../src/numbers.ts";
 import { mountRecord, pages } from "../src/pages.ts";
 import { policyOf } from "../src/policy.ts";
+import { EMPTY_SKILLS, skillLine, type SkillLine } from "../src/skills/chain.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { EXIT, ledgerReport, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
 import { world, type World } from "./anvil.ts";
@@ -47,6 +48,14 @@ let till: PrivateKeyAccount;
 let hires: Hire[] = [];
 let pins: Pins;
 const served = new Map<string, string>();
+/** The terms the desk serves, by the hash an engagement holds. */
+const termsDocs = new Map<string, string>();
+/** Serves a terms document as the desk's `/v1/terms/<hash>` does, and returns it for a hire to sign. */
+const serveTerms = (doc: string) => (termsDocs.set(keccak256(stringToBytes(doc)), doc), doc);
+const terms = (fields: Record<string, unknown>) => JSON.stringify({ format: "shipped-agents/terms/v1", ...fields });
+/** Each agent's skill chain, as the desk's record keeps it. */
+const skillLines = new Map<string, SkillLine[]>();
+const chainOfAgent = (agentId: string) => skillLines.get(agentId) ?? [];
 const requested: string[] = [];
 const ids: Record<"dev" | "split" | "bare" | "tampered" | "tdx" | "inside" | "large" | "foreign", bigint> = { dev: 0n, split: 0n, bare: 0n, tampered: 0n, tdx: 0n, inside: 0n, large: 0n, foreign: 0n };
 /** Whether the record's enclave answers with TDX quotes or as a development runtime. */
@@ -126,7 +135,7 @@ before(async () => {
   const doc = tdxEvidence({ chainId: 31337, identityRegistry: w.identity, agentId: ids.tdx, agentWallet: owner.address, binding: await w.reader.bindingOf(ids.tdx) });
   await publish(ids.tdx, owner.address, doc);
   pins = pinsFor(doc);
-  await w.hire(ids.tdx, clientB, 0n);
+  await w.hire(ids.tdx, clientB, 0n, serveTerms(terms({ product: "run" })));
 
   ids.inside = await w.addAgent(clientA);
   served.set(`/agents/${ids.inside}/evidence.json`, await w.attest(ids.inside, clientA.address, `https://127.0.0.1:${(server.address() as AddressInfo).port}/agents/${ids.inside}/evidence.json`));
@@ -147,12 +156,20 @@ before(async () => {
 
   index = indexer({ db: store.db, reads: w.reads, registry: w.registry, confirmations: 0n });
   await index.sync();
-  record = openRecord({ db: store.db, books: ledgers, key: new Uint8Array(32).fill(5), agents: () => store.agents.list().map((a) => a.agent_id), enclave: { attest: async (data) => (tdx ? tdxAttest(data) : { type: "dev", quote: null, attestation: null }) }, chainId: 31337, identity: () => index.identity() });
+  const skills = {
+    head: (agentId: string) => (chainOfAgent(agentId).length ? { count: chainOfAgent(agentId).length, head: chainOfAgent(agentId).at(-1)!.hash } : EMPTY_SKILLS),
+    export: (agentId: string) => chainOfAgent(agentId).map((l) => `${canonical(l)}\n`).join(""),
+  };
+  record = openRecord({ db: store.db, books: ledgers, key: new Uint8Array(32).fill(5), agents: () => store.agents.list().map((a) => a.agent_id), enclave: { attest: async (data) => (tdx ? tdxAttest(data) : { type: "dev", quote: null, attestation: null }) }, chainId: 31337, identity: () => index.identity(), skills });
   await record.checkpoint(ids.dev.toString(), "schedule");
   await record.checkpoint(ids.tdx.toString(), "schedule");
 
   const site = pages({ config, reads: w.reads, store, index, recordOf: shippedRecords({ fetch: (async () => Promise.reject(new Error("off"))) as unknown as typeof fetch }), books: ledgers, record, products: [], desk: w.accounts.desk.address, verifyQuote: async () => ({ ok: true, status: "UpToDate", advisories: [] }) });
   app = new Hono();
+  app.get("/v1/terms/:hash", (c) => {
+    const doc = termsDocs.get(c.req.param("hash"));
+    return doc ? c.body(doc, 200, { "content-type": "application/json; charset=utf-8" }) : c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
+  });
   mountRecord(app, { site, record });
   mountNumbers(app, numbers({ config, hires: () => hires, record, excluded: shippedWallets({ config, store, index, desk: w.accounts.desk.address, till: till.address }), jobOf, agents: () => store.agents.list().map((a) => a.agent_id), desk: w.accounts.desk.address, till: till.address, ttl: 0 }));
 });
@@ -645,4 +662,58 @@ test("verify names a command it does not have, and an agent id that is not a num
   assert.equal(await main(["agnet", "12"], { env: {} }), EXIT.usage);
   assert.equal(await main(["ledger", "abc"], { env: {} }), EXIT.usage);
   assert.deepEqual(said, ["There is no verify command agnet. Run npm run cli -- verify --help.", "An agent id is a number, and abc is not one. Run npm run cli -- verify ledger <agentId>."]);
+});
+
+// Last: its hires and its checkpoint over a skill chain would change what the tests above count.
+test("verify ledger compares each hire's skills with the skill chain: checked, mismatched, or unchecked with the reason", async () => {
+  const { clientA, clientB } = w.accounts;
+  const agentId = ids.tdx.toString();
+  const hash = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
+  const pin = (id: string, h: Hash) => ({ id, version: 1, skillVersion: "1.0.0", hash: h });
+  const job = await w.hire(ids.tdx, clientA, 0n, serveTerms(terms({ product: "job", catalog: [pin("acme", hash(1))], nonce: 1 })));
+  const seat = await w.hire(ids.tdx, clientA, 0n, serveTerms(terms({ product: "seat", catalog: [], uploads: [{ name: "notes", hash: hash(2) }], nonce: 2 })));
+  const waiting = await w.hire(ids.tdx, clientB, 0n, serveTerms(terms({ product: "job", catalog: [pin("zeta", hash(3))], nonce: 3 })));
+  const append = (load: Omit<Parameters<typeof skillLine>[3], "engagement"> & { engagement: bigint }) => {
+    const chain = skillLines.get(agentId) ?? [];
+    chain.push(skillLine(agentId, chain.length, chain.at(-1)?.hash ?? EMPTY_SKILLS.head, { ...load, engagement: load.engagement.toString() }));
+    skillLines.set(agentId, chain);
+  };
+  append({ engagement: job, kind: "catalog", name: "acme", skillHash: hash(1), catalogVersion: 1, version: "1.0.0" });
+  append({ engagement: seat, kind: "upload", name: "notes", skillHash: hash(9), catalogVersion: null, version: null });
+  tdx = true;
+  await record.checkpoint(agentId, "delivery");
+  tdx = false;
+  const run = () => verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
+
+  const v = await run();
+  const status = (name: string) => v.skills.find((s) => s.name === name)!;
+  assert.deepEqual(v.skills.map((s) => [s.engagement, s.kind, s.name, s.status]), [[job.toString(), "catalog", "acme", "checked"], [seat.toString(), "upload", "notes", "mismatched"], [waiting.toString(), "catalog", "zeta", "unchecked"]]);
+  assert.equal(status("notes").detail, `Line 1 records it at ${hash(9)}, and the terms name ${hash(2)}.`);
+  assert.equal(status("zeta").detail, "No line records it: the job has not started its work yet.");
+  for (const name of ["skills_chain", "skills_head", "skills_terms"]) assert.ok(v.checks.find((c) => c.name === name)?.ok, name);
+  assert.deepEqual(v.failures.filter((f) => f.startsWith("skills")), ["skills_loaded"]);
+  assert.ok(v.unchecked.some((c) => c.name === "skills_unchecked"));
+  assert.match(v.report, /^Skills the hires' terms name \(3\)$/m);
+  assert.match(v.report, new RegExp(`^  mismatched +#${seat} +upload +notes  ${hash(2)}\n +Line 1 records it at ${hash(9)}`, "m"), "the hash its terms name, then what the chain records");
+
+  // A hire that began before the desk recorded skill loads, as on a desk upgraded while it ran, says so.
+  const later = 10_000_000;
+  store.db.prepare("update record_checkpoints set at = at + ? where agent_id = ? and skill_head is not null").run(later, agentId);
+  const upgraded = await run();
+  assert.match(upgraded.skills.find((s) => s.name === "zeta")!.detail, /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/);
+  store.db.prepare("update record_checkpoints set at = at - ? where agent_id = ? and skill_head is not null").run(later, agentId);
+
+  // A line after the latest checkpoint is not covered by it yet.
+  append({ engagement: waiting, kind: "catalog", name: "zeta", skillHash: hash(3), catalogVersion: 1, version: "1.0.0" });
+  const tail = await run();
+  assert.equal(tail.skills.find((s) => s.name === "zeta")!.detail, "Line 2 records it at the hash its terms name, after the latest checkpoint, so no checkpoint covers it yet.");
+  assert.ok(tail.unchecked.some((c) => c.name === "skills_unattested_tail"));
+
+  // Terms the desk serves that do not hash to the engagement's termsHash are a failure.
+  const zetaTerms = [...termsDocs.entries()].find(([, doc]) => doc.includes('"zeta"'))!;
+  termsDocs.set(zetaTerms[0], zetaTerms[1].replace('"nonce":3', '"nonce":4'));
+  const altered = await run();
+  assert.ok(altered.failures.includes("skills_terms"));
+  assert.match(altered.checks.find((c) => c.name === "skills_terms")!.detail, new RegExp(`for 1 engagement \\(${waiting}\\) do not hash to the termsHash on chain`));
+  termsDocs.set(zetaTerms[0], zetaTerms[1]);
 });

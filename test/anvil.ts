@@ -106,10 +106,10 @@ export async function world() {
     return doc;
   }
 
-  /** Opens an engagement the client signed, from the desk. `end` is seconds from now, or 0 for no end. */
-  async function hire(agentId: bigint, client: PrivateKeyAccount, end: bigint): Promise<bigint> {
+  /** Opens an engagement the client signed, from the desk. `end` is seconds from now, or 0 for no end. `terms` is the document the engagement's hash covers. */
+  async function hire(agentId: bigint, client: PrivateKeyAccount, end: bigint, terms?: string): Promise<bigint> {
     const at = await clock();
-    const message = { agentId, client: client.address, provider: desk.address, start: 0n, end: end === 0n ? 0n : at + end, termsHash: keccak256(stringToBytes(`terms ${agentId} ${client.address} ${at}`)), nonce: freshNonce(), deadline: at + 3_600n };
+    const message = { agentId, client: client.address, provider: desk.address, start: 0n, end: end === 0n ? 0n : at + end, termsHash: keccak256(stringToBytes(terms ?? `terms ${agentId} ${client.address} ${at}`)), nonce: freshNonce(), deadline: at + 3_600n };
     const signature = await client.signTypedData(engagementTypedData(31337, registry, message));
     const { id } = await deskWrites.openEngagement(message, `https://example.test/terms/${message.termsHash}`, signature);
     return id;
