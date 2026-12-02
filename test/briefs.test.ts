@@ -154,3 +154,10 @@ test("each refusal has a code and says what to fix", async () => {
   assert.deepEqual(await refused({ ...job(), amount: "10" }), [400, "bad_request", 'body: Unrecognized key: "amount"']);
   assert.equal(d.reviewed.length, 0);
 });
+
+test("the advice says which checks complete covers, since the deadline, the price and the skills wait for the terms", async () => {
+  const { openapi } = await import("../src/openapi.ts");
+  const doc = JSON.stringify(openapi({ publicUrl: "https://desk.example" }));
+  assert.ok(doc.includes("True when the brief went through every check a draft can take: the fixed rules and, on a desk with a model, its review. The deadline, the price and the skills are read with the terms at signing, and that review decides."));
+  assert.ok(!doc.includes("every check the desk runs at signing"));
+});
