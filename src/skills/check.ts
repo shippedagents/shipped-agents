@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
@@ -98,21 +98,17 @@ export function readDir(root: string, open?: (path: string, sealed: Buffer) => B
   const out: Entry[] = [];
   let files = 0;
   const walk = (dir: string) => {
-    for (const name of readdirSync(dir).sort()) {
-      const full = join(dir, name);
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const full = join(dir, entry.name);
       // Only the platform's separator becomes a slash: on POSIX a backslash is part of a name and is refused as one.
       const path = relative(root, full).split(sep).join("/");
-      const stat = lstatSync(full);
-      if (stat.isSymbolicLink()) out.push({ path, kind: "symlink", executable: false, bytes: null });
-      else if (stat.isDirectory()) {
+      if (entry.isSymbolicLink()) out.push({ path, kind: "symlink", executable: false, bytes: null });
+      else if (entry.isDirectory()) {
         out.push({ path, kind: "dir", executable: false, bytes: null });
         walk(full);
-      } else if (stat.isFile()) {
-        const executable = (stat.mode & 0o111) !== 0;
-        if (!open) out.push({ path, kind: "file", executable, bytes: stat.size > MAX_FILE ? Buffer.alloc(MAX_FILE + 1) : readFileSync(full) });
-        else out.push(unsealed(path, full, stat.size, executable, open));
-      } else out.push({ path, kind: "other", executable: false, bytes: null });
-      if (!stat.isDirectory()) files++;
+      } else if (entry.isFile()) out.push(fileAt(path, full, open));
+      else out.push({ path, kind: "other", executable: false, bytes: null });
+      if (!entry.isDirectory()) files++;
       if (files > MAX_FILES) return;
     }
   };
@@ -120,12 +116,35 @@ export function readDir(root: string, open?: (path: string, sealed: Buffer) => B
   return out;
 }
 
-function unsealed(path: string, full: string, size: number, executable: boolean, open: (path: string, sealed: Buffer) => Buffer): Entry {
+/**
+ * A file's entry, read through one descriptor opened without following a link: what is read is the file that was
+ * opened, even if its name is swapped for a link meanwhile.
+ */
+function fileAt(path: string, full: string, open?: (path: string, sealed: Buffer) => Buffer): Entry {
+  let fd: number;
+  try {
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") return { path, kind: "symlink", executable: false, bytes: null };
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { path, kind: "other", executable: false, bytes: null };
+    const executable = (stat.mode & 0o111) !== 0;
+    if (open) return unsealed(path, fd, stat.size, executable, open);
+    return { path, kind: "file", executable, bytes: stat.size > MAX_FILE ? Buffer.alloc(MAX_FILE + 1) : readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function unsealed(path: string, fd: number, size: number, executable: boolean, open: (path: string, sealed: Buffer) => Buffer): Entry {
   if (!path.endsWith(SEALED)) return { path, kind: "file", executable, bytes: null, problem: "This file was not written by the desk, so the skill does not load." };
   const plain = path.slice(0, -SEALED.length);
   if (size > MAX_FILE + SEAL_ROOM) return { path: plain, kind: "file", executable, bytes: Buffer.alloc(MAX_FILE + 1) };
   try {
-    return { path: plain, kind: "file", executable, bytes: open(plain, readFileSync(full)) };
+    return { path: plain, kind: "file", executable, bytes: open(plain, readFileSync(fd)) };
   } catch {
     return { path: plain, kind: "file", executable, bytes: null, problem: "This file was changed outside the desk, so the skill does not load." };
   }
