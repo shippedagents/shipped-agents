@@ -101,6 +101,16 @@ test("the live line: each change to the order once, in the build sheet's words, 
   assert.equal(line(job(), checked(job(), declined)), "Brief declined by the desk: This is standing work. Ask for one report.");
   assert.equal(line(checked(job(), accepted), { ...checked(job(), accepted), brief: `${brief} Today.` }), null, "an edit sets the answer aside without a word");
 
+  // The open step speaks for itself: its own changes are left out of the line, and the rest still said.
+  const open = (a: Build, b: Build, step: Parameters<typeof progressLine>[2], hire = unsigned) => progressLine(at(a), at(b, hire), step);
+  assert.equal(open(job(), checked(job(), accepted), "brief"), null);
+  assert.equal(open(job(), checked(job(), accepted), "skills"), "Brief accepted by the desk");
+  assert.equal(open(job({ amount: "" }), job(), "terms"), null);
+  assert.equal(open(job(), { ...job(), skills: ["price-history"] }, "skills"), null);
+  assert.equal(open(emptyBuild(), { ...emptyBuild(), product: "job" }, "engagement"), null);
+  assert.equal(open(job(), job(), "review", { signed: true, recorded: true, paid: true, active: false }), "Brief accepted by the desk", "signing and paying are read in the hire's own progress");
+  assert.equal(open(seat, seat, "review", { signed: true, recorded: true, paid: true, active: true }), "Brief accepted by the desk. Seat active");
+
   for (const words of [line(emptyBuild(), job()), line(job(), job({ amount: "500" })), line(seat, { ...seat, uploads: [{ ...upload, state: "loaded" }] })]) assert.doesNotMatch(words ?? "", /fitted|hollow|struck|part|fitting|body|head|torso|arm|leg|core/i);
 });
 

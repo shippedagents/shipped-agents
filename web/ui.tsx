@@ -22,7 +22,7 @@ export function Lockup({ size = 26 }: { size?: number }) {
   return (
     <>
       <Mark size={size} />
-      <span class="sa-word">Shipped</span>
+      <span class="sa-word">Shipped</span>{" "}
       <span class="sa-sub">Agents</span>
     </>
   );

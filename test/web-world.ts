@@ -204,8 +204,8 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
 
   /** A page on the desk, with `wallet` injected when given. */
   /** A page wired to the desk, in a new browser context, or as another tab of `tab`'s context. */
-  async function open({ wallet, width = 1440, height = 1000, tab }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>> } = {}) {
-    const context = tab ?? (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: "reduce" }));
+  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce" }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference" } = {}) {
+    const context = tab ?? (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: motion }));
     const page = await context.newPage();
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));

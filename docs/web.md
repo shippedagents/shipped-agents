@@ -107,7 +107,14 @@ brief is explained under the field. For a screen reader, one polite line says ea
 for a moment, in the build sheet's words: "Engagement: a job", "Brief accepted by the desk", "Brief declined by the
 desk" with the reason, "2 skills chosen", "Skill loaded" with its name, "Terms set", "Terms need a fix", "Signed,
 pending until the hire is recorded", "Payment in" and "Seat active". What the client types is not read back: a field
-cleared and filled again says nothing. The line is `progressOf` and `progressLine` in `web/console.ts`.
+cleared and filled again says nothing. The open step speaks for itself where it changes, its fields, its errors and the
+desk's answer on the brief, and a hire's signing and payment are read in its own progress, so the line leaves those out
+and nothing is said twice. The line is `progressOf` and `progressLine` in `web/console.ts`.
+
+Every step works from the keyboard alone, in the order the page reads, with a visible focus ring that the sticky header
+and the order line never cover (the page scrolls a focused field clear of both). Each field's error is read with the
+field (`aria-describedby`, `aria-invalid`). The wallet prompt is a modal dialog that holds focus until it closes, and
+Escape closes it. With reduced motion the page moves nothing for longer than a frame.
 
 The picture's seed is the draft's id, a random UUID the build takes on its first visit, kept with the build in the
 browser and pinned to the parts kit version of that moment (`figure` in `sa:build:console`). The quote request carries
@@ -355,6 +362,10 @@ of the build it serves.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
 - `test/web-browser.test.ts`: the flows in Chromium, WebKit and Firefox against the desk on anvil, each hire started
   from the build sheet.
+- `test/web-a11y.test.ts`: axe's WCAG 2.2 A and AA rules over the start page, every step of the build sheet for each
+  engagement, each with its problems shown, the wallet prompt, the quote, the task page and Your work, at 1440 and
+  390 px; a job hired with the keyboard alone, each stop with a ring nothing covers, and Tab and Shift+Tab running out
+  of the page; every invalid field described by its error; the build sheet's accessibility tree; and reduced motion.
 - `test/web-phone.test.ts`: every step of the build sheet for each engagement, the wallet prompt, the quote and the task
   page at 390 by 844 and 360 by 800 px, measured: nothing wider than the screen, every tap target at least 44 by 44 px
   (a link in running text excepted), the first field above the order line, and the wallet's button on the screen.

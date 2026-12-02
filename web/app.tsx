@@ -93,9 +93,12 @@ function WalletButton() {
       );
     }
     return (
-      <Button size="sm" class="wallet-chip" onClick={() => void connect()} aria-label={`Manage wallet ${wallet.account}, connected`}>
+      <Button size="sm" class="wallet-chip" onClick={() => void connect()}>
         <span class="dot" aria-hidden="true" />
-        <span class="mono">{short(wallet.account)}</span>
+        <span class="visually-hidden">Manage the connected wallet </span>
+        <span class="mono" title={wallet.account}>
+          {short(wallet.account)}
+        </span>
       </Button>
     );
   }
@@ -165,8 +168,9 @@ function Footer() {
   return (
     <footer class="site-footer">
       <div class="wrap footer-row">
-        <a href="/" class="sa-lockup" aria-label={`${SITE.name}, home`}>
+        <a href="/" class="sa-lockup">
           <Lockup size={20} />
+          <span class="visually-hidden">, home</span>
         </a>
         <nav aria-label="Footer">
           {FOOTER_NAV.map((l) => (

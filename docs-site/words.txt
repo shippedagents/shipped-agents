@@ -35,4 +35,5 @@ USDG
 usebrainchain
 UUPS
 viem
+WCAG
 xhigh

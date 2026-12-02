@@ -291,7 +291,7 @@ textarea { min-height: 140px; resize: vertical; }
 select option { background: var(--stock); color: var(--ink); }
 ::placeholder { color: var(--ink-3); opacity: 1; }
 input:hover, textarea:hover, select:hover { border-color: var(--ink-2); }
-input:focus, textarea:focus, select:focus { border-color: var(--ink); outline: 2px solid var(--ink); outline-offset: -1px; }
+input:focus, input:focus-within, textarea:focus, select:focus { border-color: var(--ink); outline: 2px solid var(--ink); outline-offset: -1px; }
 input:disabled, textarea:disabled, select:disabled { border-style: dashed; border-color: var(--line-strong); color: var(--ink-2); cursor: not-allowed; }
 input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill { -webkit-box-shadow: 0 0 0 1000px var(--stock) inset; -webkit-text-fill-color: var(--ink); caret-color: var(--ink); }
 [aria-invalid="true"] { border-color: var(--ink) !important; border-width: 2px !important; }
@@ -329,6 +329,8 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width:
 .build-step[data-open="true"] .build-step-summary { display: none; }
 .build-step-body { padding: 0 0 24px 46px; }
 @media (max-width: 600px) { .build-step-body { padding-left: 0; } }
+/* A field that takes focus scrolls clear of the sticky header above and the order line below. */
+html:has(.order-line) { scroll-padding-block: 140px 200px; }
 .order-line { position: sticky; bottom: 0; z-index: 40; margin-top: 40px; padding-block: 10px 12px; background: var(--paper); border-top: 1px solid var(--line-strong); }
 .order-line-row { display: grid; gap: 6px; }
 .order-line dl { display: grid; gap: 6px 32px; margin: 0; }

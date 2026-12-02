@@ -391,6 +391,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     </>
   );
 
+  const aside = useScrollStop();
+
   const step = (key: StepKey, body: ComponentChildren) => {
     const meta = STEPS.find((s) => s.key === key)!;
     const status = key === "review" && seatActive ? "active" : statusOf(key, build, problems, locked);
@@ -469,7 +471,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             setOpen("review");
           }} />
           <EntryNotice build={build} />
-          <OrderNews progress={progress} />
+          <OrderNews progress={progress} open={open} />
           <ol class="build-sheet" aria-label="Build sheet">
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
@@ -496,7 +498,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             )}
           </ol>
         </div>
-        <aside class="aside stack" aria-label="The build as drafted">
+        <aside class="aside stack" aria-label="The build as drafted" ref={aside.ref} tabIndex={aside.tabIndex}>
           {wide && agent}
           <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
         </aside>
@@ -1294,16 +1296,32 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
 }
 
 
+/** A tab stop on a box only while it scrolls, so the keyboard can scroll it and nothing else gains a stop. */
+function useScrollStop() {
+  const ref = useRef<HTMLElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  const check = () => {
+    const el = ref.current;
+    if (el) setScrolls(el.scrollHeight > el.clientHeight + 1);
+  };
+  useEffect(check);
+  useEffect(() => {
+    addEventListener("resize", check);
+    return () => removeEventListener("resize", check);
+  }, []);
+  return { ref, tabIndex: scrolls ? 0 : undefined };
+}
+
 /** How long the build stays still before the line says what changed, so a field cleared and retyped says nothing. */
 const SETTLE = 700;
 
 /** One polite line for each change to where the order stands, said once the build settles; nothing visible. */
-function OrderNews({ progress }: { progress: Progress }) {
+function OrderNews({ progress, open }: { progress: Progress; open: StepKey | null }) {
   const said = useRef(progress);
   const [line, setLine] = useState("");
   useEffect(() => {
     const settled = setTimeout(() => {
-      const news = progressLine(said.current, progress);
+      const news = progressLine(said.current, progress, open);
       said.current = progress;
       if (news) setLine(news);
     }, SETTLE);
