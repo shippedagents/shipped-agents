@@ -52,8 +52,9 @@ The build's state, its checks, the request it becomes and the order line's figur
   at its line, since only a seat holds secrets. Each pick keeps the catalog version and skill hash it was chosen at
   (`versions` in the build). **Get a quote** reads the listing again first; a pick listed at a newer version since it
   was chosen stops the quote at the Skills step, which names both versions and offers to read the new one and **Keep
-  the new version**. The quote's terms list each skill with its version and hash, and the task page repeats them. A
-  run says why it takes none.
+  the new version**. A quote that pins a version listed after that read, before the quote was made, is set aside
+  unsigned and the build goes back to the Skills step the same way. The quote's terms list each skill with its version
+  and hash, and the task page repeats them. A run says why it takes none.
 - **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
   report; a seat's month. Under a job's deadline the step gives the fund-by time it sets (the deadline less the desk's
   `minWorkSeconds`): the agent takes the job only if the payment lands by then, and posts its bond when it starts. The

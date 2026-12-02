@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { adviceOf, buildOf, capsOf, changedOf, chosenAt, keyedText, linkFor, linkOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
+import { adviceOf, buildOf, capsOf, changedOf, chosenAt, pinnedElsewhere, keyedText, linkFor, linkOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
 import type { Advice } from "../src/screen.ts";
 import { href, match } from "../web/routes.ts";
 
@@ -166,6 +166,14 @@ test("console: the desk's answer on the brief holds while the brief is unchanged
   const beforeSigning = declinedAtSigning(b, `${declineText(declined)} Nothing was signed.`);
   assert.deepEqual(problemsOf(beforeSigning, ctx).brief, problemsOf(checked, ctx).brief, "and so does the client's own check before the wallet signs");
   assert.equal(declinedAtSigning(emptyBuild(), "Declined.").check, null);
+});
+
+test("console: a quote that pins another version of a chosen skill than the one read is caught", () => {
+  const versions = { prices: { version: 2, hash: `0x${"ab".repeat(32)}` }, notes: { version: 1, hash: `0x${"cd".repeat(32)}` } };
+  const pin = (id: string, version: number, hash: string) => ({ id, version, skillVersion: "1.0.0", hash });
+  assert.deepEqual(pinnedElsewhere({ versions }, [pin("prices", 2, `0x${"AB".repeat(32)}`), pin("notes", 1, `0x${"cd".repeat(32)}`)]), [], "the versions read, whatever the case of the hash");
+  assert.deepEqual(pinnedElsewhere({ versions }, [pin("prices", 3, `0x${"ef".repeat(32)}`), pin("notes", 1, `0x${"00".repeat(32)}`)]), ["prices", "notes"]);
+  assert.deepEqual(pinnedElsewhere({ versions }, [pin("other", 1, `0x${"00".repeat(32)}`)]), [], "a skill chosen before versions were kept counts as read");
 });
 
 test("console: a kept answer is restored only in the shape the desk gives", () => {

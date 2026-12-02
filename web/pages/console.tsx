@@ -5,7 +5,7 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, draftId, withFigure, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, draftId, withFigure, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -99,6 +99,12 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
   const [phase, setPhase] = useState<Phase>("terms");
   const quote = useQuote((kept) => {
+    // A skill updated between the last read of the catalog and the quote is read before anything is signed for it.
+    if (pinnedElsewhere(build, kept.quote.terms.catalog ?? []).length) {
+      saved.forget(kept.quote.quoteId);
+      void catalog.refresh().catch(() => null).then(() => goTo("skills", "skills"));
+      return;
+    }
     setHire(kept);
     // A renewal's terms carry its seat's agent, whatever this build drew.
     const seat = kept.quote.terms.figure;
