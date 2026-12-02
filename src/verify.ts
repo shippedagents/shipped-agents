@@ -602,6 +602,11 @@ const amountText = (a: Amount) => {
   const unit = UNITS[a.asset.toLowerCase()];
   return `${unit ? format(BigInt(a.amount), unit) : `${a.amount} units of ${a.asset}`} on chain ${a.chainId}`;
 };
+/** An amount as the desk's /numbers page writes it (src/numbers.ts displayFor), so the page's text can be compared. */
+const shownAmount = (a: Amount) => {
+  const unit = UNITS[a.asset.toLowerCase()];
+  return unit ? format(BigInt(a.amount), unit) : `${a.amount} units of ${a.asset} on chain ${a.chainId}`;
+};
 
 export function ledgerReport(v: LedgerVerification): string {
   const out = [
@@ -846,13 +851,18 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   if (added.length) warnings.push(`The published list of Shipped's wallets leaves out ${added.map((w) => w.address).join(", ")}; they are left out of the recomputed figures too.`);
   const excluded = [...doc.excluded, ...added];
 
-  const recomputed = figures({ hires: confirmed, jobs, payments: settled, excluded, display: (a) => amountText(a) });
+  const recomputed = figures({ hires: confirmed, jobs, payments: settled, excluded, display: shownAmount });
   for (const mine of recomputed) {
     const theirs = doc.figures.filter((f) => f.id === mine.id);
     const wrong = theirs.find((f) => canonical(f.value) !== canonical(mine.value));
-    const ok = theirs.length > 0 && !wrong;
+    // The desk writes an asset this verifier has no units for with the units its own settings give, so that text is
+    // listed as not compared rather than failed.
+    const comparable = !/ units of 0x/.test(mine.display);
+    const misshown = wrong ? undefined : theirs.find((f) => f.display !== mine.display);
+    const ok = theirs.length > 0 && !wrong && (!misshown || !comparable);
     results.push({ id: mine.id, title: mine.title, published: theirs[0]?.value ?? null, recomputed: mine.value, display: theirs[0]?.display ?? "", ok });
-    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs[0]!.display}` : `${mine.title}: published ${canonical((wrong ?? theirs[0])?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
+    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs[0]!.display}` : misshown ? `${mine.title}: the page shows "${misshown.display}", and the published figure reads "${mine.display}".` : `${mine.title}: published ${canonical((wrong ?? theirs[0])?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
+    if (ok && misshown) unchecked.push({ name: `figure_${mine.id}_text`, ok: false, detail: `${mine.title}: the page shows "${misshown.display}", in an asset this verifier has no units for, so the text was not compared.` });
   }
   // The page shows every published figure, so one this verifier does not compute is listed, never passed over.
   for (const f of doc.figures.filter((f) => !recomputed.some((mine) => mine.id === f.id))) unchecked.push({ name: `figure_${f.id}`, ok: false, detail: `${f.title}: the desk publishes ${canonical(f.value)}, and this verifier does not compute that figure.` });

@@ -551,6 +551,14 @@ test("verify numbers lists a published figure it does not compute, and compares 
   assert.ok(doubled.failures.includes("figure_fees"), "a second, different figure under a known id is compared too");
 });
 
+test("verify numbers compares the text the page shows for each figure with the text its value reads as", async () => {
+  const inflated = await numbersRun(rewrite((doc) => (doc.figures.find((f) => f.id === "fees")!.display = "82,000,000 USDG")));
+  assert.ok(inflated.failures.includes("figure_fees"), inflated.report);
+  assert.match(inflated.checks.find((c) => c.name === "figure_fees")!.detail, /^Fees from wallets Shipped Agents does not run: the page shows "82,000,000 USDG", and the published figure reads "(82 USDG|None yet)"\.$/);
+  const count = await numbersRun(rewrite((doc) => (doc.figures.find((f) => f.id === "paying_hirers")!.display = "200")));
+  assert.ok(count.failures.includes("figure_paying_hirers"), count.report);
+});
+
 test("a rewritten ledger, a payment that never happened and a payment from another wallet are caught", async () => {
   const agentId = ids.tdx.toString();
   const exported = (await (await app.request(`/agents/${agentId}/ledger.jsonl`)).text()).trim().split("\n").map((l) => JSON.parse(l) as PublicEntry);
