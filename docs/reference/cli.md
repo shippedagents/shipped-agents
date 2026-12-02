@@ -362,17 +362,18 @@ Example:
 ```text
 Usage: npm run cli -- catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
 
-  submit <dir> --id <id> --name <name> --description <text> --site <https url> [--payee <0x..>]...
-                Signs as the product's owner and queues it for review. The skill folder is checked first.
-                Payments to a payee count toward the product once that wallet signs with sign-payee; the
-                owner's own wallet counts without it.
+  submit <dir> --id <id> --name <name> --description <text> --site <https url>
+                Signs as the product's owner and queues it for review. The skill folder is checked first,
+                and the product's payees are the ones its shipped.json lists. Payments to a payee count
+                toward the product once that wallet signs with sign-payee; the owner's own wallet counts
+                without it.
   sign-payee <id>
                 Signs, as this wallet, that payments to it count toward the listed product <id>.
   release-payee <id>
                 Signs, as this wallet, that payments to it do not count toward <id>.
 
 Example:
-  npm run cli -- catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...
+  npm run cli -- catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com
 ```
 
 ### `agents`

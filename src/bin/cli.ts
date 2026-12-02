@@ -437,7 +437,7 @@ async function bundleOf(dir: string) {
   const entries = readDir(dir);
   const checked = checkSkill(entries);
   if (!checked.ok) throw new CheckFailed("skill", `The skill in ${dir} does not pass its check: ${checked.problems.map((p) => `${p.path}: ${p.message.replace(/\.$/, "")}`).join("; ")}. Run ${CLI} skills check ${dir}.`);
-  return toBundle(entries);
+  return { bundle: toBundle(entries), manifest: checked.manifest };
 }
 
 async function seat(argv: string[], ctx: Context): Promise<number> {
@@ -497,7 +497,7 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
     case "skills": {
       const [sub = "list", arg] = more;
       if (sub === "list") show(await client.seat.skills.list(agentId));
-      else if (sub === "install" && arg) show(await client.seat.skills.install(agentId, await bundleOf(arg)));
+      else if (sub === "install" && arg) show(await client.seat.skills.install(agentId, (await bundleOf(arg)).bundle));
       else if (sub === "add" && arg) show(await client.seat.skills.select(agentId, arg));
       else if (sub === "remove" && arg) show(await client.seat.skills.remove(agentId, arg));
       else throw new Usage("seat skills <agentId> list | install <dir> | add <catalog id> | remove <name>");
@@ -530,7 +530,7 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
 async function catalog(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
   const [action, ...rest] = argv;
-  const { values, positionals } = parse(rest, { id: { type: "string" }, name: { type: "string" }, description: { type: "string" }, site: { type: "string" }, payee: { type: "string", multiple: true } });
+  const { values, positionals } = parse(rest, { id: { type: "string" }, name: { type: "string" }, description: { type: "string" }, site: { type: "string" } });
   if (!action || action === "--help" || action === "-h" || values.help) return help(io, "catalog", action ? EXIT.ok : EXIT.usage);
   const show = (value: unknown) => json(io, value);
   if (action === "list") {
@@ -551,15 +551,17 @@ async function catalog(argv: string[], ctx: Context): Promise<number> {
   if (action === "submit" && positionals[0]) {
     const client = await clientFor(values, ctx, { needsWallet: true });
     const owner = await client.address();
+    const { bundle, manifest } = await bundleOf(positionals[0]);
     const product = {
       id: await need(io, values.id, "--id", "Product id, lowercase with dashes: ", (a) => a),
       name: await need(io, values.name, "--name", "Product name: ", (a) => a),
       description: await need(io, values.description, "--description", "One line on what it does: ", (a) => a),
       site: await need(io, values.site, "--site", "Its website, https: ", (a) => a),
       owner,
-      payees: list(values, "payee").map((p) => address(p, "--payee")),
+      // The desk takes only the skill's own payees, so they come from its shipped.json.
+      payees: manifest?.payees ?? [],
     };
-    const submitted = await client.catalog.submit(product, await bundleOf(positionals[0]));
+    const submitted = await client.catalog.submit(product, bundle);
     if (values.json) show(submitted);
     else io.out(`Submitted ${product.id} for review.\n${rows(Object.entries(submitted as Record<string, string | number | null>).map(([k, v]) => [k, v]), "")}`);
     return EXIT.ok;
@@ -854,17 +856,18 @@ Example:
     summary: "Browse the catalog, or list your own product in it.",
     usage: `Usage: ${CLI} catalog list | show <id> | submit <skill dir> | withdraw <id> | submission <id> | sign-payee <id> | release-payee <id>
 
-  submit <dir> --id <id> --name <name> --description <text> --site <https url> [--payee <0x..>]...
-                Signs as the product's owner and queues it for review. The skill folder is checked first.
-                Payments to a payee count toward the product once that wallet signs with sign-payee; the
-                owner's own wallet counts without it.
+  submit <dir> --id <id> --name <name> --description <text> --site <https url>
+                Signs as the product's owner and queues it for review. The skill folder is checked first,
+                and the product's payees are the ones its shipped.json lists. Payments to a payee count
+                toward the product once that wallet signs with sign-payee; the owner's own wallet counts
+                without it.
   sign-payee <id>
                 Signs, as this wallet, that payments to it count toward the listed product <id>.
   release-payee <id>
                 Signs, as this wallet, that payments to it do not count toward <id>.
 
 Example:
-  ${CLI} catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com --payee 0x8f3c...`,
+  ${CLI} catalog submit ./gas-report --id gas-report --name "Gas Report" --description "Median gas on Robinhood Chain." --site https://gas.example.com`,
     run: catalog,
   },
   agents: {

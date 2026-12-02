@@ -327,6 +327,20 @@ test("catalog sign-payee and release-payee sign as the payee wallet, and the lis
   assert.deepEqual(h.catalog.get(id)!.provenPayees, []);
 });
 
+test("catalog submit lists the payees the skill's shipped.json names, without repeating them as flags", async () => {
+  const ownerKey = generatePrivateKey();
+  const owner = privateKeyToAccount(ownerKey).address;
+  const payee = privateKeyToAccount(generatePrivateKey()).address;
+  const id = "cli-closes";
+  const dir = mkdtempSync(join(home, "skill-"));
+  writeFileSync(join(dir, "SKILL.md"), `---\nname: ${id}\ndescription: Daily closes for the client's research.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`);
+  writeFileSync(join(dir, "shipped.json"), JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [payee], publisher: owner }));
+  const t = terminal(ownerKey);
+  assert.equal(await t.run(["catalog", "submit", dir, "--id", id, "--name", "CLI Closes", "--description", "Daily closes for tokens and listed stocks.", "--site", `https://${id}.example.com`, "--yes"]), EXIT.ok, t.text());
+  assert.match(t.text(), new RegExp(`Payments to ${payee} count toward it once each of those wallets signs for it`));
+  assert.match(t.text(), new RegExp(`^Submitted ${id} for review\\.$`, "m"));
+});
+
 test("an unknown command or option exits as a usage error, and every command's help shows how to run it", async () => {
   const t = terminal(null);
   assert.equal(await t.run([]), EXIT.usage);

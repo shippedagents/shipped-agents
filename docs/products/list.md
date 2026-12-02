@@ -77,28 +77,12 @@ there.
 
 #### CLI
 
-The CLI takes the payees as flags, one `--payee` for each address in `shipped.json`. Without them the submission is
-refused:
+The CLI lists the payees `shipped.json` names, as the web app does:
 
 ```sh
 npm run cli -- catalog submit ./price-history --id price-history --name "Example Prices" \
   --description "Daily closing prices for tokens and listed stocks, paid per request over x402." \
   --site https://prices.example.com --yes
-```
-
-```text
-Submit Example Prices to the catalog
-  - Sign and submit price-history with a skill bundle of 2 files for review.
-  - It names no payees, so only payments to this wallet count toward it.
-The product was not queued: 1 problem. product.payees: The product's payees and the payees in shipped.json have to be the same list, so every payment under the skill is labelled with this product.
-```
-
-With the payee:
-
-```sh
-npm run cli -- catalog submit ./price-history --id price-history --name "Example Prices" \
-  --description "Daily closing prices for tokens and listed stocks, paid per request over x402." \
-  --site https://prices.example.com --payee 0x8ba1f109551bD432803012645Ac136ddd64DBA72 --yes
 ```
 
 ```text
