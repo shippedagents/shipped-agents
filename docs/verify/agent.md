@@ -92,6 +92,26 @@ When no registry is given and the desk cannot be reached, the command stops with
 "Verification could not run: The desk at … (…) could not be reached. Name the desk with --desk <url> or
 SHIPPED_AGENTS_URL." ([Exit codes](../verify.md#exit-codes) has an example.)
 
+## Check against evidence you hold
+
+`--evidence <file or url>` checks the agent against a copy of its evidence document that you keep, or that another
+host serves, so the check still runs when the desk and the host its runtime record names are both down. With
+`REGISTRY` set to the Engagement Registry's address:
+
+```sh
+npm run cli -- verify agent 26704 --registry "$REGISTRY" --evidence ./evidence-26704.json --pins pins.json
+```
+
+The document has to hash to the `evidenceHash` the agent's runtime record holds on chain. A copy that does not is
+refused before anything in it is read: the run ends with `hash` failed, "The document in … hashes to …, not to …, the
+evidenceHash on chain, so nothing else in it was read." A copy that does hash to it goes through the same checks, in
+the same order and with the same results, as the document at the recorded address. The `fetch` line and the report's
+`Read from` line name where it was read. A URL is read the way the recorded address would be, through the network
+guard and with the same size and time limits.
+
+With the desk down, pass `--registry` too, so the registry is not read from the desk's `/v1/config`. `verify ledger`
+takes `--evidence` for its agent check; it still reads the ledger and its checkpoints from the desk.
+
 ## Every line
 
 Lines run in this order. Where a line says the run stops, the lines after it do not appear.
@@ -104,7 +124,7 @@ Lines run in this order. Where a line says the run stops, the lines after it do 
 | `runtime` | The registry holds a runtime record for the current provider and wallet | None was recorded, or the provider or wallet changed since. If `wallet` or `runtime` fails, the run stops here |
 | `age` | The record is at most `--max-age` days old by the chain's clock (30 by default) | It is older. Intel's TCB data changes, so old evidence says less |
 | `event` | A `RuntimeSet` event with the record's hash exists | The record has no matching event. The run stops |
-| `fetch` | The document could be downloaded from the event's URI | The URI did not answer, answered with an error, or was refused by the network guard. The run stops |
+| `fetch` | The document could be downloaded from the event's URI, or read from the file or URL given with `--evidence` | The URI did not answer, answered with an error, or was refused by the network guard, or the file could not be read. The run stops |
 | `hash`, `format`, `subject`, `binding`, `compose` | As in [What the checks establish](evidence.md#what-the-checks-establish) | The document was changed after it was recorded, is about another agent or an earlier wallet, or describes other code |
 | `attested` | Appears only as a failure | The evidence comes from a development runtime. The evidence checks stop here |
 | `quote`, `report_data`, `td_attributes` | The quote parses, carries this agent's binding, and the TD runs without debug, profiling, migration or service TDs and with SEPT_VE_DISABLE | The quote is for something else, or the TD's attributes let the host read or move it |
