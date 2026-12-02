@@ -124,7 +124,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
 | `bad_name` | Varies. | `/v1/seats/{agentId}/secrets` |
 | `bad_payees` | List payees other than the client. The client's own address always counts as one of its payees. | `POST /v1/briefs/check`; `POST /v1/quotes` |
-| `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
+| `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
 | `bad_request` | The body is not JSON. (and 18 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |

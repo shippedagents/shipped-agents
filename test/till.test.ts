@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { parseAbiItem, parseSignature, toHex, type Address, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
 import { USDG } from "../src/chain.ts";
+import { DeskError } from "../src/errors.ts";
 import { MOVE_TTL, tokenAbi, type Submit } from "../src/settlement.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
@@ -224,6 +225,15 @@ test("a settlement the desk never recorded is found by its authorization, with i
   assert.equal(row.state, "held");
   assert.equal(row.payer, payer.address);
   assert.equal(row.settle_tx, hash);
+});
+
+test("a payment addressed to any wallet but the till is refused as a bad payment, and nothing is held", async () => {
+  const payer = await d.client();
+  const block = await d.w.reads.getBlock();
+  const authorization = { from: payer.address, to: payer.address, value: "250000", validAfter: "0", validBefore: (block.timestamp + 300n).toString(), nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) };
+  const taskId = randomUUID();
+  assert.throws(() => d.till.hold({ taskId, quoteId: randomUUID(), payload: { signature: "0x00", authorization }, block: block.number }), (e: unknown) => e instanceof DeskError && e.status === 400 && e.code === "bad_payment" && e.message === "The payment is not addressed to the till /v1/config names. Nothing was charged.");
+  assert.deepEqual(d.till.forTask(taskId), []);
 });
 
 test("a payment that never settles is voided once its authorization lapses, never before", async () => {
