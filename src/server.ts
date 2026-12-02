@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { createAdaptorServer, type ServerType } from "@hono/node-server";
-import { getAddress, type Address, type LocalAccount, type Transport } from "viem";
+import { getAddress, type Address, type LocalAccount, type PublicClient, type Transport } from "viem";
 import type { Kit } from "./figure/kit.ts";
 import { gasBook, type GasBook } from "./accounts.ts";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
@@ -95,6 +95,20 @@ export type Probe = () => Promise<{ ok: boolean; detail: string }>;
 
 /** A dependency read that must not hang the readiness answer. */
 const within = <T>(work: Promise<T>, ms = 5_000) => Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), ms).unref())]);
+
+/** The checks /ready makes through the RPC. When the RPC is the fault, each says so instead of only failing. */
+export function chainProbes(reads: Pick<PublicClient, "getBlockNumber" | "getCode">, registry: Address | null): { rpc: Probe; registry: Probe } {
+  const down = "The desk could not read the chain: its RPC did not answer within five seconds, or answered with an error. Check SA_RPC_URL and the endpoint.";
+  return {
+    rpc: () => within(reads.getBlockNumber()).then((block) => ({ ok: true, detail: `block ${block}` }), () => ({ ok: false, detail: down })),
+    registry: async () => {
+      if (!registry) return { ok: false, detail: "SA_ENGAGEMENT_REGISTRY is not set." };
+      const code = await within(reads.getCode({ address: registry })).catch(() => null);
+      if (code === null) return { ok: false, detail: "The Engagement Registry could not be read, because the RPC did not answer." };
+      return code && code !== "0x" ? { ok: true, detail: registry } : { ok: false, detail: "No contract at the configured Engagement Registry." };
+    },
+  };
+}
 
 /** The till's movements are submitted by the desk, which pays their gas. A call that would revert is never sent. */
 const submitter = (chains: Chains, desk: LocalAccount): Submit => {
@@ -234,18 +248,15 @@ export async function boot(config: Config, options: BootOptions) {
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
   const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), log });
 
+  const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
     const checks: Readiness["checks"] = settingChecks(config);
     const run = async (name: string, probe: Probe) => {
       checks[name] = await probe().catch(() => ({ ok: false, detail: "The check could not run." }));
     };
     await Promise.all([
-      run("rpc", async () => ({ ok: true, detail: `block ${await within(chains.reads.getBlockNumber())}` })),
-      run("registry", async () => {
-        if (!config.engagementRegistry) return { ok: false, detail: "SA_ENGAGEMENT_REGISTRY is not set." };
-        const code = await within(chains.reads.getCode({ address: config.engagementRegistry }));
-        return code && code !== "0x" ? { ok: true, detail: config.engagementRegistry } : { ok: false, detail: "No contract at the configured Engagement Registry." };
-      }),
+      run("rpc", chain.rpc),
+      run("registry", chain.registry),
       run("agent", async () => {
         const agent = store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
         return agent ? { ok: true, detail: `pool agent ${agent.agent_id}` } : { ok: false, detail: "No pool agent is registered and attested yet." };

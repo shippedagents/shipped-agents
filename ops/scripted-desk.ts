@@ -30,7 +30,7 @@ import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
 import { anvilBin, exitWithParent, forkFailed, portFree, startFork, watchFork } from "./anvil.ts";
-import { deskLog, scriptedWork } from "./scripted.ts";
+import { deskLog, fundingNeeds, scriptedWork } from "./scripted.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
@@ -120,8 +120,7 @@ async function ownFork() {
   // would otherwise pay before the next pass.
   const floated = new Set<string>();
   const treasury = async () => {
-    const res = await fetch(`${API}/v1/ops/funding`, { headers: await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }) });
-    const { needs } = (await res.json()) as { needs: { address: Address; amount: string | null; token: string }[] };
+    const needs = await fundingNeeds(async () => fetch(`${API}/v1/ops/funding`, { headers: await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }) }), LOCAL);
     for (const need of needs) {
       if (need.amount === null) continue;
       await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.01).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");

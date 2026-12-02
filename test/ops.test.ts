@@ -11,11 +11,14 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { REATTEST_AFTER, staleEvidence } from "../src/agents.ts";
 import { backupSchedule, tidy } from "../src/backup.ts";
+import { submitHash } from "../src/catalog.ts";
 import { USDG } from "../src/chain.ts";
 import { logger } from "../src/log.ts";
 import { opsMain } from "../src/operator.ts";
 import { policyOf } from "../src/policy.ts";
 import { restore } from "../src/seal.ts";
+import { catalogMessage } from "../src/signing.ts";
+import { toBundle } from "../src/skills/check.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
@@ -284,6 +287,24 @@ const backup = async () => {
   return Buffer.from(await res.arrayBuffer());
 };
 const count = (db: DatabaseSync, sql: string) => (db.prepare(sql).get() as { n: number }).n;
+
+test("the ops CLI prints a refusal as the desk's sentence and its code, as for approving a reviewed submission", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const id = "ops-closes";
+  const file = (path: string, content: string) => ({ path, kind: "file" as const, executable: false, bytes: Buffer.from(content) });
+  const bundle = toBundle([
+    file("SKILL.md", `---\nname: ${id}\ndescription: Daily closes for the brief.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [], publisher: owner.address })),
+  ]);
+  const product = { id, name: id, description: `${id} sells daily closes agents can read while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: [] };
+  const at = Math.floor(Date.now() / 1000);
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
+  const printed: string[] = [];
+  const run = () => opsMain(["approve", queued.id], { env: { SA_OPERATOR_KEY: d.operatorKey, SHIPPED_AGENTS_URL: "http://desk.test" }, fetcher: d.fetcher(), out: (t) => printed.push(t), err: (t) => printed.push(t) });
+  assert.equal(await run(), 0);
+  assert.equal(await run(), 1);
+  assert.equal(printed.at(-1), "This submission is approved. (not_pending)");
+});
 
 test("the ops CLI says the desk could not be reached only when no answer came, and shows what it answered otherwise", async () => {
   const printed: string[] = [];

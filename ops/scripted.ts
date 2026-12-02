@@ -10,6 +10,25 @@ import { rules, screenSettings, worded } from "../src/screen.ts";
 import { workerSettings } from "../src/worker.ts";
 import { forkTrouble } from "./anvil.ts";
 
+export interface Need {
+  address: Address;
+  amount: string | null;
+  token: string;
+}
+
+/**
+ * The desk's funding list, as the scripted treasury reads it through `read`. When the list cannot be read, a fork at
+ * `fork` that no longer answers is the reason given, since the desk then cannot read the chain either.
+ */
+export async function fundingNeeds(read: () => Promise<Response>, fork: string): Promise<Need[]> {
+  const res = await read().catch(() => null);
+  const body = (await res?.json().catch(() => null)) as { needs?: unknown; detail?: unknown } | null;
+  if (res?.ok && Array.isArray(body?.needs)) return body.needs as Need[];
+  const up = await fetch(fork, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }), signal: AbortSignal.timeout(5_000) }).then((r) => r.ok, () => false);
+  if (!up) throw new Error(`The fork at ${fork} has stopped answering, so the treasury funded nothing. Stop the desk with Ctrl-C and start it again.`);
+  throw new Error(`The desk's funding list could not be read, so the treasury funded nothing: ${typeof body?.detail === "string" ? body.detail : `HTTP ${res?.status ?? "no answer"}`}`);
+}
+
 /** What each task's one payment costs: small enough to leave a seat's allowance and an agent's float nearly whole. */
 export const CANNED_PAYMENT = "0.25";
 

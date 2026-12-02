@@ -94,9 +94,19 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.match(t.text(), /State +Your payment is in\. The agent posts its bond once it sees it, usually within a minute, and then starts\./);
   assert.match(t.text(), /^Follow it: npm run cli -- status [0-9a-f-]{36} --wait$/m);
   assert.doesNotMatch(t.text(), /Fund it|--resume|waits for the client's payment/, "a funded job is not offered for funding again");
+  assert.match(t.text(), /open until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z\./);
+  assert.match(t.text(), /^Fund by +\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z|^Updated +\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z$/m);
+  assert.doesNotMatch(t.text(), /\d{4}-\d{2}-\d{2}T\d{2}:/, "every time in one run is written one way");
   assert.doesNotMatch(t.text(), new RegExp(clientKey.slice(2)), "the key is never printed");
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
+
+  // The desk notes the payment once it sees it land; the task stays awaiting_funds until the agent's bond.
+  if (h.store.tasks.get(taskId)!.funded_at === null) h.store.tasks.update(taskId, { funded_at: Math.floor(Date.now() / 1000) });
+  const following = terminal(null);
+  assert.equal(await following.run(["status", taskId, "--wait", "--timeout", "1"]), EXIT.waiting, following.text());
+  assert.match(following.text(), /^The job holds the client's payment and waits for the agent's bond\.$/m);
+  assert.doesNotMatch(following.text(), /waits for the client's payment/, "a funded job's wait does not ask for the payment again");
 
   const { envelope } = await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
   await h.postEvidence(taskId, envelope, "envelope");
@@ -132,11 +142,11 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   h.store.tasks.update(taskId, { report });
   assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
 
-  const unused = terminal(reviewerKey);
-  assert.equal(await unused.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested"]), EXIT.usage, "reject takes no flag that only accepting uses");
-  assert.match(unused.text(), /There is no option --allow-unattested/);
+  const forced = terminal(reviewerKey);
+  assert.equal(await forced.run(["reject", taskId, "--reason", "Missing sources.", "--force"]), EXIT.usage, "reject takes no --force: no check stops it");
+  assert.match(forced.text(), /There is no option --force/);
   const rejected = terminal(reviewerKey);
-  assert.equal(await rejected.run(["reject", taskId, "--reason", "Missing sources.", "--yes"]), EXIT.ok, rejected.text());
+  assert.equal(await rejected.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested", "--yes"]), EXIT.ok, `the accept line's flag rejects too: ${rejected.text()}`);
   assert.match(rejected.text(), /^Rejected job \d+: 0x(ef){32}$/m, "a report that fails a check can still be rejected");
 
   const accept = terminal(reviewerKey);
@@ -327,6 +337,20 @@ test("catalog sign-payee and release-payee sign as the payee wallet, and the lis
   assert.deepEqual(h.catalog.get(id)!.provenPayees, []);
 });
 
+test("catalog submit lists the payees the skill's shipped.json names, without repeating them as flags", async () => {
+  const ownerKey = generatePrivateKey();
+  const owner = privateKeyToAccount(ownerKey).address;
+  const payee = privateKeyToAccount(generatePrivateKey()).address;
+  const id = "cli-closes";
+  const dir = mkdtempSync(join(home, "skill-"));
+  writeFileSync(join(dir, "SKILL.md"), `---\nname: ${id}\ndescription: Daily closes for the client's research.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`);
+  writeFileSync(join(dir, "shipped.json"), JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [payee], publisher: owner }));
+  const t = terminal(ownerKey);
+  assert.equal(await t.run(["catalog", "submit", dir, "--id", id, "--name", "CLI Closes", "--description", "Daily closes for tokens and listed stocks.", "--site", `https://${id}.example.com`, "--yes"]), EXIT.ok, t.text());
+  assert.match(t.text(), new RegExp(`Payments to ${payee} count toward it once each of those wallets signs for it`));
+  assert.match(t.text(), new RegExp(`^Submitted ${id} for review\\.$`, "m"));
+});
+
 test("an unknown command or option exits as a usage error, and every command's help shows how to run it", async () => {
   const t = terminal(null);
   assert.equal(await t.run([]), EXIT.usage);
@@ -373,8 +397,8 @@ test("an unknown command or option exits as a usage error, and every command's h
   assert.match(reportHelp.text().replace(/\s+/g, " "), /Exits 3 when any check fails, unless the only failure is one --allow-unattested allows\./, "the exit code the report command really gives");
   const rejectHelp = terminal(null);
   await rejectHelp.run(["reject", "--help"]);
-  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force or --allow-unattested\./m);
-  assert.doesNotMatch(rejectHelp.text(), /^  --(force|allow-unattested) /m);
+  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force\. It takes --allow-unattested as accept does/m);
+  assert.doesNotMatch(rejectHelp.text(), /^  --force /m);
   assert.doesNotMatch(rejectHelp.text(), /Verifies the report/);
   const skillsList = terminal(null);
   assert.equal(await skillsList.run(["seat", "skills", seatId]), EXIT.ok, skillsList.text());

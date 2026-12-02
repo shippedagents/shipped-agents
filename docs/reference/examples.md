@@ -461,7 +461,7 @@ node hire-job.ts
 On a development desk it signs the engagement and stops at the brief review (the price cut from the first line):
 
 ```text
-quoted: Quote 6d04bd5e-6cc1-4dae-b3c9-ed500171bfed: agent 26704, … USDG, open until 2026-11-30T19:04:17.000Z.
+quoted: Quote 6d04bd5e-6cc1-4dae-b3c9-ed500171bfed: agent 26704, … USDG, open until 2026-11-30 19:04:17Z.
 checked: The quote matches your request, its terms and the desk's published facts.
 confirm (hire): Hire agent 26704: Weekly gas report
 signed: Signed the engagement.

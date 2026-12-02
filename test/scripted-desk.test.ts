@@ -12,7 +12,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { forkTrouble, startFork, watchFork } from "../ops/anvil.ts";
 import { buildWeb } from "../ops/build-web.ts";
 import { renderCompose, type Release } from "../ops/release-compose.ts";
-import { deskLog, rulesOnly, scriptedWork } from "../ops/scripted.ts";
+import { deskLog, fundingNeeds, rulesOnly, scriptedWork } from "../ops/scripted.ts";
 import { SCRIPTED } from "../src/api.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -202,4 +202,14 @@ test("when its fork goes stale, a scripted desk says so once, in one plain line 
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(told.length, 1, "the watch noticed once");
   assert.equal(forkTrouble(told[0]!), STALE);
+});
+
+test("the scripted treasury says the fork stopped when the funding list cannot be read for that reason", async () => {
+  const need = { address: shop, amount: "0.01", token: "ETH" };
+  assert.deepEqual(await fundingNeeds(async () => Response.json({ needs: [need] }), w.url), [need]);
+  const unreadable = async () => Response.json({ error: "chain_unavailable", detail: "Robinhood Chain did not answer." }, { status: 503 });
+  const stopped = `http://127.0.0.1:${await freePort()}`;
+  await assert.rejects(fundingNeeds(unreadable, stopped), { message: `The fork at ${stopped} has stopped answering, so the treasury funded nothing. Stop the desk with Ctrl-C and start it again.` });
+  await assert.rejects(fundingNeeds(async () => Promise.reject(new TypeError("fetch failed")), stopped), /has stopped answering/, "nor when the desk did not answer at all");
+  await assert.rejects(fundingNeeds(unreadable, w.url), { message: "The desk's funding list could not be read, so the treasury funded nothing: Robinhood Chain did not answer." });
 });

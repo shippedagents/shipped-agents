@@ -298,7 +298,7 @@ test("a job is never funded after the time its terms give for funding it", async
   const resumed = setup({ jobs: late.jobs, now: () => fundBy + 1, wallet: signer.wallet }, desk);
   const error = await resumed.client.hireJob(jobOf(signer.address), { resume: saved }).then(() => null, (e: unknown) => e);
   assert.ok(error instanceof ShippedError && error.code === "too_late", String(error));
-  assert.equal(error.message, `Job 77 had to be funded by ${new Date(fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
+  assert.equal(error.message, `Job 77 had to be funded by ${new Date(fundBy * 1000).toISOString().replace("T", " ").replace(".000Z", "Z")} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
   assert.deepEqual(late.calls, [], "nothing checked, nothing funded");
 });
 
@@ -516,7 +516,7 @@ test("errors from Shipped's SDK come back as the client's own, saying what did n
   const cases: [CallsError, Parameters<typeof jobError>[1], string, RegExp][] = [
     [sdk("Robinhood Chain did not answer on any RPC endpoint. Try again, or set CALLS_RPC_URL.", "rpc_unavailable"), { step: "fund", address, jobId: "77" }, "chain_unavailable", /^Robinhood Chain did not answer on any RPC endpoint\. Nothing was funded\. Try again in a minute/],
     [sdk("Not enough ETH for gas. A USDG Call takes its stake in USDG and its gas in ETH.", "insufficient_funds"), { step: "rule", address, jobId: "77" }, "no_gas", /has too little ETH for gas on Robinhood Chain\. No ruling was sent\./],
-    [sdk("Before the deadline a reviewer can only accept.", "TooEarly"), { step: "rule", address, jobId: "77", deadline: 1_900_000_000 }, "too_early", /Reject job 77 after 2030-03-17T17:46:40\.000Z\./],
+    [sdk("Before the deadline a reviewer can only accept.", "TooEarly"), { step: "rule", address, jobId: "77", deadline: 1_900_000_000 }, "too_early", /Reject job 77 after 2030-03-17 17:46:40Z\./],
     [sdk("The reviewer's window has closed. Anyone can now refund the client.", "WindowClosed"), { step: "rule", address, jobId: "77" }, "window_closed", /review window of job 77 has closed/],
     [sdk("This job has already been ruled on.", "NotOpen"), { step: "fund", address, jobId: "77" }, "job_closed", /^Job 77 is closed: it was ruled on or refunded\. Nothing was funded\.$/],
     [sdk("Nothing to collect for this wallet.", "NothingOwed"), { step: "withdraw", address }, "nothing_owed", /owes 0x[0-9a-fA-F]{40} no USDG\. Nothing was withdrawn\./],

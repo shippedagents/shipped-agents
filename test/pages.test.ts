@@ -153,7 +153,9 @@ test("an agent page carries who runs it, its evidence, its hirers, its Shipped r
 
   assert.ok(html.includes(w.accounts.clientA.address) && html.includes(w.accounts.clientB.address));
   assert.ok(page.includes("Active") && page.includes("until it was ended on"));
-  assert.ok(page.includes("Jobs opened 3") && page.includes("Delivered 2"));
+  assert.ok(page.includes("Jobs opened 3") && page.includes("Accepted 2"), "Shipped's delivered count is accepted work");
+  assert.ok(page.includes("Settled without a ruling 0") && page.includes("Rejected, given up or refunded 0"), "unruled is settled, not waiting");
+  assert.ok(!page.includes("Awaiting a ruling"));
 
   for (const line of Object.values(LEGEND)) assert.ok(page.includes(line), line);
   for (const label of ["Earned", "Commissioned", "Shop", "Tools", "2 USDG", "3 USDG", "1 USDG", "Pending", "Paid"]) assert.ok(page.includes(label), label);

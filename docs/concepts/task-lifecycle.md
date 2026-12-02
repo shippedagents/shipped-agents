@@ -10,7 +10,7 @@ it is held.
 | --- | --- | --- |
 | `paying` | A run's or seat's x402 payment is settling on chain. | The desk |
 | `opening` | The engagement is being recorded on the Engagement Registry and, for a job, the agent is opening the job on Shipped's job registry. | The desk and the agent |
-| `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. | The client, then the agent |
+| `awaiting_funds` | The job is open. It waits for the client's payment, then for the agent's bond. Once the payment lands: "The job holds the client's payment and waits for the agent's bond." | The client, then the agent |
 | `working` | The agent is working. | The agent |
 | `delivered` | The report is stored. Final for a run and for a seat's message; a job waits here for its reviewer. | The reviewer (a job) |
 | `paid` | The reviewer accepted the job and the agent was paid, even when the reviewer accepted before the agent's bond was posted. | Nobody |

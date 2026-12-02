@@ -346,8 +346,8 @@ otherwise, with each check's result:
 | `blocked_payees` | `SA_BLOCKED_PAYEES` is set (to a list, or empty to block none). In development mode it passes unset |
 | `operators` | always; its detail says whether operator wallets are set, since without one `/v1/ops` and `/metrics` are closed |
 | `proxies` | `SA_TRUSTED_PROXIES` is set; its detail says whether client addresses come from the PROXY protocol header or a forwarded header. In development mode it passes unset |
-| `rpc` | the chain answers with its block number within 5 seconds |
-| `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY` |
+| `rpc` | the chain answers with its block number within 5 seconds; otherwise its detail says the desk could not read the chain through `SA_RPC_URL` |
+| `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY`; when the RPC does not answer, its detail says that instead |
 | `agent` | a pool agent that is not retired has recorded evidence |
 | `model` | `SA_ANTHROPIC_API_KEY` is set; otherwise its detail says the desk takes no work |
 | `payments` | always; its detail says whether x402 is on and names the till |

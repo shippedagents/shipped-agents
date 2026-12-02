@@ -19,6 +19,14 @@ test("SA_PUBLIC_URL is an https URL, and plain http only in development mode", (
   assert.throws(dev({ SA_PUBLIC_URL: "localhost:8642" }), /^Error: SA_PUBLIC_URL is the desk's address, an http or https URL/);
 });
 
+test("SA_PUBLIC_URL has one spelling, the one the client signs: no trailing slashes, user name, query or fragment", () => {
+  assert.equal(load({ SA_PUBLIC_URL: "https://desk.example.com//" })().publicUrl, "https://desk.example.com");
+  assert.equal(load({ SA_PUBLIC_URL: "https://gateway.example/desk-a///" })().publicUrl, "https://gateway.example/desk-a");
+  for (const value of ["https://desk.example.com/?v=1", "https://desk.example.com?", "https://desk.example.com/#top", "https://ops@desk.example.com", "https://:secret@desk.example.com"]) {
+    assert.throws(load({ SA_PUBLIC_URL: value }), /^Error: SA_PUBLIC_URL is the desk's address alone, such as https:\/\/desk\.shippedagents\.com or https:\/\/gateway\.example\/desk, with no user name, query or fragment\.$/, value);
+  }
+});
+
 test("SA_TOPUP_MIN may not be above SA_TOPUP_MAX", () => {
   assert.equal(load({ SA_TOPUP_MIN: "5", SA_TOPUP_MAX: "5" })().seats.topupMin, 5_000_000n);
   assert.throws(load({ SA_TOPUP_MIN: "600" }), /^Error: SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered\.$/, "against the default maximum of 500");

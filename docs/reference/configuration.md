@@ -65,7 +65,7 @@ dollars.
 | `SA_DATA_DIR` | Desk, measured | `./data` | Where the desk keeps its store, its sealed keys and its notes. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_HOST` | Desk, measured | none | The address the desk listens on: 127.0.0.1 in development, every interface otherwise. Set 0.0.0.0 to reach a development desk in a container through a published port. | `src/config.ts` |
 | `SA_PORT` | Desk, measured | `8080` | The port the desk listens on, from 1 to 65535. | `src/config.ts` |
-| `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, used in links, terms URIs, evidence URIs and operator signatures. Outside development mode it is required and https. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
+| `SA_PUBLIC_URL` | Desk, measured | `http://localhost:8080` | The desk's own address, which every signed message names, and the one in links, terms URIs and evidence URIs: an origin with an optional path, and no user name, query or fragment. Outside development mode it is required and https. | `src/config.ts`, `src/email.ts`, `ops/release-compose.ts` |
 | `SA_CHAIN_ID` | Desk, measured | `4663` | The chain the desk works on: 4663 is Robinhood Chain. | `src/config.ts`, `ops/release-compose.ts` |
 | `SA_RPC_URL` | Desk, secret | none | Robinhood Chain RPC endpoints, comma-separated. Never printed or served. Public endpoints when unset. | `src/config.ts`, `src/evidence.ts`, `src/verify.ts`, `ops/scripted-desk.ts` |
 | `SA_PCCS_URL` | Desk, measured | none | The PCCS (Intel's provisioning certificate caching service) that TDX quote checks read Intel's collateral from. Phala's when unset. | `src/bin/cli.ts`, `src/bin/mcp.ts`, `src/config.ts`, `src/verify.ts` |

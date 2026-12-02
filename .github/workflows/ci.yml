@@ -54,8 +54,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Install the Chromium that playwright-core expects
         run: npx playwright-core install --with-deps chromium
-      # The fork tests run in the fork job below. The dstack simulator test needs a simulator built from source
-      # (DSTACK_SIMULATOR_ENDPOINT), so it skips here with that reason.
+      # The fork tests run in the fork job below. The dstack simulator test needs a 0.6 simulator
+      # (DSTACK_SIMULATOR_ENDPOINT), so it skips here with that reason: dstack publishes no simulator binary, and
+      # building one compiles dstack's Rust workspace from source, minutes on a cold cache for a test of seconds.
       - run: npm test
 
   web:

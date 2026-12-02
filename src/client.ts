@@ -14,14 +14,14 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, sameDesk, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { catalogMessage, deskName, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -166,8 +166,9 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product">) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt">) => {
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
 };
@@ -227,7 +228,7 @@ export function createClient(options: ClientOptions = {}) {
     });
     const c = await config;
     // Every message signed to read or act names the desk it is for; a desk that names another could pass them on to it.
-    const named = c.publicUrl.replace(/\/+$/, "");
+    const named = deskName(c.publicUrl);
     if (!sameDesk(named, options.publicUrl ?? desk)) throw new CheckFailed("desk", `The desk at ${desk} names itself ${named}${options.publicUrl ? `, not the ${options.publicUrl} you pinned` : ""}, so what you sign here could be used there. Nothing was signed.`);
     if (c.chainId !== chainId) throw new CheckFailed("chain", `The desk at ${desk} works on chain ${c.chainId}, and this client expects chain ${chainId}. Nothing was signed.`);
     const published = c.engagementRegistry && isAddress(c.engagementRegistry, { strict: false }) ? getAddress(c.engagementRegistry) : null;
@@ -333,7 +334,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     const view = await quote(request, signal);
     const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
-    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${new Date(view.terms.validUntil * 1000).toISOString()}.`, hire });
+    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${formatTime(view.terms.validUntil)}.`, hire });
     return hire;
   }
 
@@ -415,7 +416,7 @@ export function createClient(options: ClientOptions = {}) {
       onProgress?.({ step: "funded", detail: onChain.state === "awaiting_bond" ? `Job ${fund.jobId} holds your payment. The agent posts its bond next.` : `Job ${fund.jobId} is already funded.`, hire });
       return { hire, task: await getTask(hire.taskId, signal) };
     }
-    if (agreement.fundBy !== undefined && now() > agreement.fundBy) throw new ShippedError("too_late", `Job ${fund.jobId} had to be funded by ${new Date(agreement.fundBy * 1000).toISOString()} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
+    if (agreement.fundBy !== undefined && now() > agreement.fundBy) throw new ShippedError("too_late", `Job ${fund.jobId} had to be funded by ${formatTime(agreement.fundBy)} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
     const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
     const refund = charge(price, price, `Funding job ${fund.jobId}`);
@@ -589,6 +590,7 @@ export function createClient(options: ClientOptions = {}) {
   async function waitFor(taskId: string, { until = (t) => TERMINAL.has(t.state), interval = 4_000, timeout, onProgress, signal }: WaitOptions = {}): Promise<TaskView> {
     const deadline = timeout === undefined ? null : Date.now() + timeout * 1000;
     let last: string | null = null;
+    let lastSaid: string | null = null;
     let pause = interval;
     for (;;) {
       let task: TaskView | null = null;
@@ -601,8 +603,11 @@ export function createClient(options: ClientOptions = {}) {
       if (task) {
         const key = `${task.state}:${task.updatedAt}`;
         if (key !== last) {
-          if (last === null || task.state !== last.split(":")[0]) onProgress?.({ step: "state", detail: describeState(task), task });
+          // A job's payment landing changes what its state means, so a new description is news even in the same state.
+          const said = describeState(task);
+          if (said !== lastSaid) onProgress?.({ step: "state", detail: said, task });
           last = key;
+          lastSaid = said;
           pause = interval;
         } else pause = Math.min(15_000, Math.round(pause * 1.5));
         if (until(task)) return task;

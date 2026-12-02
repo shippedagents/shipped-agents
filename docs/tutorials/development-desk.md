@@ -70,6 +70,8 @@ The fork has gone stale: its RPC no longer serves the state of the block it was 
 ```
 
 Start the desk again for a fresh fork, or set `FORK_RPC_URL` to an archive endpoint, which keeps every block's state.
+If the fork itself stops, its treasury says so on each pass, in the `treasury pass failed` line: "The fork at
+http://127.0.0.1:8641 has stopped answering, so the treasury funded nothing."
 
 ## Get the code
 
@@ -506,7 +508,7 @@ npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
 
 ```text
 …
-The job is open. It waits for the client's payment, then for the agent's bond.
+The job holds the client's payment and waits for the agent's bond.
 The report is delivered.
 Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
 Product     job

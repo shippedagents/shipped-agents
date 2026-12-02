@@ -64,6 +64,9 @@ const usdg = (amount: bigint) => {
 };
 export { usdg as formatUsdg };
 
+/** A unix time as every line the client writes gives it, such as 2026-12-04 01:36:01Z. */
+export const formatTime = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000Z", "Z").replace("T", " ");
+
 /**
  * Checks a quote against what was asked, the served terms and the desk's own published facts, and returns the
  * engagement to sign, built here from those checked values. Throws CheckFailed naming the first thing that differs,
@@ -109,7 +112,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const bond = units(review.workerBond, "review", "The worker bond");
     if (facts.config.workerBondBps > MAX_BOND_BPS) fail("review", `The desk publishes a bond of ${facts.config.workerBondBps / 100}% of the price, and this client takes at most ${MAX_BOND_BPS / 100}%. Nothing was signed.`);
     if (bond !== (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price. Nothing was signed.`);
-    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds))) fail("review", `The quote asks for funding by ${new Date(review.fundBy * 1000).toISOString()}, which is not the desk's published time before the deadline. Nothing was signed.`);
+    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed.`);
     if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);
     if (review.window !== facts.config.reviewWindow) fail("review", "The review window in the quote is not the desk's published one. Nothing was signed.");

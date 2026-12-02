@@ -6,6 +6,7 @@ import { createWalletClient, getAddress, hexToString, http, isHex, numberToHex, 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { buildWeb } from "../ops/build-web.ts";
+import type { MailProvider } from "../src/email.ts";
 import { policyOf } from "../src/policy.ts";
 import { createScreen, worded, type Screen } from "../src/screen.ts";
 import { mountWebapp } from "../src/webapp.ts";
@@ -93,10 +94,12 @@ const reply = (content: string) => {
   return { content: [{ type: "text", text: JSON.stringify(answer) }], stop_reason: "end_turn" } as unknown as BetaMessage;
 };
 
-export async function webWorld({ browser, jobs = [] as JobCall[] }: { browser: Browser; jobs?: JobCall[] }) {
+export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null }) {
   let screen: Screen | null = null;
   const h: HireWorld = await hireWorld({
-    env: { SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 }, briefIp: { burst: 500, perMinute: 500 }, briefClient: { burst: 500, perMinute: 500 } }) },
+    mailProvider: mail,
+    // The four settings the desk publishes mail as on with; the stand-in provider is what it sends through.
+    env: { ...(mail ? { SA_EMAIL_PROVIDER: mail.name, SA_EMAIL_API_KEY: "test-mail-key", SA_EMAIL_WEBHOOK_SECRET: "test-mail-webhook-secret", SA_EMAIL_DOMAIN: "mail.agents.test" } : {}), SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 }, briefIp: { burst: 500, perMinute: 500 }, briefClient: { burst: 500, perMinute: 500 } }) },
     advise: (draft, admit) => screen!.advise(draft, admit),
     screen: async (terms) => (terms.brief.includes("(declined at signing)") ? worded({ decision: "decline", code: "not_checkable", reason: "No reviewer could check this result against the price.", deliverable: null, caps: null, by: "model", retryAfter: null }) : { decision: "take" as const, code: "taken", reason: "Taken.", retryAfter: null }),
   });
