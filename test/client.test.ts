@@ -69,6 +69,35 @@ test("hires a job in one call: quote, check, sign, accept, check the job on chai
   assert.equal(desk.requests.filter((r) => r.url.endsWith("/v1/quotes")).length, 1, "and asks for no new quote");
 });
 
+test("a brief the desk declines is never signed for, and a desk without the check leaves it to the review at signing", async () => {
+  const desk = fakeDesk();
+  const declined = { decision: "declined", code: "one_off", reason: "A job or a commissioned run is one piece of work, done once.", change: "Ask for one result by one deadline. Standing work is what a seat is for.", deliverable: null, by: "rules", complete: true, unreviewed: null };
+  const checks: unknown[] = [];
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/briefs/check") ? r.json().then((body) => (checks.push(body), Response.json(declined))) : null);
+  const { client, signer } = setup({}, desk);
+  const steps: string[] = [];
+  for (const hire of [client.hireJob(jobOf(signer.address), { onProgress: (p) => steps.push(p.step) }), client.commissionRun(runOf(signer.address), { maxPrice: "5" }), client.takeSeat(seatOf(signer.address), { maxPrice: "5" })]) {
+    await assert.rejects(hire, (e: unknown) => e instanceof DeskRefusal && e.status === 422 && e.code === "declined" && e.message === "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline. Standing work is what a seat is for. Nothing was signed.");
+  }
+  assert.deepEqual([signer.signed.length, steps], [0, []], "nothing signed, and no step reported");
+  assert.equal(desk.requests.filter((r) => r.url.endsWith("/v1/quotes")).length, 0, "no quote asked for");
+  assert.deepEqual(checks, [
+    { product: "job", title: "Weekly gas report", brief: jobOf(signer.address).brief, client: signer.address },
+    { product: "run", docsUrl: runOf(signer.address).docsUrl, brief: runOf(signer.address).brief, client: signer.address },
+    { product: "seat", brief: seatOf(signer.address).brief, client: signer.address },
+  ]);
+
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/briefs/check") ? Response.json({ ...declined, change: null }) : null);
+  const quoted: Hire = { product: "job", request: jobOf(signer.address), quote: await client.quote(jobOf(signer.address)), signature: null, taskId: null, jobId: null, funded: null };
+  await assert.rejects(client.hireJob(jobOf(signer.address), { resume: quoted }), (e: unknown) => e instanceof DeskRefusal && e.message === "A job or a commissioned run is one piece of work, done once. Nothing was signed.", "a saved hire not yet signed is checked too");
+  assert.equal(signer.signed.length, 0);
+
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/briefs/check") ? Response.json({ error: "not_found", detail: "Nothing is at POST /v1/briefs/check." }, { status: 404 }) : null);
+  const { task } = await client.hireJob(jobOf(signer.address));
+  assert.equal(task.state, "awaiting_funds", "a desk without the check: the hire goes on");
+  assert.equal(signer.signed.length, 1);
+});
+
 test("shows the confirm callback what will be signed and paid, and stops when it says no", async () => {
   const seen: { lines: string[]; pays: bigint }[] = [];
   const { client, signer, jobs } = setup({ confirm: (step) => (seen.push(step), false) });

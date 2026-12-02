@@ -299,7 +299,23 @@ export function createClient(options: ClientOptions = {}) {
     return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
   }
 
+  /**
+   * Asks the desk about the brief before anything is signed, as the console does, so the wallet never signs for work
+   * the desk would decline. A desk without the check leaves the decision to the review when the hire is accepted or paid.
+   */
+  async function screened(request: QuoteInput, signal?: AbortSignal) {
+    const { brief, client } = request;
+    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
+    const advice = await checkBrief(draft, signal).catch((error: unknown) => {
+      if (error instanceof DeskRefusal && error.status === 404) return null;
+      throw error;
+    });
+    if (advice?.decision !== "declined") return;
+    throw new DeskRefusal(422, "declined", `${advice.change ? `${advice.reason} ${advice.change}` : advice.reason} Nothing was signed.`);
+  }
+
   async function begin(request: QuoteInput, resume: Hire | undefined, on?: (p: Progress) => void, signal?: AbortSignal): Promise<Hire> {
+    if (!resume?.signature) await screened(request, signal);
     if (resume) {
       if (resume.product !== request.product) throw new ShippedError("bad_resume", `The saved hire is a ${resume.product} and this call is for a ${request.product}.`);
       const hire = { ...resume, request };
@@ -334,9 +350,9 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
-   * Hires an agent for a job: quotes, checks the quote, signs the engagement, accepts, waits for the agent to open the
-   * Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass the Hire from a
-   * progress event as `resume` to continue after a crash; nothing is signed or funded twice.
+   * Hires an agent for a job: checks the brief, quotes, checks the quote, signs the engagement, accepts, waits for the
+   * agent to open the Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass
+   * the Hire from a progress event as `resume` to continue after a crash; nothing is signed or funded twice.
    */
   async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
     const s = await wallet();
@@ -453,9 +469,9 @@ export function createClient(options: ClientOptions = {}) {
     beforePay?: (hire: Hire) => Promise<void>;
   }
 
-  /** Commissions a run: quote, check, sign, and pay over x402 into the desk's till. */
+  /** Commissions a run: check the brief, quote, check the quote, sign, and pay over x402 into the desk's till. */
   const commissionRun = (request: Extract<QuoteInput, { product: "run" }>, opts: PayOptions = {}) => paid(request, opts);
-  /** Takes a monthly seat: quote, check, sign, and pay over x402 into the desk's till. */
+  /** Takes a monthly seat: check the brief, quote, check the quote, sign, and pay over x402 into the desk's till. */
   const takeSeat = (request: Extract<QuoteInput, { product: "seat" }>, opts: PayOptions = {}) => paid(request, opts);
 
   async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {

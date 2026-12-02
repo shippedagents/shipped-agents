@@ -265,6 +265,9 @@ advice: nothing is recorded against you, nothing is charged, and the review when
 reads the price and the terms as well, so it can still decline a brief the check took. Its decline reads exactly as
 the check's: `422 declined` with the reason, what to change, and "Nothing was charged."
 
+The web app, the CLI and the client library run this check before the wallet signs. On a decline they stop there and
+show the reason and what to change; the wallet signs nothing.
+
 The fixed rules answer every check. The model reads a brief they pass while the asking address and the wallet the
 check names each have reviews left: a burst of 6, then one every five minutes, and 60 at once for the whole desk, then
 one a minute. These are counted apart from the reviews your signatures cause. The same draft checked again within ten

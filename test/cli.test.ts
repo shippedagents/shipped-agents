@@ -168,6 +168,22 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   assert.doesNotMatch(late.text(), /Something went wrong/);
 });
 
+test("hire checks the brief before the wallet signs, and a decline signs nothing and says what to change", async () => {
+  const decline = "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline. Standing work is what a seat is for. Nothing was signed.";
+  const brief = "Check the price of USDG on every exchange daily and log it.";
+  const seen: Request[] = [];
+  const job = terminal(generatePrivateKey(), { fetch: h.fetcher(undefined, seen) });
+  assert.equal(await job.run(["hire", "job", "--title", "USDG prices", "--brief", brief, "--amount", "10", "--deadline", "7d", "--reviewer", privateKeyToAccount(generatePrivateKey()).address, "--yes"]), EXIT.refused, job.text());
+  assert.equal(job.text(), decline);
+  assert.deepEqual(seen.map((r) => `${r.method} ${new URL(r.url).pathname}`), ["POST /v1/briefs/check"], "no quote, no signature, no acceptance");
+
+  const run = terminal(generatePrivateKey(), { interactive: true, answers: ["y"] });
+  assert.equal(await run.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", brief]), EXIT.refused, run.text());
+  assert.match(run.text(), new RegExp(`^${decline.replaceAll(".", "\\.")}$`, "m"));
+  assert.doesNotMatch(run.text(), /Signed the engagement|Sign the engagement/);
+  assert.equal(run.asked.length, 0, "nothing to confirm");
+});
+
 test("hire run pays over x402 with a ceiling, and the public report verifies as JSON", async () => {
   const key = generatePrivateKey();
   await h.mint(privateKeyToAccount(key).address, 10_000_000n);

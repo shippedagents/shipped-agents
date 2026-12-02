@@ -163,6 +163,8 @@ test("console: the desk's answer on the brief holds while the brief is unchanged
 
   const atSigning = declinedAtSigning(b, `${declineText(declined)} Nothing was charged.`);
   assert.deepEqual(problemsOf(atSigning, ctx).brief, problemsOf(checked, ctx).brief, "a decline at signing reads as the one before it");
+  const beforeSigning = declinedAtSigning(b, `${declineText(declined)} Nothing was signed.`);
+  assert.deepEqual(problemsOf(beforeSigning, ctx).brief, problemsOf(checked, ctx).brief, "and so does the client's own check before the wallet signs");
   assert.equal(declinedAtSigning(emptyBuild(), "Declined.").check, null);
 });
 

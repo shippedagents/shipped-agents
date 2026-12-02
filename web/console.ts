@@ -115,13 +115,14 @@ export function adviceOf(build: Build): Advice | null {
 export const declineText = (advice: Pick<Advice, "reason" | "change">) => (advice.change ? `${advice.reason} ${advice.change}` : advice.reason);
 
 /**
- * The desk's refusal at signing, kept as its answer on the brief that was signed. Its detail is the same reason and
- * change the check before signing gives, then a line that nothing was charged.
+ * A refusal of the brief once a quote is in hand, kept as the desk's answer on it: the desk's at signing, or the client's
+ * own check just before the wallet signs. Its detail is the same reason and change the check before the quote gives,
+ * then a line that nothing was charged, or nothing signed.
  */
 export function declinedAtSigning(build: Build, detail: string): Build {
   const draft = draftOf(build);
   if (!draft) return build;
-  const reason = detail.replace(/\s*Nothing was (recorded or )?charged\.$/, "");
+  const reason = detail.replace(/\s*Nothing was (recorded or )?(charged|signed)\.$/, "");
   return { ...build, check: { for: draft, advice: { decision: "declined", code: "declined", reason, change: null, deliverable: null, by: "model", complete: true, unreviewed: null } } };
 }
 

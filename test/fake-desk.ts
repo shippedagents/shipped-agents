@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getAddress, verifyTypedData, type Address, type Hex, type LocalAccount } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader } from "@x402/core/http";
+import { draftRequest } from "../src/briefs.ts";
 import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { quoteView, type QuoteView, type TaskView } from "../src/hiring.ts";
 import { buildQuote, QuoteError, quoteRequest, type Quote } from "../src/quote.ts";
@@ -89,6 +90,11 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
     const path = url.pathname;
     const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
     if (path === "/v1/config") return json((tamper.config ?? ((c) => c))({ ...publicView(config), ...(till ? { till } : {}) }));
+    if (path === "/v1/briefs/check" && request.method === "POST") {
+      const parsed = draftRequest.safeParse(body);
+      if (!parsed.success) return refuse(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+      return json({ decision: "accepted", code: "rules_passed", reason: "The brief passes the desk's fixed rules.", change: null, deliverable: null, by: "rules", complete: true, unreviewed: { code: "scripted", reason: "A scripted desk reviews with its fixed rules alone.", retryAfter: null } });
+    }
     if (path === "/v1/quotes" && request.method === "POST") {
       const parsed = quoteRequest.safeParse(body);
       if (!parsed.success) return refuse(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
