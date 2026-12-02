@@ -425,15 +425,15 @@ Its 32 bytes follow from what it states, and its head is the export's after `cou
 
 ```sh
 curl -s $DESK/agents/$ID/checkpoints.json | jq .latest > checkpoint.json
-cast keccak "$(jq -cS '{format, chainId, identityRegistry, agentId, count, head, ledgerHead}' checkpoint.json)"
+cast keccak "$(jq -cS '{format, chainId, identityRegistry, agentId, count, head, ledgerHead, skillCount: .skills.count, skillHead: .skills.head}' checkpoint.json)"
 jq -r .data checkpoint.json
 sed -n "$(jq .count checkpoint.json)p" ledger.jsonl | jq -r .hash
 jq -r .head checkpoint.json
 ```
 
 ```text
-0x3ae2e9ee73d5094692d898e5d5d52b596459020a2397482f53417ed5949ac212
-0x3ae2e9ee73d5094692d898e5d5d52b596459020a2397482f53417ed5949ac212
+0xcde6c9a7997b0d86be2f9732be5bd2e3037d3fa0e002985c6587b66ae27a0a7d
+0xcde6c9a7997b0d86be2f9732be5bd2e3037d3fa0e002985c6587b66ae27a0a7d
 0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
 0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
 ```
@@ -451,7 +451,24 @@ done
 ```
 
 It printed nothing, for six checkpoints: one over no entries, made when the agent was new, and one after each of its
-five deliveries.
+five deliveries. A `v1` checkpoint, from before the skill chain, has no `skills`: drop `skillCount` and `skillHead` from
+the first command to recompute its bytes.
+
+The skill chain follows from itself the same way, and its head after the checkpoint's `skills.count` lines is the
+checkpoint's `skills.head`, or 32 zero bytes for none:
+
+```sh
+curl -s $DESK/agents/$ID/skills.jsonl -o skills.jsonl
+prev=0x0000000000000000000000000000000000000000000000000000000000000000
+while read -r line; do
+  [ "$(echo "$line" | jq -r .prev)" = "$prev" ] || echo "line $(echo "$line" | jq .n) does not follow"
+  [ "$(cast keccak "$(echo "$line" | jq -cS 'del(.hash)')")" = "$(echo "$line" | jq -r .hash)" ] || echo "line $(echo "$line" | jq .n) does not hash to its hash"
+  prev=$(echo "$line" | jq -r .hash)
+done < skills.jsonl
+```
+
+Each line's `engagement`, `name` and `skillHash` are then compared with that engagement's terms at
+`$DESK/v1/terms/<termsHash>`, as [The skill chain](ledger.md#the-skill-chain) describes.
 
 On a TDX checkpoint, `.attestation.quote` is checked as the evidence's quote is above, with two differences: the
 report data is the checkpoint's `data` followed by the `shipped-agents/deliverable` tag, and the event log to replay is
@@ -600,7 +617,7 @@ These checks compare one value with another, with the commands above or one `cas
 | `format`, `subject` | The document's `format` is `shipped-agents/runtime-evidence/v1`, its `chainId` is 4663, and its `identityRegistry`, `agentId` and `agentWallet` are `$IDENTITY`, `$ID` and `$WALLET` |
 | `attested` | `type` is `tdx` and the document has a quote |
 | `allowed`, `app_pinned`, `kms_pinned`, `os_pinned`, `boot_pinned` | The measured compose hash, app id, key provider id, OS image and MRTD with RTMR0 to RTMR2 are among the values you trust ([Pins and where each value comes from](evidence.md#pins-and-where-each-value-comes-from)) |
-| `checkpoint_format`, `checkpoint_subject` | The latest checkpoint's `format` is `shipped-agents/ledger-checkpoint/v1`, `count` is a whole number, `head` and `ledgerHead` are 32 bytes of lowercase hex, `chainId` is 4663, `identityRegistry` is `$IDENTITY` and `agentId` is `$ID` |
+| `checkpoint_format`, `checkpoint_subject` | The latest checkpoint's `format` is `shipped-agents/ledger-checkpoint/v2` (or `v1`, from before the skill chain, which has no `skills`), `count` is a whole number, `head` and `ledgerHead` are 32 bytes of lowercase hex, `chainId` is 4663, `identityRegistry` is `$IDENTITY` and `agentId` is `$ID` |
 | `chain` (numbers) | `cast chain-id --rpc-url $RPC` is the numbers' `chainId` |
 | `ledgers_complete`, `ledgers` | Every agent hired on chain has an entry in the numbers' `ledgers`, and each of those ledgers passes the ledger steps above |
 | The figures | Recomputed from the hires, the jobs and the ledgers with the methods in [verify numbers](numbers.md#the-figures-and-their-methods), they equal each figure's `value` in `/numbers.json` |
