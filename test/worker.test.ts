@@ -1308,6 +1308,31 @@ test("a seat's secret whose file does not open stops none of its runs, and the o
   assert.match(task.report!, /The key \[secret:CRM_TOKEN\] works/);
 });
 
+test("a seat message whose secrets cannot be read when it fails still fails and reaches the refund, with no reason that could hold them", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = seatIn(w, "7")("Check the integration.");
+  let broken = false;
+  const vault = {
+    list: () => {
+      if (broken) throw new Error("EIO: i/o error, scandir");
+      return [];
+    },
+    reveal: () => null,
+  } as unknown as Parameters<typeof createWorker>[0]["vault"];
+  const failed: string[] = [];
+  const driver: Driver = {
+    async run() {
+      broken = true;
+      return { text: "The key tok_live_123456 was refused.", stop: "end_turn", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { vault, hooks: { failed: async (task) => void failed.push(task.id) } }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.error], ["failed", "The task stopped. Its reason is not shown because the seat's secrets could not be read to remove them from it."]);
+  assert.deepEqual(failed, [id], "the refund path runs");
+});
+
 test("a seat remembers earlier messages: the next run starts with them, fenced off from the new message", async () => {
   const w = await world();
   agentIn(w, "7");

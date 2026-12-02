@@ -143,6 +143,7 @@ const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith
 const RECONCILE_EVERY = 60_000;
 /** How often the background loop looks at a job waiting for funds or for its reviewer. */
 const POLL_EVERY = 20_000;
+const UNSCRUBBED = "The task stopped. Its reason is not shown because the seat's secrets could not be read to remove them from it.";
 /**
  * Of one agent's waiting jobs, how many one pass looks at, one after another. Each look can send one transaction, so a
  * pass waits for at most this many of each agent's sends, and the next pass, five seconds on, takes the rest.
@@ -752,8 +753,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** A job the agent cannot finish is conceded at once: the client gets everything the job holds. */
   async function fail(task: TaskRow, agent: Agent, reason: string) {
-    const secrets = scrubberOf(task);
-    const why = String(secrets?.redact(reason) ?? reason).slice(0, 500);
+    // A seat's secrets are read to scrub the reason. Unreadable, they must not keep the task from failing and its client
+    // from the refund, and a reason that could not be scrubbed is not kept.
+    let secrets: ReturnType<typeof scrubberOf> = null;
+    let why = UNSCRUBBED;
+    try {
+      secrets = scrubberOf(task);
+      why = String(secrets?.redact(reason) ?? reason).slice(0, 500);
+    } catch (error) {
+      log(`task ${task.id}: secrets not read to scrub the failure: ${(error as Error).message.slice(0, 200)}`, "error");
+    }
     if (!store.tasks.move(task.id, "working", "failed", { error: why })) return;
     // Nothing retries a failed task, so a transcript that cannot take the line must not hold back the concession or the refund.
     try {
