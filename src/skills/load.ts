@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAddress, isAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
 import type { Product } from "../marks.ts";
 import { blocks, type Policy } from "../policy.ts";
-import { shred, type Sealer } from "../seal.ts";
+import { shred, syncDir, writeAtomic, type Sealer } from "../seal.ts";
 import { checkSkill, readDir, SEALED, type Checked, type Entry, type Problem } from "./check.ts";
 import { connectorsOf, type Connector } from "./connectors.ts";
 import { compose, describe as describeLimits, type SkillSpend } from "./limits.ts";
@@ -438,22 +438,27 @@ const refuse = (checked: Checked, problem: Problem): Checked => ({ ...checked, o
 
 /**
  * Writes checked files to `<root>/<name>` in place of whatever was there. The files go to a fresh private folder first
- * and are created exclusively, so nothing already on disk is written through, and the folder is renamed into place whole.
+ * and are created exclusively, so nothing already on disk is written through, and the folder is renamed into place whole
+ * once every file and folder in it is on disk.
  * With `seal`, each file is written as `<path>.sealed` holding what `seal` returns for its bytes.
  */
 export function writeSkill(root: string, name: string, entries: Entry[], seal?: (path: string, bytes: Buffer) => Buffer) {
   const files = entries.filter((e) => e.kind === "file");
   const tmp = mkdtempSync(join(root, `.${name}-`));
   try {
+    const folders = new Set([tmp]);
     for (const entry of files) {
       const path = join(tmp, seal ? `${entry.path}${SEALED}` : entry.path);
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      writeFileSync(path, seal ? seal(entry.path, entry.bytes!) : entry.bytes!, { flag: "wx", mode: 0o600 });
+      writeAtomic(path, seal ? seal(entry.path, entry.bytes!) : entry.bytes!);
+      for (let dir = dirname(path); dir !== tmp; dir = dirname(dir)) folders.add(dir);
     }
+    for (const dir of folders) syncDir(dir);
     const target = join(root, name);
     const trash = lstatSync(target, { throwIfNoEntry: false }) ? join(root, `.${name}-old-${randomBytes(6).toString("hex")}`) : null;
     if (trash) renameSync(target, trash);
     renameSync(tmp, target);
+    syncDir(root);
     if (trash) rmSync(trash, { recursive: true, force: true });
   } catch (error) {
     rmSync(tmp, { recursive: true, force: true });

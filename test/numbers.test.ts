@@ -6,16 +6,15 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { getAddress, zeroAddress, type Address, type Hash } from "viem";
 import { USDG } from "../src/chain.ts";
+import { USDC_BASE } from "../src/chains.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { displayFor, figures, jobOutcome, keptOf, mountNumbers, numbers, share, shippedWallets, storeHires, type Hire, type JobFacts } from "../src/numbers.ts";
-import { format } from "../src/policy.ts";
+import { amountText, figures, jobOutcome, keptOf, mountNumbers, numbers, share, shippedWallets, storeHires, type Hire, type JobFacts } from "../src/numbers.ts";
 import { openStore, type Store } from "../src/store.ts";
 
 const a = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
 const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
 const desk = a(0xde5c);
 const till = a(0x7111);
-const display = (x: { amount: string }) => format(BigInt(x.amount), { decimals: 6, symbol: "USDG" });
 
 const run = (id: string, client: Address, amount: bigint, refunded = 0n, payer = client): Hire => ({
   engagementId: id, agentId: "1", agentWallet: a(0xa1), client, provider: desk, product: "run", openedAt: Number(id),
@@ -51,7 +50,7 @@ test("each figure follows its method and leaves out wallets Shipped Agents runs"
     { kind: "payment" as const, status: "settled" as const, label: "commissioned" as const, client: a(2), chainId: 4663, asset: USDG, amount: "3000000" },
     { kind: "sweep" as const, status: "settled" as const, label: null, client: a(1), chainId: 4663, asset: USDG, amount: "100000000" },
   ];
-  const out = Object.fromEntries(figures({ hires, jobs, payments, excluded: [{ address: ours, role: "operator" }], display }).map((f) => [f.id, f]));
+  const out = Object.fromEntries(figures({ hires, jobs, payments, excluded: [{ address: ours, role: "operator" }] }).map((f) => [f.id, f]));
 
   assert.equal(out.paying_hirers!.value, 3, "a full refund, a Shipped client and a Shipped payer do not count");
   assert.deepEqual(out.repeat_rate!.value, { repeat: 1, of: 3, percent: 33.3 });
@@ -72,7 +71,7 @@ test("shares, empty figures, a job's outcome and kept share, and amounts by chai
   assert.equal(share(2, 3), 66.6);
   assert.equal(share(1, 3), 33.3);
   assert.equal(share(0, 0), null);
-  const none = Object.fromEntries(figures({ hires: [], jobs: new Map(), payments: [], excluded: [], display }).map((f) => [f.id, f.display]));
+  const none = Object.fromEntries(figures({ hires: [], jobs: new Map(), payments: [], excluded: [] }).map((f) => [f.id, f.display]));
   assert.deepEqual(none, { paying_hirers: "0", repeat_rate: "None yet: no paying hirers", accepted_jobs: "None yet: no ended jobs", fees: "None yet", payments_by_label: "Earned: None yet. Commissioned: None yet." });
   assert.equal(keptOf(job("1", a(1)), facts(1, 10_000)), 10_000_000n, "an accepted job keeps its price");
   assert.equal(keptOf(job("1", a(1)), facts(7, 5_000)), 4_500_000n, "a partial ruling keeps its share of what the job held, less the agent's own bond");
@@ -80,9 +79,9 @@ test("shares, empty figures, a job's outcome and kept share, and amounts by chai
   assert.equal(keptOf(job("1", a(1)), facts(6, 909, true, true, 10_000_000n)), 909_000n, "a share of a job the agent never bonded is the client's money");
   assert.equal(jobOutcome(facts(4, 909)), "refunded_unruled", "a ruling that the milestone cannot be judged is no acceptance");
   assert.equal(jobOutcome(facts(0, 0)), "refunded_unruled");
-  const shown = displayFor({ caps: [{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 0n, perJob: 0n, perDay: 0n }] });
-  assert.equal(shown({ chainId: 4663, asset: USDG, amount: "1500000" }), "1.5 USDG");
-  assert.equal(shown({ chainId: 8453, asset: USDG, amount: "7" }), `7 units of ${USDG} on chain 8453`);
+  assert.equal(amountText({ chainId: 4663, asset: USDG, amount: "1500000" }), "1.5 USDG");
+  assert.equal(amountText({ chainId: 8453, asset: USDC_BASE, amount: "1250000" }), "1.25 USDC", "a built-in token reads in its units whatever caps a desk sets");
+  assert.equal(amountText({ chainId: 1001, asset: "0x00000000000000000000000000000000000d5d18", amount: "7" }), "7 units of 0x00000000000000000000000000000000000d5d18 on chain 1001");
   assert.equal(jobOutcome(facts(0, 0, false)), "open");
   assert.equal(jobOutcome(facts(0, 10_000)), "accepted");
 });
@@ -125,7 +124,7 @@ test("the hires export and the wallet list come from the desk's own records", as
   assert.deepEqual(wallets.map((w) => `${w.role}:${w.address}`).sort(), [`agent:${a(0xa1)}`, `agent:${a(0xa9)}`, `card:${a(0xca)}`, `desk:${desk}`, `operator:${a(0x0b)}`, `revenue:${a(0x8e7)}`, `till:${till}`, `treasury:${a(0x7e)}`].sort(), "only Shipped's own wallets, never a blocked payee");
 
   let jobsRead = 0;
-  const live = numbers({ config, hires: () => hires, record: { syncAll: () => 0, allPayments: () => [] }, excluded: () => wallets, jobOf: async () => (jobsRead++, null), agents: () => ["1"], desk, till, display });
+  const live = numbers({ config, hires: () => hires, record: { syncAll: () => 0, allPayments: () => [] }, excluded: () => wallets, jobOf: async () => (jobsRead++, null), agents: () => ["1"], desk, till });
   const app = new Hono();
   mountNumbers(app, live);
   const doc = (await (await app.request("/numbers.json")).json()) as { figures: { id: string; value: unknown }[]; excluded: unknown[]; ledgers: { export: string }[]; till: string };

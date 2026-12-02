@@ -1,11 +1,11 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { DeskError } from "../errors.ts";
 import type { Terms } from "../quote.ts";
-import type { Sealer } from "../seal.ts";
+import { syncDir, writeAtomic, type Sealer } from "../seal.ts";
 import type { HoldingRow, Store } from "../store.ts";
 import { checkSkill, fromBundle, type Problem } from "./check.ts";
 import { SeatSkillError, type SeatSkills } from "./seat.ts";
@@ -106,8 +106,8 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
       const listed = (terms.uploads ?? []).find((u) => u.name === name);
       if (!listed) throw new DeskError(409, "not_in_terms", `The quote names no skill of your own called ${name}. Ask for a new quote that lists it.`);
       if (listed.hash !== checked.hash) throw new DeskError(409, "hash_mismatch", `These files hash to ${checked.hash}, and the quote lists ${name} at ${listed.hash}. Check the folder again and ask for a new quote.`);
-      mkdirSync(join(root, quoteId), { recursive: true, mode: 0o700 });
-      writeFileSync(file(quoteId, name), sealer.seal(Buffer.from(JSON.stringify(bundle)), label(quoteId, name)), { mode: 0o600 });
+      if (mkdirSync(join(root, quoteId), { recursive: true, mode: 0o700 })) syncDir(root);
+      writeAtomic(file(quoteId, name), sealer.seal(Buffer.from(JSON.stringify(bundle)), label(quoteId, name)));
       db.prepare("insert into staged_skills (quote_id, name, hash, client, state, staged_at) values (?, ?, ?, ?, 'staged', ?) on conflict (quote_id, name) do update set staged_at = excluded.staged_at").run(quoteId, name, listed.hash, row.client.toLowerCase(), now());
       return { name, hash: listed.hash, state: "staged" as const };
     },

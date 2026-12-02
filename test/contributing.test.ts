@@ -15,6 +15,14 @@ test("CONTRIBUTING and the contracts README give the gas snapshot command CI che
   assert.match(flat(read("CONTRIBUTING.md")), /the figures its own runner produces .* with the figures CI measured as `consumed`: put those into `\.gas-snapshot`/, "and how to match CI from another platform");
 });
 
+test("CI checks the contracts' formatting and that the image holds no TypeScript compiler, and CONTRIBUTING says both", () => {
+  assert.match(ci, /^ {6}- run: forge fmt --check$/m);
+  assert.match(ci, /'\/app\/node_modules\/typescript', '\/app\/node_modules\/@typescript'/);
+  const page = flat(read("CONTRIBUTING.md"));
+  assert.ok(page.includes("(cd contracts && forge fmt --check)"));
+  assert.ok(page.includes("checks that it holds no TypeScript compiler"));
+});
+
 test("CONTRIBUTING names the Foundry and the anvil CI pins", () => {
   const foundry = /^\s*FOUNDRY_VERSION: v(\S+)$/m.exec(ci)?.[1];
   const anvil = /^\s*ANVIL_RELEASE: v(\S+)$/m.exec(ci)?.[1];

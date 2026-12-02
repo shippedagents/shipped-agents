@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, createWriteStream, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
@@ -9,12 +9,13 @@ import { createAdaptorServer } from "@hono/node-server";
 import { Hono } from "hono";
 import type { PublicClient } from "viem";
 import { operatorAuth } from "./access.ts";
+import { dropWaitingEvents } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
-import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, type BackupFile, type Sealer } from "./seal.ts";
+import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
 
 const STAGING = ".backup-";
 const STORE = "desk.sqlite";
@@ -209,14 +210,46 @@ export function backupSchedule({ dataDir, dir, every, sealer, log, now = () => M
 
 export type BackupSchedule = ReturnType<typeof backupSchedule>;
 
+/** The temporary copy a sealed write makes next to its file (src/seal.ts writeAtomic), and a secret's spare name. */
+const LEFT_BY_A_CRASH = /^(?:.+\.sealed|dev-seal\.key)\.[0-9a-f]{12}\.tmp$/;
+
 /**
- * Removes the staging folders an interrupted backup left in the data directory. A restore that unpacked completely is
- * moved into place; one that did not is dropped. Runs before anything opens the data directory.
+ * Removes the staging folders an interrupted backup left in the data directory, and the temporary files of sealed
+ * writes a crash cut short. A restore that unpacked completely is moved into place; one that did not is dropped. Runs
+ * before anything opens the data directory.
  */
 export function tidy(dataDir: string, log: Logger) {
   if (!existsSync(dataDir)) return;
   for (const name of readdirSync(dataDir)) if (name.startsWith(STAGING)) rmSync(join(dataDir, name), { recursive: true, force: true });
-  if (settleRestore(dataDir)) log.info("restore: finished moving the restored backup into place");
+  if (settleRestore(dataDir)) {
+    log.info("restore: finished moving the restored backup into place");
+    dropRestoredAlerts(dataDir, log);
+  }
+  const left = leftByACrash(dataDir);
+  // The only name of its bytes, such as a secret's old value, is shredded as the vault does; a spare name that still
+  // links to the live file is only unlinked, since shredding it would destroy the live file.
+  for (const path of left) (lstatSync(path).nlink === 1 ? shred : rmSync)(path);
+  if (left.length) log.info("tidy: removed temporary files a crash left", { files: left.length });
+}
+
+/** The data folder's crash-left temporary files, in folders only: a link to a folder outside it is never followed. */
+function leftByACrash(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return leftByACrash(path);
+    return entry.isFile() && LEFT_BY_A_CRASH.test(entry.name) ? [path] : [];
+  });
+}
+
+/** A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped. */
+function dropRestoredAlerts(dataDir: string, log: Logger) {
+  if (!existsSync(join(dataDir, STORE))) return;
+  const db = new DatabaseSync(join(dataDir, STORE));
+  try {
+    log.info("restore: dropped the alert events the backup held", { events: dropWaitingEvents(db) });
+  } finally {
+    db.close();
+  }
 }
 
 /** The request body, failing at its end unless it hashes to the digest the operator signed. */
@@ -267,6 +300,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
     try {
       const { at, files } = await restore(signedBody(body, digest), config.dataDir, enclave.sealer, enclave.sealerAt);
       log.info("restore: backup restored", { operator, at, files: files.length });
+      dropRestoredAlerts(config.dataDir, log);
       done();
       c.header("connection", "close");
       return c.json({ restored: { at, files: files.length } });

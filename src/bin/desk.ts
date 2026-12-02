@@ -7,7 +7,7 @@ import { deskHiring } from "../hiring.ts";
 import { indexer, shippedRecords } from "../indexer.ts";
 import type { Logger } from "../log.ts";
 import { deskVerifier, mountMcp } from "../mcp.ts";
-import { deedJobs, displayFor, mountNumbers, numbers, shippedWallets, storeHires } from "../numbers.ts";
+import { deedJobs, mountNumbers, numbers, shippedWallets, storeHires } from "../numbers.ts";
 import { mountRecord, pages } from "../pages.ts";
 import { boot, run, type BootOptions } from "../server.ts";
 import { skillRecord } from "../skills/seat.ts";
@@ -80,7 +80,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
   const agentIds = () => store.agents.list().map((a) => a.agent_id);
   excluded = shippedWallets({ config, store, index: registry, desk: deskAccount.address, till: till.address, card: keys.has("cards") ? keys.load("cards").address : null });
   mountRecord(app, { site: site!, record: publicRecord });
-  mountNumbers(app, numbers({ config, hires: storeHires({ config, store, till, index: registry, desk: deskAccount.address }), record: publicRecord, excluded, jobOf: deedJobs(chains.reads), agents: agentIds, desk: deskAccount.address, till: till.address, display: displayFor(config) }));
+  mountNumbers(app, numbers({ config, hires: storeHires({ config, store, till, index: registry, desk: deskAccount.address }), record: publicRecord, excluded, jobOf: deedJobs(chains.reads), agents: agentIds, desk: deskAccount.address, till: till.address }));
   booted.probes.set("indexer", registry.probe(MAX_INDEXER_LAG));
   // One pass of the indexer. A pass that keeps failing raises loop_failing, as the desk's own loops do.
   const syncIndex = () =>

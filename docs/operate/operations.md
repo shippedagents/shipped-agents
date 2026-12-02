@@ -226,7 +226,8 @@ Each event is a `POST` with a JSON body of this shape:
 ```
 
 `event` is `raised` or `cleared`, `alert` is the alert as `ops alerts` lists it, `desk` is the desk's `SA_PUBLIC_URL`
-and `at` is when the event happened. The header `X-Shipped-Agents-Signature: t=<unix>,v1=<hex>` carries an
+and `at` is when the event happened. An alert's `detail` is scrubbed as log lines are: any URL in it, such as an RPC
+address an error quotes, is cut to its scheme. The header `X-Shipped-Agents-Signature: t=<unix>,v1=<hex>` carries an
 HMAC-SHA256 of `<t>.<raw body>` under the secret, where `t` is the time of that delivery attempt. Check it against the
 raw body before parsing it:
 
@@ -244,7 +245,10 @@ function signed(body: string, header: string, secret: string, now = Math.floor(D
 ```
 
 The desk follows no redirect and waits 10 seconds for an answer; anything but a 2xx counts as not delivered. An event
-not delivered is sent again on the next pass, oldest first, with a fresh `t`. Up to 100 events wait; past that the
+not delivered is sent again on the next pass, oldest first, with a fresh `t`. Waiting events are kept in the desk's
+store, so a restart sends them at its first pass; a restored backup's are dropped. The desk also keeps which alerts
+it last raised, so after a restart a condition that ended meanwhile is sent as `cleared`, and one that still holds is
+not raised again. Up to 100 events wait; past that the
 oldest are dropped and the desk logs how many. `ops alerts` always has the current state.
 
 ## Fund the desk and its agents
@@ -1157,7 +1161,9 @@ The desk takes the backup at one moment and streams it as it seals it:
 - Left out: the store's live files (`desk.sqlite-wal`, `-shm` and `-journal`), `*.lock` and `*.tmp` files, a backup or
   restore under way, and in development mode `dev-seal.key`, the key that opens the archive.
 - The staging folder is removed when the stream ends or the download stops. A folder that a stop left behind is
-  removed at the next start.
+  removed at the next start, and so is the temporary copy of a sealed file (`<file>.sealed.<12 hex>.tmp`) a crash left
+  mid-write, with the log line `tidy: removed temporary files a crash left`. A copy that is the only name of its bytes,
+  such as a secret's old value, is overwritten before it is removed.
 
 The CLI writes the stream to `<file>.part` with mode 0600 as it arrives, and renames it to `<file>` only once the last
 frame is the end frame. A stream cut short exits 1 with "The backup did not arrive whole, so nothing was kept:
@@ -1229,7 +1235,10 @@ the current epochs.
 Then the desk writes a mark that the restore is whole, and moves the files into place. A restart during the move
 finishes it at the next start (`restore: finished moving the restored backup into place`). A restore cut off before
 the mark is dropped. Once the files are in place, the desk logs `restore: backup restored` with the operator, `at` and
-`files`, and starts from the restored data with the same wallets and agents.
+`files`, and starts from the restored data with the same wallets and agents. Alert events that waited in the backup
+for the webhook describe the desk the backup was taken from, so they are dropped, with
+`restore: dropped the alert events the backup held` and their number as `events`. An alert raised in one of them is
+forgotten too: if it still holds, the restored desk raises it again, and if it has ended, nothing is sent for it.
 
 | Status | `error` | When |
 | --- | --- | --- |

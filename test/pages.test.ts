@@ -55,7 +55,9 @@ let record: PublicRecord;
 let recordOf: RecordOf;
 let quoteChecks = 0;
 let other: bigint;
+let otherDoc: string;
 const otherDocs = new Map<string, string>();
+const OTHER_URI = "https://other.example/evidence/4.json";
 const ids = { dev: "1", tdx: "2", bare: "3", other: "4" };
 const verifyQuote = async (): Promise<QuoteVerdict> => {
   quoteChecks++;
@@ -90,19 +92,19 @@ before(async () => {
 
   other = await addAgentWith(w, clientB, clientA);
   assert.equal(other.toString(), ids.other);
-  const uri = "https://other.example/evidence/4.json";
+  const uri = OTHER_URI;
   const binding = await w.reader.bindingOf(other);
   const { openEnclave } = await import("../src/enclave.ts");
   const enclave = await openEnclave({ dataDir: join(dir, "other-enclave"), dev: true });
-  const doc = await enclave.evidence({ chainId: 31337, identityRegistry: w.identity, agentId: other, agentWallet: clientB.address, binding });
-  otherDocs.set(uri, doc);
+  otherDoc = await enclave.evidence({ chainId: 31337, identityRegistry: w.identity, agentId: other, agentWallet: clientB.address, binding });
+  otherDocs.set(uri, otherDoc);
   const { writeRegistry, sender } = await import("../src/registry.ts");
   const { createWalletClient, http } = await import("viem");
   const { chainOf } = await import("../src/chain.ts");
   const writes = writeRegistry(sender(w.reads, createWalletClient({ account: clientA, chain: chainOf(31337, [w.url]), transport: http(w.url) }), clientA), w.registry);
-  const parsed = JSON.parse(doc) as { type: string; composeHash: Hash };
+  const parsed = JSON.parse(otherDoc) as { type: string; composeHash: Hash };
   const { evidenceHashOf } = await import("../src/evidence.ts");
-  await writes.setRuntime(other, parsed.type, parsed.composeHash, uri, evidenceHashOf(doc));
+  await writes.setRuntime(other, parsed.type, parsed.composeHash, uri, evidenceHashOf(otherDoc));
   await w.hire(other, clientB, 0n).catch(() => null);
 
   ledgers = openBooks(join(dir, "ledgers"));
@@ -259,6 +261,18 @@ test("an agent another provider runs is on the record with its provider, its fet
   otherDocs.clear();
   const unfetched = text((await build().agentPage(ids.other))!);
   assert.ok(unfetched.includes("The evidence could not be fetched.") && unfetched.includes("other.example") && unfetched.includes("Nothing was checked."));
+});
+
+test("a fetched evidence document that does not hash to the record is fetched again, never kept as the record's", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const views = build();
+  otherDocs.set(OTHER_URI, `${otherDoc} `);
+  const swapped = text((await views.agentPage(ids.other))!);
+  assert.ok(swapped.includes("The evidence does not check out.") && swapped.includes("Failed The document is the one recorded on chain."), swapped.slice(0, 600));
+  otherDocs.set(OTHER_URI, otherDoc);
+  t.mock.timers.tick(11 * 60_000);
+  const page = text((await views.agentPage(ids.other))!);
+  assert.ok(page.includes("Passed The document is the one recorded on chain."), page.slice(0, 600));
 });
 
 test("the index lists every agent on the registry, filters by provider and pages", async () => {
