@@ -64,6 +64,8 @@ const TEXT_MAX = 100_000;
 const PAGE = 20_000;
 /** A message in a thread view shows this much; the rest is a read of that message. */
 const IN_THREAD = 8_000;
+/** A thread read shows this many messages, the newest first; earlier ones are the next page. */
+const THREAD_PAGE = 10;
 /** Attachments larger than this, or not text, are listed and described, never fetched. */
 const ATTACHMENT_MAX = 256 * 1024;
 const ATTACHMENTS = 20;
@@ -980,7 +982,7 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
       },
       {
         name: "email_read",
-        description: `Read a whole conversation (thread), one message in full (message), or a text attachment (message and attachment). Long text comes in pages: pass next as offset. Replies show their new part; set full to see the quoted original too. ${UNTRUSTED}`,
+        description: `Read a conversation (thread), its newest ${THREAD_PAGE} messages first, one message in full (message), or a text attachment (message and attachment). Long text and long threads come in pages: pass next as offset. Replies show their new part; set full to see the quoted original too. ${UNTRUSTED}`,
         input: z.object({
           thread: z.string().max(64).optional(),
           message: z.string().max(64).optional(),
@@ -991,10 +993,12 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
         run: (async (input: { thread?: string; message?: string; attachment?: number; offset: number; full: boolean }) => {
           if (Boolean(input.thread) === Boolean(input.message)) throw new SendRefused("bad_input", "Give either thread or message.");
           if (input.thread) {
-            const rows = all<Row>("select * from mail_messages where seat = ? and thread = ? order by at", seat, input.thread);
-            if (rows.length === 0) throw new SendRefused("no_thread", `This seat has no thread ${input.thread}. Find it with email_threads.`);
-            run("update mail_messages set seen = 1 where seat = ? and thread = ?", seat, input.thread);
-            return { notice: UNTRUSTED, thread: input.thread, messages: rows.map((r) => view({ ...r, value: unseal<Stored>(messageLabel(seat, r.id), r.sealed) }, IN_THREAD, 0, input.full)) };
+            const total = one<{ n: number }>("select count(*) as n from mail_messages where seat = ? and thread = ?", seat, input.thread)!.n;
+            if (total === 0) throw new SendRefused("no_thread", `This seat has no thread ${input.thread}. Find it with email_threads.`);
+            const rows = all<Row>("select * from mail_messages where seat = ? and thread = ? order by at desc, rowid desc limit ? offset ?", seat, input.thread, THREAD_PAGE, input.offset).reverse();
+            for (const r of rows) run("update mail_messages set seen = 1 where id = ?", r.id);
+            const next = input.offset + rows.length < total ? input.offset + rows.length : null;
+            return { notice: UNTRUSTED, thread: input.thread, messages: rows.map((r) => view({ ...r, value: unseal<Stored>(messageLabel(seat, r.id), r.sealed) }, IN_THREAD, 0, input.full)), ...(next !== null ? { next } : {}) };
           }
           const row = messageAt(seat, input.message!);
           if (!row) throw new SendRefused("no_message", `This seat has no message ${input.message}. Find its id with email_threads.`);
