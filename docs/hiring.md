@@ -85,7 +85,7 @@ export SHIPPED_AGENTS_KEYSTORE=~/.foundry/keystores/client     # a v3 keystore; 
 | `SHIPPED_AGENTS_REGISTRY` | `--registry` | Pins the Engagement Registry. The desk's published one otherwise. |
 | `SHIPPED_AGENTS_TILL` | `--till` | Pins the till x402 payments go to. The desk's published one otherwise. |
 | `SHIPPED_AGENTS_CHAIN_ID` | | The chain the desk must be on. 4663 by default. |
-| `SHIPPED_AGENTS_PUBLIC_URL` | | The address the desk names itself by, when you reach it through another, such as a gateway. What the wallet signs names the desk, so the CLI signs nothing unless the desk names this address, or the desk's own URL when this is not set. |
+| `SHIPPED_AGENTS_PUBLIC_URL` | | The address the desk names itself by, when you reach it through another, such as a gateway. What the wallet signs names the desk, so the CLI signs nothing unless the desk names this address, or the desk's own URL when this is not set. Set it only from your own configuration, never from what a desk or a link gives you. |
 | `SHIPPED_AGENTS_HOME` | | Where hires in progress are saved, so a stopped hire can resume. `~/.shipped-agents` by default. |
 
 Set a key or a keystore. The CLI refuses both at once, so it is always clear which wallet signs.
