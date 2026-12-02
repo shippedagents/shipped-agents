@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
@@ -9,7 +9,7 @@ import { chainRegistry } from "./chains.ts";
 import { brokenAt, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
 import { CLI } from "./cli-name.ts";
 import type { Kind } from "./ledger.ts";
-import { checkEvidence, CollateralError, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
+import { checkEvidence, CollateralError, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
 import { MARKS, type Mark } from "./marks.ts";
 import { DOCUMENT_LIMITS, fetchDocument } from "./net.ts";
@@ -42,6 +42,8 @@ export interface Verification {
   wallet: Address | null;
   agentURI: string | null;
   runtime: { evidenceType: string; measurement: Hash; evidenceHash: Hash; binding: Hash; setAt: number; evidenceURI: string | null; appId: Hex | null } | null;
+  /** Where the evidence was read: the address the runtime record points to, or the file or URL given as `evidence`. */
+  evidenceSource: string | null;
   /** Checks that ran, each passed or failed. */
   checks: Check[];
   /** Items not checked: they need values the reader did not pin, or a service that could not be reached. */
@@ -80,7 +82,12 @@ export const exitOf = (v: { ok: boolean; verified: boolean }) => (!v.ok ? EXIT.f
  * The evidence URI is only in the RuntimeSet event, so the event is found from the record's `setAt`: a binary search
  * for the blocks with that timestamp, then one log query over them. That avoids scanning the chain from genesis.
  */
-export async function verifyAgent({ agentId, registry, rpc, reads: given, allowUnattested = false, pccsUrl, maxAgeDays = 30, pins, fetchEvidence = fetchDocument, verifyQuote = verifyQuoteOnline }: { agentId: bigint | string; registry: Address; rpc?: string; reads?: PublicClient; allowUnattested?: boolean; pccsUrl?: string; maxAgeDays?: number; pins?: Pins; fetchEvidence?: FetchEvidence; verifyQuote?: VerifyQuote }): Promise<Verification> {
+/**
+ * `evidence` is a file or an http(s) URL holding the agent's evidence document, read in place of the address its
+ * runtime record points to, so the check needs neither the desk nor the host that serves it. A document that does not
+ * hash to the record's evidenceHash is refused before anything in it is read.
+ */
+export async function verifyAgent({ agentId, registry, rpc, reads: given, allowUnattested = false, pccsUrl, maxAgeDays = 30, pins, fetchEvidence = fetchDocument, verifyQuote = verifyQuoteOnline, evidence }: { agentId: bigint | string; registry: Address; rpc?: string; reads?: PublicClient; allowUnattested?: boolean; pccsUrl?: string; maxAgeDays?: number; pins?: Pins; fetchEvidence?: FetchEvidence; verifyQuote?: VerifyQuote; evidence?: string }): Promise<Verification> {
   const id = BigInt(agentId);
   const reads = given ?? connect({ rpc }).reads;
   const chainId = await reads.getChainId();
@@ -120,6 +127,7 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
       wallet: wallet && wallet !== zeroAddress ? getAddress(wallet) : null,
       agentURI,
       runtime: null,
+      evidenceSource: null,
       checks,
       unchecked,
       uncovered,
@@ -169,31 +177,54 @@ export async function verifyAgent({ agentId, registry, rpc, reads: given, allowU
   add("event", evidenceURI !== null, evidenceURI ? "Found the RuntimeSet event that published the record." : "No RuntimeSet event matches the runtime record.");
   if (!evidenceURI) return result({ provider, engagements, runtime: summary });
 
+  const evidenceSource = evidence ?? evidenceURI;
   let served: string;
   try {
-    served = await fetchEvidence(evidenceURI);
-    add("fetch", true, `Fetched the evidence from ${evidenceURI}.`);
+    served = evidence ? await readEvidence(evidence, fetchEvidence) : await fetchEvidence(evidenceURI);
+    add("fetch", true, evidence ? `Read the evidence from ${evidence}, given with --evidence, in place of ${evidenceURI}.` : `Fetched the evidence from ${evidenceURI}.`);
   } catch (error) {
-    add("fetch", false, `Could not fetch the evidence from ${evidenceURI}: ${reasonOf(error).replace(/\.$/, "")}.`);
-    return result({ provider, engagements, runtime: summary });
+    add("fetch", false, `Could not ${evidence ? "read" : "fetch"} the evidence from ${evidenceSource}: ${reasonOf(error).replace(/\.$/, "")}.`);
+    return result({ provider, engagements, runtime: summary, evidenceSource });
+  }
+  if (evidence && evidenceHashOf(served) !== runtime.evidenceHash) {
+    add("hash", false, `The document in ${evidence} hashes to ${evidenceHashOf(served)}, not to ${runtime.evidenceHash}, the evidenceHash on chain, so nothing else in it was read.`);
+    return result({ provider, engagements, runtime: summary, evidenceSource });
   }
 
-  const { doc, checks: evidence, open } = checkEvidence(served, { chainId, identityRegistry: identity, agentId: id, agentWallet: ownerWallet, binding, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, pins });
+  const { doc, checks: found, open } = checkEvidence(served, { chainId, identityRegistry: identity, agentId: id, agentWallet: ownerWallet, binding, measurement: runtime.measurement, evidenceHash: runtime.evidenceHash, pins });
   summary.appId = doc?.appId ?? null;
-  checks.push(...evidence);
+  checks.push(...found);
   unchecked.push(...open.filter((c) => !DISCLOSURES.has(c.name)));
   uncovered.push(...open.filter((c) => DISCLOSURES.has(c.name)));
-  if (doc?.type !== "tdx" || !doc.quote || evidence.some((c) => !c.ok)) return result({ provider, engagements, runtime: summary });
+  if (doc?.type !== "tdx" || !doc.quote || found.some((c) => !c.ok)) return result({ provider, engagements, runtime: summary, evidenceSource });
 
   try {
     const quote = await verifyQuote(doc.quote, pccsUrl);
     add("intel", quote.ok, `Intel's collateral reports ${quote.status}${quote.advisories.length ? ` with advisories ${quote.advisories.join(", ")}` : ""}${quote.reason ? `: ${quote.reason}` : "."}`);
-    return result({ provider, engagements, runtime: summary, quote });
+    return result({ provider, engagements, runtime: summary, evidenceSource, quote });
   } catch (error) {
     // Collateral that could not be fetched judges the quote neither way.
     if (error instanceof CollateralError) unchecked.push({ name: "intel", ok: false, detail: `The quote was not checked against Intel's collateral: ${reasonOf(error)}` });
     else add("intel", false, `The quote could not be checked against Intel's collateral: ${reasonOf(error)}.`);
-    return result({ provider, engagements, runtime: summary });
+    return result({ provider, engagements, runtime: summary, evidenceSource });
+  }
+}
+
+/** A file, or an http(s) URL read as the record's own address would be, up to the same size. */
+async function readEvidence(where: string, fetchEvidence: FetchEvidence): Promise<string> {
+  if (/^https?:\/\//i.test(where)) return fetchEvidence(where);
+  let fd: number;
+  try {
+    fd = openSync(where, "r");
+  } catch {
+    throw new Error(`No file can be read at ${where}.`);
+  }
+  // Sized and read through one descriptor, so the file measured is the file read.
+  try {
+    if (fstatSync(fd).size > DOCUMENT_LIMITS.maxBytes) throw new Error(`The file is larger than ${DOCUMENT_LIMITS.maxBytes.toLocaleString("en")} bytes.`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -271,6 +302,7 @@ export function agentReport(v: Verification): string {
     line("Agent URI", v.agentURI || null),
   ];
   if (v.runtime) out.push(line("Runtime", `${v.runtime.evidenceType}, recorded ${time(v.runtime.setAt)}`), line("Measurement", v.runtime.measurement), line("Evidence", v.runtime.evidenceURI));
+  if (v.evidenceSource && v.evidenceSource !== v.runtime?.evidenceURI) out.push(line("Read from", v.evidenceSource));
   out.push(...checkLines(v.checks, v.unchecked, v.uncovered));
   out.push("", `Engagements (${v.engagements.length})`);
   for (const e of v.engagements) out.push(`  #${e.id}  ${e.client}  from ${time(e.start)} ${e.end ? `to ${time(e.end)}` : "with no end"}${e.active ? "  active" : ""}`);
@@ -365,7 +397,7 @@ const checkpointsSchema = z.object({
  * up each settled entry's transaction: amount, asset, payee, and that the agent's wallet (or the desk's card wallet
  * the entry names) sent it.
  */
-export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, agent: known }: {
+export async function verifyLedger({ agentId, registry, rpc, reads: given, desk = DEFAULT_DESK, allowUnattested = false, pccsUrl, pins, maxAgeDays, chainRpcs = {}, fromBlock, fetch: get = globalThis.fetch, fetchEvidence, verifyQuote = verifyQuoteOnline, agent: known, evidence }: {
   agentId: string;
   registry: Address;
   rpc?: string;
@@ -384,10 +416,12 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   verifyQuote?: VerifyQuote;
   /** The agent's verification when the caller already ran it. */
   agent?: Verification;
+  /** A file or URL holding the agent's evidence, read in place of the address its runtime record points to. */
+  evidence?: string;
 }): Promise<LedgerVerification> {
   const reads = given ?? connect({ rpc }).reads;
   const base = desk.replace(/\/$/, "");
-  const agent = known ?? (await verifyAgent({ agentId, registry, reads, allowUnattested, pccsUrl, pins, maxAgeDays, fetchEvidence, verifyQuote }));
+  const agent = known ?? (await verifyAgent({ agentId, registry, reads, allowUnattested, pccsUrl, pins, maxAgeDays, fetchEvidence, verifyQuote, evidence }));
   const checks: Check[] = [];
   const unchecked: Check[] = [];
   const warnings: string[] = [];
@@ -873,18 +907,20 @@ export function numbersReport(v: NumbersVerification): string {
 }
 
 const USAGE = `Usage:
-  ${CLI} verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
-  ${CLI} verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  ${CLI} verify agent <agentId> [--evidence <file or url>] [--pins <file>] [--allow-unattested] [--max-age <days>]
+  ${CLI} verify ledger <agentId> [--evidence <file or url>] [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
   ${CLI} verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
 
 Every command reads public data only: Robinhood Chain, the Engagement Registry, Intel's collateral and the desk's
 public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or
-SHIPPED_AGENTS_RPC), --desk <url> (default ${DEFAULT_DESK}, or SHIPPED_AGENTS_URL), --json. --max-age is the
-oldest runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it.
---pins <file> is a JSON file of the values published with each release that the evidence is checked against
-(composeHashes, appIds, kmsIds, osImages, boot). --allow-unattested accepts evidence and checkpoints from a
-development runtime and lists them as not checked. --chain-rpc gives an endpoint for another chain agents pay on;
-repeat it for more.
+SHIPPED_AGENTS_RPC), --desk <url> (default ${DEFAULT_DESK}, or SHIPPED_AGENTS_URL), --json. --max-age is the oldest
+runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it. --evidence
+<file or url> reads the agent's evidence document from a copy you hold or another host instead of the address its
+runtime record points to; a copy that does not hash to the record is refused before anything in it is read. With the
+desk down, pass --registry too. --pins <file> is a JSON file of the values published with each release that the
+evidence is checked against (composeHashes, appIds, kmsIds, osImages, boot). --allow-unattested accepts evidence and
+checkpoints from a development runtime and lists them as not checked. --chain-rpc gives an endpoint for another
+chain agents pay on; repeat it for more.
 
 Exit codes: 0 every check passed and nothing was left unchecked; 1 a check failed; 2 usage; 3 no check failed and
 some items were not checked; 4 the check could not run.`;
@@ -901,6 +937,7 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
         rpc: { type: "string" },
         desk: { type: "string" },
         pins: { type: "string" },
+        evidence: { type: "string" },
         json: { type: "boolean" },
         "allow-unattested": { type: "boolean" },
         "max-age": { type: "string" },
@@ -973,6 +1010,10 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
     }
     chainRpcs[Number(match[1])] = match[2]!;
   }
+  if (values.evidence !== undefined && command === "numbers") {
+    console.error("--evidence is one agent's evidence: use it with verify agent or verify ledger.");
+    return EXIT.usage;
+  }
   let pins: Pins | undefined;
   try {
     pins = values.pins ? readPins(values.pins) : undefined;
@@ -994,8 +1035,8 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
       return EXIT.usage;
     }
     const common = { rpc, allowUnattested: values["allow-unattested"] ?? false, pccsUrl, pins, maxAgeDays, fetchEvidence: fetchEvidence ?? evidenceFrom(desk, reach), verifyQuote };
-    if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!) }));
-    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: reach }));
+    if (command === "agent") return print(await verifyAgent({ ...common, agentId: agentId!, registry: getAddress(registry!), evidence: values.evidence }));
+    if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: reach, evidence: values.evidence }));
     return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: reach }));
   } catch (error) {
     console.error(`Verification could not run: ${error instanceof Unreached ? error.message : (unreadable(error) ?? reasonOf(error))}`);

@@ -400,18 +400,20 @@ Example:
 
 ```text
 Usage:
-  npm run cli -- verify agent <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>]
-  npm run cli -- verify ledger <agentId> [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
+  npm run cli -- verify agent <agentId> [--evidence <file or url>] [--pins <file>] [--allow-unattested] [--max-age <days>]
+  npm run cli -- verify ledger <agentId> [--evidence <file or url>] [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
   npm run cli -- verify numbers [--pins <file>] [--allow-unattested] [--max-age <days>] [--chain-rpc <chainId>=<url>]
 
 Every command reads public data only: Robinhood Chain, the Engagement Registry, Intel's collateral and the desk's
 public exports. Common options: --registry <address> (or SHIPPED_AGENTS_REGISTRY), --rpc <url> (or
-SHIPPED_AGENTS_RPC), --desk <url> (default https://desk.shippedagents.com, or SHIPPED_AGENTS_URL), --json. --max-age is the
-oldest runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it.
---pins <file> is a JSON file of the values published with each release that the evidence is checked against
-(composeHashes, appIds, kmsIds, osImages, boot). --allow-unattested accepts evidence and checkpoints from a
-development runtime and lists them as not checked. --chain-rpc gives an endpoint for another chain agents pay on;
-repeat it for more.
+SHIPPED_AGENTS_RPC), --desk <url> (default https://desk.shippedagents.com, or SHIPPED_AGENTS_URL), --json. --max-age is the oldest
+runtime evidence accepted, in days, 30 by default; ledger and numbers hold every agent they check to it. --evidence
+<file or url> reads the agent's evidence document from a copy you hold or another host instead of the address its
+runtime record points to; a copy that does not hash to the record is refused before anything in it is read. With the
+desk down, pass --registry too. --pins <file> is a JSON file of the values published with each release that the
+evidence is checked against (composeHashes, appIds, kmsIds, osImages, boot). --allow-unattested accepts evidence and
+checkpoints from a development runtime and lists them as not checked. --chain-rpc gives an endpoint for another
+chain agents pay on; repeat it for more.
 
 Exit codes: 0 every check passed and nothing was left unchecked; 1 a check failed; 2 usage; 3 no check failed and
 some items were not checked; 4 the check could not run.
