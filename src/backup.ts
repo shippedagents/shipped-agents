@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, createWriteStream, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
@@ -15,7 +15,7 @@ import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
-import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, type BackupFile, type Sealer } from "./seal.ts";
+import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
 
 const STAGING = ".backup-";
 const STORE = "desk.sqlite";
@@ -226,8 +226,9 @@ export function tidy(dataDir: string, log: Logger) {
     dropRestoredAlerts(dataDir, log);
   }
   const left = leftByACrash(dataDir);
-  // Unlinked, never shredded: a secret's spare name may still be a link to the live file.
-  for (const path of left) rmSync(path);
+  // The only name of its bytes, such as a secret's old value, is shredded as the vault does; a spare name that still
+  // links to the live file is only unlinked, since shredding it would destroy the live file.
+  for (const path of left) (lstatSync(path).nlink === 1 ? shred : rmSync)(path);
   if (left.length) log.info("tidy: removed temporary files a crash left", { files: left.length });
 }
 

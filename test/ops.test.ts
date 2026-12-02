@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
@@ -315,6 +315,24 @@ test("a start removes the temporary files a crash left beside sealed files, and 
   assert.equal(readFileSync(join(dir, "secrets/7/crm/TOKEN.sealed"), "utf8"), "live secret", "a spare name of the live file is unlinked, never overwritten");
   assert.deepEqual(lines.map((l) => [l.msg, l.files]), [["tidy: removed temporary files a crash left", 4]]);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a crash-left copy that is the only name of a secret's old value is shredded, not only unlinked", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-tidy-"));
+  mkdirSync(join(dir, "secrets", "7", "crm"), { recursive: true });
+  const spare = join(dir, "secrets", "7", "crm", "TOKEN.sealed.0a1b2c3d4e5f.tmp");
+  writeFileSync(spare, "old sealed value");
+  const fd = openSync(spare, "r");
+  try {
+    tidy(dir, logger({ write: () => {} }));
+    assert.equal(existsSync(spare), false);
+    const after = Buffer.alloc(16);
+    readSync(fd, after, 0, 16, 0);
+    assert.notEqual(after.toString(), "old sealed value", "the bytes were overwritten before the name went");
+  } finally {
+    closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the start's cleanup stays in the data folder: a link to a folder outside it is not followed", () => {
