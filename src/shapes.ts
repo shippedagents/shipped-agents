@@ -235,6 +235,7 @@ export const configSchema = z.strictObject({
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
+  fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),
   reviewWindow: z.number().int(),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,

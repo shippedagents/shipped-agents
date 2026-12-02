@@ -157,7 +157,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
 }
 
 function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
-  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }) });
   const logs: string[] = [];
   const worker = createWorker({
     config,
@@ -172,7 +172,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
-    settings: { ...workerSettings({}), workers: extra.workers ?? 4, ...(extra.seenLate === undefined ? {} : { seenLate: extra.seenLate }) },
+    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
     net: extra.net,
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),

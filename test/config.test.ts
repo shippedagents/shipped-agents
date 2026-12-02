@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { workerSettings } from "../src/worker.ts";
 import { USDG } from "../src/chain.ts";
 
@@ -66,8 +66,9 @@ test("the job timing settings are bounded, and each message names its setting", 
   assert.deepEqual([workerSettings({}).maxSeconds, workerSettings({}).margin], [7_200, 900], "the defaults are unchanged");
 });
 
-test("the grace for a payment seen after its job's fund-by time is a bounded setting, a minute by default", () => {
-  assert.equal(workerSettings({}).seenLate, 60);
-  assert.equal(workerSettings({ SA_FUND_BY_GRACE_SECONDS: "120" }).seenLate, 120);
-  for (const value of ["19", "601"]) assert.throws(() => workerSettings({ SA_FUND_BY_GRACE_SECONDS: value }), /^Error: SA_FUND_BY_GRACE_SECONDS is a whole number from 20 to 600\.$/, value);
+test("the grace for a payment seen after its job's fund-by time is a bounded setting, a minute by default, and served", () => {
+  assert.equal(load({})().fundByGrace, 60);
+  assert.equal(load({ SA_FUND_BY_GRACE_SECONDS: "120" })().fundByGrace, 120);
+  assert.equal(publicView(load({ SA_FUND_BY_GRACE_SECONDS: "120" })()).fundByGrace, 120, "clients read it at /v1/config");
+  for (const value of ["19", "601"]) assert.throws(load({ SA_FUND_BY_GRACE_SECONDS: value }), /^Error: SA_FUND_BY_GRACE_SECONDS is a whole number from 20 to 600\.$/, value);
 });

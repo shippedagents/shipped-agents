@@ -396,6 +396,12 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "fundByGrace": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991,
+                      "description": "Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."
+                    },
                     "reviewWindow": {
                       "type": "integer",
                       "minimum": -9007199254740991,
@@ -526,6 +532,7 @@
                     "treasury",
                     "prices",
                     "workerBondBps",
+                    "fundByGrace",
                     "reviewWindow",
                     "caps",
                     "model",

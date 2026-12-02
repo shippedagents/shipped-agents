@@ -28,6 +28,8 @@ export interface Config {
    * this, or the agent posts no bond and gives the job up.
    */
   minWorkSeconds: number;
+  /** How long after a job's fund-by time a payment that landed by then is still taken, in seconds. */
+  fundByGrace: number;
   reviewWindow: number;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
@@ -330,6 +332,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     prices: prices(env, dev),
     workerBondBps: bondBps(env),
     minWorkSeconds: minWork(env),
+    // The desk looks at a waiting job every 20 seconds, so the grace covers at least one look, and at most ten minutes of
+    // the work time after fund-by.
+    fundByGrace: int(env, "SA_FUND_BY_GRACE_SECONDS", 60, 20, 600),
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
@@ -389,6 +394,7 @@ export function publicView(config: Config) {
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
     workerBondBps: config.workerBondBps,
     minWorkSeconds: config.minWorkSeconds,
+    fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
