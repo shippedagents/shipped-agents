@@ -248,7 +248,6 @@ const ROUTES: Record<string, string> = {
 const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
   conflict: "Any route",
-  figure_unknown: "`GET /v1/figures/{seed}`",
   internal: "Any route",
   not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`",
   not_empty: "`POST /v1/ops/restore` on a running desk",
@@ -375,8 +374,6 @@ export function failures(): Failure[] {
 
 /** Codes a file raises on fewer routes than the file serves, placed one by one. */
 const CODE_ROUTES: Record<string, string> = {
-  "src/desk.ts figure_taken": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`",
-  "src/desk.ts figure_unknown": "`POST /v1/quotes`",
 };
 
 export function routesOf(f: Failure): string {

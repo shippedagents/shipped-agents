@@ -20,7 +20,6 @@ import type { Terms } from "../src/quote.ts";
 import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
 import { notebookRoot } from "../src/notes.ts";
-import { bodyOf } from "../src/figure/claim.ts";
 import { deskWorld, KIT, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
@@ -811,20 +810,14 @@ function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): En
   ];
 }
 
-test("a renewal keeps the seat's agent whatever its request names, and no new order gets that agent", async () => {
+test("a renewal keeps the seat's picture whatever its request names", async () => {
   const figure = { seed: randomUUID(), kit: KIT.version };
   const { client, agentId, holding } = await buy(undefined, { figure });
-  assert.equal(d.store.figures.holder(bodyOf(KIT, figure))?.agent_id, agentId, "the seat's hire holds its agent");
   await d.travel(holding().ends_at - now() - 6 * DAY);
   for (const asked of [undefined, { seed: randomUUID(), kit: KIT.version }, figure]) {
     const q = await d.quote({ product: "seat", client: client.address, brief, agentId, ...(asked ? { figure: asked } : {}) });
     assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, `asked for ${JSON.stringify(asked)}`);
   }
   const { q } = await renew(client, agentId);
-  assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, "the renewal is recorded with the seat's agent");
-  await d.addAgent("seat");
-  const other = await d.client(20_000_000n);
-  const res = await d.post("/v1/quotes", { product: "seat", client: other.address, brief, figure });
-  assert.equal(res.status, 409);
-  assert.equal(((await res.json()) as { error: string }).error, "figure_taken");
+  assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, "the renewal is recorded with the seat's picture");
 });

@@ -263,7 +263,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
  * The flow as the reader sees it: a notice for anything in the way, the steps the wallet will be asked for, and the
  * review once the checks pass. `onAskAgain` reopens the build behind the quote.
  */
-export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2, refusal, note = null }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3; refusal?: (error: unknown, retry: () => void) => ComponentChildren; note?: string | null }) {
+export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLevel = 2, refusal }: { flow: Flow; onAskAgain: () => void; onEdit?: () => void; headingLevel?: 2 | 3; refusal?: (error: unknown, retry: () => void) => ComponentChildren }) {
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
@@ -344,11 +344,6 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
           </ol>
           {!spent && (
             <>
-              {note && (
-                <p class="flow-note" role="status">
-                  {note}
-                </p>
-              )}
               <div class="btn-row">
                 <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain)}>
                   {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}

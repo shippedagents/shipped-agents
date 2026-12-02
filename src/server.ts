@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import { createAdaptorServer, type ServerType } from "@hono/node-server";
 import { getAddress, type Address, type LocalAccount, type PublicClient, type Transport } from "viem";
-import type { Kit } from "./figure/kit.ts";
 import { gasBook, type GasBook } from "./accounts.ts";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
@@ -87,8 +86,6 @@ export interface BootOptions {
    * pages say the work is canned. Refused outside development mode.
    */
   scripted?: boolean;
-  /** The parts kit agents' figures are drawn from: the web build's. Without one, quotes that name a figure are refused. */
-  kit?: () => Kit | null;
 }
 
 export type Probe = () => Promise<{ ok: boolean; detail: string }>;
@@ -181,7 +178,7 @@ export async function boot(config: Config, options: BootOptions) {
   const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, kit: options.kit, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin } });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin } });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);

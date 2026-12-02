@@ -660,7 +660,7 @@
                         }
                       },
                       "figure": {
-                        "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                        "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.",
                         "type": "object",
                         "properties": {
                           "seed": {
@@ -727,7 +727,7 @@
                         }
                       },
                       "figure": {
-                        "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                        "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.",
                         "type": "object",
                         "properties": {
                           "seed": {
@@ -824,7 +824,7 @@
                         "pattern": "^\\d+$"
                       },
                       "figure": {
-                        "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                        "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.",
                         "type": "object",
                         "properties": {
                           "seed": {
@@ -1149,7 +1149,7 @@
                           }
                         },
                         "figure": {
-                          "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                          "description": "The picture of the order as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same picture from these on the task page and the agent's record.",
                           "type": "object",
                           "properties": {
                             "seed": {
@@ -1334,7 +1334,7 @@
             }
           },
           "409": {
-            "description": "The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when. Or figure_taken: a recorded hire already has the agent the figure draws; draw a new one and ask again.",
+            "description": "The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1345,16 +1345,6 @@
           },
           "413": {
             "description": "The body is over the size this route reads.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "figure_unknown: this desk cannot draw the figure's kit version.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2324,7 +2314,7 @@
                               }
                             },
                             "figure": {
-                              "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                              "description": "The picture of the order as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same picture from these on the task page and the agent's record.",
                               "type": "object",
                               "properties": {
                                 "seed": {
@@ -2846,108 +2836,6 @@
         }
       }
     },
-    "/v1/figures/{seed}": {
-      "get": {
-        "summary": "Whether the drawing of an order's agent is still free. A figure names that drawing: the build's id, which seeds it, and the parts kit version it is drawn from. Once a hire is recorded with a drawing, no other order gets an agent with that look: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its drawing; one whose engagement is on the record keeps it, refunded or not. The drawing changes nothing about the work, the price or the agent named in the terms.",
-        "tags": [
-          "hire"
-        ],
-        "parameters": [
-          {
-            "name": "seed",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          },
-          {
-            "name": "kit",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991,
-              "description": "The parts kit version the figure is drawn at. A desk's versions are issued in /web/kit/kit.json, the newest as version, and a refusal names them."
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Taken by a recorded hire, or free.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "seed": {
-                      "type": "string"
-                    },
-                    "kit": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "taken": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "seed",
-                    "kit",
-                    "taken"
-                  ],
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued. detail names the versions it draws from.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests. Wait for Retry-After seconds.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Something went wrong on the desk's side. Try again in a minute.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The desk is restarting. Try again in a few seconds.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/terms/{hash}": {
       "get": {
         "summary": "A quote's terms, byte for byte as hashed into its engagement.",
@@ -3252,7 +3140,7 @@
                       }
                     },
                     "figure": {
-                      "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                      "description": "The picture of the order as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same picture from these on the task page and the agent's record.",
                       "type": "object",
                       "properties": {
                         "seed": {
@@ -4235,7 +4123,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or another hire took the agent its figure draws first (figure_taken). Nothing was recorded.",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need. Nothing was recorded.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5056,7 +4944,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or another hire took the agent its figure draws first (figure_taken), or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18242,7 +18130,7 @@
                 }
               },
               "figure": {
-                "description": "The agent's figure as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same agent from these on the task page and the agent's record.",
+                "description": "The picture of the order as the client's build drew it: the draft's id that seeds it and the parts kit version. The web app draws the same picture from these on the task page and the agent's record.",
                 "type": "object",
                 "properties": {
                   "seed": {
@@ -18462,7 +18350,7 @@
                 }
               },
               "figure": {
-                "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.",
                 "type": "object",
                 "properties": {
                   "seed": {
@@ -18529,7 +18417,7 @@
                 }
               },
               "figure": {
-                "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.",
                 "type": "object",
                 "properties": {
                   "seed": {
@@ -18626,7 +18514,7 @@
                 "pattern": "^\\d+$"
               },
               "figure": {
-                "description": "The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.",
+                "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.",
                 "type": "object",
                 "properties": {
                   "seed": {

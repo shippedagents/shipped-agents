@@ -29,14 +29,14 @@ const skills = z
   .max(20, "Pick at most 20 skills.")
   .refine((list) => new Set(list).size === list.length, "Pick each skill once.")
   .default([]);
-/** The agent the client watched being built: the draft's id and the parts kit version, carried into the terms unchanged. */
+/** The picture of the order the client's build drew: the draft's id and the parts kit version, carried into the terms unchanged. */
 const figure = z
   .strictObject({
     seed: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "Give the figure's seed as a lowercase UUID."),
     kit: z.number().int().min(1).max(65_535),
   })
   .optional()
-  .describe("The agent the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same agent on the hire's task page and beside the hire on the agent's record page.");
+  .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.");
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
@@ -123,7 +123,7 @@ export interface Terms {
   renews?: string | null;
   /** A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded. Absent when it brings none. */
   uploads?: { name: string; hash: string }[];
-  /** The agent's figure as the client's build drew it: its seed and parts kit version. Absent when the request named none. */
+  /** The picture of the order as the client's build drew it: its seed and parts kit version. Absent when the request named none. */
   figure?: { seed: string; kit: number };
   issuedAt: number;
   validUntil: number;

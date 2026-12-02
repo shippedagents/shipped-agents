@@ -235,15 +235,10 @@ or which agent does the job: the quote names the agent by its number, and that a
 the web app has its own picture, so one agent appears with a different look beside each of its hires. Screen readers
 skip it; the build sheet says where your order stands.
 
-Each recorded hire has a drawing no other recorded hire shows. The quote request names it as `figure`, the build's own
-id and the parts kit version it is drawn from, and the desk copies it into the terms your wallet signs. When another
-order already holds that look, the web app draws a new one and asks for the quote again; your brief, skills and terms
-stay as they were. If that happens at your signature, the desk records nothing and charges nothing, and the new quote
-says so at its button. A hire from the CLI or the library carries no drawing unless its request names one.
-
-To ask whether a drawing is still free, call `GET /v1/figures/<seed>?kit=<version>` ([HTTP API](api.md)). The kit
-versions a desk draws from are `issued` in its `/web/kit/kit.json`, with the newest as `version`, and a refusal names
-them.
+The quote request names the picture as `figure`, the build's own id and the parts kit version it is drawn from, and the
+desk copies it into the terms your wallet signs. Any number of hires may show the same picture, and none is ever
+refused or charged for one. A hire from the CLI or the library carries no picture unless its request names one, and a
+picture at a kit version the desk does not draw is simply not drawn.
 
 ## What the desk does not take
 

@@ -56,7 +56,6 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
   const kit = webKit(webDir);
   const booted = await boot(config, {
     logger,
-    kit,
     ...(scripted ? { ...scripted, scripted: true } : {}),
     views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, alerts, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });

@@ -58,14 +58,11 @@ test("the OpenAPI document says how the till releases a run's payment and a seat
   assert.doesNotMatch(served, /delivered, used or refunded/);
 });
 
-test("the figures route requires its kit, and the figure codes are listed only on the routes that raise them", async () => {
-  const doc = openapi(d.config) as { paths: Record<string, Record<string, { parameters?: { name: string; in: string; required: boolean }[] }>> };
-  assert.deepEqual(doc.paths["/v1/figures/{seed}"]!.get!.parameters!.map((p) => [p.name, p.in, p.required]), [["seed", "path", true], ["kit", "query", true]]);
-  assert.equal((await d.request(`/v1/figures/${crypto.randomUUID()}`)).status, 404, "a request without its kit is not answered");
+test("a look is never a reason to refuse: no figures route, and no figure codes", async () => {
+  const doc = openapi(d.config) as { paths: Record<string, unknown> };
+  assert.ok(!Object.keys(doc.paths).some((p) => p.startsWith("/v1/figures")));
   const errors = readFileSync(join(import.meta.dirname, "..", "docs", "reference", "errors.md"), "utf8");
-  const rows = (code: string) => errors.split("\n").filter((l) => l.startsWith(`| \`${code}\``)).map((l) => l.split(" | ").at(-1)!.replace(/ \|$/, ""));
-  assert.deepEqual(rows("figure_unknown").sort(), ["`GET /v1/figures/{seed}`", "`POST /v1/quotes`"]);
-  assert.deepEqual(rows("figure_taken"), ["`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`"]);
+  assert.doesNotMatch(errors, /figure_taken|figure_unknown/);
 });
 
 test("answers match their schemas exactly, so the document cannot drift from them", async () => {

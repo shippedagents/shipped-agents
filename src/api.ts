@@ -77,7 +77,7 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/figures/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -361,19 +361,6 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const row = HASH.test(hash) ? store.quotes.byTermsHash(hash) : undefined;
     if (!row) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
     return c.body(row.terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
-  });
-
-  // Whether an agent a build drew is still free: no recorded hire holds it. A quote for one that is not is refused.
-  app.get("/v1/figures/:seed", (c) => {
-    const seed = c.req.param("seed");
-    const kit = Number(c.req.query("kit"));
-    const taken = desk.figureTaken({ seed, kit });
-    if (taken === null) {
-      const kits = desk.figureKits();
-      if (kits) throw new DeskError(404, "figure_unknown", `This desk cannot draw that figure. Give the seed as a lowercase UUID and kit as a parts kit version it draws from: ${kits.join(", ")}.`);
-      throw new DeskError(404, "figure_unknown", "This desk draws no agents' figures.");
-    }
-    return c.json({ seed, kit, taken });
   });
 
   app.post("/v1/quotes/:id/accept", async (c) => {
