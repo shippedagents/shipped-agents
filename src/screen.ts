@@ -141,19 +141,34 @@ const SCRIPTS = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=H
 
 const HOW_OFTEN = "hourly|daily|weekly|monthly|quarterly|yearly";
 const GROUPED = "aggregated|grouped|bucketed|binned|resampled|sampled|summed|averaged|totaled|totalled|broken down|rolled up";
+/** Work a client can ask to have done without end: the verbs of watching, keeping up and answering. */
+const STANDING = "monitor|watch|track|check|scan|poll|keep|run|post|update|refresh|log|report|answer|respond|reply|cover|follow|collect|send";
+/** How steadily the work goes on. */
+const ALWAYS = String.raw`continuously|24\/7|around the clock|until further notice`;
+/** Words after a verb that make what follows a question about something, such as "check whether it runs 24/7". */
+const ASKS = "whether|if|which|how|that|what|when|who|where|why";
+/** The start of a clause that asks for something: the brief's or a sentence's start, or "and", "then", "please". */
+const ASKED = String.raw`(?:^|[.;:!?\n]\s*|\b(?:and|then|please)\s+)`;
 
 /**
- * Work that recurs. "Daily" and "weekly" make a schedule only where they say when the work happens: "check it daily",
- * "a weekly report", "on a daily basis". Data they describe is one piece of work: "daily closes for October",
- * "hourly, daily and weekly candles", "volume aggregated weekly", "the close for each day of the month".
+ * Work that recurs or does not end. "Daily" and "weekly" make a schedule only where they say when the work happens:
+ * "check it daily", "a weekly report", "on a daily basis". Data they describe is one piece of work: "daily closes for
+ * October", "hourly, daily and weekly candles", "volume aggregated weekly", "the close for each day of the month".
+ * "Continuously", "24/7", "ongoing" and the like count where they say how the work runs ("monitor it continuously",
+ * "ongoing monitoring of", "on an ongoing basis"), never where they describe what it is about ("the ongoing debate",
+ * "24/7 support", "continuously compounded").
  */
 const RECURS = new RegExp(
   [
     String.raw`(?<!\b(for|of|on|from|in) )\b(every (day|morning|evening|hour|week|month)|each (day|morning|week))\b`,
     String.raw`(?<!\b(${HOW_OFTEN}|${GROUPED})(,| and| or|, and|, or)?( by| into| to)? )\b(daily|weekly)\b(?!,? (and |or |to )?(${HOW_OFTEN})\b)(?=\s*([.,;:!?]|$)| (and|or|so|to|at|until|till|if|when|while|from now|starting|going forward|for the (next|coming|rest)|for (a|an|one|two|three|four|a few|several|\d+) (days?|weeks?|months?)|on \w*days)\b)`,
-    String.raw`\bon an? (daily|weekly) (basis|schedule|cadence)\b`,
+    String.raw`\bon an? (daily|weekly|ongoing) (basis|schedule|cadence)\b`,
     String.raw`\b(a|(send|give|bring) (me|us)) (daily|weekly) (report|summary|update|digest|briefing|newsletter|email|post|roundup|recap|check|alert|scan|review|reminder)s?\b`,
-    String.raw`\b(for the next \d+ (days|weeks|months)|ongoing|continuously|24\/7|around the clock|until further notice)\b`,
+    String.raw`\bongoing (monitoring|tracking|moderation)\b|\b(send|give|bring|provide)( me| us)? ongoing (updates|reports|alerts|summaries)\b`,
+    String.raw`${ASKED}(${STANDING})\b(?! (${ASKS})\b)[^.;:!?\n]*? (${ALWAYS})\b`,
+    // "For the next three days" is a span of data after "check" or "report"; after watching verbs it is how long the work runs.
+    String.raw`${ASKED}(monitor|watch|track|keep|poll|follow)\b[^.;:!?\n]*? for the next (\d+|a few|two|three|four|several) (days|weeks|months)\b`,
+    String.raw`\b(continuously|24\/7|around the clock) (${STANDING})\b`,
   ].join("|"),
   "i",
 );

@@ -101,6 +101,15 @@ test("the rules decline work that recurs, and take data described as daily or we
     "Collect the closing prices of our five tokens daily for a month and keep them in a note.",
     "Send me daily updates on the bridge outage until it is resolved.",
     "Keep an eye on the three status pages around the clock and note every incident.",
+    "Monitor our API's uptime on an ongoing basis and report every outage.",
+    "We need ongoing monitoring of the three bridges' status pages.",
+    "Continuously monitor the bridge contracts and flag any large withdrawals.",
+    "Track mentions of our product on the forums continuously and summarize them.",
+    "Watch the faucet balance 24/7 and note when it runs dry.",
+    "Answer questions in our support forum around the clock.",
+    "Keep checking the listing page until further notice and note new tokens.",
+    "Monitor the three status pages for the next 3 weeks and note every incident.",
+    "Send us ongoing updates on the bridge outage.",
   ];
   const data = [
     "Get TSLA daily closes for October 2026 and list them with the source.",
@@ -127,6 +136,16 @@ test("the rules decline work that recurs, and take data described as daily or we
     "Tell me which of these APIs offer daily data, and what one request costs.",
     "Get the closing price of TSLA for each trading day of October 2026, with the source.",
     "Summarize the daily changelog entries the project published in November.",
+    "Summarize the ongoing debate over EIP-7702 on the Ethereum forums, with links.",
+    "List the ongoing incidents on the status pages of three bridges, with links.",
+    "Explain how continuously compounded interest differs from daily compounding, with an example.",
+    "Compare the 24/7 support of three x402 data sellers and cite their pages.",
+    "List the venues open around the clock for tokenized stocks, with sources.",
+    "Check whether the three exchanges run 24/7 and cite their docs.",
+    "Find which airports are closed until further notice after the storm, with sources.",
+    "Check the weather forecast for the next 5 days in Copenhagen and cite the source.",
+    "Forecast the TSLA close for the next 5 days and explain the method.",
+    "Describe how the indexer keeps a continuously updated view of the registry.",
   ];
   for (const product of ["job", "run"] as const) {
     for (const brief of recurring) {
