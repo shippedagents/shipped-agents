@@ -70,7 +70,7 @@ Some tests need things that are not always available, and skip with the reason w
 
 | Test | Needs |
 | --- | --- |
-| The hire and the wallet rotation on a fork | `SA_FORK_TEST=1` and `FORK_RPC_URL`, a Robinhood Chain mainnet RPC (the Fork rehearsal job sets both) |
+| The hire and the wallet rotation on a fork | `SA_FORK_TEST=1`; `FORK_RPC_URL` names the Robinhood Chain mainnet endpoints, the SDK's public ones when unset (the Fork rehearsal job sets `SA_FORK_TEST` and uses those) |
 | The TDX path against dstack's simulator | `DSTACK_SIMULATOR_ENDPOINT`, a dstack 0.6 simulator socket ([docs/enclave.md](docs/enclave.md#the-simulator)) |
 
 Run them when your change touches what they cover. Before a change to the desk, payments, seats or the worker,

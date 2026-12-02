@@ -138,15 +138,18 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     const row = store.agents.get(id);
     return row ? ({ id: BigInt(row.agent_id), row, account: accounts.get(id)!, shipped: { jobs: jobs.get(id) ?? {} } } as unknown as Agent) : null;
   };
+  /** Agents a test marks as rotating their wallet, as the agent pool's `rotating` reports them. */
+  const rotating = new Set<string>();
   const pool: Pool = {
     registry: w.registry,
     reader: w.reader,
     deskWrites: w.deskWrites,
     get: (id) => agentOf(id.toString()),
     pick: (kind) => {
-      const row = store.agents.list().find((r) => r.kind === kind && r.status !== "retired");
+      const row = store.agents.list().find((r) => r.kind === kind && r.status !== "retired" && !rotating.has(r.agent_id));
       return row ? agentOf(row.agent_id) : null;
     },
+    rotating: (id) => rotating.has(id),
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
   const books = openBooks(join(dataDir, "ledgers"));
@@ -182,7 +185,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
   const interim = new Map<string, string>();
-  const alerts = attention({ config, store, till, mail, pool: { failing: () => [] }, funding: async () => [], log });
+  const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], log });
   const registry = metrics();
   const app = createApi({
     config,
@@ -255,6 +258,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
 
   return {
     w,
+    rotating,
     chains,
     config,
     store,

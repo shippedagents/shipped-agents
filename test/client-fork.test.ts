@@ -1,11 +1,12 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseEther, parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
 import type { Views } from "../src/api.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -17,8 +18,8 @@ import { boot } from "../src/server.ts";
 
 /**
  * The whole hire through the client library, with the real Shipped SDK, on an anvil fork of Robinhood Chain: the live
- * Identity Registry, Shipped's job registry and USDG. Off unless SA_FORK_TEST=1, which also needs FORK_RPC_URL (a
- * Robinhood Chain mainnet endpoint, never printed). Nothing is sent to a real network.
+ * Identity Registry, Shipped's job registry and USDG. Off unless SA_FORK_TEST=1; the fork starts from FORK_RPC_URL's
+ * endpoints, or the public ones (ops/anvil.ts). Nothing is sent to a real network.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8711;
@@ -31,11 +32,6 @@ let dataDir = "";
 let app: Awaited<ReturnType<typeof boot>>;
 const shop = privateKeyToAccount(generatePrivateKey()).address;
 
-const upstream = () => {
-  const url = process.env.FORK_RPC_URL;
-  if (!url) throw new Error("SA_FORK_TEST=1 needs FORK_RPC_URL, a Robinhood Chain mainnet RPC endpoint.");
-  return url;
-};
 const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
 const anvilTest = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
 const fund = async (to: Address, eth: string, usdg: string) => {
@@ -49,16 +45,7 @@ const desk = () => (async (input: string | URL | Request, init?: RequestInit) =>
 
 before(async () => {
   if (!enabled) return;
-  anvil = spawn(process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil"), ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--no-storage-caching", "--silent"], { stdio: "ignore" });
-  for (let i = 0; ; i++) {
-    try {
-      await pub.getChainId();
-      break;
-    } catch {
-      if (i > 240) throw new Error("anvil did not start");
-      await new Promise((r) => setTimeout(r, 500));
-    }
-  }
+  anvil = await startFork(process.env.ANVIL_BIN || join(homedir(), ".foundry/versions/stable/anvil"), forkEndpoints(), PORT, { patience: forkPatience(), args: ["--no-storage-caching"] });
   dataDir = mkdtempSync(join(tmpdir(), "sa-iface-fork-"));
   const deployer = privateKeyToAccount(generatePrivateKey());
   await fund(deployer.address, "1", "0");
@@ -87,7 +74,7 @@ after(async () => {
 
 const clientFor = (key: `0x${string}`) => createClient({ desk: "http://desk.test", wallet: privateKeyToAccount(key), rpc: LOCAL, fetch: desk(), limit: "20" });
 
-test("a job through the client with the real Shipped SDK: funded, delivered, verified on chain, accepted", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run the hire on a fork of Robinhood Chain" }, async () => {
+test("a job through the client with the real Shipped SDK: funded, delivered, verified on chain, accepted", { skip: !enabled && "set SA_FORK_TEST=1 to run the hire on a fork of Robinhood Chain" }, async () => {
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();
   await fund(privateKeyToAccount(clientKey).address, "1", "15");
@@ -111,7 +98,7 @@ test("a job through the client with the real Shipped SDK: funded, delivered, ver
   assert.equal((await client.task(task.id)).state, "paid");
 });
 
-test("a run through the client: paid into the till, delivered and verified", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
+test("a run through the client: paid into the till, delivered and verified", { skip: !enabled && "set SA_FORK_TEST=1" }, async () => {
   const key = generatePrivateKey();
   await fund(privateKeyToAccount(key).address, "0", "5");
   const client = clientFor(key);

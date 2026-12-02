@@ -121,3 +121,18 @@ test("a wallet rotation waits for the agent's work in flight, and says how much 
   task("busy-2");
   await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent} has 2 tasks in flight or waiting for a reviewer. Rotate it once they finish.` });
 });
+
+test("from its start a wallet rotation keeps the agent from new work and expires its open quotes, which name the old wallet", async () => {
+  const seat = pool.pick("seat")!.row.agent_id;
+  const quote = (id: string) => store.quotes.add({ id, product: "seat", agent_id: seat, client: w.accounts.clientA.address, caller: null, terms: "{}", terms_hash: `0x${id.padStart(64, "0")}`, message: "{}", price: "1", expires_at: Math.floor(Date.now() / 1000) + 3_600 });
+  quote("a1");
+  quote("b2");
+  // This agent's identity cannot move on this chain's stand-in registry, so the rotation stops after it has begun.
+  const rotation = pool.rotate(seat);
+  assert.equal(pool.rotating(seat), true);
+  assert.notEqual(pool.pick("seat")?.row.agent_id, seat, "no quote names it while its wallet moves");
+  assert.deepEqual(store.quotes.openFor(seat), [], "and its open quotes expired");
+  await assert.rejects(rotation);
+  assert.equal(pool.rotating(seat), true, "a rotation that stopped partway keeps it from new work until it is run again");
+  assert.deepEqual(pool.rotations().map((r) => r.agentId), [seat], "and is listed for the alerts loop");
+});

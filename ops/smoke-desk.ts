@@ -1,15 +1,17 @@
 // Boots the real server entry (src/bin/desk.ts) in dev mode against an anvil fork of Robinhood Chain mainnet, funds
 // what it asks for, waits for its pool agent, then reads every public surface and runs `verify` on the agent.
 //
-//   FORK_RPC_URL=<Robinhood Chain mainnet RPC> node --disable-warning=ExperimentalWarning ops/smoke-desk.ts [--keep] [--scripted]
+//   node --disable-warning=ExperimentalWarning ops/smoke-desk.ts [--keep] [--scripted]
 //
 // --scripted boots the scripted development desk (ops/scripted-desk.ts) instead: the same entry with a script for a
 // model, so /ready passes and says so.
 //
-// FORK_RPC_URL is required and never printed. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested
-// on a Robinhood Chain fork, and the script prints which anvil it starts. An RPC that refuses or does not answer while
-// the fork starts stops it within a minute, with one line that says so, and so does a port another program holds
-// (FORK_PORT moves the fork and the desk). Killing it, or the npm that started it, stops the fork and the desk.
+// FORK_RPC_URL names the Robinhood Chain mainnet endpoints to fork, comma-separated and never printed; the SDK's public
+// ones when it is not set. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested on a Robinhood Chain
+// fork, and the script prints which anvil it starts. When every endpoint refuses or does not answer, the script tries
+// them again with growing waits for up to FORK_RETRY_SECONDS, then stops with one line that says so; a port another
+// program holds stops it at once (FORK_PORT moves the fork and the desk). Killing it, or the npm that started it,
+// stops the fork and the desk.
 import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
@@ -21,7 +23,7 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin, exitWithParent, forkFailed, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
@@ -32,8 +34,6 @@ const KEEP = process.argv.includes("--keep");
 const SCRIPTED = process.argv.includes("--scripted");
 const OUT = join(import.meta.dirname, "out");
 
-const upstream = process.env.FORK_RPC_URL;
-if (!upstream) throw new Error("Set FORK_RPC_URL to a Robinhood Chain mainnet RPC endpoint.");
 const chain = defineChain({ id: 4663, name: "fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
 const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }) });
 const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
@@ -44,7 +44,8 @@ process.on("uncaughtException", forkFailed);
 exitWithParent();
 step(ANVIL.line);
 await portFree(PORT + 1, "desk");
-const anvil = await startFork(ANVIL.path, upstream, PORT);
+const upstreams = forkEndpoints();
+const anvil = await startFork(ANVIL.path, upstreams, PORT, { patience: forkPatience() });
 watchFork(PORT, (answer) => console.log(forkTrouble(answer)));
 const children = [anvil];
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-smoke-"));
@@ -138,9 +139,9 @@ const checks = (JSON.parse(ready.text) as { checks: Record<string, { ok: boolean
 assert.equal(ready.status, SCRIPTED ? 200 : 503, "not ready without a model key, unless a script plays the model");
 assert.deepEqual(Object.entries(checks).filter(([, c]) => !c.ok).map(([name]) => name), SCRIPTED ? [] : ["model"]);
 if (SCRIPTED) assert.match(checks.model!.detail, /^Scripted development desk/);
-assert.ok(!ready.text.includes(upstream), "the RPC URL is not in the readiness answer");
+assert.ok(!upstreams.some((url) => ready.text.includes(url)), "the RPC URL is not in the readiness answer");
 step(SCRIPTED ? "ready passes every check and says a script plays the model" : "ready names each check; only the model key is missing");
-assert.ok(!JSON.stringify(dump).includes(upstream), "the RPC URL leaked into a public surface");
+assert.ok(!upstreams.some((url) => JSON.stringify(dump).includes(url)), "the RPC URL leaked into a public surface");
 
 const mcp = await fetch(`${API}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }) });
 assert.equal(mcp.status, 200, await mcp.text());

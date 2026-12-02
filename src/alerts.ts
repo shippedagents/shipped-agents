@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AgentPool } from "./agents.ts";
+import { formatTime } from "./client/checks.ts";
 import type { Config } from "./config.ts";
 import type { Mail } from "./email.ts";
 import type { Need } from "./funding.ts";
@@ -9,7 +10,7 @@ import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "checkpoint_failing" | "backup_stale" | "job_made_good";
+export type AlertKind = "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -25,6 +26,8 @@ const LOOP_FAILURES = 4;
 const MOVEMENT_STUCK = 1_800;
 /** How long an agent's attestation may keep failing. */
 const ATTESTATION_FAILING = 600;
+/** How long a wallet rotation may go unfinished: the agent takes no new work until it is done. */
+const ROTATION_STOPPED = 900;
 /** Checkpoints of one agent that fail in a row before it needs a person: three hours at the hourly pace. */
 const CHECKPOINT_FAILURES = 3;
 /** Funding needs read the chain for every wallet, so while none is open they are read at most this often. */
@@ -53,8 +56,8 @@ export function dropWaitingEvents(db: DatabaseSync): number {
 /**
  * The one place that decides what needs a person: stuck seat releases, a loop that keeps failing, till movements that
  * do not reach the chain, paused seat mail, funding floors not met or a job's agent short of gas, indexer lag,
- * attestations and checkpoints that keep failing, scheduled backups that stopped, and clients an agent paid back, or
- * still owes, for a job that settled before its bond. Each pass compares what holds now with what held before: a new
+ * attestations and checkpoints that keep failing, wallet rotations left unfinished, scheduled backups that stopped,
+ * and clients an agent paid back, or still owes, for a job that settled before its bond. Each pass compares what holds now with what held before: a new
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
  * with the shared secret. Events the webhook has not taken wait in the store, so a restart sends them at its first pass.
  */
@@ -63,7 +66,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   store: Store;
   till: Pick<Till, "stuck">;
   mail: Pick<Mail, "pauses">;
-  pool: Pick<AgentPool, "failing">;
+  pool: Pick<AgentPool, "failing" | "rotations">;
   funding: () => Promise<Need[]>;
   /** The indexer's lag check, once the record is mounted. */
   indexer?: () => Promise<{ ok: boolean; detail: string }>;
@@ -100,6 +103,9 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     for (const p of mail.pauses()) alerts.push({ kind: "mail_paused", key: `mail:${p.agentId}`, detail: `Sending from seat ${p.agentId} is paused because ${p.reason}.`, since: p.at });
     for (const f of pool.failing()) {
       if (at - f.since >= ATTESTATION_FAILING) alerts.push({ kind: "attestation_failing", key: `agent:${f.agentId}`, detail: `Agent ${f.agentId}'s evidence has not been renewed or recorded: ${f.error}`, since: f.since });
+    }
+    for (const r of pool.rotations()) {
+      if (at - r.startedAt >= ROTATION_STOPPED) alerts.push({ kind: "rotation_stopped", key: `rotation:${r.agentId}`, detail: `Agent ${r.agentId}'s wallet rotation began at ${formatTime(r.startedAt)} and has not finished, so the agent takes no new work. Run ops rotate ${r.agentId} again: it carries on from the step it reached.`, since: r.startedAt });
     }
     // An open need is read again every pass, so it clears as soon as the money arrives.
     if (!needs || needs.list.length || at - needs.at >= FUNDING_EVERY) {

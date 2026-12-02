@@ -130,10 +130,12 @@ PASS
 kept running: desk http://127.0.0.1:8642, fork http://127.0.0.1:8641
 ```
 
-If the public endpoint refuses the fork's requests or does not answer, the script stops within a minute with one line
-that says so, such as "The fork's RPC refused a request with HTTP 403 instead of a JSON-RPC answer.", and leaves
-nothing running. Run it again; [When something fails](../hire/troubleshooting.md#setting-up) lists each of these
-lines.
+If the endpoint refuses the fork's requests or does not answer, the script tries again after 30 seconds, then 1, 2
+and 4 minutes, saying so each time, and then stops with one line that says the endpoints turned your machine away, and
+leaves nothing running. Without `FORK_RPC_URL` it tries the SDK's three public endpoints in turn before each wait;
+`FORK_RETRY_SECONDS=0` makes it try once and stop with the endpoint's own line, such as "The fork's RPC refused a
+request with HTTP 403 instead of a JSON-RPC answer.". [When something fails](../hire/troubleshooting.md#setting-up)
+lists each of these lines.
 
 Each line is one step:
 
@@ -732,15 +734,15 @@ Agent 26704 on chain 4663
 Passed (12)
 …
 Engagements (2)
-  #1  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30T19:27:42Z to 2026-12-06T19:27:43Z  active
-  #2  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30T19:28:05Z to 2026-12-10T19:28:05Z  active
+  #1  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30 19:27:42Z to 2026-12-06 19:27:43Z  active
+  #2  0x1F72E85612D00615B96C275cDC61EB78adC591d3  from 2026-11-30 19:28:05Z to 2026-12-10 19:28:05Z  active
 
 NOT FULLY CHECKED: no check failed, and 2 items were not checked: allowed, attested. Each says above what would check it.
 Ledger of agent 26704 on chain 4663
 
 Entries      13
 Head         0x26a65dce268bdba16bb02122218bbb797d8cad1ab84d275b3350e33556dfe0f4
-Checkpoint   8 entries, not attested, made 2026-11-30T19:28:10Z
+Checkpoint   8 entries, not attested, made 2026-11-30 19:28:10Z
 Agent        runtime evidence passed, 2 items not checked
 
 Not checked (3)
@@ -759,7 +761,7 @@ Totals of settled purchases, by label (never added together)
   commissioned  0.25 USDG on chain 4663
 
 NOT FULLY CHECKED: no check failed, and 3 items were not checked: agent_unchecked, checkpoint_attested, unattested_tail. Each says above what would check it.
-Public numbers as of 2026-11-30T19:29:17Z
+Public numbers as of 2026-11-30 19:29:17Z
 …
 Passed (12)
   ok    chain                    The RPC serves chain 4663; the numbers are for chain 4663.
@@ -799,7 +801,7 @@ Press Ctrl-C in its terminal. The desk and the fork stop, and the desk's data fo
 
 ## Next
 
-- [Rehearse a whole hire](rehearse-a-hire.md): thirty-two scenarios on the same kind of fork, from a desk killed in the
+- [Rehearse a whole hire](rehearse-a-hire.md): thirty-five scenarios on the same kind of fork, from a desk killed in the
   middle of a payment to a seat's renewal and release, each checked end to end.
 - [Run a desk with your own settings](../operate/development-desk.md): start the desk yourself with `npm run desk`,
   with an operator wallet you hold.

@@ -171,6 +171,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `funding` | A job's agent holds too little ETH for the job's next step (posting its bond, giving the job up, paying a client back). It sends and books nothing until the ETH arrives; the detail names the least to send | `funding:job-gas:<address>` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
+| `rotation_stopped` | An agent's wallet rotation began 15 minutes ago or more and has not finished, so the agent takes no new work; run `ops rotate` for it again ([Rotate an agent's wallet](#rotate-an-agents-wallet)). Cleared when the rotation finishes | `rotation:<agentId>` |
 | `checkpoint_failing` | An agent's public record failed to checkpoint 3 times in a row | `checkpoint:<agentId>` |
 | `backup_stale` | With backups on a schedule, the newest scheduled backup is older than twice `SA_BACKUP_EVERY`, or none was kept in that time since the desk started ([Scheduled backups](#scheduled-backups)) | `backup` |
 | `job_made_good` | A client's funded job settled at its default split and credited the agent more than its own bond: the agent owes the client a payback and cannot pay it yet (too little USDG, or too little ETH for the transfer), whether or not it posted its bond; or, for a day, it paid one back on a job where it posted no bond | `made_good:<taskId>` |
@@ -466,8 +467,12 @@ moves (409 `needs_gas`) and says what is where and what to send:
 
 Send that ETH from the treasury on that chain and run `ops rotate` again; the ETH moves to the new wallet with the
 rest. The desk also refuses a rotation while the agent has work in flight or a delivered job waiting for its reviewer
-(409 `busy`), and for a retired agent (409 `retired`). If a rotation stops partway it answers 502 `rotation_incomplete`;
-run the same command again and it carries on from the step it reached. [Wallet rotation](../release.md#wallet-rotation)
+(409 `busy`), and for a retired agent (409 `retired`). From the moment a rotation starts until it is done, the agent
+takes no new work: a quote asked for it meanwhile, a seat's renewal included, is answered 503 `no_agent`, and its open
+quotes, which name the old wallet, expire. A seat's agent rotates only between months, since a month in progress keeps
+its task in flight; between months its holder's messages, schedules and mail start no work. If a rotation stops partway it answers 502 `rotation_incomplete`; run the same command again and it
+carries on from the step it reached, and until then the agent takes no new work. A rotation left unfinished for 15
+minutes raises the `rotation_stopped` alert, which clears once it finishes. [Wallet rotation](../release.md#wallet-rotation)
 lists every step.
 
 ### Retire an agent

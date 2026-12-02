@@ -27,7 +27,7 @@ Ledger of agent 26704 on chain 4663
 
 Entries      26
 Head         0x4a0f63616c99f5a68fdccc3be3051d9d36e0b6ef790abca6c4072f430f7cd2aa
-Checkpoint   26 entries, not attested, made 2026-11-30T15:13:34Z
+Checkpoint   26 entries, not attested, made 2026-11-30 15:13:34Z
 Agent        runtime evidence passed, 2 items not checked
 
 Not checked (2)

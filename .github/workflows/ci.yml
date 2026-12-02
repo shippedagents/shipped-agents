@@ -196,14 +196,19 @@ jobs:
           echo "image $(cat "$RUNNER_TEMP/a.digest")" >> "$GITHUB_STEP_SUMMARY"
 
   # The smoke desk, the scripted desk's tour, the fork rehearsal and the fork tests on an anvil fork of Robinhood Chain
-  # mainnet, through its public RPC. Informational, not a required check: a rate limit or an outage there must not block
-  # unrelated changes.
+  # mainnet, through its public RPC endpoints. Informational, not a required check: a rate limit or an outage there must
+  # not block unrelated changes.
+  #
+  # FORK_RPC_URL is left unset, so each fork tries the SDK's three public endpoints in turn. When all of them turn the
+  # runner away, as a rate limit on its address does, a fork tries them again after 30 s, then 1, 2 and 4 minutes, for
+  # up to 8 minutes (FORK_RETRY_SECONDS), and then the step fails with one line saying the endpoints refused this
+  # machine. The steps cannot share one fork's state on disk: the public endpoints serve the state of recent blocks
+  # only, about ten minutes' worth, and every fork reads state it has not read before as it runs.
   fork:
     name: Fork rehearsal
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
-      FORK_RPC_URL: https://rpc.mainnet.chain.robinhood.com
       # The anvil these scripts are tested with on a Robinhood Chain fork. Foundry 1.8.1 runs them too, except that a
       # cast call made before the fork mines its first block fails there.
       ANVIL_RELEASE: v1.5.1

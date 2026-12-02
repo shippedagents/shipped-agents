@@ -220,6 +220,7 @@ test("TDX evidence is verified only with every pin given, and Intel's answer dec
   const pinned = await verify(ids.tdx, { pins });
   assert.equal(pinned.verified, true, pinned.report);
   assert.match(pinned.report, /VERIFIED: every check passed, and nothing was left unchecked\.$/);
+  assert.match(pinned.report, /^Runtime +\w+, recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z$/m, "times read as everywhere else in the client's lines");
   assert.equal(pinned.runtime?.appId, pins.appIds![0]);
 
   const wrong = await verify(ids.tdx, { pins: { ...pins, appIds: ["0x0000000000000000000000000000000000000001"] } });
@@ -452,7 +453,7 @@ test("verify ledger recomputes the chain, checks it against an attested checkpoi
   const partly = await verifyLedger({ agentId: ids.tdx.toString(), registry: w.registry, reads: w.reads, desk: DESK, pins: fewer, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.equal(partly.checks.find((c) => c.name === "agent_runtime")?.detail, "The agent's runtime evidence passed, with 1 item not checked.");
   assert.match(partly.report, /^Agent +runtime evidence passed, 1 item not checked$/m);
-  assert.match(ledgerReport({ ...partly, checkpoint: { ...partly.checkpoint!, count: 1 } }), /^Checkpoint +1 entry, attested/m);
+  assert.match(ledgerReport({ ...partly, checkpoint: { ...partly.checkpoint!, count: 1 } }), /^Checkpoint +1 entry, attested, made \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z$/m);
 
   const devLedger = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote });
   assert.ok(devLedger.failures.includes("checkpoint_attested") && devLedger.failures.includes("agent_runtime"));

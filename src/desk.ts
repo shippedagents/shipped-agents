@@ -27,7 +27,7 @@ import type { SeatUsage } from "./usage.ts";
 export { DeskError };
 
 /** What the desk uses of the agent pool; tests stand in for it with the real registry and plain accounts. */
-export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest">;
+export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest"> & Partial<Pick<AgentPool, "rotating">>;
 
 /**
  * A paid quote needs this long left: its engagement is opened with the client's signature after the payment settles,
@@ -190,10 +190,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const agent = pool.get(request.agentId);
       if (!agent || agent.row.kind !== "seat") throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
       renewable(request.agentId, request.client);
+      // A renewal names the agent's wallet, which a rotation is moving.
+      if (pool.rotating?.(request.agentId)) throw new DeskError(503, "no_agent", "This seat's agent is not free right now. Its renewal can be quoted again in a few minutes; nothing was signed.", 300);
       return agent;
     }
     if (request.product === "seat") {
-      const rows = store.agents.idle("seat").map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
+      const rows = store.agents.idle("seat").filter((row) => !pool.rotating?.(row.agent_id)).map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
       const agent = rows[0] ? pool.get(rows[0].row.agent_id) : null;
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;

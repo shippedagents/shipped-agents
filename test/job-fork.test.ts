@@ -1,12 +1,13 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, custom, decodeFunctionData, defineChain, erc20Abi, http, parseAbi, parseEther, parseTransaction, parseUnits, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createClient as createShipped, DEEDS, silenceSplit } from "@shippedcalls/sdk";
+import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
 import type { Views } from "../src/api.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -19,8 +20,8 @@ import { boot } from "../src/server.ts";
 /**
  * A job opens with nothing locked and the agent posts its bond once the client has funded, on an anvil fork of Robinhood
  * Chain with Shipped's live job registry and USDG: what the registry does with a job nobody funds and with one its
- * reviewer leaves silent, and what the desk does about a job nobody funds. Off unless SA_FORK_TEST=1, which also needs
- * FORK_RPC_URL (a Robinhood Chain mainnet endpoint, never printed). Every key is fresh.
+ * reviewer leaves silent, and what the desk does about a job nobody funds. Off unless SA_FORK_TEST=1; the fork starts
+ * from FORK_RPC_URL's endpoints, or the public ones (ops/anvil.ts). Every key is fresh.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8712;
@@ -49,11 +50,6 @@ let anvil: ChildProcess | null = null;
 let dataDir = "";
 let app: Awaited<ReturnType<typeof boot>>;
 
-const upstream = () => {
-  const url = process.env.FORK_RPC_URL;
-  if (!url) throw new Error("SA_FORK_TEST=1 needs FORK_RPC_URL, a Robinhood Chain mainnet RPC endpoint.");
-  return url;
-};
 const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
 const anvilTest = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
 const fund = async (to: Address, eth: string, usdg: string) => {
@@ -80,16 +76,7 @@ const post = (path: string, body: unknown) => desk()(`http://desk.test${path}`, 
 
 before(async () => {
   if (!enabled) return;
-  anvil = spawn(process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil"), ["--fork-url", upstream(), "--port", String(PORT), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--no-storage-caching", "--silent"], { stdio: "ignore" });
-  for (let i = 0; ; i++) {
-    try {
-      await pub.getChainId();
-      break;
-    } catch {
-      if (i > 240) throw new Error("anvil did not start");
-      await new Promise((r) => setTimeout(r, 500));
-    }
-  }
+  anvil = await startFork(process.env.ANVIL_BIN || join(homedir(), ".foundry/versions/stable/anvil"), forkEndpoints(), PORT, { patience: forkPatience(), args: ["--no-storage-caching"] });
   dataDir = mkdtempSync(join(tmpdir(), "sa-job-fork-"));
   const deployer = fresh();
   await fund(deployer.address, "1", "0");
@@ -112,7 +99,7 @@ after(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-test("a job nobody funds holds nothing and ends moving nothing, and a silent reviewer returns the price to the client and the bond to the agent", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL to run on a fork of Robinhood Chain" }, async () => {
+test("a job nobody funds holds nothing and ends moving nothing, and a silent reviewer returns the price to the client and the bond to the agent", { skip: !enabled && "set SA_FORK_TEST=1 to run on a fork of Robinhood Chain" }, async () => {
   const snapshot = await anvilTest.snapshot();
   try {
     const [worker, client, reviewer] = [fresh(), fresh(), fresh()];
@@ -158,7 +145,7 @@ test("a job nobody funds holds nothing and ends moving nothing, and a silent rev
   }
 });
 
-test("a bond whose funding fails leaves no allowance to the registry standing", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
+test("a bond whose funding fails leaves no allowance to the registry standing", { skip: !enabled && "set SA_FORK_TEST=1" }, async () => {
   const snapshot = await anvilTest.snapshot();
   try {
     const [worker, client, reviewer] = [fresh(), fresh(), fresh()];
@@ -196,7 +183,7 @@ test("a bond whose funding fails leaves no allowance to the registry standing", 
   }
 });
 
-test("the desk takes a job only from a wallet that can fund it, closes an unfunded one once its time to fund has passed, with nothing locked, and stops taking work from the wallet", { skip: !enabled && "set SA_FORK_TEST=1 and FORK_RPC_URL" }, async () => {
+test("the desk takes a job only from a wallet that can fund it, closes an unfunded one once its time to fund has passed, with nothing locked, and stops taking work from the wallet", { skip: !enabled && "set SA_FORK_TEST=1" }, async () => {
   const [client, reviewer] = [fresh(), fresh()];
   await fund(client.address, "1", "0");
   const request = { product: "job", client: client.address, title: "Fork job", brief: "Collect the dataset and summarize it in one page.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 3_700, reviewer: reviewer.address };

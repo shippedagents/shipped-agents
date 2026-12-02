@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { RPC_URLS } from "@shippedcalls/sdk";
 import { scrub } from "../src/log.ts";
 
 /**
@@ -26,8 +27,36 @@ const AGAIN = "Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet
 /** What anvil passes on when its RPC no longer serves the state of the block the fork started from. */
 const STALE = /historical state \S* ?is not available|missing trie node/i;
 
-/** The fork did not start: the message is the one line a script prints. */
-class ForkError extends Error {}
+/** The fork did not start: the message is the one line a script prints. `reason` is set when the RPC turned it away. */
+class ForkError extends Error {
+  readonly reason: string | null;
+  constructor(message: string, reason: string | null = null) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+/**
+ * The RPC endpoints a fork starts from, tried in order: FORK_RPC_URL's, comma-separated, or the SDK's public Robinhood
+ * Chain endpoints when it is not set.
+ */
+export function forkEndpoints(env: NodeJS.ProcessEnv = process.env): string[] {
+  const named = (env.FORK_RPC_URL ?? "").split(",").map((url) => url.trim()).filter(Boolean);
+  return named.length ? named : [...RPC_URLS];
+}
+
+/**
+ * How long, in seconds, the fork scripts keep trying when every endpoint turns them away: FORK_RETRY_SECONDS, 480 by
+ * default. A public endpoint that refuses one machine, as a rate limit does, usually serves it again within minutes.
+ */
+export function forkPatience(env: NodeJS.ProcessEnv = process.env): number {
+  const seconds = Number(env.FORK_RETRY_SECONDS ?? 480);
+  if (!Number.isInteger(seconds) || seconds < 0) throw new ForkError("FORK_RETRY_SECONDS is a whole number of seconds, 0 to try each endpoint once.");
+  return seconds;
+}
+
+/** An endpoint as a line may name it: a public endpoint by its host, any other by its place, since its URL can carry a key. */
+const nameOf = (url: string, at: number) => ((RPC_URLS as readonly string[]).includes(url) ? new URL(url).host : `endpoint ${at + 1}`);
 
 /**
  * One line for what anvil passes on when the fork's RPC is the trouble, as it writes it on exit or in a read's error:
@@ -35,10 +64,14 @@ class ForkError extends Error {}
  * serves. Never the body of the answer, nor the URL anvil quotes with it: that can carry a key. Null for anything else.
  */
 export function forkTrouble(text: string): string | null {
-  if (STALE.test(text)) return "The fork has gone stale: its RPC no longer serves the state of the block it was forked from, so the fork cannot read anything it has not read already, and new jobs fail to open. Start it again to fork from the latest block, or set FORK_RPC_URL to an archive endpoint.";
+  return troubleOf(text)?.line ?? null;
+}
+
+function troubleOf(text: string): { line: string; reason: string } | null {
+  if (STALE.test(text)) return { reason: "its state was gone", line: "The fork has gone stale: its RPC no longer serves the state of the block it was forked from, so the fork cannot read anything it has not read already, and new jobs fail to open. Start it again to fork from the latest block, or set FORK_RPC_URL to an archive endpoint." };
   const status = /HTTP error (\d{3}) with body/.exec(text)?.[1];
-  if (status) return `The fork's RPC refused a request with HTTP ${status} instead of a JSON-RPC answer. ${AGAIN}`;
-  if (/error sending request/.test(text)) return `The fork's RPC could not be reached. ${AGAIN}`;
+  if (status) return { reason: `HTTP ${status}`, line: `The fork's RPC refused a request with HTTP ${status} instead of a JSON-RPC answer. ${AGAIN}` };
+  if (/error sending request/.test(text)) return { reason: "no connection", line: `The fork's RPC could not be reached. ${AGAIN}` };
   return null;
 }
 
@@ -72,12 +105,42 @@ export function exitWithParent(every = 1_000) {
 }
 
 /**
- * Starts anvil on a fork of `upstream` and resolves once it serves on `port`. When the port is taken, or the RPC
- * refuses or does not answer, it rejects with one line, within `seconds` for the RPC, and leaves no anvil running.
+ * Starts anvil on a fork of the first of `upstreams` that serves it, and resolves once it serves on `port`. When every
+ * endpoint refuses or does not answer, it tries them all again after `firstWait` seconds, then twice that and so on,
+ * saying so through `say` before each wait, until `patience` seconds have passed; each try then has at most what is
+ * left, and never less than 10 s. Then, as when the port is taken, it rejects with one line, and leaves no anvil
+ * running.
  */
-export async function startFork(bin: string, upstream: string, port: number, { seconds = FORK_START_SECONDS } = {}): Promise<ChildProcess> {
+export async function startFork(bin: string, upstreams: string | readonly string[], port: number, { seconds = FORK_START_SECONDS, patience = 0, firstWait = 30, args = [] as readonly string[], say = (line: string) => console.log(line) } = {}): Promise<ChildProcess> {
   await portFree(port, "fork");
-  const anvil = spawn(bin, ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: ["ignore", "pipe", "pipe"] });
+  const endpoints = typeof upstreams === "string" ? [upstreams] : upstreams;
+  const started = Date.now();
+  for (let wait = firstWait; ; wait *= 2) {
+    const turnedAway: string[] = [];
+    for (const [at, upstream] of endpoints.entries()) {
+      // Near the end of the patience a slow endpoint gets less time, so the whole wait stays bounded.
+      const left = Math.ceil((started + patience * 1000 - Date.now()) / 1000);
+      try {
+        return await forkOnce(bin, upstream, port, patience ? Math.max(10, Math.min(seconds, left)) : seconds, args);
+      } catch (error) {
+        if (!(error instanceof ForkError) || error.reason === null) throw error;
+        // One endpoint, tried once: its own line says what it did.
+        if (endpoints.length === 1 && patience === 0) throw error;
+        turnedAway.push(`${nameOf(upstream, at)}: ${error.reason}`);
+      }
+    }
+    if (Date.now() + wait * 1000 > started + patience * 1000) {
+      const minutes = Math.round((Date.now() - started) / 60_000);
+      throw new ForkError(`Every Robinhood Chain RPC endpoint tried turned this machine away${minutes ? ` for ${minutes} min` : ""} (${turnedAway.join("; ")}), so the fork did not start and none of the code under test ran. Try again later, or set FORK_RPC_URL to an endpoint that serves this machine.`);
+    }
+    say(`- every RPC endpoint turned the fork away (${turnedAway.join("; ")}); trying again in ${wait} s`);
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+  }
+}
+
+/** One try at a fork of `upstream`, rejecting with a reason when the endpoint turned it away. */
+async function forkOnce(bin: string, upstream: string, port: number, seconds: number, args: readonly string[]): Promise<ChildProcess> {
+  const anvil = spawn(bin, ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent", ...args], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   let closed = false;
   for (const stream of [anvil.stdout, anvil.stderr]) stream.on("data", (chunk) => (output += chunk));
@@ -86,13 +149,14 @@ export async function startFork(bin: string, upstream: string, port: number, { s
   for (;;) {
     if (closed) {
       const said = output.split("\n").map((line) => line.trim().replace(/^- (Error #\d+: )?/, "")).filter((line) => line && line !== "Context:").join("; ");
-      throw new ForkError(forkTrouble(output) ?? `anvil stopped before the fork started: ${scrub(said).slice(0, 300)}`);
+      const trouble = troubleOf(output);
+      throw trouble ? new ForkError(trouble.line, trouble.reason) : new ForkError(`anvil stopped before the fork started: ${scrub(said).slice(0, 300)}`);
     }
     const serving = await fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}', signal: AbortSignal.timeout(2_000) }).then((res) => res.ok, () => false);
     if (serving && !closed) return anvil;
     if (Date.now() > end) {
       anvil.kill("SIGKILL");
-      throw new ForkError(`The fork's RPC did not answer within ${seconds} s. ${AGAIN}`);
+      throw new ForkError(`The fork's RPC did not answer within ${seconds} s. ${AGAIN}`, `no answer within ${seconds} s`);
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }

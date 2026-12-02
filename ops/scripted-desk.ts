@@ -4,14 +4,16 @@
 // public record, the numbers, MCP, A2A and the web app. The startup line, /ready, /v1/config, the web app and the
 // record's pages say the desk is scripted.
 //
-//   FORK_RPC_URL=<Robinhood Chain mainnet RPC> npm run desk:scripted [-- --check]
+//   npm run desk:scripted [-- --check]
 //
 // It deploys the Engagement Registry on the fork, plays treasury (sends the desk and its agents what /v1/ops/funding
 // lists), funds a client and a reviewer wallet with fresh keys, and writes them with the desk's address and the
 // stand-in shop's to ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits.
-// ANVIL_BIN names the anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641) is the
-// fork's port and the desk's is the next one. An RPC that refuses or does not answer while the fork starts stops it
-// within a minute, with one line that says so, and the desk's log says when the fork has gone stale.
+// FORK_RPC_URL names the Robinhood Chain mainnet endpoints to fork, comma-separated; the SDK's public ones when it is
+// not set. ANVIL_BIN names the anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641)
+// is the fork's port and the desk's is the next one. When every endpoint refuses or does not answer, it tries them
+// again with growing waits for up to FORK_RETRY_SECONDS, then stops with one line that says so; the desk's log says
+// when the fork has gone stale.
 //
 // With SA_RPC_URL set it starts no fork and reads every setting from the environment, as src/bin/desk.ts does: that is
 // how ops/smoke-desk.ts --scripted and the rehearsal's crash scenario start it. SCRIPTED_SHOP then names the wallet the
@@ -29,7 +31,7 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { anvilBin, exitWithParent, forkFailed, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, portFree, startFork, watchFork } from "./anvil.ts";
 import { deskLog, fundingNeeds, scriptedWork } from "./scripted.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -57,11 +59,6 @@ if (process.env.SA_RPC_URL) {
 }
 
 async function ownFork() {
-  const upstream = process.env.FORK_RPC_URL;
-  if (!upstream) {
-    console.error("Set FORK_RPC_URL to a Robinhood Chain mainnet RPC endpoint: the desk runs on a fork of it.");
-    process.exit(2);
-  }
   const port = Number(process.env.FORK_PORT ?? 8641);
   const LOCAL = `http://127.0.0.1:${port}`;
   const API = `http://127.0.0.1:${port + 1}`;
@@ -73,7 +70,7 @@ async function ownFork() {
   step(bin.line);
   exitWithParent();
   await portFree(port + 1, "desk");
-  const anvil = await startFork(bin.path, upstream, port);
+  const anvil = await startFork(bin.path, forkEndpoints(), port, { patience: forkPatience() });
   const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-scripted-"));
   process.on("exit", () => {
     anvil.kill("SIGTERM");

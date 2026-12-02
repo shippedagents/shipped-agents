@@ -238,11 +238,12 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `FORK_RPC_URL` | Tooling, secret | none | A Robinhood Chain mainnet RPC to fork for npm run rehearse:fork, npm run desk:scripted, ops/smoke-desk.ts and the fork tests. If it refuses or does not answer while the fork starts, the scripts stop within a minute with one line that says so. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
+| `FORK_RPC_URL` | Tooling, secret | none | The Robinhood Chain mainnet RPC endpoints to fork for npm run rehearse:fork, npm run desk:scripted, ops/smoke-desk.ts and the fork tests, comma-separated and tried in order. Unset, the SDK's public endpoints. When every endpoint refuses or does not answer while the fork starts, the scripts try them all again after 30 s, then 1, 2 and 4 minutes, for up to FORK_RETRY_SECONDS, and then stop with one line that says so. | `ops/anvil.ts` |
+| `FORK_RETRY_SECONDS` | Tooling | `480` | How long the fork tooling keeps trying when every endpoint turns it away, in seconds. 0 tries each endpoint once. | `ops/anvil.ts` |
 | `ANVIL_BIN` | Tooling | none | The anvil the fork tooling starts; 1.5.1 is the version tested. npm run rehearse:fork, npm run desk:scripted and ops/smoke-desk.ts default to ~/.foundry/versions/stable/anvil and print which they start; the fork tests take the same default. | `ops/anvil.ts` |
 | `FORK_PORT` | Tooling | none | The local fork's port: 8611 for npm run rehearse:fork, 8641 for npm run desk:scripted, 8621 for ops/smoke-desk.ts. The desk takes the next port. | `ops/rehearse-fork.ts`, `ops/scripted-desk.ts`, `ops/smoke-desk.ts` |
 | `SCRIPTED_SHOP` | Tooling | none | The wallet a scripted desk's canned work pays, when it is started on an existing chain. Otherwise a fresh address, which ops/out/scripted-desk.env exports as SHOP. | `ops/scripted-desk.ts` |
-| `SA_FORK_TEST` | Tooling | none | 1 runs the tests that need FORK_RPC_URL. | tests |
+| `SA_FORK_TEST` | Tooling | none | 1 runs the tests on a fork of Robinhood Chain. | tests |
 | `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |
 | `WEB_FAIL_SHOTS` | Tooling | none | A folder where a failing browser test leaves a screenshot of every open page. | tests |
 | `KIT_LAB` | Tooling | none | The parts kit's own folder (its manifest.json, assemble.js and parts/), which ops/figure-kit.ts rebuilds web/kit/ from and test/figure-kit.test.ts compares the assembler's port with. Without it that test is skipped. | `ops/figure-kit.ts` |

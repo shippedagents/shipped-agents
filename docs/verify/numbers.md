@@ -22,7 +22,7 @@ npm run cli -- verify numbers --allow-unattested
 ```
 
 ```text
-Public numbers as of 2026-11-30T15:15:38Z
+Public numbers as of 2026-11-30 15:15:38Z
 
 Not checked (1)
   --    ledgers_unchecked        3 ledgers passed with items not checked. Run verify ledger <agentId> to see them.

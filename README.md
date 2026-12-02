@@ -138,7 +138,7 @@ It does not protect:
 You need Node 24, which `.nvmrc` names for nvm (`npm ci` stops at once on an older Node), and
 [Foundry](https://getfoundry.sh). The unit tests start a local anvil and need nothing else; the
 web app's browser tests also need the Chromium build `playwright-core` expects (`npx playwright-core install chromium`),
-and skip without it. The tests on a fork of Robinhood Chain run with `SA_FORK_TEST=1` and `FORK_RPC_URL` set, and the
+and skip without it. The tests on a fork of Robinhood Chain run with `SA_FORK_TEST=1`, from `FORK_RPC_URL` or the public endpoints, and the
 enclave test against dstack's simulator with `DSTACK_SIMULATOR_ENDPOINT`; without them they skip and say so.
 
 ```sh

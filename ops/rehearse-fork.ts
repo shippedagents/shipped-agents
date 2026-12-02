@@ -3,16 +3,18 @@
 //
 //   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts [--only <name>,<name>] [--list]
 //
-// FORK_RPC_URL is the Robinhood Chain mainnet RPC to fork (required, never printed). ANVIL_BIN names the anvil to start;
-// CI pins 1.5.1, the version tested on a Robinhood Chain fork, and the script prints which anvil it starts. An RPC that
-// refuses or does not answer while the fork starts stops it within a minute, with one line that says so.
+// FORK_RPC_URL names the Robinhood Chain mainnet endpoints to fork, comma-separated and never printed; the SDK's public
+// ones when it is not set. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested on a Robinhood Chain
+// fork, and the script prints which anvil it starts. When every endpoint refuses or does not answer while the fork
+// starts, it tries them again with growing waits for up to FORK_RETRY_SECONDS, then stops with one line that says so.
 //
 // One desk, opened as src/bin/desk.ts opens it with its public record, plays every scenario; a script stands in for the
 // model and the brief review applies the rules only. Each scenario uses wallets of its own, checks money and state end
 // to end (balances before and after, Shipped's registry, the Engagement Registry, the till, the agent's ledger and the
 // public record) and prints one line. A failing scenario does not stop the others; the exit code is 1 when any failed.
-// Scenarios run in the order listed: the crash runs a second desk process on the chain's own clock, so it comes before
-// any scenario moves the clock, and the seats' months come last.
+// Scenarios run in the order listed: the crash and the rotation on Base run a second desk process on the chain's own
+// clock, so they come before any scenario moves the clock; the seats' months come after the jobs, and the rotation on
+// the working desk comes last, since it changes the pool agent's wallet.
 import { spawn, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -32,7 +34,9 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { submitHash } from "../src/catalog.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
+import { USDC_BASE } from "../src/chains.ts";
 import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
+import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkReport } from "../src/envelope.ts";
@@ -40,15 +44,16 @@ import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
 import { scriptedDriver, type Driver, type Step } from "../src/model.ts";
 import { guard } from "../src/net.ts";
-import { engagementTypedData, readRegistry } from "../src/registry.ts";
+import { bindingOf, engagementTypedData, readRegistry } from "../src/registry.ts";
 import { messageHash, seatMessage } from "../src/seats.ts";
 import { tokenAbi } from "../src/settlement.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
-import { anvilBin, exitWithParent, forkFailed, forkTrouble, portFree, startFork } from "./anvil.ts";
+import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
-// Agents pay on the home chain only here: nothing in the rehearsal reads or writes Base.
+// The desk's agents pay on the home chain only; the rotation on Base starts a desk of its own that pays there too.
 process.env.SA_PAY_CHAINS = "";
 const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
@@ -80,12 +85,6 @@ const only = (() => {
   return at >= 0 ? new Set((process.argv[at + 1] ?? "").split(",").filter(Boolean)) : null;
 })();
 
-function upstream(): string {
-  const url = process.env.FORK_RPC_URL;
-  if (!url) throw new Error("Set FORK_RPC_URL to a Robinhood Chain mainnet RPC endpoint.");
-  return url;
-}
-
 // The scenarios run against the desk and the fork set up below.
 const scenarios: { name: string; run: () => Promise<string> }[] = [
   {
@@ -97,25 +96,12 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const crashRevenue = fresh().address;
       const port = PORT + 2;
       const base = `http://127.0.0.1:${port}`;
-      const env = { PATH: process.env.PATH, HOME: process.env.HOME, SA_DEV: "1", SA_DATA_DIR: crashDir, SA_PORT: String(port), SA_PUBLIC_URL: base, SA_RPC_URL: LOCAL, SA_ENGAGEMENT_REGISTRY: registry, SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(), SA_REVENUE_WALLET: crashRevenue, SA_OPERATORS: operator.address, SA_IDLE_SEATS: "0", SA_PAY_CHAINS: "", SA_WEB_DIR: join(crashDir, "no-web"), SCRIPTED_SHOP: crashShop };
-      let logs = "";
-      const start = () => {
-        const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(ROOT, "ops", "scripted-desk.ts")], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
-        children.add(child);
-        child.stdout.on("data", (d) => (logs += d));
-        child.stderr.on("data", (d) => (logs += d));
-        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve(void children.delete(child))));
-        return { child, exited };
-      };
+      const env = { SA_DATA_DIR: crashDir, SA_PORT: String(port), SA_PUBLIC_URL: base, SA_REVENUE_WALLET: crashRevenue, SA_IDLE_SEATS: "0", SA_PAY_CHAINS: "", SA_WEB_DIR: join(crashDir, "no-web"), SCRIPTED_SHOP: crashShop };
+      const logs = { text: "" };
+      const start = () => deskProcess(env, logs);
       let second = start();
       try {
-        await until(async () => (await fetch(`${base}/health`).catch(() => null))?.ok === true, () => `the second desk to start:\n${logs.slice(-2000)}`, 60_000);
-        await until(async () => {
-          await treasury(base);
-          const ready = (await (await fetch(`${base}/ready`)).json()) as { checks: Record<string, { ok: boolean }> };
-          return ready.checks.agent?.ok === true;
-        }, () => `the second desk's pool agent:\n${logs.slice(-2000)}`, 180_000);
-        await treasury(base);
+        await deskReady(base, logs);
         const client = fresh();
         await fund(client.address, "0", "5");
         const quote = (await call("/v1/quotes", run(client.address), {}, base)) as Quoted;
@@ -159,7 +145,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         assert.equal(await usdgOf(crashShop), parseUnits(CANNED_PAYMENT, 6), "the payment landed while the desk was down");
 
         second = start();
-        await until(async () => ((await (await fetch(`${base}/v1/tasks/${taskId}`).catch(() => null))?.json().catch(() => null)) as { state?: string } | null)?.state === "delivered", () => `the run to be delivered after the restart:\n${logs.slice(-2000)}`, 120_000);
+        await until(async () => ((await (await fetch(`${base}/v1/tasks/${taskId}`).catch(() => null))?.json().catch(() => null)) as { state?: string } | null)?.state === "delivered", () => `the run to be delivered after the restart:\n${logs.text.slice(-2000)}`, 120_000);
         assert.equal(await usdgOf(crashShop), parseUnits(CANNED_PAYMENT, 6), "the payment was not made again");
         const after = readEntries(ledgerFile).entries;
         assert.equal(after.filter((e) => e.type === "authorized" && e.kind === "payment" && e.scope === `task:${taskId}`).length, 1, "one payment in the ledger");
@@ -175,6 +161,93 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         second.child.kill("SIGTERM");
         await second.exited;
         rmSync(crashDir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    // A second desk whose agents pay on Base as well. "Base" here is a local chain with Base's chain id and a stand-in
+    // for USDC at USDC's address under USDC's own signing domain: the rotation reads balances and sends transfers there,
+    // which any chain answers the same way. The desk runs on the chain's own clock, so this comes before any scenario
+    // moves it.
+    name: "rotation-on-base",
+    async run() {
+      const basePort = PORT + 3;
+      const deskPort = PORT + 4;
+      await portFree(basePort, "fork");
+      const node = spawn(anvilFound.path, ["--port", String(basePort), "--chain-id", "8453", "--silent"], { stdio: "ignore" });
+      children.add(node);
+      const baseUrl = `http://127.0.0.1:${basePort}`;
+      const baseChain = defineChain({ id: 8453, name: "Base stand-in", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [baseUrl] } } });
+      const onBase = createPublicClient({ chain: baseChain, transport: http(baseUrl), pollingInterval: 100 });
+      const minter = fresh();
+      const asMinter = createWalletClient({ account: minter, chain: baseChain, transport: http(baseUrl) });
+      const usdcOf = (address: Address) => onBase.readContract({ address: USDC_BASE, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+      const dir = mkdtempSync(join(tmpdir(), "shipped-agents-base-"));
+      const desk2 = `http://127.0.0.1:${deskPort}`;
+      const logs = { text: "" };
+      let second: ReturnType<typeof deskProcess> | null = null;
+      try {
+        await until(async () => (await onBase.getChainId().catch(() => 0)) === 8453, "the Base stand-in to start", 30_000);
+        const baseTest = createTestClient({ chain: baseChain, mode: "anvil", transport: http(baseUrl) });
+        await baseTest.setBalance({ address: minter.address, value: parseEther("1") });
+        await baseTest.setCode({ address: USDC_BASE, bytecode: token3009Runtime });
+        await onBase.waitForTransactionReceipt({ hash: await asMinter.writeContract({ address: USDC_BASE, abi: token3009Abi, functionName: "init", args: ["USD Coin", "2", "USDC", 6] }) });
+        // What the desk asks for on Base, sent as an operator would: USDC for its agents' floats there, never ETH.
+        const onBaseTreasury = async (need: Need) => {
+          assert.deepEqual([need.chainId, need.token], [8453, "USDC"], "Base asks for USDC only: agents pay there by signed authorizations");
+          await onBase.waitForTransactionReceipt({ hash: await asMinter.writeContract({ address: USDC_BASE, abi: token3009Abi, functionName: "mint", args: [need.address, parseUnits(need.amount!, 6)] }) });
+        };
+        second = deskProcess({ SA_DATA_DIR: dir, SA_PORT: String(deskPort), SA_PUBLIC_URL: desk2, SA_REVENUE_WALLET: fresh().address, SA_IDLE_SEATS: "0", SA_PAY_CHAINS: "8453", SA_RPC_URL_8453: baseUrl, SA_WEB_DIR: join(dir, "no-web"), SCRIPTED_SHOP: fresh().address }, logs);
+        await deskReady(desk2, logs, onBaseTreasury);
+        const listed = ((await opsGet(desk2, "/v1/ops/agents")) as { agents: { agentId: string; kind: string; wallet: Address }[] }).agents.find((a) => a.kind === "pool")!;
+        const id = listed.agentId;
+        const old = getAddress(listed.wallet);
+        const provider = await reader.providerOf(BigInt(id));
+        const held = { usdg: await usdgOf(old), usdc: await usdcOf(old), eth: await pub.getBalance({ address: old }) };
+        assert.ok(held.usdg > 0n && held.usdc > 0n, "the agent holds a float on both chains");
+        assert.equal(await onBase.getBalance({ address: old }), 0n, "and no ETH on Base");
+
+        const rotate = () => opsPost(desk2, `/v1/ops/agents/${id}/rotate`, { reason: "Rehearsed rotation across two chains." });
+        const stuck = await rotate();
+        const refusal = (await stuck.json()) as { error: string; detail: string };
+        assert.deepEqual([stuck.status, refusal.error], [409, "needs_gas"]);
+        const asked = new RegExp(`^Agent ${id}'s balances on another chain cannot be moved yet, so nothing was rotated\\. On Base, ${old} holds ${formatUnits(held.usdc, 6).replace(".", "\\.")} USDC and 0 ETH, too little to send it: send at least ([0-9.]+) ETH on Base to ${old}, then rotate again`).exec(refusal.detail);
+        assert.ok(asked, refusal.detail);
+        assert.deepEqual([await usdgOf(old), await usdcOf(old), await agentWallet(id)], [held.usdg, held.usdc, old], "nothing moved");
+        const between = (await call("/v1/quotes", run(fresh().address), {}, desk2)) as Quoted;
+        assert.equal(between.terms.agentId, id, "a rotation refused before anything moved leaves the agent taking work");
+
+        // The operator sends exactly what the refusal asked for on Base, and rotates again.
+        const sent = parseEther(asked[1]!);
+        await onBase.waitForTransactionReceipt({ hash: await asMinter.sendTransaction({ to: old, value: sent }) });
+        const [homeFrom, baseFrom] = [await pub.getBlockNumber(), await onBase.getBlockNumber()];
+        const done = await rotate();
+        assert.equal(done.status, 200, await done.clone().text());
+        const rotation = (await done.json()) as { from: Address; to: Address; steps: string[] };
+        const next = getAddress(rotation.to);
+        assert.equal(getAddress(rotation.from), old);
+        const step = (pattern: RegExp) => BigInt(rotation.steps.map((s) => pattern.exec(s)?.[1]).find(Boolean) ?? -1);
+        const moves = { usdg: step(new RegExp(`^moved (\\d+) of ${USDG}$`)), gas: step(/^moved (\d+) wei of gas$/), usdc: step(new RegExp(`^moved (\\d+) of ${USDC_BASE} on Base$`)), baseGas: step(/^moved (\d+) wei of gas on Base$/) };
+        assert.deepEqual([moves.usdg, moves.usdc], [held.usdg, held.usdc], "every unit of both floats moved");
+        assert.deepEqual([await usdgOf(next), await usdcOf(next), await onBase.getBalance({ address: next })], [held.usdg, held.usdc, moves.baseGas], "and arrived");
+        const [homeFees, baseFees, nextFees] = [await feesOf(pub, old, homeFrom), await feesOf(onBase, old, baseFrom), await feesOf(pub, next, homeFrom)];
+        assert.equal(await pub.getBalance({ address: next }), moves.gas - nextFees, "the new wallet holds the gas moved, less what it spent naming itself");
+        const left = { usdg: await usdgOf(old), usdc: await usdcOf(old), eth: await pub.getBalance({ address: old }), baseEth: await onBase.getBalance({ address: old }) };
+        assert.deepEqual(left, { usdg: 0n, usdc: 0n, eth: held.eth - moves.gas - homeFees, baseEth: sent - moves.baseGas - baseFees }, "the retired key keeps no token, and only the ETH its last transfer set aside for gas and did not use");
+        assert.deepEqual([await agentWallet(id), await reader.providerOf(BigInt(id)), (await reader.runtimeOf(BigInt(id)))?.binding], [next, provider, bindingOf(4663, IDENTITY_REGISTRY, BigInt(id), next)], "the identity, the provider and fresh evidence follow the new wallet");
+        const after = ((await opsGet(desk2, "/v1/ops/agents")) as { agents: { agentId: string; wallet: Address }[] }).agents.find((a) => a.agentId === id)!;
+        assert.equal(getAddress(after.wallet), next);
+        const quoted = (await call("/v1/quotes", run(fresh().address), {}, desk2)) as Quoted & { terms: { agentWallet: Address } };
+        assert.deepEqual([quoted.terms.agentId, getAddress(quoted.terms.agentWallet)], [id, next], "the next quote names the new wallet");
+        return `agent ${id} on a second desk that also pays on Base held ${usdg(held.usdg)} here and ${formatUnits(held.usdc, 6)} USDC on Base; the rotation first stopped with nothing moved and asked for ${asked[1]} ETH on Base, then, once that was sent, moved every unit of both floats and its gas to the new wallet, which the identity, the provider record and fresh evidence now name; the retired key holds no token on either chain`;
+      } finally {
+        if (second) {
+          second.child.kill("SIGTERM");
+          await second.exited;
+        }
+        node.kill("SIGTERM");
+        children.delete(node);
+        rmSync(dir, { recursive: true, force: true });
       }
     },
   },
@@ -309,7 +382,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const float = await usdgOf(agentAddress);
       const revenueBefore = await usdgOf(revenue);
       const jobs: Awaited<ReturnType<typeof openJob>>[] = [];
-      for (const [client, reviewer] of pairs) jobs.push(await openJob(client, reviewer.address, { fundIt: false }));
+      // A minute apart, so the first job's fund-by time is the earlier one and the agent bonds it first, as the desk
+      // orders jobs; two quotes in the same second would tie, and the tie falls to the task ids.
+      for (const [i, [client, reviewer]] of pairs.entries()) jobs.push(await openJob(client, reviewer.address, { fundIt: false, seconds: 3 * 86_400 + i * 60 }));
       assert.equal(await usdgOf(agentAddress), float, "no bond leaves the float before its job is funded");
       for (const j of jobs) assert.equal((await deed(j.jobId)).balance, 0n);
       for (const [i, j] of jobs.entries()) await shipped(pairs[i]![0]).jobs.fund(j.jobId, agreementOf(j.accepted));
@@ -347,6 +422,60 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(reverted, [], "none of the agent's transactions reverted");
       await publicHolds(agent.id, jobs.flatMap((j) => ledgerOf(agent.id, j.taskId).map((p) => p.tx)));
       return `two jobs opened on agent ${agent.id} at once with nothing locked; once both were funded, the agent bonded the first and the second waited unbonded until the first was delivered, then took its bond (${usdg(1_000_000n)} each from one float, the funding list asking for the locked one back); both delivered and accepted; one withdrawal from Shipped and one sweep each, ${usdg(20_000_000n - 2n * ((11_000_000n * feeBps) / 10_000n))} to revenue, no transaction reverted`;
+    },
+  },
+  {
+    // Two different agents at once: the pool agent works a job, held mid-run, while a seat agent answers its holder.
+    // Each pays from its own float and books its own payments, the till holds only the seat's month, and the seat's
+    // message is answered while the job is still at work.
+    name: "agents-at-once",
+    async run() {
+      const [client, reviewer, holder] = [fresh(), fresh(), fresh()];
+      await fund(client.address, "1", "20");
+      await fund(reviewer.address, "1", "0");
+      await fund(holder.address, "0", "5");
+      await treasury();
+      const seat = await takeSeat(holder);
+      const releasedOf = async () => (await movesOf(seat.taskId)).moves.filter((m) => m.kind === "release" && m.state === "done").reduce((sum, m) => sum + BigInt(m.value), 0n);
+      const wallets = { client: client.address, reviewer: reviewer.address, holder: holder.address, pool: agentAddress, seat: seat.wallet, shop, revenue, treasury: shippedTreasury };
+      const before = await moneyOf(wallets);
+      const released = await releasedOf();
+      hold();
+      try {
+        const job = await openJob(client, reviewer.address, { brief: `Collect the dataset and summarize it in one page. ${HOLD}` });
+        await until(() => {
+          void app.worker.tick();
+          return holding.held;
+        }, "the job's work to start");
+        assert.deepEqual(ledgerOf(agent.id, job.taskId).map((p) => [p.kind, p.amount, p.status]), [["bond", "1000000", "settled"]], "the pool agent bonded the job from its float");
+        assert.equal((await deed(job.jobId)).balance, 11_000_000n);
+
+        const sent = await seat.message(DATASET);
+        const answered = await seat.result(sent.taskId);
+        assert.equal(state(job.taskId), "working", "the seat's message was answered while the job was still at work");
+        assert.deepEqual(answered.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]]);
+        assert.deepEqual(app.books(BigInt(seat.seatId)).payments((e) => e.scope === `task:${sent.taskId}`).map((p) => [p.kind, p.amount, p.status]), [["payment", "850000", "settled"]], "the seat agent's books hold its own payment");
+        assert.deepEqual(ledgerOf(agent.id, sent.taskId), [], "and the pool agent's books none of it");
+
+        holding.letGo();
+        await drive(job.taskId, "delivered", "the job once let go");
+        await shipped(reviewer).jobs.accept(job.jobId, "Rehearsal accepted.");
+        await drive(job.taskId, "paid", "the collection and the sweep");
+        const settled = await deed(job.jobId);
+        const fee = (11_000_000n * BigInt(settled.feeBps)) / 10_000n;
+        const swept = 11_000_000n - fee - 1_000_000n;
+        assert.deepEqual(ledgerOf(agent.id, job.taskId).map((p) => [p.kind, p.amount, p.status]), [["bond", "1000000", "settled"], ["payment", "1000000", "settled"], ["float", (11_000_000n - fee).toString(), "settled"], ["sweep", swept.toString(), "settled"]]);
+        assert.equal(app.till.forTask(seat.taskId)[0]!.amount, "3000000", "the till holds the seat's month");
+        assert.deepEqual(app.till.forTask(job.taskId), [], "and nothing of the job, which Shipped's registry holds");
+        const releasedNow = (await releasedOf()) - released;
+        const change = moved(before, await moneyOf(wallets));
+        assert.deepEqual(change, { client: -10_000_000n, reviewer: 0n, holder: 0n, pool: -1_000_000n, seat: -850_000n, shop: 1_850_000n, revenue: swept + releasedNow, treasury: fee }, "every unit, by wallet");
+        await publicHolds(agent.id, ledgerOf(agent.id, job.taskId).map((p) => p.tx));
+        await publicHolds(seat.seatId, [answered.result.payments[0]!.tx]);
+        return `pool agent ${agent.id} bonded job ${job.jobId} and was held mid-run while seat agent ${seat.seatId} answered its holder and paid ${usdg(850_000n)} from its own float; once let go, the job was delivered and accepted. Pool agent ${usdg(change.pool!)} (the dataset; its bond came back whole), seat agent ${usdg(change.seat!)}, shop ${usdg(change.shop!)}, revenue ${usdg(change.revenue!)} (the job's sweep${releasedNow ? " and the seat month's released part" : ""}); the till holds the seat's month and nothing of the job`;
+      } finally {
+        holding.letGo();
+      }
     },
   },
   {
@@ -765,7 +894,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(moved(before, await moneyOf(wallets)), { client: 0n, agent: 0n, reviewer: 0n, treasury: 0n }, "the client ends with exactly its price, the agent with exactly what it had");
       assert.deepEqual(ledgerOf(agent.id, taskId), [], "no bond was posted");
       assert.equal(app.store.tasks.lapsed(client.address), 0);
-      return `job ${jobId} had to be funded by ${new Date(fundBy * 1000).toISOString()} (its deadline less ${app.config.minWorkSeconds} s); the client funded ${usdg(10_000_000n)} 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG`;
+      return `job ${jobId} had to be funded by ${formatTime(fundBy)} (its deadline less ${app.config.minWorkSeconds} s); the client funded ${usdg(10_000_000n)} 30 s later, in a block stamped after that time; the agent posted nothing and conceded, and client, agent, reviewer and treasury each moved 0 USDG`;
     },
   },
   {
@@ -1298,6 +1427,88 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       return `seat ${seatId} picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its ${usdg(3_000_000n)} reached revenue in ${moves.length} ${moves.length === 1 ? "step" : "steps"}`;
     },
   },
+  {
+    // An operator rotates the pool agent's wallet on the working desk: refused while a run is at work, then carried
+    // out with one client asking for a quote mid-rotation and another paying a quote made before it. It comes last:
+    // the pool agent's wallet changes here, and every scenario above reads it.
+    name: "rotation-while-hired",
+    async run() {
+      const [first, during, early] = [fresh(), fresh(), fresh()];
+      for (const client of [first, during, early]) await fund(client.address, "0", "5");
+      await treasury();
+      const id = agent.id.toString();
+      const rotate = () => opsPost(API, `/v1/ops/agents/${id}/rotate`, { reason: "Rehearsed rotation on a working desk." });
+      const float = await usdgOf(agentAddress);
+      const revenueBefore = await usdgOf(revenue);
+      const released = async (taskId: string) => {
+        await until(async () => {
+          await app.till.push();
+          return (await movesOf(taskId)).payment.state === "released";
+        }, "the run's payment to reach revenue");
+      };
+
+      // Before: a run at work holds the rotation off, and the run goes on.
+      hold();
+      let firstRun = "";
+      let stale: Quoted;
+      try {
+        const q = (await call("/v1/quotes", run(first.address, `Sign up and make a first paid call using only the public docs. ${HOLD}`))) as Quoted;
+        firstRun = ((await (await payQuote(first, q, await sign(first, q))).json()) as { task: { id: string } }).task.id;
+        await until(() => {
+          void app.worker.tick();
+          return holding.held;
+        }, "the run to start");
+        const busy = await rotate();
+        const refusal = (await busy.json()) as { error: string; detail: string };
+        assert.deepEqual([busy.status, refusal.error, refusal.detail], [409, "busy", `Agent ${id} has 1 task in flight or waiting for a reviewer. Rotate it once the task finishes.`]);
+        assert.equal(await agentWallet(id), agentAddress, "nothing moved");
+        stale = (await call("/v1/quotes", run(early.address))) as Quoted;
+        holding.letGo();
+        await drive(firstRun, "delivered", "the run at work");
+      } finally {
+        holding.letGo();
+      }
+      await released(firstRun);
+
+      // During: the rotation's first transaction waits for a block while two clients come to the desk.
+      const seen: Request[] = [];
+      let rotation: Promise<Response> | null = null;
+      let asked: { status: number; body: { error: string; detail: string } };
+      let paidStale: { status: number; body: { error: string; detail: string } };
+      await test.setAutomine(false);
+      try {
+        rotation = rotate();
+        await until(() => app.store.db.prepare("select 1 from wallet_rotations where agent_id = ?").get(id) !== undefined, "the rotation to begin", 10_000);
+        const quoting = await raw("/v1/quotes", run(during.address));
+        asked = { status: quoting.status, body: (await quoting.json()) as { error: string; detail: string } };
+        const paying = await payQuote(early, stale!, await sign(early, stale!), seen);
+        paidStale = { status: paying.status, body: (await paying.json()) as { error: string; detail: string } };
+      } finally {
+        await test.setAutomine(true);
+        await test.mine({ blocks: 1 });
+      }
+      const done = await rotation!;
+      assert.equal(done.status, 200, await done.clone().text());
+      const next = getAddress(((await done.json()) as { to: Address }).to);
+      assert.deepEqual([asked.status, asked.body.error], [503, "no_agent"], `a quote asked mid-rotation is refused before anything is signed: ${JSON.stringify(asked.body)}`);
+      assert.deepEqual([paidStale.status, paidStale.body.error], [410, "quote_expired"], `a quote made before the rotation is refused before it is paid: ${JSON.stringify(paidStale.body)}`);
+      for (const req of seen) assert.equal(req.headers.get("payment-signature"), null, "no payment was signed for it");
+
+      // After: the agent works from its new wallet, and the hire in flight before kept its engagement and its payment.
+      const quoteAfter = (await call("/v1/quotes", run(during.address))) as Quoted & { terms: { agentWallet: Address } };
+      assert.equal(getAddress(quoteAfter.terms.agentWallet), next, "a quote now names the new wallet");
+      const secondRun = ((await (await payQuote(during, quoteAfter, await sign(during, quoteAfter))).json()) as { task: { id: string } }).task.id;
+      await drive(secondRun, "delivered", "the run after the rotation");
+      await released(secondRun);
+      assert.deepEqual([await usdgOf(next), await usdgOf(agentAddress)], [float, 0n], "the float moved whole to the new wallet");
+      assert.deepEqual([await usdgOf(first.address), await usdgOf(during.address), await usdgOf(early.address)], [3_000_000n, 3_000_000n, 5_000_000n], "each client paid for its own run, and the stale quote cost nothing");
+      assert.equal((await usdgOf(revenue)) - revenueBefore, 4_000_000n, "both runs' payments reached revenue");
+      assert.ok(await reader.isEngaged(agent.id, first.address, BigInt(nowS())), "the engagement signed before the rotation stands");
+      assert.equal(state(firstRun), "delivered");
+      await publicHolds(agent.id, []);
+      return `agent ${id}'s rotation was refused while a run was at work, and that run was delivered and paid out; while the rotation then ran, the desk refused a quote asked meanwhile (no agent free) and a quote made before it (expired), with nothing signed or paid; afterwards a quote named the new wallet ${short(next)}, which holds the whole ${usdg(float)} float, and its run was delivered. Clients ${usdg(-2_000_000n)}, ${usdg(-2_000_000n)} and ${usdg(0n)}, revenue ${usdg(4_000_000n)}`;
+    },
+  },
 ];
 
 if (process.argv.includes("--list")) {
@@ -1329,7 +1540,7 @@ exitWithParent();
 const anvilFound = anvilBin();
 step(anvilFound.line);
 await portFree(API_PORT, "desk");
-const anvil = await startFork(anvilFound.path, upstream(), PORT);
+const anvil = await startFork(anvilFound.path, forkEndpoints(), PORT, { patience: forkPatience() });
 const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-fork-"));
 const children = new Set<ChildProcess>();
 process.on("exit", () => {
@@ -1456,15 +1667,51 @@ const server = serve({ fetch: app.app.fetch, port: API_PORT });
 const reader = readRegistry(pub, registry);
 
 const opsGet = async (base: string, path: string) => (await (await fetch(`${base}${path}`, { headers: await signOperator(operator, { desk: base, method: "GET", path }) })).json()) as Record<string, unknown>;
-/** The treasury: sends a desk what its funding list asks for, as an operator would. */
-const treasury = async (base = API) => {
-  const { needs } = (await opsGet(base, "/v1/ops/funding")) as { needs: { address: Address; amount: string | null; token: string }[] };
+const opsPost = async (base: string, path: string, body: unknown) => {
+  const text = JSON.stringify(body);
+  return fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(await signOperator(operator, { desk: base, method: "POST", path, body: text })) }, body: text });
+};
+type Need = { address: Address; amount: string | null; token: string; chainId: number };
+/**
+ * The treasury: sends a desk what its funding list asks for, as an operator would. A need on another chain goes to
+ * `elsewhere`; the main desk pays on this chain only.
+ */
+const treasury = async (base = API, elsewhere?: (need: Need) => Promise<void>) => {
+  const { needs } = (await opsGet(base, "/v1/ops/funding")) as { needs: Need[] };
   for (const need of needs) {
     if (need.amount === null) continue;
+    if (need.chainId !== chain.id) {
+      await elsewhere?.(need);
+      continue;
+    }
     // Gas on the fork costs far more than on Robinhood Chain, and a wallet a little above its floor cannot pay for a
     // transaction there, so each ETH top-up leaves room for a whole run.
     await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.05).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
   }
+};
+
+/** A second desk process on the fork, ops/scripted-desk.ts as an operator would start it, with `env` on top. */
+const deskProcess = (env: Record<string, string>, logs: { text: string }) => {
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(ROOT, "ops", "scripted-desk.ts")], {
+    cwd: ROOT,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, SA_DEV: "1", SA_RPC_URL: LOCAL, SA_ENGAGEMENT_REGISTRY: registry, SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(), SA_OPERATORS: operator.address, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.add(child);
+  child.stdout.on("data", (d) => (logs.text += d));
+  child.stderr.on("data", (d) => (logs.text += d));
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve(void children.delete(child))));
+  return { child, exited };
+};
+/** Waits for a second desk to answer and its pool agent to be registered, funding it as it asks. */
+const deskReady = async (base: string, logs: { text: string }, elsewhere?: (need: Need) => Promise<void>) => {
+  await until(async () => (await fetch(`${base}/health`).catch(() => null))?.ok === true, () => `the second desk to start:\n${logs.text.slice(-2000)}`, 60_000);
+  await until(async () => {
+    await treasury(base, elsewhere);
+    const ready = (await (await fetch(`${base}/ready`)).json()) as { checks: Record<string, { ok: boolean }> };
+    return ready.checks.agent?.ok === true;
+  }, () => `the second desk's pool agent:\n${logs.text.slice(-2000)}`, 180_000);
+  await treasury(base, elsewhere);
 };
 
 /** The funding alert the desk raised for `wallet`, as an operator reads it, or undefined. */
@@ -1580,6 +1827,18 @@ async function fundByHand(client: PrivateKeyAccount, accepted: Accepted) {
   }
 }
 
+/** What `from` paid in gas for its transactions after block `after`, from their receipts. */
+const feesOf = async (reads: Pick<typeof pub, "getBlockNumber" | "getBlock" | "getTransactionReceipt">, from: Address, after: bigint) => {
+  let fees = 0n;
+  for (let n = after + 1n; n <= (await reads.getBlockNumber()); n++) {
+    for (const tx of (await reads.getBlock({ blockNumber: n, includeTransactions: true })).transactions) {
+      if (getAddress(tx.from) !== from) continue;
+      const receipt = await reads.getTransactionReceipt({ hash: tx.hash });
+      fees += receipt.gasUsed * receipt.effectiveGasPrice;
+    }
+  }
+  return fees;
+};
 /** Each wallet's USDG plus what Shipped's registry holds for it, by address. */
 const moneyOf = async (wallets: Record<string, Address>) => Object.fromEntries(await Promise.all(Object.entries(wallets).map(async ([name, address]) => [name, (await usdgOf(address)) + (await owed(address))] as const)));
 /** How each wallet's money moved between two readings of `moneyOf`. */

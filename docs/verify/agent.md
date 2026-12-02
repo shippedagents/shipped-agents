@@ -32,7 +32,7 @@ Provider     0x903A58265692Bc7067d47171195365A28484Fe7c
 Owner        0xf6214aD3ec260C456987415A89a7488b5BdF2542
 Wallet       0xf6214aD3ec260C456987415A89a7488b5BdF2542
 Agent URI    http://127.0.0.1:8642/agents/26704/registration.json
-Runtime      dev, recorded 2026-11-30T15:08:46Z
+Runtime      dev, recorded 2026-11-30 15:08:46Z
 Measurement  0xcce4b11adb9acf12bcd1e75485adab1167c0cd06d3088ca4bb394ef8aa050dfe
 Evidence     http://127.0.0.1:8642/agents/26704/evidence.json
 
@@ -55,11 +55,11 @@ Passed (12)
   ok    compose                sha256 of the app compose is the measurement on chain.
 
 Engagements (5)
-  #1  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:09:48Z to 2026-12-06T15:09:49Z  active
-  #2  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:10:59Z to 2026-12-10T15:10:59Z  active
-  #4  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:12:31Z to 2026-12-04T16:17:32Z  active
-  #5  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30T15:12:41Z to 2026-12-10T15:12:42Z  active
-  #6  0x1683F8960E02D927978D10a6aFB02540B32DFBFA  from 2026-11-30T15:13:25Z to 2026-12-06T15:13:18Z  active
+  #1  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30 15:09:48Z to 2026-12-06 15:09:49Z  active
+  #2  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30 15:10:59Z to 2026-12-10 15:10:59Z  active
+  #4  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30 15:12:31Z to 2026-12-04 16:17:32Z  active
+  #5  0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C  from 2026-11-30 15:12:41Z to 2026-12-10 15:12:42Z  active
+  #6  0x1683F8960E02D927978D10a6aFB02540B32DFBFA  from 2026-11-30 15:13:25Z to 2026-12-06 15:13:18Z  active
 
 NOT FULLY CHECKED: no check failed, and 2 items were not checked: allowed, attested. Each says above what would check it.
 ```
