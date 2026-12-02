@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { agentOf, filesOf, type Agent } from "../src/figure/agent.ts";
 import type { Piece } from "../src/figure/layout.ts";
-import { isSeed, type Kit } from "../src/figure/kit.ts";
+import { isSeed, issuedIn, type Kit } from "../src/figure/kit.ts";
 import { useApp } from "./app.tsx";
 import { createCompositor, type Compositor, type Look, type Source } from "./compositor.ts";
 import type { Figure } from "./figure.ts";
@@ -54,7 +54,7 @@ export function AgentFigure({ seed, version, look, from, size, onShown }: { seed
   const k = useKit(origin);
   const [failed, setFailed] = useState(false);
   const [tiny] = useState(() => matchMedia(TINY).matches);
-  const agent = useMemo(() => (k && seed && isSeed(seed) && version !== null && version <= k.version ? agentFor(k, seed, version) : null), [k, seed, version]);
+  const agent = useMemo(() => (k && seed && isSeed(seed) && issuedIn(k, version) ? agentFor(k, seed, version) : null), [k, seed, version]);
   const usable = !failed && !tiny && k !== false && Boolean(seed && isSeed(seed) && version !== null) && !(k && !agent);
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);

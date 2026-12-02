@@ -142,7 +142,7 @@ try {
   mkdirSync(join(OUT, "parts"), { recursive: true });
   for (const f of readdirSync(staged)) copyFileSync(join(staged, f), join(OUT, "parts", f));
   writeFileSync(join(OUT, "kit.json"), `${JSON.stringify(out, null, 1)}\n`);
-  writeFileSync(join(ROOT, "src", "figure", "version.ts"), `// Written by ops/figure-kit.ts: the kit version a new build is pinned to.\nexport const KIT_VERSION = ${version};\n`);
+  writeFileSync(join(ROOT, "src", "figure", "version.ts"), `// Written by ops/figure-kit.ts: the kit version a new build is pinned to, and every version that holds agents.\nexport const KIT_VERSION = ${version};\nexport const KIT_ISSUED: readonly number[] = [${out.issued.join(", ")}];\n`);
 
   // The lab's own choices, for the port's tests: order numbers as the lab numbers them, and draft ids as the console
   // issues them, each reduced into the space.

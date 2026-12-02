@@ -3,7 +3,7 @@
 // the mounts left, and a fitting is placed only where every one of the kit's rules passes. The kit may draw a body
 // without shoulder guards; an order's agent always has a pair, since its skills bring them.
 
-import { createKit, hashOf, isSeed, MOUNTS, orderOf, pickOf, type Kit, type KitApi, type Placement, type Recipe } from "./kit.ts";
+import { createKit, hashOf, isSeed, issuedIn, MOUNTS, orderOf, pickOf, type Kit, type KitApi, type Placement, type Recipe } from "./kit.ts";
 import { layoutRobot, type Layout } from "./layout.ts";
 import { checkFitting } from "./rules.ts";
 
@@ -28,6 +28,7 @@ function extraPlacements(kit: KitApi, seed: string, version: number, taken: read
 
 export function agentOf(kit: Kit, seed: string, version = kit.version, api: KitApi = createKit(kit)): Agent {
   if (!isSeed(seed)) throw new Error("An agent's seed is a draft id: a lowercase UUID.");
+  if (!issuedIn(kit, version)) throw new Error(`This kit holds no agents at version ${version}; it issued ${kit.issued.join(", ")}.`);
   const kitBody = api.recipe(seed, { version, order: orderOf(api, seed, version) });
   // Every agent wears shoulder guards, which its skills bring: where the kit's draw has none, the seed picks a pair.
   const guards = api.eligible("shoulder", kitBody.build, version).filter((id) => id !== "none");

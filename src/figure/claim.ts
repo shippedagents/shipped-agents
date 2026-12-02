@@ -5,15 +5,15 @@
 
 import { createHash } from "node:crypto";
 import { agentOf } from "./agent.ts";
-import { isSeed, type Kit } from "./kit.ts";
+import { isSeed, issuedIn, type Kit } from "./kit.ts";
 
 export interface FigureRef {
   seed: string;
   kit: number;
 }
 
-/** Whether `kit` can draw `figure`: a draft id at a kit version it holds. */
-export const drawable = (kit: Kit | null, figure: FigureRef) => Boolean(kit && isSeed(figure.seed) && Number.isInteger(figure.kit) && figure.kit >= 1 && figure.kit <= kit.version);
+/** Whether `kit` can draw `figure`: a draft id at a kit version it issued. */
+export const drawable = (kit: Kit | null, figure: FigureRef) => Boolean(kit && isSeed(figure.seed) && issuedIn(kit, figure.kit));
 
 /** The sha256 of the body a figure draws: its build and its seven parts by id, in a fixed order. */
 export function bodyOf(kit: Kit, figure: FigureRef): string {

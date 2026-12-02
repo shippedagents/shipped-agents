@@ -3,7 +3,7 @@
 // page says the same in words.
 
 import { agentOf, FITTINGS } from "./agent.ts";
-import type { Kit } from "./kit.ts";
+import { issuedIn, type Kit } from "./kit.ts";
 
 const n = (v: number) => (Math.round(v * 1e4) / 1e4).toString();
 const attr = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -21,7 +21,7 @@ export function moneyIn(task: { product: "job" | "run" | "seat"; state: string; 
  * load from `base` (the web build's `/web/`). Null when the kit does not hold that version.
  */
 export function agentSvg(kit: Kit, { seed, version, fittings, lit, base = "/web/", height = 132 }: { seed: string; version: number; fittings: number; lit: boolean; base?: string; height?: number }): string | null {
-  if (version > kit.version) return null;
+  if (!issuedIn(kit, version)) return null;
   const { layout } = agentOf(kit, seed, version);
   const shown = new Set(layout.fittings.slice(0, Math.min(FITTINGS, fittings)));
   const b = layout.bounds;

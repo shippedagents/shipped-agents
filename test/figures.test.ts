@@ -128,14 +128,19 @@ test("the same body at two kit versions is the same agent", async () => {
   }
 });
 
-test("a figure the desk cannot draw is refused at the quote, and its availability is not found", async () => {
+test("a figure at a kit version the desk never issued is refused at the quote, and its availability is not found", async () => {
   const client = await d.client(10_000_000n);
   const reviewer = await d.client();
-  const later = { seed: randomUUID(), kit: KIT.version + 1 };
-  const res = await asked(job(client.address, reviewer.address, later));
-  assert.equal(res.status, 422);
-  assert.equal((await errorOf(res)).error, "figure_unknown");
-  assert.equal((await d.request(`/v1/figures/${later.seed}?kit=${later.kit}`)).status, 404);
+  // Later than the kit, and earlier versions that hold no agents: each the same refusal, never a failure.
+  for (const version of [KIT.version + 1, 1, 3, 9, KIT.version - 1]) {
+    const unissued = { seed: randomUUID(), kit: version };
+    const res = await asked(job(client.address, reviewer.address, unissued));
+    assert.equal(res.status, 422, `version ${version}`);
+    const { error, detail } = await errorOf(res);
+    assert.equal(error, "figure_unknown");
+    assert.equal(detail, `This desk draws agents from parts kit version ${KIT.issued.join(", ")}, not version ${version}. Ask again with a figure it can draw, or with none.`);
+    assert.equal((await d.request(`/v1/figures/${unissued.seed}?kit=${version}`)).status, 404, `version ${version}`);
+  }
   assert.equal((await d.request(`/v1/figures/not-a-seed?kit=${KIT.version}`)).status, 404);
 });
 

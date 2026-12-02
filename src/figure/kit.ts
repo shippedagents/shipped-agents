@@ -187,6 +187,9 @@ export type KitApi = ReturnType<typeof createKit>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** True for a version the kit issued: one whose agents exist and never change. Other versions hold no agents. */
+export const issuedIn = (kit: Pick<Kit, "issued">, version: unknown): version is number => Number.isInteger(version) && kit.issued.includes(version as number);
+
 /** True for a seed the console issues: a draft id, a lowercase UUID. */
 export const isSeed = (seed: unknown): seed is string => typeof seed === "string" && UUID.test(seed);
 

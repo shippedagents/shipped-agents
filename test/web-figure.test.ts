@@ -124,7 +124,8 @@ test("the agent's seed: a draft id pinned with its kit version, kept in the brow
   assert.deepEqual(withFigure(b).figure, b.figure, "a build keeps its agent");
   assert.notEqual(withFigure(job()).figure!.id, b.figure!.id, "a new build draws a new agent");
   assert.deepEqual(restoreBuild(JSON.parse(JSON.stringify(b)), NOW).figure, b.figure, "the same agent after a reload");
-  for (const bad of [{ id: b.figure!.id.toUpperCase(), kit: KIT_VERSION }, { id: b.figure!.id, kit: 0 }, { id: "order-1", kit: KIT_VERSION }, "x"]) assert.equal(restoreBuild({ ...b, figure: bad }, NOW).figure, null, JSON.stringify(bad));
+  for (const bad of [{ id: b.figure!.id.toUpperCase(), kit: KIT_VERSION }, { id: b.figure!.id, kit: 0 }, { id: b.figure!.id, kit: 3 }, { id: b.figure!.id, kit: KIT_VERSION + 1 }, { id: "order-1", kit: KIT_VERSION }, "x"]) assert.equal(restoreBuild({ ...b, figure: bad }, NOW).figure, null, JSON.stringify(bad));
+  assert.equal(linkOf(`product=job&figure=${b.figure!.id}&kit=3`, NOW).figure, undefined, "a link naming a kit version that holds no agents draws anew");
 
   const link = linkFor(b);
   assert.match(link, new RegExp(`figure=${b.figure!.id}&kit=${KIT_VERSION}$`));

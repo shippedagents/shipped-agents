@@ -10,7 +10,7 @@ import { dateTime, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
 import { isSeed } from "../src/figure/kit.ts";
-import { KIT_VERSION } from "../src/figure/version.ts";
+import { KIT_ISSUED, KIT_VERSION } from "../src/figure/version.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -75,10 +75,10 @@ export function draftId(): string {
 /** The build with its agent: the one it has, or a new draft id at the current kit version. */
 export const withFigure = (b: Build): Build => (b.figure ? b : { ...b, figure: { id: draftId(), kit: KIT_VERSION } });
 
-/** A draft's figure as stored or sent: a lowercase UUID and a kit version this page could hold. */
+/** A draft's figure as stored or sent: a lowercase UUID and a kit version the kit issued. Anything else draws anew. */
 export const draftFigureOf = (raw: unknown): DraftFigure | null => {
   const f = raw as Partial<DraftFigure> | null;
-  return f && typeof f === "object" && isSeed(f.id) && Number.isInteger(f.kit) && (f.kit as number) >= 1 && (f.kit as number) <= 65_535 ? { id: f.id, kit: f.kit as number } : null;
+  return f && typeof f === "object" && isSeed(f.id) && KIT_ISSUED.includes(f.kit as number) ? { id: f.id, kit: f.kit as number } : null;
 };
 
 /** A catalog skill as the client chose it: its catalog version and that version's skill hash. */

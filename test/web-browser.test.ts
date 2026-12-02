@@ -944,7 +944,7 @@ it("an agent another order hired is never drawn again: a link to it draws a new 
   await page.goto(`${DESK}/hire#product=job&figure=${taken}&kit=${KIT.version}`);
   await heading(page, "Hire an agent for a job");
   await page.getByText(TAKEN).waitFor();
-  assert.notEqual(await seedOf(page), taken, "the link's agent is hired, so the build draws its own");
+  await until(async () => (await seedOf(page)) !== taken, "the build to keep its own agent, since the link's is hired");
   await until(async () => !page.url().includes(taken), "the address bar to carry the new agent");
 
   const client = await world.wallet({ usdgUnits: 50_000_000n });
@@ -960,6 +960,23 @@ it("an agent another order hired is never drawn again: a link to it draws a new 
   await mine.page.getByText(TAKEN).waitFor();
   assert.deepEqual([...problems, ...mine.problems], []);
   await mine.context.close();
+  await context.close();
+});
+
+it("a link naming a kit version that holds no agents opens the build sheet with a new agent at the current version", async () => {
+  const { page, problems, context } = await world.open();
+  const named = crypto.randomUUID();
+  await page.goto(`${DESK}/hire#product=job&figure=${named}&kit=3`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
+  await page.getByLabel("Brief", { exact: true }).fill("Check twelve months of supplier prices against what we paid and list every overcharge.");
+  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.lit ?? 0) > 400, "the new agent drawn", 20_000);
+  const figure = (await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure")) as { id: string; kit: number };
+  assert.notEqual(figure.id, named);
+  assert.equal(figure.kit, KIT.version);
+  assert.equal(await page.getByText("This page stopped").count(), 0);
+  assert.deepEqual(problems, []);
   await context.close();
 });
 

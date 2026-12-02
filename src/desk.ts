@@ -236,7 +236,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** The body a figure draws, when this desk can draw it and no recorded hire shows that body. */
   function claimable(figure: FigureRef): string {
     const k = kit();
-    if (!k || !drawable(k, figure)) throw new DeskError(422, "figure_unknown", k ? `This desk draws agents from versions 1 to ${k.version} of its parts kit, not version ${figure.kit}. Ask again with a figure it can draw, or with none.` : "This desk draws no agents' figures. Ask again without a figure.");
+    if (!k || !drawable(k, figure)) throw new DeskError(422, "figure_unknown", k ? `This desk draws agents from parts kit ${k.issued.length > 1 ? "versions" : "version"} ${k.issued.join(", ")}, not version ${figure.kit}. Ask again with a figure it can draw, or with none.` : "This desk draws no agents' figures. Ask again without a figure.");
     const body = bodyOf(k, figure);
     if (store.figures.holder(body)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
     return body;

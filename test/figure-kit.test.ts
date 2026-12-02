@@ -101,7 +101,8 @@ test("a draft is the same agent every time and at every kit version after its ow
   // A later kit only adds parts at its own version: the agent of an issued version does not change.
   const later: Kit = { ...kit, version: kit.version + 1, parts: [...kit.parts, ...kit.parts.filter((p) => p.slot === "head").map((p) => ({ ...p, id: `${p.id}-later`, since: kit.version + 1 }))] };
   for (let n = 0; n < 200; n++) assert.deepEqual(agentOf(later, draft(n), kit.version).recipe, agentOf(kit, draft(n), kit.version).recipe, draft(n));
-  assert.throws(() => agentOf(kit, seed, kit.version + 1), /has no version/);
+  assert.throws(() => agentOf(kit, seed, kit.version + 1), /holds no agents at version 32/);
+  for (const empty of [1, 3, 9, kit.version - 1]) assert.throws(() => agentOf(kit, seed, empty), /holds no agents/, `version ${empty} holds none`);
   assert.throws(() => agentOf(kit, "order-1"), /draft id/);
 
   const body = (n: number) => {
