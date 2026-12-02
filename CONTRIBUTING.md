@@ -40,12 +40,13 @@ npm run typecheck            # the server, tests and tooling
 npm run typecheck:web        # the web app under the browser's types
 npm test                     # unit tests, including the web app's build, mount and browser tests
 npm run contracts:test       # forge tests: spec, fuzz, security and invariants
+(cd contracts && forge fmt --check)   # the contracts' formatting
 npm audit --audit-level=moderate
 ```
 
 CI also builds the web app twice and compares the output byte for byte, checks the contract gas snapshot, checks that
-`src/abi` is the contract it tested, builds the Docker image, boots it in development mode, rebuilds it from scratch to
-compare the image digest, and runs CodeQL.
+`src/abi` is the contract it tested, builds the Docker image, checks that it holds no TypeScript compiler, boots it in
+development mode, rebuilds it from scratch to compare the image digest, and runs CodeQL.
 
 ### The gas snapshot
 

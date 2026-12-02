@@ -93,6 +93,7 @@ jobs:
         with:
           version: ${{ env.FOUNDRY_VERSION }}
           sha256: ${{ env.FOUNDRY_SHA256 }}
+      - run: forge fmt --check
       - run: forge build --sizes
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -145,10 +146,13 @@ jobs:
           tags: shipped-agents:ci
           load: true
           push: false
-      - name: Check the runtime and the web build in the image
+      - name: Check the runtime and the web build in the image, and that the compiler is left out
         run: |
           docker run --rm --read-only --entrypoint /nodejs/bin/node shipped-agents:ci --version
           docker run --rm --read-only --entrypoint /nodejs/bin/node shipped-agents:ci -e "process.exit(require('node:fs').existsSync('/app/web/dist/manifest.json') ? 0 : 1)"
+          # Node strips the types itself, so the image needs no TypeScript compiler or its native binary.
+          docker run --rm --read-only --entrypoint /nodejs/bin/node shipped-agents:ci -e "process.exit(['/app/node_modules/typescript', '/app/node_modules/@typescript'].some((p) => require('node:fs').existsSync(p)) ? 1 : 0)" \
+            || { echo "::error::The image holds the TypeScript compiler."; exit 1; }
       # Runs the image's own entry point, read-only as in the CVM, in development mode against a local chain with the
       # Engagement Registry deployed. The desk has to answer /health, name its checks on /ready, serve the record and
       # stop cleanly.
