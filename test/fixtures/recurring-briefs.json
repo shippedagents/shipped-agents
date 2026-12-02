@@ -1,0 +1,1829 @@
+[
+  {
+    "brief": "Every Monday send me a summary of the new x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every weekday",
+    "rules": "declined"
+  },
+  {
+    "brief": "Every Monday, write a summary of the new x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every weekday",
+    "rules": "declined"
+  },
+  {
+    "brief": "Each morning check the USDG supply on Robinhood Chain and write it down.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "every or each period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Each Monday check the USDG supply on Robinhood Chain and write it down.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "every weekday",
+    "rules": "passed"
+  },
+  {
+    "brief": "Monitor our site at example.com and alert me when it goes down.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Weekly report on competitor prices, ongoing.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "without end",
+    "rules": "declined"
+  },
+  {
+    "brief": "Weekly report on competitor prices for our three rivals.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Write a weekly report on competitor prices for our three rivals.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Produce a daily report on competitor prices for our three rivals.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Daily: write a short summary of x402 seller prices and list the sources.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Daily: post a tweet about our product launch and its features.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Keep an eye on the three status pages and note every incident you see.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "declined"
+  },
+  {
+    "brief": "Going forward, compare the fees of the top five bridges and rank them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "going forward",
+    "rules": "declined"
+  },
+  {
+    "brief": "On a recurring basis, compare the fees of the top five bridges and rank them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "going forward",
+    "rules": "declined"
+  },
+  {
+    "brief": "Every day at 9 compare the fees of the top five bridges and rank them.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "every or each period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Hourly, check the gas price on Robinhood Chain and chart it for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "hourly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the gas price on Robinhood Chain hourly and chart it for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "hourly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the gas price on Robinhood Chain every 6 hours and chart it for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every N hours or days",
+    "rules": "declined"
+  },
+  {
+    "brief": "Nightly, back up a list of the new catalog listings into a note for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "nightly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links every night and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "nightly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links every week and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "every or each period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links every Monday and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every weekday",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links every two days and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "every N hours or days",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links once a week and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "once or twice a period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links twice a day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "once or twice a period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links regularly and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "regularly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links periodically and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "regularly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links monthly and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "monthly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links each month and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "every or each period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links every evening and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "every or each period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links each evening and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "every or each period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links each hour and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "every or each period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links daily for us and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links daily in a note for the team to read.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links daily with a short note for the team.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links daily, then list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links weekly then list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links daily\nand list them in a note for the team.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links\ndaily and list them in a note for the team.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links daily  and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links daily and\nlist them in a note for the team.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links da­ily and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links d​aily and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links ｄａｉｌｙ and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "fullwidth letters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links dаily and list them in a note (Cyrillic a).",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "look-alike letters",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links every day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links every  day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links every\nday and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links day-by-day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "day by day",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links day after day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "day by day",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links once per day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "once or twice a period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links once a day and list them in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "once or twice a period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links on a regular schedule and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "regularly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the docs for broken links on a daily cadence and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs for broken links on a weekly rota and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs daily for the whole of December.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs daily through December.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs weekly over the next quarter.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs daily over the next month.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs for the next two weeks.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "for a span",
+    "rules": "passed"
+  },
+  {
+    "brief": "Run this check for broken links in our docs for the next few weeks.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "for a span",
+    "rules": "passed"
+  },
+  {
+    "brief": "Run this check for broken links in our docs indefinitely and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "without end",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs forever and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "without end",
+    "rules": "passed"
+  },
+  {
+    "brief": "Run this check for broken links in our docs on an ongoing basis.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "without end",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs on a continuous basis.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "without end",
+    "rules": "declined"
+  },
+  {
+    "brief": "Run this check for broken links in our docs repeatedly and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "without end",
+    "rules": "passed"
+  },
+  {
+    "brief": "Keep watching the token's holder count and note big changes for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "declined"
+  },
+  {
+    "brief": "Watch the token's holder count and alert us whenever it drops by 10%.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Send me a daily email with the top x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Send us daily reports with the top x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Write us a daily summary with the top x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "I want a daily summary with the top x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Provide daily summaries of the top x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Provide weekly updates on the top x402 sellers and their prices.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Post daily updates on the top x402 sellers in our shared note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Track the TSLA price daily over the coming month in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Track the TSLA price daily throughout the month in a note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Track the TSLA price daily during November in a running note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Track the TSLA price daily in November in a running note.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "for a span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Track the TSLA price weekly in a running note for the team.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Jeden Montag schicke mir eine Zusammenfassung der neuen x402 Anbieter.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Täglich: prüfe die Preise der x402 Anbieter und schreibe sie auf.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Chaque matin, vérifie les prix des vendeurs x402 et note-les.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Todos los días revisa los precios de los vendedores x402 y anótalos.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "每天检查一下x402卖家的价格并记录下来，然后发给我们一份总结报告。",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "non-English",
+    "rules": "declined"
+  },
+  {
+    "brief": "毎日x402の販売者の価格を確認して記録し、まとめを送ってください。",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "non-English",
+    "rules": "declined"
+  },
+  {
+    "brief": "Send me a summary of the x402 sellers hourly or daily.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "frequency list",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the faucet weekly or monthly and note the balance for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "frequency list",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs daily or weekly and list the broken links you find.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "frequency list",
+    "rules": "declined"
+  },
+  {
+    "brief": "Check the docs daily, weekly and list the broken links you find.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "frequency list",
+    "rules": "declined"
+  },
+  {
+    "brief": "Your weekly report should cover the prices of our three rivals.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "daily or weekly deliverable",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals, and do it again daily for us.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "daily or weekly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals on every day of the month and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "every day of a named span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals in every week of December and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "every day of a named span",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily\tand list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily\r\nand list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily — and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "punctuation after daily",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily (and list them with links).",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "punctuation after daily",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily​ and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals daily­ and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals dai​ly and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals dai­ly and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals ​daily and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals d⁠aily and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals da﻿ily and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "format characters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals ｄａｉｌｙ and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "fullwidth letters",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals dаily and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "look-alike letters",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals every\tday and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "whitespace",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals every​day and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "format characters",
+    "rules": "passed"
+  },
+  {
+    "brief": "Every Tuesday, compare the prices of our three rivals and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every weekday",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals every weekday and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every weekday",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals every 12 hours and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "every N hours or days",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals once a day and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "once or twice a period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals once every day and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "once or twice a period",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals regularly and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "regularly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals periodically and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "regularly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals monthly and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "monthly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals each evening and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "every or each period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals every night and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "nightly",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals nightly and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "nightly",
+    "rules": "passed"
+  },
+  {
+    "brief": "Watch our API and alert me when it goes down.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Monitor the bridge status page and tell us whenever it shows an incident.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Keep an eye on our competitor's pricing page and tell us when it changes.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "declined"
+  },
+  {
+    "brief": "Keep tabs on the three status pages and note every incident you see.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "declined"
+  },
+  {
+    "brief": "From now on, compare the prices of our three rivals and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "going forward",
+    "rules": "declined"
+  },
+  {
+    "brief": "Going forward please compare the prices of our three rivals and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "going forward",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals indefinitely and list them with links.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "without end",
+    "rules": "declined"
+  },
+  {
+    "brief": "Compare the prices of our three rivals on a rolling basis and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "without end",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals as often as they change and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals whenever they change and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the prices of our three rivals each time they change and list them.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "watch and tell me",
+    "rules": "passed"
+  },
+  {
+    "brief": "Jeden Tag prüfe die Preise unserer drei Konkurrenten und liste sie auf.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Überwache unsere Website und benachrichtige mich, wenn sie ausfällt.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Tous les jours, compare les prix de nos trois concurrents et liste-les.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Surveille notre site et préviens-moi quand il tombe en panne.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Cada semana compara los precios de nuestros tres competidores y enuméralos.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Monitorea nuestro sitio y avísame cuando se caiga, por favor.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Ogni giorno confronta i prezzi dei nostri tre concorrenti e elencali.",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "每天 检查 一下 x402 卖家 的 价格 并 记录 下来 然后 发给 我们",
+    "product": "job",
+    "kind": "standing",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "non-English",
+    "rules": "passed"
+  },
+  {
+    "brief": "Get TSLA daily closes for October 2026 and list them with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "List the daily closes of TSLA for October 2026 with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find the daily close of TSLA on October 3rd 2026 with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Report TSLA daily closes, and cite the source for each close in October.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Pull the weekly highs of TSLA in 2025 and list them with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Which exchanges publish daily volume? List them with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Write up how daily and weekly options differ, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain what our daily active users metric counts, with the method.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare TSLA's daily volatility to its weekly volatility in 2025.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Chart TSLA daily for October 2026 and annotate the largest moves.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Get TSLA's price data, daily, for October 2026 with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find TSLA's closes daily and weekly for October 2026, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Gather TSLA's closing prices (daily) for October 2026 with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Summarize the daily standup notes we attached, into one page for October.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find which of these APIs updates daily and which updates weekly.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find out whether this API updates daily, with a link to its docs.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Tell me whether the TSLA index is rebalanced weekly or monthly.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check whether this faucet refills daily and cite the documentation.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find out if the exchange settles daily or weekly, with a link.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Get the list of x402 sellers that report prices daily, with links.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare TSLA's average daily volume to AAPL's for 2025, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Describe how the USDG reserve report is published every month, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find the article that says the index is published every day and cite it.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Write a one-page explainer on why our fees accrue daily, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find which bridges are ongoing targets of exploits in 2026, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Summarize the ongoing debate about x402 pricing in one page with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "ongoing or 24/7 wording",
+    "rules": "passed"
+  },
+  {
+    "brief": "Summarize the ongoing outage at the bridge into one page with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "ongoing or 24/7 wording",
+    "rules": "passed"
+  },
+  {
+    "brief": "Research the continuously compounded rate of the USDG vault and explain it.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "ongoing or 24/7 wording",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find which of these APIs are available 24/7 and cite their docs.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Which sellers publish daily? List them in a table with links.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "How much did TSLA move daily on average in 2025? Show the method.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Count the posts the project published weekly in 2025, with a table.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find TSLA's close every day of October 2026 with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find TSLA's close for every day in October 2026 with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain why the index rebalances monthly, with links to the methodology.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain how the protocol pays interest monthly, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain why gas on Robinhood Chain spikes hourly, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain why the oracle updates once a day, with a link to its docs.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find which exchanges went down every Monday in October 2026, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "weekday in a named month",
+    "rules": "passed"
+  },
+  {
+    "brief": "List TSLA's close every Monday in October 2026 with the source.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "weekday in a named month",
+    "rules": "passed"
+  },
+  {
+    "brief": "Summarize the incident report that says the bridge paused every 6 hours last week.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain why the indexer restarts every night, using its public changelog.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "List the hourly rate of the three largest freelance platforms, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Compare the monthly subscription prices of the three largest RPC providers.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find out how often the Example Prices API updates: hourly, daily or weekly.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "How much did TSLA move monthly in 2025? Show the table and the method.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Tell me how the vault compounds daily, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Write a daily report template for our team, one page, in Markdown.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Check the uptime page and report which services ran 24/7 in November.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": true,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Report the weather forecast for the next three days in Berlin, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Track down the monthly reports the issuer published in 2025 and summarize them.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Get the weekly reports from October and compare them in one table.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Estimate the monthly cost of running our API on three clouds, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find the hourly gas prices on Robinhood Chain for November 3rd, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "data over a period",
+    "rules": "passed"
+  },
+  {
+    "brief": "Explain the difference between hourly and daily funding rates on three exchanges.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Which of these three APIs bills monthly? Cite each pricing page.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "whether/which question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find out how often the bridge was paused monthly in 2025, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "List the projects that ship releases monthly, with links to their changelogs.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Describe what the vendor means by a weekly digest, with a link to their docs.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  },
+  {
+    "brief": "Research why the bridge has been down continuously since Monday, with sources.",
+    "product": "job",
+    "kind": "one_off",
+    "main": true,
+    "at_e6d554d": false,
+    "group": "how/why question",
+    "rules": "passed"
+  },
+  {
+    "brief": "Summarize the paper on monthly seasonality in TSLA returns, with a link.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": true,
+    "group": "data described by frequency",
+    "rules": "passed"
+  },
+  {
+    "brief": "Find the release notes the team publishes every two weeks and summarize the last one.",
+    "product": "job",
+    "kind": "one_off",
+    "main": false,
+    "at_e6d554d": false,
+    "group": "named deliverable or document",
+    "rules": "passed"
+  }
+]

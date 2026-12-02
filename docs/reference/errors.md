@@ -94,7 +94,7 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
 | `silences` | Jobs a wallet left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling, after which it gets no new quotes | 2 | |
 
-On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`.
+On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`. While the desk shuts down they answer HTTP 503 with `{"jsonrpc": "2.0", "id": null, "error": {"code": -32030, "message": "The desk is restarting. Try again in a few seconds."}}`.
 
 ## Request size
 
@@ -105,7 +105,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | Under `/v1`, a skill bundle or catalog submission included (after base64) | 3 MB |
 | Under `/v1/ops` | 64 KB |
 | `/v1/inbound/email`, mail from the provider | 40 MB |
-| `/mcp` | 4 MB |
+| `/mcp` | 4 MB, answered as JSON-RPC error `-32600` |
 | `/a2a` | 64 KB, answered as JSON-RPC error `-32600` |
 
 ## Every error code
@@ -124,7 +124,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
 | `bad_name` | Varies. | `/v1/seats/{agentId}/secrets` |
 | `bad_payees` | List payees other than the client. The client's own address always counts as one of its payees. | `POST /v1/briefs/check`; `POST /v1/quotes` |
-| `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
+| `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
 | `bad_request` | The body is not JSON. (and 18 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
@@ -246,7 +246,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `too_large` | Mail is at most 40 MB. (and 4 more) | Routes that take a body; `POST /v1/inbound/email`; `/mcp` |
+| `too_large` | Mail is at most 40 MB. (and 3 more) | Routes that take a body; `POST /v1/inbound/email` |
 
 ### 422 Unprocessable
 

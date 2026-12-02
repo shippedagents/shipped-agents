@@ -171,6 +171,15 @@ function deskApp() {
   return app;
 }
 
+test("a request over 4 MB is refused in JSON-RPC, and a desk refusal read in process keeps its Retry-After", async () => {
+  const big = await deskApp().request("/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { pad: "x".repeat(4 * 1024 * 1024) } }) });
+  assert.equal(big.status, 413);
+  assert.deepEqual(await big.json(), { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Requests are at most 4 MB." } });
+
+  const limited = remoteHiring("https://desk.test", async () => Response.json({ error: "too_many_quotes", detail: "This wallet took up too many quotes in a short time. Nothing was charged. Try again in 90 seconds." }, { status: 429, headers: { "retry-after": "90" } }));
+  await assert.rejects(limited.quote({}), (e: unknown) => e instanceof DeskError && e.status === 429 && e.code === "too_many_quotes" && e.retryAfter === 90);
+});
+
 const over = (app: Hono) => new StreamableHTTPClientTransport(new URL("http://desk.test/mcp"), { fetch: async (url, init) => app.request(String(url), init) });
 
 test(`serves the ${MCP_VERSION} protocol over streamable HTTP at /mcp`, async () => {

@@ -104,7 +104,8 @@ export function remoteHiring(baseUrl: string, fetcher: typeof fetch = fetch): Hi
   const call = async <T>(path: string, body?: unknown): Promise<T> => {
     const response = await fetcher(`${base}${path}`, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const data = (await response.json().catch(() => null)) as (T & { error?: string; detail?: string }) | null;
-    if (!response.ok || data === null) throw new DeskError(response.status, data?.error ?? "unreachable", data?.detail ?? `The desk at ${base} answered ${response.status}.`);
+    const wait = response.headers.get("retry-after");
+    if (!response.ok || data === null) throw new DeskError(response.status, data?.error ?? "unreachable", data?.detail ?? `The desk at ${base} answered ${response.status}.`, wait && /^\d+$/.test(wait) ? Number(wait) : null);
     return data;
   };
   return {

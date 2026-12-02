@@ -235,6 +235,7 @@ export const configSchema = z.strictObject({
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
+  fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),
   reviewWindow: z.number().int(),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
@@ -243,7 +244,7 @@ export const configSchema = z.strictObject({
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),
-  till: text.describe("The wallet x402 payments are made to. It holds them until the work is delivered, used or refunded."),
+  till: text.describe("The wallet x402 payments are made to. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes. If the run fails or the seat does not open, the payment goes back to the wallet that paid; if a seat ends early, the unused part of its fee does."),
 });
 
 export const quoteLookupSchema = z.strictObject({

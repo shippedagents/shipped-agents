@@ -255,16 +255,20 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - trading or swapping tokens;
 - activity made only to move a product's numbers.
 
-On a job or a commissioned run it also declines email and recurring work (daily, weekly, ongoing): a seat is for
-those. On any product it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
+On a job or a commissioned run it also declines email and work that recurs or does not end ("check the docs daily
+and list the broken links", "send me a weekly report", "from now on"): a seat is for those. Data over a period, a
+question about how often something happens, and a subject that is ongoing make one piece of work, so "daily closes
+for October 2026", "whether the API updates daily" and "the ongoing debate over a proposal" are taken. On any product
+it declines a brief that is too short to say what to deliver or longer than 10,000 characters,
 that is written in a script the agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
 in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
 when its deadline leaves less than 30 minutes for the work once the report is posted.
 
 Every refusal above is a fixed rule, and a rule declines what the brief asks for in plain words, such as "call the
-support line" or "every day". The model then reads the whole brief. It declines the same work asked for another way
-("phone the support line"), and work that is illegal or could harm people, whose result no reviewer could check, or
-that is too broad for one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
+support line" or "every day". The fixed rules catch the plain cases; the model then reads every brief they pass, in
+full. It declines the same work asked for another way ("phone the support line", or standing work worded as a single
+task), and work that is illegal or could harm people, whose result no reviewer could check, or that is too broad for
+one run. A [scripted development desk](tutorials/development-desk.md#start-a-scripted-desk) has
 no model and applies the fixed rules only, so it takes a brief that asks for such work in other words.
 
 The same terms keep their verdict for seven days, so asking again unchanged gets the same answer. A wallet's
@@ -295,6 +299,9 @@ over. A decline carries `change`, what to change, unless nothing would make the 
 advice: nothing is recorded against you, nothing is charged, and the review when you sign is the one that binds. It
 reads the price and the terms as well, so it can still decline a brief the check took. Its decline reads exactly as
 the check's: `422 declined` with the reason, what to change, and "Nothing was charged."
+
+The web app, the CLI and the client library run this check before the wallet signs. On a decline they stop there and
+show the reason and what to change; the wallet signs nothing.
 
 The fixed rules answer every check. The model reads a brief they pass while the asking address and the wallet the
 check names each have reviews left: a burst of 6, then one every five minutes, and 60 at once for the whole desk, then

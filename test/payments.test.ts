@@ -46,6 +46,23 @@ test("a seller offering one payment on two chains is paid once, on the chain the
   assert.equal(paidOf(await context(paysBoth, { ...both, seller: cheaper }).call("http_request", ask))?.amount, "0.9 USDC");
 });
 
+test("an x402 purchase none of whose offers the wallet can cover waits for funds: nothing is recorded or signed, and the client is told", async () => {
+  const notices: string[] = [];
+  const shop = mockSeller([offer({ amount: "850000" }), baseOffer({ amount: "900000" })]);
+  const { call, book } = context({ ...paysBoth, notice: (text) => notices.push(text) }, { ...both, seller: shop, chains: [{ id: BASE, balance: 200_000n }], homeBalance: 150_000n });
+  const result = await call("http_request", ask);
+  assert.equal(result.ok, false, JSON.stringify(result.output));
+  assert.equal(output(result).error, "waiting_for_funds");
+  assert.match(String(output(result).detail), /^Your wallet holds 0\.15 USDG, less than this payment of 0\.85 USDG\. The desk tops it up from its treasury; until then the payment cannot be made\. Nothing was paid and nothing was charged\./);
+  assert.deepEqual(notices, ["The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you."]);
+  assert.equal(shop.seen.length, 0, "nothing was signed");
+  assert.deepEqual(book.payments(), [], "nothing counts against the caps");
+
+  const coveredOnBase = mockSeller([offer({ amount: "850000" }), baseOffer({ amount: "900000" })]);
+  const paid = await context(paysBoth, { ...both, seller: coveredOnBase, chains: [{ id: BASE, balance: 1_000_000n }], homeBalance: 150_000n }).call("http_request", ask);
+  assert.equal(paidOf(paid)?.chain, "Base", "an offer the wallet covers is paid, dearer or not");
+});
+
 test("an offer in a lookalike token is refused, whatever it calls itself", async () => {
   const lookalike: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda0291f";
   const shop = mockSeller([

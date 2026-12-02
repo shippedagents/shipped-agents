@@ -28,13 +28,15 @@ export interface Config {
    * this, or the agent posts no bond and gives the job up.
    */
   minWorkSeconds: number;
+  /** How long after a job's fund-by time a payment that landed by then is still taken, in seconds. */
+  fundByGrace: number;
   reviewWindow: number;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
   blocked: Address[] | null;
   idleSeats: number;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
-  email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null; perDay: number };
+  email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
   buy: boolean;
   pccsUrl: string | undefined;
@@ -126,6 +128,8 @@ export const DEFAULT_LIMITS: Limits = {
 
 const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUnits(env[key] ?? fallback, key);
 const DAY = 86_400;
+/** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
+const SEAT_MONTH = 30 * DAY;
 const MAX_IDLE_SEATS = 20;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
@@ -319,7 +323,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir,
     dev,
     host,
-    port: int(env, "SA_PORT", 8080, 1),
+    port: int(env, "SA_PORT", 8080, 1, 65_535),
     publicUrl,
     chainId: int(env, "SA_CHAIN_ID", CHAIN_ID, 1),
     rpc: env.SA_RPC_URL || undefined,
@@ -330,13 +334,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     prices: prices(env, dev),
     workerBondBps: bondBps(env),
     minWorkSeconds: minWork(env),
+    // The desk looks at a waiting job every 20 seconds, so the grace covers at least one look, and at most ten minutes of
+    // the work time after fund-by.
+    fundByGrace: int(env, "SA_FUND_BY_GRACE_SECONDS", 60, 20, 600),
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
-    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1) },
-    email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null, perDay: int(env, "SA_EMAIL_PER_DAY", 20) },
+    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
     operators: list(env.SA_OPERATORS),
@@ -346,14 +353,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     proxyProtocol: proxyProtocol === "1",
     corsOrigins: (env.SA_CORS_ORIGINS ?? "*").split(",").map((v) => v.trim()).filter(Boolean),
     limits: limits(env.SA_LIMITS),
-    shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30),
+    shutdownGrace: int(env, "SA_SHUTDOWN_GRACE", 30, 0, 300),
     restore: restore === "1",
     backups: { every: backupEvery, dir: env.SA_BACKUP_DIR || join(dataDir, "backups") },
     alerts: { webhook, secret: webhookSecret },
     seats: {
-      grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600),
-      renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600),
-      releaseEvery: int(env, "SA_SEAT_RELEASE_EVERY", 7 * DAY, 3_600),
+      grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600, SEAT_MONTH),
+      renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600, SEAT_MONTH),
+      releaseEvery: int(env, "SA_SEAT_RELEASE_EVERY", 7 * DAY, 3_600, SEAT_MONTH),
       markupBps: bps(env, "SA_USAGE_MARKUP_BPS"),
       modelCap: usdg(env, "SA_SEAT_MODEL_CAP", "50"),
       spendCap: usdg(env, "SA_SEAT_SPEND_CAP", "50"),
@@ -389,6 +396,7 @@ export function publicView(config: Config) {
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
     workerBondBps: config.workerBondBps,
     minWorkSeconds: config.minWorkSeconds,
+    fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,

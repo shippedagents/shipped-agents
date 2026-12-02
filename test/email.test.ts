@@ -141,6 +141,26 @@ test("received mail is fetched by id, sealed at rest, and routed to the seat its
   assert.equal(((await t.call("email_threads", {})).threads as { unread: number }[])[0]!.unread, 0);
 });
 
+test("a long thread is read ten messages at a time, newest first, and only what was shown is marked read", async () => {
+  const t = setup();
+  for (let i = 1; i <= 13; i++) {
+    await t.receive(t.arrive({ subject: "Weekly figures", text: `Figures, part ${i}.` }));
+    t.tick(60);
+  }
+  const [thread] = (await t.call("email_threads", {})).threads as { thread: string; messages: number }[];
+  assert.equal(thread!.messages, 13);
+  const texts = (read: Record<string, unknown>) => (read.messages as { text: string }[]).map((m) => m.text);
+  const first = await t.call("email_read", { thread: thread!.thread });
+  assert.deepEqual(texts(first), Array.from({ length: 10 }, (_, i) => `Figures, part ${i + 4}.`), "the newest ten, in the order they came");
+  assert.equal(first.next, 10);
+  assert.equal(((await t.call("email_threads", {})).threads as { unread: number }[])[0]!.unread, 3, "the three not shown are still unread");
+  const rest = await t.call("email_read", { thread: thread!.thread, offset: 10 });
+  assert.deepEqual(texts(rest), ["Figures, part 1.", "Figures, part 2.", "Figures, part 3."]);
+  assert.equal(rest.next, undefined);
+  assert.equal(((await t.call("email_threads", {})).threads as { unread: number }[])[0]!.unread, 0);
+  await assert.rejects(t.call("email_read", { thread: "t-000000000000" }), refused("no_thread"));
+});
+
 test("mail is routed on To, Cc, Bcc and forwarded-for, exactly, and dropped for an address no client holds now", async () => {
   const t = setup({ holders: new Map([["12", C1], ["13", C1]]) });
   const other = t.mail.address({ agentId: "13", client: C1 });

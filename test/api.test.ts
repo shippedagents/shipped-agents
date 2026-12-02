@@ -51,6 +51,12 @@ test("every route the app serves is in the OpenAPI document, and nothing else is
   assert.equal(doc.paths["/v1/quotes"]!.post!.requestBody!.content["application/json"]!.schema.oneOf!.length, 3, "the quote body is the schema the desk parses");
 });
 
+test("the OpenAPI document says how the till releases a run's payment and a seat's fee, as the hire steps do", async () => {
+  const served = JSON.stringify(await (await d.request("/openapi.json")).json());
+  assert.match(served, /A run's payment moves to the desk when the report is delivered\. A seat's fee for the month moves to the desk in steps as the month passes\./);
+  assert.doesNotMatch(served, /delivered, used or refunded/);
+});
+
 test("the figures route requires its kit, and the figure codes are listed only on the routes that raise them", async () => {
   const doc = openapi(d.config) as { paths: Record<string, Record<string, { parameters?: { name: string; in: string; required: boolean }[] }>> };
   assert.deepEqual(doc.paths["/v1/figures/{seed}"]!.get!.parameters!.map((p) => [p.name, p.in, p.required]), [["seed", "path", true], ["kit", "query", true]]);
@@ -184,6 +190,11 @@ test("while draining, requests get 503 and health still answers", async () => {
     assert.equal(res.headers.get("connection"), "close");
     assert.equal((await d.request("/health")).status, 200);
     assert.equal((await d.request("/ready")).status, 503);
+    for (const path of ["/mcp", "/a2a"]) {
+      const rpc = await d.post(path, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+      assert.equal(rpc.status, 503, path);
+      assert.deepEqual(await rpc.json(), { jsonrpc: "2.0", id: null, error: { code: -32030, message: "The desk is restarting. Try again in a few seconds." } }, `${path} answers its clients in JSON-RPC`);
+    }
   } finally {
     d.lifecycle.draining = false;
   }

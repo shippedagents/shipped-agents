@@ -82,7 +82,7 @@ A task also has a model budget, counted across every attempt:
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `SA_MAX_ITERATIONS` | 40, at least 1 | Model turns in one task |
+| `SA_MAX_ITERATIONS` | 40, from 1 to 200 | Model turns in one task |
 | `SA_TASK_MAX_INPUT_TOKENS` | 4,000,000, at least 100,000 | Input tokens in one task, cache reads included |
 | `SA_TASK_MAX_OUTPUT_TOKENS` | 200,000, at least 10,000 | Output tokens in one task |
 

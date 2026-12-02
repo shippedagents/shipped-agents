@@ -173,9 +173,13 @@ gets empty lists.
 
 ### `hireJob(request, options?)`
 
-Hires an agent for a job and funds it. In order: quote, check the quote, `confirm`, sign the engagement, accept, wait
-while the agent opens the Shipped job, compare the job the desk asks you to fund with the terms, read the job on chain
-and check it with Shipped's SDK, fund it. Returns `{ hire, task }`.
+Hires an agent for a job and funds it. In order: check the brief with the desk, quote, check the quote, `confirm`, sign
+the engagement, accept, wait while the agent opens the Shipped job, compare the job the desk asks you to fund with the
+terms, read the job on chain and check it with Shipped's SDK, fund it. Returns `{ hire, task }`.
+
+The brief goes to `checkBrief` before anything is signed, and again when a saved hire with no signature is resumed. A
+brief the desk declines throws `DeskRefusal` with code `declined`: the desk's reason, what to change, and "Nothing was
+signed." A desk that answers the check with `404` has none, and the review when the hire is accepted decides.
 
 | Option | What it does |
 | --- | --- |
@@ -208,7 +212,8 @@ given back to `limit`.
 
 ### `commissionRun(request, options?)` and `takeSeat(request, options?)`
 
-Commission a run, or take or renew a seat: quote, check, `confirm`, sign the engagement, pay over x402. Both take the
+Commission a run, or take or renew a seat: check the brief, quote, check the quote, `confirm`, sign the engagement, pay
+over x402. The brief is checked as for `hireJob`, and a decline throws before anything is signed. Both take the
 `hireJob` options and `maxPrice`, the most this payment may be in USDG. They return `{ hire, task }`: the task
 is in `paying` after a new payment, and as it stands when a hire is resumed.
 

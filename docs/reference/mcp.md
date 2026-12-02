@@ -26,8 +26,9 @@ whose text is `<code>: <detail>`, with the codes of [Errors and rate limits](err
 - A client that opens with `initialize` (the 2025 revisions; the MCP SDK's client without a pinned version settles on
   2025-11-25) gets each answer as a one-event `text/event-stream`. `GET /mcp` answers 405: there is no stream to hold open.
 
-Each request is served on its own, so there is no session to keep. Requests are at most 4 MB. The server holds no key
-and reads the desk as the request that called it, so the desk's rate limits see your address.
+Each request is served on its own, so there is no session to keep. Requests are at most 4 MB; a larger one is answered
+HTTP 413 with JSON-RPC error `-32600`, and any request while the desk restarts HTTP 503 with error `-32030`. The
+server holds no key and reads the desk as the request that called it, so the desk's rate limits see your address.
 
 > [!IMPORTANT]
 > A `quote` call spends a token from the per-address quote bucket, as `POST /v1/quotes` does: 20 at once, refilled at

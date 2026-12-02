@@ -20,7 +20,7 @@ import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, type Terms } from "./quote.ts";
 import { engagementTypedData } from "./registry.ts";
-import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, type Limiter } from "./limits.ts";
+import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
 import type { Holdings } from "./lifecycle.ts";
@@ -187,6 +187,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     c.header("x-request-id", id);
     if (lifecycle.draining && !UNLIMITED.has(c.req.path)) {
       c.header("connection", "close");
+      if (JSON_RPC.has(c.req.path)) return c.json({ jsonrpc: "2.0", id: null, error: { code: SHUTTING_DOWN, message: "The desk is restarting. Try again in a few seconds." } }, 503);
       return c.json({ error: "shutting_down", detail: "The desk is restarting. Try again in a few seconds." }, 503);
     }
     const started = performance.now();

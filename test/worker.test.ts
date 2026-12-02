@@ -157,7 +157,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
 }
 
 function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
-  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }) });
   const logs: string[] = [];
   const worker = createWorker({
     config,
@@ -172,7 +172,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
-    settings: { ...workerSettings({}), workers: extra.workers ?? 4, ...(extra.seenLate === undefined ? {} : { seenLate: extra.seenLate }) },
+    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
     net: extra.net,
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
@@ -1306,6 +1306,31 @@ test("a seat's secret whose file does not open stops none of its runs, and the o
   const task = w.store.tasks.get(id)!;
   assert.equal(task.state, "delivered");
   assert.match(task.report!, /The key \[secret:CRM_TOKEN\] works/);
+});
+
+test("a seat message whose secrets cannot be read when it fails still fails and reaches the refund, with no reason that could hold them", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = seatIn(w, "7")("Check the integration.");
+  let broken = false;
+  const vault = {
+    list: () => {
+      if (broken) throw new Error("EIO: i/o error, scandir");
+      return [];
+    },
+    reveal: () => null,
+  } as unknown as Parameters<typeof createWorker>[0]["vault"];
+  const failed: string[] = [];
+  const driver: Driver = {
+    async run() {
+      broken = true;
+      return { text: "The key tok_live_123456 was refused.", stop: "end_turn", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { vault, hooks: { failed: async (task) => void failed.push(task.id) } }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.error], ["failed", "The task stopped. Its reason is not shown because the seat's secrets could not be read to remove them from it."]);
+  assert.deepEqual(failed, [id], "the refund path runs");
 });
 
 test("a seat remembers earlier messages: the next run starts with them, fenced off from the new message", async () => {

@@ -288,7 +288,7 @@ the quote as above before acting on that message.
 ## A desk that restarts mid-flow
 
 While a desk shuts down, every route but `/health` and `/ready` answers `503 shutting_down` ("The desk is restarting.
-Try again in a few seconds."). The CLI and the library retry it, and `status --wait` and `waitFor` wait it out. A
+Try again in a few seconds."), and `/mcp` and `/a2a` answer HTTP 503 with JSON-RPC error `-32030` and the same message. The CLI and the library retry it, and `status --wait` and `waitFor` wait it out. A
 restart loses nothing: quotes, tasks and payments are in the desk's store, every step that writes to the chain reads
 the chain first, a payment whose settlement was not recorded is found again by its authorization, and each decided
 movement of the till is pushed on until the chain shows it done.

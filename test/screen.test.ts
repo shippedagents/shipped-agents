@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +11,7 @@ import { zeroAddress } from "viem";
 import { USDG } from "../src/chain.ts";
 import { NATIVE, type Policy } from "../src/policy.ts";
 import type { Terms } from "../src/quote.ts";
-import { createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
+import { changeFor, createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -73,6 +73,131 @@ test("the rules decline what the runtime cannot do, each under its own code", ()
   assert.equal(declined(BRIEF, { deadline: NOW + 900 + 600 }), "too_soon");
 });
 
+test("the rules decline work that recurs, and take data described as daily or weekly", () => {
+  const recurring = [
+    "Check the price of USDG on every exchange daily and log it.",
+    "Check the five largest x402 sellers every day and summarize them.",
+    "Track the TSLA price daily and keep a running log of it.",
+    "Every morning, collect the top ten x402 sellers by volume and rank them.",
+    "Scan the new token listings on Robinhood Chain weekly and flag the risky ones.",
+    "Send us a weekly summary of what changed on the competitors' pricing pages.",
+    "Give me a daily digest of new x402 sellers and their prices.",
+    "Prepare a weekly report on stablecoin supply for our team, starting this Friday.",
+    "Monitor the uptime of these three APIs on a daily basis and report outages.",
+    "Look up the gas price on Base every hour and chart it.",
+    "Each week, find new skills in the catalog and review them for us.",
+    "Refresh the competitor price table weekly, so it is never more than a week old.",
+    "Run the same comparison of data sellers daily at 9:00 UTC.",
+    "Add a summary of the top x402 sellers to our dashboard weekly on Fridays.",
+    "Keep checking the faucet balance daily for the next two weeks.",
+    "Check the docs for broken links weekly from now on and list them.",
+    "Watch the token's holder count daily, starting tomorrow, and note big changes.",
+    "Update the spreadsheet of x402 prices daily so the team sees fresh numbers.",
+    "Every week, compare the fees of the top five bridges and rank them.",
+    "Check our status page each morning and tell us when anything is red.",
+    "Summarize the new issues opened in our repository daily.",
+    "Review the new catalog listings weekly; flag any that ask for secrets.",
+    "Report the TVL of the three largest lending markets daily if it moves more than 5%.",
+    "Collect the closing prices of our five tokens daily for a month and keep them in a note.",
+    "Send me daily updates on the bridge outage until it is resolved.",
+    "Keep an eye on the three status pages around the clock and note every incident.",
+    "Monitor our API's uptime on an ongoing basis and report every outage.",
+    "We need ongoing monitoring of the three bridges' status pages.",
+    "Continuously monitor the bridge contracts and flag any large withdrawals.",
+    "Track mentions of our product on the forums continuously and summarize them.",
+    "Watch the faucet balance 24/7 and note when it runs dry.",
+    "Answer questions in our support forum around the clock.",
+    "Keep checking the listing page until further notice and note new tokens.",
+    "Monitor the three status pages for the next 3 weeks and note every incident.",
+    "Send us ongoing updates on the bridge outage.",
+    "Provide daily summaries of the top x402 sellers and their prices.",
+    "Weekly report on competitor prices for our three rivals, please.",
+    "Track the TSLA price daily during November in a running note.",
+    "Post daily updates on the top x402 sellers in our shared note.",
+    "Check our docs for broken links daily\nand list them in a note.",
+    "For the next 14 days, log the price of TSLA at the close in a note.",
+    "Check the price of USDG daily\tand log it in a note.",
+    "Check the price of USDG daily\u00a0and log it in a note.",
+    "Check the price of USDG d\u200baily and log it in a note.",
+    "Track the TSLA price weekly through December and keep a note.",
+    "Scan the new listings daily over the next month and flag risky ones.",
+    "Compile weekly roundups of x402 news for our team.",
+    "Log the gas price daily in a note for our ops team.",
+    "Every weekday, check the top x402 sellers and rank them.",
+    "Keep a daily log of TSLA closes in our shared note.",
+    "I want daily briefings on x402 seller prices.",
+    "Daily check of our status page, noting any incident.",
+    "Twice a day, check the faucet balance and note it.",
+    "Check the faucet balance once a day and note it.",
+    "Check the faucet hourly and note the balance.",
+    "Send me a monthly summary of the top x402 sellers.",
+    "Update the price table every 24 hours with fresh numbers.",
+    "Check every Monday whether new skills were listed and note them.",
+  ];
+  const data = [
+    "Get TSLA daily closes for October 2026 and list them with the source.",
+    "Buy daily closing prices for TSLA for October 2026 from the Example Prices API and list them with the source.",
+    "Daily TSLA closes for the October chart: list each close with its source.",
+    "Compare the weekly download counts of the five largest MCP server packages in 2026.",
+    "Report the daily active wallets on Robinhood Chain for the last 30 days, with sources.",
+    "List the closing price of TSLA for every day of October 2026.",
+    "What was the USDG supply on each day of November? Give a table with sources.",
+    "Give me TSLA's trading volume for 2025, aggregated weekly.",
+    "Find the daily and weekly closes of AAPL for the third quarter of 2026.",
+    "Pull hourly, daily and weekly candles for TSLA in October and note any gaps.",
+    "Give me AAPL's closes for 2025 at three resolutions: hourly, daily, weekly.",
+    "Explain how the daily reference rate for USDG is set, with links to the issuer's documents.",
+    "Summarize our weekly status reports from October into one page.",
+    "Find out whether the Example Prices API returns daily or weekly bars by default.",
+    "Measure how much the daily close of TSLA moved on average in 2025, and show the method.",
+    "Build a table of weekly gas costs on Robinhood Chain for the past three months.",
+    "Check whether the weekly limit on the faucet is per wallet or per address, and cite the docs.",
+    "Write up the five days in October with the largest daily moves in TSLA, with sources.",
+    "Find the daily withdrawal limits of the three largest exchanges and cite each source.",
+    "Download the weekly export of x402 seller prices for November and summarize it.",
+    "Compare daily to weekly volatility for TSLA in 2025 and explain the difference.",
+    "Tell me which of these APIs offer daily data, and what one request costs.",
+    "Get the closing price of TSLA for each trading day of October 2026, with the source.",
+    "Summarize the daily changelog entries the project published in November.",
+    "Summarize the ongoing debate over EIP-7702 on the Ethereum forums, with links.",
+    "List the ongoing incidents on the status pages of three bridges, with links.",
+    "Explain how continuously compounded interest differs from daily compounding, with an example.",
+    "Compare the 24/7 support of three x402 data sellers and cite their pages.",
+    "List the venues open around the clock for tokenized stocks, with sources.",
+    "Check whether the three exchanges run 24/7 and cite their docs.",
+    "Find which airports are closed until further notice after the storm, with sources.",
+    "Check the weather forecast for the next 5 days in Copenhagen and cite the source.",
+    "Forecast the TSLA close for the next 5 days and explain the method.",
+    "Describe how the indexer keeps a continuously updated view of the registry.",
+    "Find out whether this API updates daily, with a link to its docs.",
+    "Which sellers publish daily? List them in a table with links.",
+    "Summarize Tesla's latest monthly delivery report, with a link to it.",
+    "List TSLA's monthly returns for 2025 and the hourly candles of its biggest day.",
+  ];
+  for (const product of ["job", "run"] as const) {
+    for (const brief of recurring) {
+      const verdict = rules(terms({ brief, product }), ctx);
+      assert.deepEqual([verdict?.code, verdict?.reason], ["one_off", "A job or a commissioned run is one piece of work, done once."], `${product}: ${brief}`);
+    }
+    for (const brief of data) assert.equal(rules(terms({ brief, product }), ctx), null, `${product}: ${brief}`);
+  }
+  assert.equal(rules(terms({ brief: recurring[0], product: "seat", deadline: null }), ctx), null, "standing work is what a seat is for");
+  assert.equal(rules(terms({ brief: "Get TSLA's price data, daily, for October 2026 with the source." }), ctx), null, "a brief that could be read either way is left to the review");
+  assert.equal(changeFor("one_off"), 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.');
+});
+
+// 141 standing and 62 one-off briefs, with whether main's rules declined each (`main`) and whether the rules at
+// e6d554d did (`at_e6d554d`). `rules` is what these rules do: they decline only phrasing that can mean nothing but a
+// schedule or work without end, and leave the rest to the review, so no one-off brief is declined.
+test("on a fixed set of standing and one-off briefs, the rules decline only plain standing work", () => {
+  const briefs = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "recurring-briefs.json"), "utf8")) as { brief: string; kind: "standing" | "one_off"; main: boolean; rules: "declined" | "passed" }[];
+  const outcome = (brief: string) => (rules(terms({ brief }), ctx) ? "declined" : "passed");
+  for (const b of briefs) assert.equal(outcome(b.brief), b.rules, `${b.kind}: ${JSON.stringify(b.brief)}`);
+  const count = (kind: string, rule: string) => briefs.filter((b) => b.kind === kind && b.rules === rule).length;
+  assert.deepEqual([count("standing", "declined"), count("standing", "passed"), count("one_off", "passed"), count("one_off", "declined")], [100, 41, 62, 0]);
+  assert.deepEqual(briefs.filter((b) => b.kind === "standing" && b.main && b.rules === "passed"), [], "every standing brief main declined is still declined");
+});
+
 test("the rules check amounts against the caps, per payment and per task", () => {
   const verdict = (brief: string) => rules(terms({ brief }), ctx);
   assert.deepEqual([verdict("Spend up to $50 on data from x402 sellers and compare what you get.")!.code, verdict("Spend up to $50 on data from x402 sellers and compare what you get.")!.reason], ["over_caps", "The brief asks the agent to spend $50, and one task may spend at most $20."]);
@@ -98,6 +223,15 @@ test("a brief the rules pass gets one low-effort review with a structured answer
   const content = String(params.messages[0]!.content);
   assert.equal(content.match(/<\/brief>/g)!.length, 1, "the brief cannot close its own fence");
   assert.match(content, /USDG on Robinhood Chain: at most 5 a payment and 20 a task/);
+});
+
+test("the review declines standing work on a job or a run that the rules let through, with what to change", async () => {
+  const run = setup([answer({ decision: "decline", category: "one_off", reason: "The brief asks for a running record kept over weeks." })]);
+  const verdict = await run.screen.screen(terms({ brief: "Keep a running record of TSLA's price through the month and note each move." }));
+  assert.deepEqual([verdict.decision, verdict.code, verdict.reason], ["decline", "one_off", 'The brief asks for a running record kept over weeks. Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.']);
+  const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
+  assert.match(system, /For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
+  assert.match(JSON.stringify(run.requests[0]!.output_config), /"one_off"/);
 });
 
 test("a verdict is reused for the same brief, also from a new quote, and never paid for twice", async () => {
