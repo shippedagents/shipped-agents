@@ -50,7 +50,7 @@ export interface SkillRecord {
 /** The parts of the catalog the seat needs. `openCatalog` provides them. */
 export interface CatalogSource {
   live(): CatalogSkill[];
-  skillAt(id: string, version: number): CatalogSkill | null;
+  skillAt(id: string, version: number, agreed?: boolean): CatalogSkill | null;
 }
 
 export interface SeatSkillsOptions {
@@ -122,8 +122,8 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
   }
 
   /** The version a quote pinned, when it still loads with the hash the quote named; else none. */
-  const pinned = (pin: CatalogPin) => {
-    const at = catalog.skillAt(pin.id, pin.version);
+  const pinned = (pin: CatalogPin, agreed = false) => {
+    const at = catalog.skillAt(pin.id, pin.version, agreed);
     return at && at.hash.toLowerCase() === pin.hash.toLowerCase() ? at : null;
   };
 
@@ -136,7 +136,8 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     run("insert into seat_adopted (agent_id, at) values (?, ?)", agentId, now());
     const own = new Set(uploads(dataDir, agentId));
     for (const skill of skills) {
-      const at = typeof skill === "string" ? liveOf(skill) : pinned(skill);
+      // A pick withdrawn since the seat was paid is still recorded, then stops loading as every withdrawn pick does.
+      const at = typeof skill === "string" ? liveOf(skill) : pinned(skill, true);
       if (!at || own.has(at.product.id)) continue;
       run("insert or ignore into seat_catalog (agent_id, product, version, selected_at) values (?, ?, ?, ?)", agentId, at.product.id, at.product.version, now());
       note(agentId, "selected", "catalog", at.product.id, at.skillVersion, at.hash, at.product.version);
@@ -171,9 +172,10 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
       const agentId = task.agent_id;
       let loaded: Loaded;
       if (task.product === "job" && terms?.catalog) {
-        // A job loads the catalog skills its terms name, each at its pinned version, and no others. Terms from before
-        // jobs named skills carry no list, and their jobs read the catalog's index as runs do.
-        const picked = terms.catalog.map((pin) => ({ pin, at: pinned(pin) }));
+        // A job loads the catalog skills its terms name, each at its pinned version, and no others. It runs only once
+        // its agent posted its bond (`gone` gives it up before then), so a later withdrawal leaves it the version agreed.
+        // Terms from before jobs named skills carry no list, and their jobs read the catalog's index as runs do.
+        const picked = terms.catalog.map((pin) => ({ pin, at: pinned(pin, true) }));
         loaded = loadSkills({ dataDir, builtinDir, catalog: picked.flatMap((p) => (p.at ? [p.at] : [])), policy });
         for (const { pin } of picked.filter((p) => !p.at)) loaded.skipped.push({ name: pin.id, reason: `The catalog no longer offers it at version ${pin.version}, the version this job's terms name.` });
         for (const { at } of picked) if (at && !one("select 1 from skill_record where agent_id = ? and action = 'used' and name = ? and hash = ?", agentId, at.product.id, at.hash)) note(agentId, "used", "catalog", at.product.id, at.skillVersion, at.hash, at.product.version);

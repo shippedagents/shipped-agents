@@ -162,9 +162,27 @@ test("a job loads exactly the catalog skills its terms name, at their versions a
 
   clock += 1;
   await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
-  assert.deepEqual(skills.load(job, terms).skipped, [{ name: "acme", reason: "The catalog no longer offers it at version 1, the version this job's terms name." }]);
+  const agreed = skills.load(job, terms);
+  assert.match(agreed.prompt, /ACME-ONE/, "a job whose agent is working keeps the version its terms name");
+  assert.deepEqual(agreed.skipped, []);
+  assert.deepEqual(skills.load(job, { catalog: [{ ...pinOf(catalog, "zeta", 1), hash: `0x${"0".repeat(64)}` }] }).skipped, [{ name: "zeta", reason: "The catalog no longer offers it at version 1, the version this job's terms name." }], "never another version's files");
   assert.match(skills.gone(terms)!, /^This job names the catalog skill acme at version 1, which is no longer offered, so the agent posted no bond and gave the job up\. .+ It was withdrawn from the catalog\.$/);
   assert.match(skills.gone({ catalog: [{ ...pinOf(catalog, "zeta", 1), hash: `0x${"0".repeat(64)}` }] })!, /Version 1 is listed now: read it in the catalog, then ask for a new quote\.$/, "a hash other than the version's is not that version");
+});
+
+test("a seat paid before its pick was withdrawn records the pick, then does not load it, and says why", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const { catalog, skills } = setup();
+  await listed(catalog, owner, "acme", { body: "ACME-ONE" });
+  const pin = pinOf(catalog, "acme", 1);
+  clock += 1;
+  await catalog.withdraw("acme", { at: clock, signature: await owner.signMessage({ message: catalogMessage("acme", clock, hashJson({ action: "catalog.withdraw", product: "acme" })) }) });
+  skills.adopt("8", [pin]);
+  assert.deepEqual(skills.list("8").catalog.map((c) => [c.name, c.version, c.loads]), [["acme", 1, false]], "listed on the seat, not loading");
+  assert.deepEqual(skills.record("8").history.filter((r) => r.action === "selected").map((r) => [r.name, r.productVersion]), [["acme", 1]], "and on its record");
+  const loaded = skills.load({ ...seat, agent_id: "8" });
+  assert.doesNotMatch(loaded.prompt, /ACME-ONE/);
+  assert.deepEqual(loaded.skipped, [{ name: "acme", reason: "Its publisher withdrew it from the catalog, so it no longer loads." }]);
 });
 
 test("a seat opens with its catalog skills at the versions its quote named", async () => {
