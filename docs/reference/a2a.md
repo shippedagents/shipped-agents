@@ -350,11 +350,10 @@ Verify the report before you rely on it: `npm run cli -- report <shippedTaskId>`
 | `-32001` | 200 | No task has that id. | `GetTask` with an unknown id, or a quote id this process no longer holds. A message on an unknown task id adds "Start with a quote request." |
 | `-32002` | 200 | Hires cannot be cancelled. An unsigned quote lapses, and a paid run or seat that fails is refunded on its own. | `CancelTask` on any existing task. |
 | `-32603` | 200 | Something went wrong on our side. | |
+| `-32029` | 429 | Too many requests from this address. Try again in 40 seconds. | Over the per-address limit. `Retry-After` and `data.retryAfter` give the seconds to wait. |
+| `-32030` | 503 | The desk is restarting. Try again in a few seconds. | The desk is shutting down. |
 
-A rate-limited request is answered by the desk itself, before JSON-RPC: HTTP `429` with
-`{ "error": "rate_limited", "detail": "Too many requests from this address. Try again in 40 seconds." }` and a
-`Retry-After` header. Wait that long and send it again. While the desk restarts, it answers `503 shutting_down` the
-same way.
+Wait the seconds a rate-limited answer gives, or a few seconds while the desk restarts, and send the request again.
 
 A refusal of the hire itself comes back inside the task, never as a JSON-RPC error: `rejected` when the quote was
 already used or has expired, and `input-required` with the desk's reason otherwise (a bad signature, an agent that

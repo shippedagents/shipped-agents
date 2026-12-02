@@ -8,6 +8,8 @@ export const seconds = (n: number) => `${n} second${n === 1 ? "" : "s"}`;
 
 /** The JSON-RPC error code of a request over a rate limit: outside the codes A2A (-32001 to -32009) and the MCP SDK use. */
 export const RATE_LIMITED = -32029;
+/** The JSON-RPC error code of a request that comes while the desk shuts down, beside RATE_LIMITED. */
+export const SHUTTING_DOWN = -32030;
 
 /**
  * Token buckets kept in sqlite, so a restart does not hand every caller a fresh allowance. Each take is one statement,

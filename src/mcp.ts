@@ -431,7 +431,7 @@ export function inProcess(app: Hono, c: Context): typeof fetch {
  * them, so the desk's limits count that caller.
  */
 export function mountMcp(app: Hono, options: Omit<McpOptions, "hiring"> & { hiring: Omit<Hiring, "quote"> }) {
-  app.use(MCP_PATH, bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 4 MB." }, 413) }));
+  app.use(MCP_PATH, bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Requests are at most 4 MB." } }, 413) }));
   let chainId: number | null = null;
   app.all(MCP_PATH, async (c) => {
     const inside = inProcess(app, c);

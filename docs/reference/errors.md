@@ -94,7 +94,7 @@ connection's own address. Operators set the limits with `SA_LIMITS`
 | `openQuotes` | Quotes for one client wallet that one network address may hold open at once | 5 | |
 | `silences` | Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, after which it gets no new quotes | 2 | |
 
-On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`.
+On `/mcp` and `/a2a` a request over the `ip` limit is answered in JSON-RPC instead: HTTP 429 with `Retry-After` and `{"jsonrpc": "2.0", "id": null, "error": {"code": -32029, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}`. While the desk shuts down they answer HTTP 503 with `{"jsonrpc": "2.0", "id": null, "error": {"code": -32030, "message": "The desk is restarting. Try again in a few seconds."}}`.
 
 ## Request size
 
@@ -105,7 +105,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | Under `/v1`, a skill bundle or catalog submission included (after base64) | 3 MB |
 | Under `/v1/ops` | 64 KB |
 | `/v1/inbound/email`, mail from the provider | 40 MB |
-| `/mcp` | 4 MB |
+| `/mcp` | 4 MB, answered as JSON-RPC error `-32600` |
 | `/a2a` | 64 KB, answered as JSON-RPC error `-32600` |
 
 ## Every error code
@@ -246,7 +246,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `too_large` | Mail is at most 40 MB. (and 4 more) | Routes that take a body; `POST /v1/inbound/email`; `/mcp` |
+| `too_large` | Mail is at most 40 MB. (and 3 more) | Routes that take a body; `POST /v1/inbound/email` |
 
 ### 422 Unprocessable
 

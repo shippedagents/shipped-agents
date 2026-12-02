@@ -190,6 +190,11 @@ test("while draining, requests get 503 and health still answers", async () => {
     assert.equal(res.headers.get("connection"), "close");
     assert.equal((await d.request("/health")).status, 200);
     assert.equal((await d.request("/ready")).status, 503);
+    for (const path of ["/mcp", "/a2a"]) {
+      const rpc = await d.post(path, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+      assert.equal(rpc.status, 503, path);
+      assert.deepEqual(await rpc.json(), { jsonrpc: "2.0", id: null, error: { code: -32030, message: "The desk is restarting. Try again in a few seconds." } }, `${path} answers its clients in JSON-RPC`);
+    }
   } finally {
     d.lifecycle.draining = false;
   }

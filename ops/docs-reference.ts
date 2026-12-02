@@ -23,7 +23,7 @@ import { createClient } from "../src/client.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
 import { createJobsServer, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
-import { RATE_LIMITED } from "../src/limits.ts";
+import { RATE_LIMITED, SHUTTING_DOWN } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
 import { RULES } from "../src/skills/rules.ts";
@@ -405,7 +405,7 @@ function sizesBlock(): string {
   return [
     "## Request size",
     "A request whose body is over its limit is refused with `413 too_large` before the desk reads it.",
-    ["| Requests | Largest body |", "| --- | --- |", `| Under \`/v1\`, a skill bundle or catalog submission included (after base64) | ${limit("src/api.ts", '"/v1/*"')} |`, `| Under \`/v1/ops\` | ${limit("src/api.ts", '"/v1/ops/*"')} |`, `| \`/v1/inbound/email\`, mail from the provider | ${mailBytes / 1024 / 1024} MB |`, `| \`/mcp\` | ${limit("src/mcp.ts", "MCP_PATH")} |`, `| \`/a2a\` | ${limit("src/a2a.ts", "A2A_PATH")}, answered as JSON-RPC error \`-32600\` |`].join("\n"),
+    ["| Requests | Largest body |", "| --- | --- |", `| Under \`/v1\`, a skill bundle or catalog submission included (after base64) | ${limit("src/api.ts", '"/v1/*"')} |`, `| Under \`/v1/ops\` | ${limit("src/api.ts", '"/v1/ops/*"')} |`, `| \`/v1/inbound/email\`, mail from the provider | ${mailBytes / 1024 / 1024} MB |`, `| \`/mcp\` | ${limit("src/mcp.ts", "MCP_PATH")}, answered as JSON-RPC error \`-32600\` |`, `| \`/a2a\` | ${limit("src/a2a.ts", "A2A_PATH")}, answered as JSON-RPC error \`-32600\` |`].join("\n"),
   ].join("\n\n");
 }
 
@@ -438,7 +438,7 @@ function errorsBlock(): string {
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
     `| \`silences\` | Jobs a wallet left unfunded, or whose work a reviewer wallet it named rejected or left unreviewed after delivery, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");
-  const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`.`;
+  const jsonRpc = `On \`/mcp\` and \`/a2a\` a request over the \`ip\` limit is answered in JSON-RPC instead: HTTP 429 with \`Retry-After\` and \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${RATE_LIMITED}, "message": "Too many requests from this address. Try again in … seconds.", "data": {"retryAfter": …}}}\`. While the desk shuts down they answer HTTP 503 with \`{"jsonrpc": "2.0", "id": null, "error": {"code": ${SHUTTING_DOWN}, "message": "The desk is restarting. Try again in a few seconds."}}\`.`;
   return [
     limits,
     jsonRpc,
