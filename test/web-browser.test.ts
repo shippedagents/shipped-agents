@@ -220,12 +220,35 @@ it("a job's catalog skills: picked in the build sheet with what each reaches, on
   await updated.getByRole("button", { name: "Keep the new version" }).click();
   await updated.waitFor({ state: "detached" });
 
+  // Another version is listed after the console read the catalog and before the desk quotes: the quote pins it, and the
+  // client is sent back to read it before anything is signed.
+  let raced = false;
+  await page.route("**/v1/quotes", async (route) => {
+    if (!raced) {
+      raced = true;
+      await listProduct(world, "job-prices", undefined, { owner, version: "1.2.0" });
+    }
+    await route.fallback();
+  });
+  await openStep(page, "review");
+  const ask = page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ });
+  const connecting = (await ask.textContent())?.includes("Connect");
+  await ask.click();
+  if (connecting) await pickWallet(page);
+  const raceNotice = page.getByRole("status").filter({ hasText: "job-prices has a new version" });
+  await raceNotice.waitFor({ timeout: 20_000 });
+  assert.match((await raceNotice.textContent()) ?? "", /you chose version 2, and version 3 is listed now/);
+  assert.equal(await page.locator('dl[aria-label="What you sign"]').count(), 0, "nothing to sign for the version not read");
+  await page.unroute("**/v1/quotes");
+  await raceNotice.getByRole("button", { name: "Keep the new version" }).click();
+  await raceNotice.waitFor({ state: "detached" });
+
   const quoteId = await getQuote(page);
   const listed = world.catalog.get("job-prices")!;
   const pins = (JSON.parse(world.store.quotes.get(quoteId)!.terms) as { catalog: unknown }).catalog;
-  assert.deepEqual(pins, [{ id: "job-prices", version: 2, skillVersion: "1.1.0", hash: listed.skill.hash.toLowerCase() }]);
+  assert.deepEqual(pins, [{ id: "job-prices", version: 3, skillVersion: "1.2.0", hash: listed.skill.hash.toLowerCase() }]);
   const signs = (await page.locator('dl[aria-label="What you sign"]').textContent()) ?? "";
-  assert.match(signs, /Skillsjob-prices version 2 \(skill 1\.1\.0\)/);
+  assert.match(signs, /Skillsjob-prices version 3 \(skill 1\.2\.0\)/);
   assert.match((await page.locator("#step-review-body .reach-sheet").textContent()) ?? "", /prices\.example\.com \(job-prices\)/, "review repeats the reach sheet");
 
   await reviewAndSign(page);
@@ -1196,7 +1219,7 @@ it("two tabs never sign or pay for the same build twice, and a signed hire is re
   await a.context.close();
 });
 
-it("Your work lists what the wallet holds on the desk once it signs, from a browser that never saw the hire, and the browser remembers it after", async () => {
+it("Your work lists what the wallet holds on the desk once it signs, from a browser that never saw the hire, for that visit only", async () => {
   const client = await world.wallet({ usdgUnits: 20_000_000n });
   const first = await world.open({ wallet: client });
   await fillRun(first.page);
@@ -1218,10 +1241,13 @@ it("Your work lists what the wallet holds on the desk once it signs, from a brow
   assert.match((await listed.textContent()) ?? "", new RegExp(`Commissioned run · task ${id.slice(0, 6)}.*Working`));
   assert.equal(client.calls.filter((c) => c === "personal_sign").length, 1, "one signature for the list");
   await page.getByText("Nothing else is kept in this browser.").waitFor();
+  await page.getByText("This list is for this visit: it is not kept in this browser.").waitFor();
 
   await page.reload();
   await heading(page, "Your work");
-  await page.locator("section[aria-labelledby=work-tasks]").getByRole("link", { name: "Commissioned run of docs.example.com" }).waitFor();
+  await page.getByText("No hires in this browser yet.").waitFor();
+  assert.equal(await page.getByRole("link", { name: "Commissioned run of docs.example.com" }).count(), 0, "the next person at this browser sees none of the wallet's hires without signing");
+  assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes("Commissioned run of docs.example.com")), false);
 
   const stranger = await world.wallet();
   const other = await world.open({ wallet: stranger, tab: context });

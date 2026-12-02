@@ -14,7 +14,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatUsdg, sameDesk, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -106,6 +106,12 @@ export interface ClientOptions {
   registry?: Address;
   /** Pins the till x402 payments go to. The desk's published one otherwise. */
   till?: Address;
+  /**
+   * The address the desk names itself by, for a caller who reaches it through another one, such as a gateway or a
+   * tunnel. What the wallet signs names the desk, so the client refuses to sign unless the desk names this address, or
+   * `desk` when this is not set.
+   */
+  publicUrl?: string;
   /**
    * The most this client pays and funds in total, in USDG, such as "50". Every payment needs a ceiling: this, or
    * `maxPrice` on the call.
@@ -220,12 +226,15 @@ export function createClient(options: ClientOptions = {}) {
       throw error;
     });
     const c = await config;
+    // Session, hires and payee messages name the desk they are for; a desk that names another could pass them on to it.
+    const named = c.publicUrl.replace(/\/+$/, "");
+    if (!sameDesk(named, options.publicUrl ?? desk)) throw new CheckFailed("desk", `The desk at ${desk} names itself ${named}${options.publicUrl ? `, not the ${options.publicUrl} you pinned` : ""}, so what you sign here could be used there. Nothing was signed.`);
     if (c.chainId !== chainId) throw new CheckFailed("chain", `The desk at ${desk} works on chain ${c.chainId}, and this client expects chain ${chainId}. Nothing was signed.`);
     const published = c.engagementRegistry && isAddress(c.engagementRegistry, { strict: false }) ? getAddress(c.engagementRegistry) : null;
     if (options.registry && published && published !== getAddress(options.registry)) throw new CheckFailed("registry", `The desk names the Engagement Registry ${published}, not the ${getAddress(options.registry)} you pinned. Nothing was signed.`);
     const registry = options.registry ? getAddress(options.registry) : published;
     if (!registry) throw new ShippedError("no_registry", `The desk at ${desk} has no Engagement Registry, so it cannot record a hire.`);
-    return { chainId, registry, publicUrl: c.publicUrl.replace(/\/+$/, ""), usdg: USDG, config: c };
+    return { chainId, registry, publicUrl: named, usdg: USDG, config: c };
   }
 
   function tillOf(f: Facts): Address {

@@ -280,6 +280,16 @@ export const changedOf = (build: Pick<Build, "skills" | "versions">, listings: r
       })
     : [];
 
+/**
+ * Chosen skills a quote pins at another version or hash than the one read at the Skills step: a version listed between
+ * the last read of the catalog and the quote. A skill chosen before versions were kept counts as unchanged.
+ */
+export const pinnedElsewhere = (build: Pick<Build, "versions">, pins: readonly { id: string; version: number; hash: string }[]) =>
+  pins.filter((p) => {
+    const chosen = build.versions[p.id];
+    return Boolean(chosen && (chosen.version !== p.version || chosen.hash.toLowerCase() !== p.hash.toLowerCase()));
+  }).map((p) => p.id);
+
 /** The versions of `ids` as listed now, for skills just chosen or kept at a newer version. */
 export function chosenAt(versions: Build["versions"], ids: readonly string[], listings: readonly { id: string; version: number; skill: { hash: string } }[] | null): Build["versions"] {
   const next = { ...versions };

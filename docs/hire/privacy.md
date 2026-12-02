@@ -28,10 +28,16 @@ A read proof is a free signature your wallet makes over the words `Shipped Agent
 `Read seat <agentId>`) and the time. It works for five minutes and grants nothing but the read
 ([Signatures and authentication](../reference/authentication.md#read-a-private-report)).
 
+The list of everything your wallet holds on the desk, which **Your work** shows after one signature, is shown to that
+wallet only and kept in the page for that visit. The web app writes none of it to the browser's lasting storage, so
+the next person at the same browser cannot read it without the wallet signing again.
+
 ## Read sessions on a seat
 
 One signature from the wallet that holds a seat opens a read session, so the seat console can read the seat's lists for
-a working day without a wallet prompt each time. The token stays in the tab that opened it (`sessionStorage`), never
+a working day without a wallet prompt each time. The signed message names the desk by its address, and the web app, the
+CLI and the client library sign it only for a desk that names the address they reached it at, so a look-alike desk
+cannot pass the signature on to the real one. The token stays in the tab that opened it (`sessionStorage`), never
 in the browser's lasting storage. It travels only in the `X-Seat-Session` header, never in an address, and the desk
 keeps only a hash of it and writes it to no log.
 

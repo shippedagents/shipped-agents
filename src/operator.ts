@@ -8,6 +8,7 @@ import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
 import { saveBackup } from "./backup.ts";
+import { sameDesk } from "./client/checks.ts";
 import type { AgentPool } from "./agents.ts";
 import type { Attention } from "./alerts.ts";
 import { USDG, type Chains } from "./chain.ts";
@@ -328,7 +329,9 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
 
 const USAGE = `Usage: ${CLI} ops <command>
 
-Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL.
+Signs each request with the operator wallet in SA_OPERATOR_KEY and sends it to SHIPPED_AGENTS_URL. A request names the
+desk it is for, so nothing is signed unless the desk names that address, or SHIPPED_AGENTS_PUBLIC_URL when you reach
+it through another.
 
 Commands:
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
@@ -448,6 +451,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;
     const desk = config?.publicUrl;
     if (!desk) throw new Error(`The desk at ${base} answered ${settings.status} for /v1/config without its public URL, which an operator request is signed for.`);
+    if (!sameDesk(desk, env.SHIPPED_AGENTS_PUBLIC_URL ?? base)) throw new Error(`The desk at ${base} names itself ${desk}, so what you sign here could be used there. Nothing was signed.`);
     const body = payload === undefined ? "" : JSON.stringify(payload);
     const digest = archive
       ? await fileDigest(archive).catch((error: unknown) => {
