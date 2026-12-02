@@ -45,11 +45,11 @@ export const lookOf = (f: Figure): Look => ({
 const TINY = "(max-width: 299px), (max-height: 439px)";
 
 /**
- * The order's agent, drawn on a canvas from the figure's state. It adds nothing a screen reader needs: the strip says
- * the same in words. With no seed, a kit version this page does not hold, a tiny screen, or an image that does not
- * load, it draws nothing and takes no space, and `onShown` says so.
+ * The picture of the order, drawn on a canvas from the figure's state and hidden from screen readers: the build sheet
+ * says where the order stands. With no seed, a kit version this page does not hold, a tiny screen, or an image that
+ * does not load, it draws nothing and takes no space.
  */
-export function AgentFigure({ seed, version, look, from, size, onShown }: { seed: string | null; version: number | null; look: Look; from?: (piece: Piece | "core") => string | null; size: "large" | "medium" | "small"; onShown?: (shown: boolean) => void }) {
+export function AgentFigure({ seed, version, look, from, size }: { seed: string | null; version: number | null; look: Look; from?: (piece: Piece | "core") => string | null; size: "large" | "medium" | "small" }) {
   const { origin } = useApp();
   const k = useKit(origin);
   const [failed, setFailed] = useState(false);
@@ -64,8 +64,6 @@ export function AgentFigure({ seed, version, look, from, size, onShown }: { seed
   // A page opened on a build that already has parts shows them without light; parts the client adds come with it, and
   // so do the first parts of a new build started on the page.
   const quietSeed = useRef(Object.values(look.pieces).some((s) => s !== "absent") ? seed : null);
-
-  useEffect(() => onShown?.(usable), [usable]);
 
   useEffect(() => {
     if (!canvas.current || !box.current) return;

@@ -5,7 +5,7 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, draftId, withFigure, withLink, type Build, type Cap, type Change, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, draftId, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -17,7 +17,7 @@ import { useQuote } from "./hire.tsx";
 import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
 import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
-import { changeLine, figureOf, fittingWords, PARTS, partWords, type Figure, type PartStatus } from "../figure.ts";
+import { figureOf } from "../figure.ts";
 import { AgentFigure, lookOf } from "../agent.tsx";
 import type { Piece } from "../../src/figure/layout.ts";
 import { KIT_VERSION } from "../../src/figure/version.ts";
@@ -424,18 +424,16 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     review: !hire ? "Not quoted yet" : seatActive ? `Seat ${build.seat?.agentId ?? ""} is active` : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
   };
 
+  const recorded = Boolean(hire?.taskId);
+  const paid = build.product === "job" ? Boolean(hire?.funded) : recorded;
   const figure = figureOf({
     build,
     problems,
-    limit: SKILL_LIMIT,
-    network: chainName(config.chainId),
-    wallet: walletSummary(capsOf(config)),
-    hire: { signed: Boolean(hire?.signature), accepted: Boolean(hire?.taskId), paid: build.product === "job" ? Boolean(hire?.funded) : Boolean(hire?.taskId), active: seatActive },
+    hire: { accepted: recorded, paid },
     verdict: advice?.decision === "declined" ? "declined" : advice?.complete ? "accepted" : null,
     refused: checked && !checked.checked.ok ? checked.checked.name : null,
   });
-  const [drawn, setDrawn] = useState(false);
-  const strip = <FigureStrip figure={figure} drawn={drawn && !wide} />;
+  const progress = progressOf(build, problems, { signed: Boolean(hire?.signature), recorded, paid, active: seatActive });
   // The words that ordered the parts, for the drawing to inscribe where it is large enough to read them.
   const named = (id: string) => catalog.listings?.find((l) => l.id === id)?.name ?? id;
   const words = {
@@ -450,7 +448,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           {REDRAWN}
         </p>
       )}
-      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} onShown={setDrawn} />
+      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} />
     </>
   );
 
@@ -532,7 +530,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             setOpen("review");
           }} />
           <EntryNotice build={build} />
-          {!wide && strip}
+          <OrderNews progress={progress} />
           <ol class="build-sheet" aria-label="Build sheet">
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
@@ -561,9 +559,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             )}
           </ol>
         </div>
-        <aside class="aside stack" aria-label="The agent and the build as drafted">
+        <aside class="aside stack" aria-label="The build as drafted">
           {wide && agent}
-          {wide && strip}
           <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
         </aside>
       </div>
@@ -1363,75 +1360,24 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
 }
 
 
-const STATE_WORD: Record<Figure["state"], string> = { draft: "Not signed", pending: "Pending", active: "Active" };
-const TRACK_STATE = { absent: undefined, hollow: undefined, solid: "done", struck: "stopped" } as const;
+/** How long the build stays still before the line says what changed, so a field cleared and retyped says nothing. */
+const SETTLE = 700;
 
-/**
- * The figure as a plain strip of its seven parts and its fittings, with each one's state in words, the labels pinned to
- * it, and a polite line that says what changed. The form never waits on it, and the drawing adds nothing to it.
- */
-function FigureStrip({ figure, drawn }: { figure: Figure; drawn: boolean }) {
-  const before = useRef<Figure | null>(null);
+/** One polite line for each change to where the order stands, said once the build settles; nothing visible. */
+function OrderNews({ progress }: { progress: Progress }) {
+  const said = useRef(progress);
   const [line, setLine] = useState("");
   useEffect(() => {
-    const said = before.current ? changeLine(before.current, figure) : null;
-    before.current = figure;
-    if (said) setLine(said);
-  }, [JSON.stringify(figure)]);
-  const { engagement, skills, wallet, network, deliverable } = figure.labels;
-  const fitted = figure.fittings.length;
-  const fitStatus: PartStatus = !fitted ? "absent" : figure.fittings.some((f) => f.status === "struck") ? "struck" : figure.fittings.some((f) => f.status === "hollow") ? "hollow" : "solid";
+    const settled = setTimeout(() => {
+      const news = progressLine(said.current, progress);
+      said.current = progress;
+      if (news) setLine(news);
+    }, SETTLE);
+    return () => clearTimeout(settled);
+  }, [JSON.stringify(progress)]);
   return (
-    <section class={`figure-slot figure-strip stack-sm${drawn ? " visually-hidden" : ""}`} aria-labelledby="figure-title">
-      <h2 id="figure-title" class="caps">
-        The agent so far · {STATE_WORD[figure.state]}
-      </h2>
-      <ol class="track" aria-label="Its seven parts and its fittings">
-        {PARTS.map((p) => {
-          const part = figure.parts[p.key];
-          return (
-            <li key={p.key} data-state={TRACK_STATE[part.status]} data-status={part.status}>
-              <span class="bar" aria-hidden="true" />
-              <span>{partWords(p.key, part)}</span>
-            </li>
-          );
-        })}
-        <li data-state={TRACK_STATE[fitStatus]} data-status={fitStatus}>
-          <span class="bar" aria-hidden="true" />
-          <span>{fittingWords(figure)}</span>
-        </li>
-      </ol>
-      <dl class="figure-labels">
-        <div>
-          <dt>Engagement</dt>
-          <dd>{engagement ? PRODUCT_WORD[engagement] : "Not chosen yet"}</dd>
-        </div>
-        <div>
-          <dt>Skills</dt>
-          <dd>
-            {skills.catalog} of {skills.limit}
-            {skills.own ? `, ${skills.own} of your own` : ""}
-            {fitted > skills.shown ? `, ${skills.shown} on the agent` : ""}
-          </dd>
-        </div>
-        <div>
-          <dt>Wallet</dt>
-          <dd>{wallet}</dd>
-        </div>
-        <div>
-          <dt>Network</dt>
-          <dd>{network}</dd>
-        </div>
-        {deliverable && (
-          <div>
-            <dt>Delivers</dt>
-            <dd>{deliverable}</dd>
-          </div>
-        )}
-      </dl>
-      <p class="visually-hidden" role="status" aria-live="polite">
-        {line}
-      </p>
-    </section>
+    <p class="visually-hidden" role="status" id="order-news">
+      {line}
+    </p>
   );
 }

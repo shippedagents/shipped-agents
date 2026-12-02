@@ -96,51 +96,35 @@ A build with a quote or a seat is never changed by a link. A skill's own page in
 this site as plain text. A seat's own skill whose files are not in the tab any more (another tab, or a browser
 that kept the build but not the files) stops the quote until its folder is dropped again or it is removed.
 
-Beside the build sheet, from the top of the page (on a phone, beside the title), the agent this build orders is drawn
-as it is built: each part appears when its step is answered. The brief brings the head and the torso, the skills the
-arms and the shoulder guards, the terms the hips and the legs, and money lights the core. A part forms from light that
-lifts off the field just answered and gathers into it over about 600 ms; it then seats a few pixels along its own axis
-and stops. With reduced motion it fades in. Each chosen skill adds a fitting at one of the agent's mounts,
-up to three; the rest are counted under Skills. Where the drawing is large enough to read, the words that ordered each
-part are written along it as it seats: the brief's first words across the collar, the first two skills down the arms,
-the deadline (or the month, for a seat) down a leg. A blocked step leaves its parts hollow, a declined brief strikes the
-head and the torso, and the core stays dark until the money is in: gold is drawn only then. Before anything is written
-there is only the empty place where the agent will stand.
+Beside the build sheet, from the top of the page (on a phone, beside the title), the page shows a picture of the
+order: an agent drawn from the build's own seed, which fills in as the steps are answered and takes gold only once the
+money is in. It is decoration. It is hidden from screen readers, it says nothing the build sheet does not, and the form
+never waits on it. With no seed, a kit version the page does not hold, a screen under 300 by 440 pixels, or an image
+that does not load, nothing is drawn and nothing takes its place.
 
-Every build draws its own agent, and no two recorded hires show the same body. Its seed is the draft's id, a random
-UUID the build takes on its first visit, kept with the build in the browser and pinned to the parts kit version of that
-moment (`figure` in `sa:build:console`). The quote request carries both, the desk copies them into the terms, whose hash
-the engagement signs, and the task page and the agent's record page draw the hire's agent from the terms. When a hire
-is recorded, the desk stores the hash of the body its agent shows (the build and the seven body parts, by part id), in
-the same transaction that records the hire. The fittings stay out of it, since a hire with no skills shows none, and so
-does the kit version, since a part keeps its id across versions. A hire whose engagement was never recorded frees its
-body; one whose engagement is on the record keeps it, refunded or not, since the record page draws it beside the hire.
-A quote whose figure draws a body already held is
-refused with `figure_taken`, and so is the second of two quotes racing for one body when it is recorded; the build sheet
-then draws a new agent for the order, its parts forming again, says beside it "Another order already has an agent with
-this look, so yours got a new one. Your brief, skills and terms are unchanged.", and asks again. When the refusal came
-at the signature, the desk recorded nothing, and the new quote says at its button "Your first signature was not used:
-another order took that look first, and nothing was charged. Sign this quote for the same brief, skills and terms with
-a new look." A build opened from a link shows the sender's agent while no hire holds it
-(`GET /v1/figures/<seed>?kit=<version>` answers whether one does), and a new one once a hire does. A renewal keeps the
-agent of the seat it renews: the desk copies the seat's figure into the renewal's terms, whatever the request names.
-**Start a new build** draws a new agent. Every agent wears shoulder guards: where the kit's draw has none, the seed picks
-a pair.
+The build sheet says where the order stands: each step's heading carries its summary and its state, and a declined
+brief is explained under the field. For a screen reader, one polite line says each change once the build has been still
+for a moment, in the build sheet's words: "Engagement: a job", "Brief accepted by the desk", "Brief declined by the
+desk" with the reason, "2 skills chosen", "Skill loaded" with its name, "Terms set", "Terms need a fix", "Signed,
+pending until the hire is recorded", "Payment in" and "Seat active". What the client types is not read back: a field
+cleared and filled again says nothing. The line is `progressOf` and `progressLine` in `web/console.ts`.
 
-The drawing is a 2D canvas, hidden from screen readers, drawn by `web/compositor.ts` from the layout in `src/figure/`
-(the parts kit's assembler, layout and rules, ported from the kit). Its images are the kit's own image files under
-`/web/kit/`, loaded once anything of the agent shows and decoded off the first paint; the core's gold layer loads only
-once money is in. One agent is at most about 225 KB of images. With no seed, a kit version the page does not hold, a
-screen under 300 by 440 pixels, or an image that does not load, nothing is drawn and the strip below says everything.
+The picture's seed is the draft's id, a random UUID the build takes on its first visit, kept with the build in the
+browser and pinned to the parts kit version of that moment (`figure` in `sa:build:console`). The quote request carries
+both, the desk copies them into the terms, whose hash the engagement signs, and the task page and the agent's record
+page draw the same picture from the terms. A renewal keeps the picture of the seat it renews. **Start a new build**
+draws a new one.
 
-A strip shows the same in words, and is always in the accessibility tree (on a phone it is visually hidden while the
-drawing shows): seven parts, each fitted or not and solid, hollow or struck, the fittings, the labels pinned to the
-agent (the engagement, skills chosen and uploaded, the wallet's caps, the network, what it delivers) and the hire's
-state (not signed, Pending or Active). A part shows no more than the form: the head and torso stay hollow until the desk
-accepts the brief (solid once the check before signing accepts it after every check, struck when it declines), a skill
-of your own stays hollow until it is uploaded, a refused folder's fitting is struck. A polite live line says what
-changed, such as "Head and torso solid: the desk accepted the brief". The figure is a pure function of the build,
-`web/figure.ts`; the form never waits on it.
+Today the desk also keeps each recorded hire's look to that hire: a quote whose figure draws a look a recorded hire
+already shows is refused with `figure_taken`, and so is the second of two quotes racing for one look when it is
+recorded. The build sheet then draws a new picture, says beside it "Another order already has an agent with this look,
+so yours got a new one. Your brief, skills and terms are unchanged.", and asks again; when the refusal came at the
+signature, the desk recorded nothing, and the new quote says so at its button. A build opened from a link shows the
+sender's picture while no hire holds it (`GET /v1/figures/<seed>?kit=<version>` answers whether one does).
+
+The picture is a 2D canvas drawn by `web/compositor.ts` from the layout in `src/figure/`, from the kit's image files
+under `/web/kit/`, loaded once anything of it shows and decoded off the first paint. One picture is at most about 225 KB
+of images.
 
 **Start a new build**, at the top of the page, clears this tab's build after one more click. A hire signed in this
 browser and not recorded yet, from any tab, is listed at the top as "Signed and not finished" with a link to its quote,
@@ -346,9 +330,8 @@ of the build it serves.
 - `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
   catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
   for after signing, and the template passing the check.
-- `test/web-figure.test.ts`: the figure's parts, fittings, labels and state for each kind of build and hire, every
-  step's state mapped to its parts, the core lit only when the money is in, a blocked step left hollow, the live line,
-  the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
+- `test/web-figure.test.ts`: what the picture shows for each kind of build and hire, with gold only once the money is
+  in; the live line, each change once in the build sheet's words and nothing for what was only typed; the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
   never do), and the draft id and kit version that seed the agent, kept through a reload, a link, the quote request
   and back.
 - `test/figure-kit.test.ts`: the kit in the repository (original parts only, every file at its hash), the assembler's
