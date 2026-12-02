@@ -9,6 +9,7 @@ import { createAdaptorServer } from "@hono/node-server";
 import { Hono } from "hono";
 import type { PublicClient } from "viem";
 import { operatorAuth } from "./access.ts";
+import { dropWaitingEvents } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
@@ -220,11 +221,25 @@ const LEFT_BY_A_CRASH = /^(?:.+\.sealed|dev-seal\.key)\.[0-9a-f]{12}\.tmp$/;
 export function tidy(dataDir: string, log: Logger) {
   if (!existsSync(dataDir)) return;
   for (const name of readdirSync(dataDir)) if (name.startsWith(STAGING)) rmSync(join(dataDir, name), { recursive: true, force: true });
-  if (settleRestore(dataDir)) log.info("restore: finished moving the restored backup into place");
+  if (settleRestore(dataDir)) {
+    log.info("restore: finished moving the restored backup into place");
+    dropRestoredAlerts(dataDir, log);
+  }
   // Unlinked, never shredded: a secret's spare name may still be a link to the live file.
   const left = readdirSync(dataDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && LEFT_BY_A_CRASH.test(e.name));
   for (const e of left) rmSync(join(e.parentPath, e.name));
   if (left.length) log.info("tidy: removed temporary files a crash left", { files: left.length });
+}
+
+/** A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped. */
+function dropRestoredAlerts(dataDir: string, log: Logger) {
+  if (!existsSync(join(dataDir, STORE))) return;
+  const db = new DatabaseSync(join(dataDir, STORE));
+  try {
+    log.info("restore: dropped the alert events the backup held", { events: dropWaitingEvents(db) });
+  } finally {
+    db.close();
+  }
 }
 
 /** The request body, failing at its end unless it hashes to the digest the operator signed. */
@@ -275,6 +290,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
     try {
       const { at, files } = await restore(signedBody(body, digest), config.dataDir, enclave.sealer, enclave.sealerAt);
       log.info("restore: backup restored", { operator, at, files: files.length });
+      dropRestoredAlerts(config.dataDir, log);
       done();
       c.header("connection", "close");
       return c.json({ restored: { at, files: files.length } });

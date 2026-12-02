@@ -317,6 +317,23 @@ test("a start removes the temporary files a crash left beside sealed files, and 
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("a restore whose move a restart cut short is finished at the next start, without the alert events it held", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-tidy-"));
+  mkdirSync(join(dir, ".restore"));
+  const db = new DatabaseSync(join(dir, ".restore", "desk.sqlite"));
+  db.exec("create table alert_events (id integer primary key autoincrement, body text not null)");
+  db.prepare("insert into alert_events (body) values (?)").run("{}");
+  db.close();
+  writeFileSync(join(dir, ".restore", ".complete"), "");
+  const lines: { msg: string; events?: number }[] = [];
+  tidy(dir, logger({ write: (line) => void lines.push(JSON.parse(line)) }));
+  const moved = new DatabaseSync(join(dir, "desk.sqlite"));
+  assert.equal((moved.prepare("select count(*) as n from alert_events").get() as { n: number }).n, 0);
+  moved.close();
+  assert.deepEqual(lines.map((l) => [l.msg, l.events]), [["restore: finished moving the restored backup into place", undefined], ["restore: dropped the alert events the backup held", 1]]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("scheduled backups are whole sealed archives kept in their folder, the newest three, and never inside the next one", async () => {
   let clock = Math.floor(Date.now() / 1000);
   const dir = join(d.dataDir, "backups");

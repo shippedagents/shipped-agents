@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import type { AgentPool } from "./agents.ts";
 import type { Config } from "./config.ts";
 import type { Mail } from "./email.ts";
@@ -30,6 +31,13 @@ const CHECKPOINT_FAILURES = 3;
 const FUNDING_EVERY = 600;
 /** Webhook events kept in the store for another try while the receiver is down, a restart included. */
 const PENDING = 100;
+const EVENTS = "create table if not exists alert_events (id integer primary key autoincrement, body text not null)";
+
+/** Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. */
+export function dropWaitingEvents(db: DatabaseSync): number {
+  db.exec(EVENTS);
+  return Number(db.prepare("delete from alert_events").run().changes);
+}
 
 /**
  * The one place that decides what needs a person: stuck seat releases, a loop that keeps failing, till movements that
@@ -62,7 +70,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   let raised = new Map<string, Alert>();
   let needs: { at: number; list: Need[] } | null = null;
   let checkedAt: number | null = null;
-  store.db.exec("create table if not exists alert_events (id integer primary key autoincrement, body text not null)");
+  store.db.exec(EVENTS);
 
   async function current(): Promise<Alert[]> {
     const at = now();
