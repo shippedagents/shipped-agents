@@ -70,6 +70,8 @@ The fork has gone stale: its RPC no longer serves the state of the block it was 
 ```
 
 Start the desk again for a fresh fork, or set `FORK_RPC_URL` to an archive endpoint, which keeps every block's state.
+If the fork itself stops, its treasury says so on each pass, in the `treasury pass failed` line: "The fork at
+http://127.0.0.1:8641 has stopped answering, so the treasury funded nothing."
 
 ## Get the code
 
