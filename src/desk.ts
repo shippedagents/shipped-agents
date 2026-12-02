@@ -745,6 +745,28 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     await endEngagement(store.tasks.get(task.id)!);
   }
 
+  /**
+   * Fails a run held past OPENING_HOLD. An earlier try may have landed its engagement with no id recorded: the nonce
+   * says so, and the id is recorded first so that failing ends it on chain. While the desk still has a transaction
+   * pending, or the chain cannot be read, the run is left for the next pass.
+   */
+  async function holdUp(task: TaskRow) {
+    if (!task.engagement_id) {
+      const quote = store.quotes.get(task.quote_id)!;
+      const message = messageFromJson(quote.message);
+      try {
+        const [mined, pending] = await Promise.all([reads.getTransactionCount({ address: provider, blockTag: "latest" }), reads.getTransactionCount({ address: provider, blockTag: "pending" })]);
+        if (pending > mined) return;
+        const id = (await pool.reader.nonceUsed(message.client, message.nonce)) ? await findEngagement(message, quote.terms_hash) : null;
+        if (id !== null) store.tasks.update(task.id, { engagement_id: id.toString() });
+      } catch (error) {
+        log.warn("desk: a held run's engagement could not be read; it is held for the next pass", { task: task.id, error });
+        return;
+      }
+    }
+    await failOpening(store.tasks.get(task.id)!, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment, and the agent has other paid work waiting. Ask for a new quote.`);
+  }
+
   /** Moves an opening task as far as it can go now. Transient failures wait and try again; others fail the task. */
   async function advance(task: TaskRow): Promise<TaskRow> {
     if (task.state !== "opening" || busy.has(task.id)) return store.tasks.get(task.id) ?? task;
@@ -839,7 +861,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       },
     });
     for (const task of store.tasks.inState("opening")) {
-      if (task.product === "run" && !busy.has(task.id) && now() - task.created_at > OPENING_HOLD && fundedWaiting(task.agent_id)) await failOpening(task, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment, and the agent has other paid work waiting. Ask for a new quote.`);
+      if (task.product === "run" && !busy.has(task.id) && now() - task.created_at > OPENING_HOLD && fundedWaiting(task.agent_id)) await holdUp(task);
       else if (task.next_at <= now()) await advance(task);
     }
     await outcomes();

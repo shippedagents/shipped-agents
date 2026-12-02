@@ -7,6 +7,7 @@ import { keccak256, stringToBytes } from "viem";
 import { WEBHOOK_MAX } from "../src/email.ts";
 import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskViewSchema } from "../src/hiring.ts";
 import { openapi, openapiPath, ROUTES } from "../src/openapi.ts";
+import { OPENING_HOLD } from "../src/desk.ts";
 import { messageFromJson } from "../src/quote.ts";
 import { loops, run } from "../src/server.ts";
 import { deskWorld, until, type DeskWorld, type Jobs } from "./desk-world.ts";
@@ -136,6 +137,36 @@ test("an engagement that landed before a crash is found by its nonce, never open
   const task = d.store.tasks.get(id)!;
   assert.equal(task.engagement_id, landed.toString());
   assert.equal(task.state, "working");
+});
+
+test("a run held past the opening hold whose engagement landed unrecorded is failed with that engagement ended on chain", async () => {
+  const buyer = await d.client(10_000_000n);
+  const quote = await d.quote({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const signature = await d.sign(buyer, quote);
+  const id = crypto.randomUUID();
+  d.store.quotes.accept(quote.quoteId);
+  d.store.tasks.add({ id, product: "run", quote_id: quote.quoteId, engagement_id: null, agent_id: poolId, client: buyer.address, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });
+  // A try whose receipt read timed out: the engagement is on chain, the task does not know its id, the next try is not due.
+  const row = d.store.quotes.get(quote.quoteId)!;
+  const { id: landed } = await d.w.deskWrites.openEngagement(messageFromJson(row.message), `http://desk.test/v1/terms/${row.terms_hash}`, signature);
+  const now = Math.floor(Date.now() / 1000);
+  d.store.tasks.update(id, { attempts: 1, next_at: now + 3_600 });
+  d.store.db.prepare("update tasks set created_at = ? where id = ?").run(now - OPENING_HOLD - 60, id);
+  const jobQuote = await d.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: now + 7 * 86_400, reviewer: (await d.client()).address });
+  d.store.quotes.accept(jobQuote.quoteId);
+  const waiting = crypto.randomUUID();
+  d.store.tasks.add({ id: waiting, product: "job", quote_id: jobQuote.quoteId, engagement_id: "998", agent_id: poolId, client: buyer.address, job_id: "77", payment_key: null, signature: null, parent: null, brief: null, state: "awaiting_funds" });
+  d.store.tasks.update(waiting, { funded_at: now });
+  try {
+    await d.desk.tick();
+    const task = d.store.tasks.get(id)!;
+    assert.equal(task.state, "failed");
+    assert.equal(task.engagement_id, landed.toString(), "the landed engagement is recorded");
+    assert.ok(task.engagement_ended_at, "and ended");
+    assert.ok((await d.w.reader.engagement(landed)).end <= (await d.w.reads.getBlock()).timestamp, "on chain too");
+  } finally {
+    d.store.tasks.move(waiting, "awaiting_funds", "refunded", { outcome: "conceded" });
+  }
 });
 
 test("CORS is open on the public routes and closed on the operator's", async () => {
