@@ -126,7 +126,8 @@ test("what was staged loads when the seat is recorded, is shown to its holder on
   const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }, { name: "crm-notes", hash: other.hash }]);
   assert.equal((await stage(q.quoteId, notes.bundle)).status, 201);
   const { agentId } = await pay(client, q);
-  assert.deepEqual(stagedFiles(q.quoteId), [], "loaded, the sealed copy is dropped");
+  d.staged.sweep();
+  assert.deepEqual(stagedFiles(q.quoteId), [], "loaded, the sealed copy is dropped once the opening has committed");
   const res = await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(client, agentId) });
   const { skills } = (await res.json()) as { skills: { name: string; source: string; hash: string; state: string; reason: string | null }[] };
   assert.deepEqual(skills.map((s) => [s.name, s.source, s.state]), [["price-notes", "upload", "loaded"], ["crm-notes", "upload", "refused"]]);
@@ -137,6 +138,26 @@ test("what was staged loads when the seat is recorded, is shown to its holder on
   assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(stranger, agentId) })).status, 403, "only the holder reads it");
   assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`)).status, 401);
   assert.deepEqual(((await (await d.request(`/v1/seats/${agentId}/skills`)).json()) as { skills: { name: string }[] }).skills.filter((s) => s.name === "price-notes").length, 1, "the public record shows the loaded skill, as for any upload");
+});
+
+test("what was staged stays sealed until the seat's opening commits, so a rollback loads it on the next try", async () => {
+  const client = await d.client(20_000_000n);
+  const notes = folder(client, "price-notes");
+  const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
+  assert.equal((await stage(q.quoteId, notes.bundle)).status, 201);
+  const agentId = (q.terms as { agentId: string }).agentId;
+  const state = () => (d.store.db.prepare("select state from staged_skills where quote_id = ?").get(q.quoteId) as { state: string }).state;
+  assert.throws(() => d.store.tx(() => {
+    d.staged.load(agentId, q.quoteId);
+    throw new Error("stopped before the commit");
+  }));
+  assert.equal(state(), "staged");
+  d.staged.sweep();
+  assert.deepEqual(stagedFiles(q.quoteId), ["price-notes.sealed"], "the sealed copy is still there");
+  d.staged.load(agentId, q.quoteId);
+  assert.equal(state(), "loaded", "the next try loads it");
+  d.staged.sweep();
+  assert.deepEqual(stagedFiles(q.quoteId), []);
 });
 
 test("what was staged is dropped when the quote lapses unpaid, or when its seat never opens", async () => {
