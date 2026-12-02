@@ -190,6 +190,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const agent = pool.get(request.agentId);
       if (!agent || agent.row.kind !== "seat") throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
       renewable(request.agentId, request.client);
+      // A renewal names the agent's wallet, which a rotation is moving.
+      if (pool.rotating?.(request.agentId)) throw new DeskError(503, "no_agent", "This seat's agent is not free right now. Its renewal can be quoted again in a few minutes; nothing was signed.", 300);
       return agent;
     }
     if (request.product === "seat") {

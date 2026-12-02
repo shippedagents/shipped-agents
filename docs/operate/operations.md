@@ -467,8 +467,8 @@ moves (409 `needs_gas`) and says what is where and what to send:
 Send that ETH from the treasury on that chain and run `ops rotate` again; the ETH moves to the new wallet with the
 rest. The desk also refuses a rotation while the agent has work in flight or a delivered job waiting for its reviewer
 (409 `busy`), and for a retired agent (409 `retired`). From the moment a rotation starts until it is done, the agent
-takes no new work: a quote asked for it meanwhile is answered 503 `no_agent`, and its open quotes, which name the old
-wallet, expire. If a rotation stops partway it answers 502 `rotation_incomplete`; run the same command again and it
+takes no new work: a quote asked for it meanwhile, a seat's renewal included, is answered 503 `no_agent`, and its open
+quotes, which name the old wallet, expire. If a rotation stops partway it answers 502 `rotation_incomplete`; run the same command again and it
 carries on from the step it reached, and until then the agent takes no new work. [Wallet rotation](../release.md#wallet-rotation)
 lists every step.
 
