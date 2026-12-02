@@ -72,8 +72,8 @@ export function exitWithParent(every = 1_000) {
 }
 
 /**
- * Starts anvil on a fork of `upstream` and resolves once it serves on `port`. When the port is taken, or the RPC refuses
- * or does not answer, it rejects with one line, within `seconds` for the RPC, and leaves no anvil running.
+ * Starts anvil on a fork of `upstream` and resolves once it serves on `port`. When the port is taken, or the RPC
+ * refuses or does not answer, it rejects with one line, within `seconds` for the RPC, and leaves no anvil running.
  */
 export async function startFork(bin: string, upstream: string, port: number, { seconds = FORK_START_SECONDS } = {}): Promise<ChildProcess> {
   await portFree(port, "fork");
@@ -100,8 +100,8 @@ export async function startFork(bin: string, upstream: string, port: number, { s
 
 /**
  * Asks the fork every `seconds` for the balance of an address nobody has used, which it has to read from its RPC, and
- * calls `stale` with the answer, once, when the RPC no longer serves the fork's block. A public endpoint keeps a
- * block's state for a few thousand blocks, about ten minutes on Robinhood Chain, so this says so before a hire fails on it.
+ * calls `stale` with the answer, once, when the RPC no longer serves the fork's block. A public endpoint keeps recent
+ * blocks' state only, about ten minutes' worth on Robinhood Chain, so this says so before a hire fails on it.
  */
 export function watchFork(port: number, stale: (answer: string) => void, { seconds = 30 } = {}): () => void {
   const timer = setInterval(async () => {
