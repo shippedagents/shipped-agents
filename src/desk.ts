@@ -106,12 +106,14 @@ export interface DeskDeps {
   run?: { maxSeconds: number; margin: number };
   /** The parts kit agents' figures are drawn from, to tell one order's agent from another's; none without a web build. */
   kit?: () => Kit | null;
+  /** The client's own skills a seat quote names whose files the desk has not been sent. */
+  unstaged?: (quoteId: string) => string[];
 }
 
 /** Said when the body a quote's figure draws is shown by another recorded hire already. */
 const FIGURE_TAKEN = "Another recorded hire already has an agent with this body, and no two recorded hires share one. Nothing was recorded or charged. Draw a new agent for this order and ask again.";
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), kit = () => null }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), kit = () => null, unstaged = () => [] }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -370,7 +372,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** Whether the task holds its agent: a run paid for, or a job funded, and not finished. */
-  const holds = (t: TaskRow) => t.product !== "seat" && (t.state === "working" || (t.state === "opening" && t.product !== "job") || (t.state === "awaiting_funds" && t.funded_at !== null));
+  const holds = (t: TaskRow) => t.product !== "seat" && (t.state === "working" || (t.state === "opening" && t.product !== "job") || (t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null));
 
   /**
    * A job its client never funds still costs the agent the gas to open and close it, so the client's wallet has to hold
@@ -390,7 +392,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
-  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && !bonded(t));
+  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
 
   /**
    * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts
@@ -422,7 +424,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // This job and the agent's funded jobs still waiting for their bond each need the bond and its gas, so accepts at
       // the same moment do not count the same money twice. A job accepted and not funded reserves nothing: the worker
       // posts a bond only when the agent can, and gives up unbonded a funded job it cannot start.
-      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && !bonded(t));
+      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
       const owed = waiting.map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
       const why = short(agent, held, [{ bond, gas: jobGas(terms, row, null, false) }, ...owed]);
       if (why) {
@@ -462,6 +464,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
     } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
     if (row.figure && store.figures.holder(row.figure)) throw new DeskError(409, "figure_taken", FIGURE_TAKEN);
+    // The terms name exactly the files the seat loads, so it is never paid for with some of them missing.
+    const unsent = row.product === "seat" ? unstaged(quoteId) : [];
+    if (unsent.length) {
+      const one = unsent.length === 1;
+      const names = one ? unsent[0] : `${unsent.slice(0, -1).join(", ")} and ${unsent.at(-1)}`;
+      throw new DeskError(409, "skills_not_staged", `The desk has not received the files of ${names}, ${one ? "a skill" : "skills"} of your own this seat's terms name, so nothing was charged. Add ${one ? "it" : "them"} again on the Skills step and ask for the quote again, or send ${one ? "its" : "their"} files before you pay.`);
+    }
     await screened(JSON.parse(row.terms) as Terms);
     return null;
   }
@@ -745,6 +754,29 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     await endEngagement(store.tasks.get(task.id)!);
   }
 
+  /**
+   * Fails a run held past OPENING_HOLD, and says whether it did. An earlier try may have landed its engagement with no
+   * id recorded: the nonce says so, and the id is recorded first so that failing ends it on chain. While the desk still
+   * has a transaction pending, or the chain cannot be read, it does not fail the run, which takes its tries as usual.
+   */
+  async function holdUp(task: TaskRow): Promise<boolean> {
+    if (!task.engagement_id) {
+      const quote = store.quotes.get(task.quote_id)!;
+      const message = messageFromJson(quote.message);
+      try {
+        const [mined, pending] = await Promise.all([reads.getTransactionCount({ address: provider, blockTag: "latest" }), reads.getTransactionCount({ address: provider, blockTag: "pending" })]);
+        if (pending > mined) return false;
+        const id = (await pool.reader.nonceUsed(message.client, message.nonce)) ? await findEngagement(message, quote.terms_hash) : null;
+        if (id !== null) store.tasks.update(task.id, { engagement_id: id.toString() });
+      } catch (error) {
+        log.warn("desk: a held run's engagement could not be read; it takes its tries as usual", { task: task.id, error });
+        return false;
+      }
+    }
+    await failOpening(store.tasks.get(task.id)!, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment, and the agent has other paid work waiting. Ask for a new quote.`);
+    return true;
+  }
+
   /** Moves an opening task as far as it can go now. Transient failures wait and try again; others fail the task. */
   async function advance(task: TaskRow): Promise<TaskRow> {
     if (task.state !== "opening" || busy.has(task.id)) return store.tasks.get(task.id) ?? task;
@@ -839,8 +871,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       },
     });
     for (const task of store.tasks.inState("opening")) {
-      if (task.product === "run" && !busy.has(task.id) && now() - task.created_at > OPENING_HOLD && fundedWaiting(task.agent_id)) await failOpening(task, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment, and the agent has other paid work waiting. Ask for a new quote.`);
-      else if (task.next_at <= now()) await advance(task);
+      if (task.product === "run" && !busy.has(task.id) && now() - task.created_at > OPENING_HOLD && fundedWaiting(task.agent_id) && (await holdUp(task))) continue;
+      if (task.next_at <= now()) await advance(task);
     }
     await outcomes();
     for (const task of store.tasks.unended()) await endEngagement(task);

@@ -543,7 +543,10 @@ test("a paid run still opening ten minutes after its payment is failed while a f
     paidAgo(OPENING_HOLD + 60);
     await d.desk.tick();
     assert.equal(d.store.tasks.get(runTask)!.state, "opening", "no funded job waits, so the run keeps its tries");
-    d.store.tasks.update(jobTask, { funded_at: now });
+    d.store.tasks.update(jobTask, { funded_at: now, job_ended_at: now });
+    await d.desk.tick();
+    assert.equal(d.store.tasks.get(runTask)!.state, "opening", "a funded job that has ended waits for nothing, though its payment stays on record");
+    d.store.tasks.update(jobTask, { job_ended_at: null });
     paidAgo(OPENING_HOLD - 60);
     await d.desk.tick();
     assert.equal(d.store.tasks.get(runTask)!.state, "opening", "inside the hold the run keeps its tries");

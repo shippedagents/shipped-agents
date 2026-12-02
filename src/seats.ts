@@ -344,7 +344,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
         if (error instanceof HttpError) throw new DeskError(error.status, error.code, error.message);
         throw error;
       }
-      const opened = sessions.open(h);
+      const opened = sessions.open(h, body.at);
       return c.json({ ...opened, agentId, wallet: getAddress(h.client as Address), hours: SESSION_HOURS }, 201);
     });
 

@@ -527,10 +527,13 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       return catalog.list().map((l) => ({ product: { id: l.id, name: l.name, version: l.version, site: l.site, owner: l.owner }, skillVersion: l.skill.version, hash: l.skill.hash, dir: dirOf(l.id, l.version) }));
     },
 
-    /** One approved version for the loader, live or earlier, unless the product was withdrawn. */
-    skillAt(id: string, version: number): CatalogSkill | null {
+    /**
+     * One approved version for the loader, live or earlier, unless the product was withdrawn. `agreed` is for terms a
+     * hire already holds: a withdrawal stops new hires, and the version those terms name still loads.
+     */
+    skillAt(id: string, version: number, agreed = false): CatalogSkill | null {
       const p = productRow(id);
-      if (!p || p.live === null) return null;
+      if (!p || (p.live === null && !agreed)) return null;
       const row = one<SubmissionRow>("select * from catalog_submissions where product = ? and version = ? and state = 'approved'", id, version);
       if (!row) return null;
       return { product: { id, name: row.name, version, site: row.site, owner: getAddress(p.owner) }, skillVersion: row.skill_version, hash: row.skill_hash as Hex, dir: dirOf(id, version) };
