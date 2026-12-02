@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import type { Indexer } from "./indexer.ts";
 import type { Mark } from "./marks.ts";
 import { escape, layout, RECORD_HEADERS, REPOSITORY, table } from "./pages.ts";
+import { chainRegistry } from "./chains.ts";
 import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
 import type { Outcome, Store } from "./store.ts";
@@ -157,7 +158,7 @@ const sumBy = (items: { chainId: number; asset: Address; amount: bigint }[]): Am
  * wallets Shipped Agents runs. The desk publishes these; `verify numbers` runs the same function on what it checked on
  * chain and compares.
  */
-export function figures({ hires, jobs, payments, excluded, display }: { hires: readonly Hire[]; jobs: ReadonlyMap<string, JobFacts | null>; payments: readonly Pick<RecordPayment, "kind" | "status" | "label" | "client" | "chainId" | "asset" | "amount">[]; excluded: readonly ShippedWallet[]; display: (amount: Amount) => string }): Figure[] {
+export function figures({ hires, jobs, payments, excluded }: { hires: readonly Hire[]; jobs: ReadonlyMap<string, JobFacts | null>; payments: readonly Pick<RecordPayment, "kind" | "status" | "label" | "client" | "chainId" | "asset" | "amount">[]; excluded: readonly ShippedWallet[] }): Figure[] {
   const shipped = new Set(excluded.map((w) => lower(w.address)));
   const outside = (h: Hire) => !shipped.has(lower(h.client)) && !(h.payment && shipped.has(lower(h.payment.payer)));
   const paid = hires.filter(outside).map((h) => ({ hire: h, kept: keptOf(h, h.job ? (jobs.get(h.job.id) ?? null) : null) })).filter((x) => x.kept > 0n);
@@ -181,7 +182,7 @@ export function figures({ hires, jobs, payments, excluded, display }: { hires: r
   const settled = payments.filter((p) => p.kind === "payment" && p.status === "settled");
   const byLabel = (mark: Mark) => sumBy(settled.filter((p) => p.label === mark && (mark !== "earned" || !(p.client && shipped.has(lower(p.client))))).map((p) => ({ chainId: p.chainId, asset: p.asset, amount: BigInt(p.amount) })));
   const labels = { earned: byLabel("earned"), commissioned: byLabel("commissioned") };
-  const amounts = (list: Amount[]) => (list.length ? list.map(display).join("; ") : "None yet");
+  const amounts = (list: Amount[]) => (list.length ? list.map(amountText).join("; ") : "None yet");
   const of = (n: number, whole: number, noun: string, pct: number | null) => (whole === 0 ? `None yet: no ${noun}` : `${n} of ${whole} ${noun} (${pct}%)`);
 
   return [
@@ -308,7 +309,7 @@ export interface NumbersDocument {
  * The public numbers, recomputed at most once a minute. `jobOf` reads the jobs' outcomes from Shipped's registry, so
  * the job figures come from the chain.
  */
-export function numbers({ config, hires, record, excluded, jobOf, agents, desk, till, display, now = () => Math.floor(Date.now() / 1000), ttl = 60 }: {
+export function numbers({ config, hires, record, excluded, jobOf, agents, desk, till, now = () => Math.floor(Date.now() / 1000), ttl = 60 }: {
   config: Config;
   hires: () => Hire[];
   record: Pick<PublicRecord, "syncAll" | "allPayments">;
@@ -317,7 +318,6 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
   agents: () => string[];
   desk: Address;
   till: Address | null;
-  display: (amount: Amount) => string;
   now?: () => number;
   ttl?: number;
 }) {
@@ -337,7 +337,7 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
       fromBlock: config.registryFromBlock.toString(),
       providers: [desk],
       till,
-      figures: figures({ hires: list, jobs, payments: record.allPayments(), excluded: wallets, display }),
+      figures: figures({ hires: list, jobs, payments: record.allPayments(), excluded: wallets }),
       excluded: wallets,
       ledgers: agents().map((agentId) => ({ agentId, export: `/agents/${agentId}/ledger.jsonl`, checkpoints: `/agents/${agentId}/checkpoints.json` })),
       hires: "/numbers/hires.json",
@@ -365,10 +365,14 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
 
 export type Numbers = ReturnType<typeof numbers>;
 
-/** Amounts in the units of the desk's asset rules, or as base units of the asset when no rule names it. */
-export const displayFor = (config: Pick<Config, "caps">) => (a: Amount) => {
-  const rule = config.caps.find((r) => r.chainId === a.chainId && lower(r.asset) === lower(a.asset));
-  return rule ? format(BigInt(a.amount), rule) : `${a.amount} units of ${a.asset} on chain ${a.chainId}`;
+/** The tokens of the built-in chains, by address: numbers.json and `verify numbers` write amounts from this one table. */
+const UNITS = new Map([...chainRegistry({}).chains.values()].flatMap((c) => c.assets.map((a) => [lower(a.address), a] as const)));
+export const unitOf = (asset: string) => UNITS.get(lower(asset));
+
+/** An amount as numbers.json writes it: in a built-in token's units, or in base units of any other token. */
+export const amountText = (a: Amount) => {
+  const unit = unitOf(a.asset);
+  return unit ? format(BigInt(a.amount), unit) : `${a.amount} units of ${a.asset} on chain ${a.chainId}`;
 };
 
 const dateTime = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000Z", " UTC").replace("T", " ");

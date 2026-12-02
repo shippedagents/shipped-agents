@@ -20,7 +20,7 @@ import { books as openBooks, type Books } from "../src/ledger.ts";
 import { deskVerifier } from "../src/mcp.ts";
 import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts, type NumbersDocument } from "../src/numbers.ts";
 import { mountRecord, pages } from "../src/pages.ts";
-import { format, policyOf } from "../src/policy.ts";
+import { policyOf } from "../src/policy.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { EXIT, ledgerReport, main, verifyAgent, verifyLedger, verifyNumbers, type Verification } from "../src/verify.ts";
 import { world, type World } from "./anvil.ts";
@@ -154,7 +154,7 @@ before(async () => {
   const site = pages({ config, reads: w.reads, store, index, recordOf: shippedRecords({ fetch: (async () => Promise.reject(new Error("off"))) as unknown as typeof fetch }), books: ledgers, record, products: [], desk: w.accounts.desk.address, verifyQuote: async () => ({ ok: true, status: "UpToDate", advisories: [] }) });
   app = new Hono();
   mountRecord(app, { site, record });
-  mountNumbers(app, numbers({ config, hires: () => hires, record, excluded: shippedWallets({ config, store, index, desk: w.accounts.desk.address, till: till.address }), jobOf, agents: () => store.agents.list().map((a) => a.agent_id), desk: w.accounts.desk.address, till: till.address, display: (a) => format(BigInt(a.amount), rule), ttl: 0 }));
+  mountNumbers(app, numbers({ config, hires: () => hires, record, excluded: shippedWallets({ config, store, index, desk: w.accounts.desk.address, till: till.address }), jobOf, agents: () => store.agents.list().map((a) => a.agent_id), desk: w.accounts.desk.address, till: till.address, ttl: 0 }));
 });
 
 after(() => {
@@ -551,10 +551,10 @@ test("verify numbers lists a published figure it does not compute, and compares 
   assert.ok(doubled.failures.includes("figure_fees"), "a second, different figure under a known id is compared too");
 });
 
-test("verify numbers compares the text the page shows for each figure with the text its value reads as", async () => {
+test("verify numbers compares the display text numbers.json gives for each figure with the text its value reads as", async () => {
   const inflated = await numbersRun(rewrite((doc) => (doc.figures.find((f) => f.id === "fees")!.display = "82,000,000 USDG")));
   assert.ok(inflated.failures.includes("figure_fees"), inflated.report);
-  assert.match(inflated.checks.find((c) => c.name === "figure_fees")!.detail, /^Fees from wallets Shipped Agents does not run: the page shows "82,000,000 USDG", and the published figure reads "(82 USDG|None yet)"\.$/);
+  assert.match(inflated.checks.find((c) => c.name === "figure_fees")!.detail, /^Fees from wallets Shipped Agents does not run: numbers.json gives the text "82,000,000 USDG", and the published value reads "(82 USDG|None yet)"\.$/);
   const count = await numbersRun(rewrite((doc) => (doc.figures.find((f) => f.id === "paying_hirers")!.display = "200")));
   assert.ok(count.failures.includes("figure_paying_hirers"), count.report);
 });

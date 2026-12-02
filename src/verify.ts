@@ -4,8 +4,8 @@ import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback,
 import { z } from "zod";
 import { canonical } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
-import { connect, USDG } from "./chain.ts";
-import { chainRegistry, USDC_BASE } from "./chains.ts";
+import { connect } from "./chain.ts";
+import { chainRegistry } from "./chains.ts";
 import { brokenAt, checkCheckpoint, parseExport, type Checkpoint, type PublicEntry } from "./checkpoints.ts";
 import { CLI } from "./cli-name.ts";
 import type { Kind } from "./ledger.ts";
@@ -13,7 +13,7 @@ import { checkEvidence, CollateralError, verifyQuote as verifyQuoteOnline, type 
 import { metadataSetEvent, ranges, reasonOf } from "./indexer.ts";
 import { MARKS, type Mark } from "./marks.ts";
 import { DOCUMENT_LIMITS, fetchDocument } from "./net.ts";
-import { deedJobs, figures, type Amount, type Hire, type JobFacts, type JobOf, type NumbersDocument, type ShippedWallet } from "./numbers.ts";
+import { deedJobs, figures, unitOf, type Amount, type Hire, type JobFacts, type JobOf, type NumbersDocument, type ShippedWallet } from "./numbers.ts";
 import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
@@ -597,15 +597,9 @@ function totalsOf(settled: LedgerVerification["settled"], label: Mark): Amount[]
   });
 }
 
-const UNITS: Record<string, { symbol: string; decimals: number }> = { [USDG.toLowerCase()]: { symbol: "USDG", decimals: 6 }, [USDC_BASE.toLowerCase()]: { symbol: "USDC", decimals: 6 }, [zeroAddress]: { symbol: "ETH", decimals: 18 } };
-const amountText = (a: Amount) => {
-  const unit = UNITS[a.asset.toLowerCase()];
+const ledgerAmount = (a: Amount) => {
+  const unit = unitOf(a.asset);
   return `${unit ? format(BigInt(a.amount), unit) : `${a.amount} units of ${a.asset}`} on chain ${a.chainId}`;
-};
-/** An amount as the desk's /numbers page writes it (src/numbers.ts displayFor), so the page's text can be compared. */
-const shownAmount = (a: Amount) => {
-  const unit = UNITS[a.asset.toLowerCase()];
-  return unit ? format(BigInt(a.amount), unit) : `${a.amount} units of ${a.asset} on chain ${a.chainId}`;
 };
 
 export function ledgerReport(v: LedgerVerification): string {
@@ -623,7 +617,7 @@ export function ledgerReport(v: LedgerVerification): string {
     for (const p of v.payments) out.push(`  ${p.ok ? "ok  " : "FAIL"}  #${String(p.seq).padEnd(5)} ${(p.label ?? p.kind).padEnd(13)} ${p.amount.padStart(14)}  ${p.payee}  ${p.tx}`);
   }
   out.push("", "Totals of settled purchases, by label (never added together)");
-  for (const label of MARKS) out.push(`  ${label.padEnd(13)} ${v.totals[label].length ? v.totals[label].map(amountText).join("; ") : "none"}`);
+  for (const label of MARKS) out.push(`  ${label.padEnd(13)} ${v.totals[label].length ? v.totals[label].map(ledgerAmount).join("; ") : "none"}`);
   if (v.warnings.length) out.push("", ...v.warnings.map((w) => `Warning: ${w}`));
   out.push("", verdictLine(v));
   return out.join("\n");
@@ -851,18 +845,14 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   if (added.length) warnings.push(`The published list of Shipped's wallets leaves out ${added.map((w) => w.address).join(", ")}; they are left out of the recomputed figures too.`);
   const excluded = [...doc.excluded, ...added];
 
-  const recomputed = figures({ hires: confirmed, jobs, payments: settled, excluded, display: shownAmount });
+  const recomputed = figures({ hires: confirmed, jobs, payments: settled, excluded });
   for (const mine of recomputed) {
     const theirs = doc.figures.filter((f) => f.id === mine.id);
     const wrong = theirs.find((f) => canonical(f.value) !== canonical(mine.value));
-    // The desk writes an asset this verifier has no units for with the units its own settings give, so that text is
-    // listed as not compared rather than failed.
-    const comparable = !/ units of 0x/.test(mine.display);
     const misshown = wrong ? undefined : theirs.find((f) => f.display !== mine.display);
-    const ok = theirs.length > 0 && !wrong && (!misshown || !comparable);
+    const ok = theirs.length > 0 && !wrong && !misshown;
     results.push({ id: mine.id, title: mine.title, published: theirs[0]?.value ?? null, recomputed: mine.value, display: theirs[0]?.display ?? "", ok });
-    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs[0]!.display}` : misshown ? `${mine.title}: the page shows "${misshown.display}", and the published figure reads "${mine.display}".` : `${mine.title}: published ${canonical((wrong ?? theirs[0])?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
-    if (ok && misshown) unchecked.push({ name: `figure_${mine.id}_text`, ok: false, detail: `${mine.title}: the page shows "${misshown.display}", in an asset this verifier has no units for, so the text was not compared.` });
+    add(`figure_${mine.id}`, ok, ok ? `${mine.title}: ${theirs[0]!.display}` : misshown ? `${mine.title}: numbers.json gives the text "${misshown.display}", and the published value reads "${mine.display}".` : `${mine.title}: published ${canonical((wrong ?? theirs[0])?.value ?? null)}, recomputed ${canonical(mine.value)}.`);
   }
   // The page shows every published figure, so one this verifier does not compute is listed, never passed over.
   for (const f of doc.figures.filter((f) => !recomputed.some((mine) => mine.id === f.id))) unchecked.push({ name: `figure_${f.id}`, ok: false, detail: `${f.title}: the desk publishes ${canonical(f.value)}, and this verifier does not compute that figure.` });
