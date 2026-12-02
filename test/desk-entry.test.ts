@@ -9,6 +9,7 @@ import { openDesk, webRpc } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { ROUTES } from "../src/openapi.ts";
+import { chainProbes } from "../src/server.ts";
 import { world, type World } from "./anvil.ts";
 
 // The local chain is the only one this desk reaches.
@@ -121,6 +122,16 @@ test("/ready reports the indexer's lag against a fresh head", async () => {
   assert.deepEqual(await indexer(), { ok: true, detail: "20 blocks behind the head." });
   await mine(5);
   assert.deepEqual(await indexer(), { ok: true, detail: "25 blocks behind the head." });
+});
+
+test("/ready says the RPC is the fault when it does not answer, on the RPC's check and the registry's", async () => {
+  const live = chainProbes(w.reads, w.registry);
+  assert.equal((await live.rpc()).ok, true);
+  assert.deepEqual(await live.registry(), { ok: true, detail: w.registry });
+  const down = () => Promise.reject(new Error("HTTP request failed: fetch failed"));
+  const dead = chainProbes({ getBlockNumber: down, getCode: down } as never, w.registry);
+  assert.deepEqual(await dead.rpc(), { ok: false, detail: "The desk could not read the chain: its RPC did not answer within five seconds, or answered with an error. Check SA_RPC_URL and the endpoint." });
+  assert.deepEqual(await dead.registry(), { ok: false, detail: "The Engagement Registry could not be read, because the RPC did not answer." });
 });
 
 test("/ready names the kinds of what needs a person once the alerts pass has run", async () => {
