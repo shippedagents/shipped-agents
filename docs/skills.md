@@ -268,6 +268,7 @@ YAML parse error, a link, a host or a secret the files mention), and the check t
 | `front-matter-name-markup` | Problem | The name holds no tags. |
 | `front-matter-description-length` | Problem | The description is at most 1024 characters. |
 | `front-matter-description-markup` | Problem | The description holds no tags. |
+| `template-unedited` | Warning | The description is the skill's own, no longer the template's. |
 | `front-matter-field-type` | Problem | license and compatibility are one line of text. |
 | `front-matter-field-length` | Problem | license and compatibility are 1 to 500 characters. |
 | `front-matter-metadata-shape` | Problem | metadata is a set of key: value lines. |

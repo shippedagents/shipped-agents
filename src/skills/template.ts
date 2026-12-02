@@ -1,14 +1,18 @@
 // The two files a new skill starts from. `skills init` writes them to a folder, and the web app offers them for
 // download, so both start from the same text.
 
+const DESCRIPTION = ["Say what this skill does and when an agent should use it, in one or two sentences.", "Agents read this line to decide whether the skill fits the brief."];
+
+/** The description the template starts with, as SKILL.md's front matter reads: the checker warns while it is unchanged. */
+export const TEMPLATE_DESCRIPTION = DESCRIPTION.join(" ");
+
 /** SKILL.md as `skills init` writes it, for a skill named `name`. */
 export function skillMd(name: string) {
   const title = name.split("-").map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ");
   return `---
 name: ${name}
 description: >-
-  Say what this skill does and when an agent should use it, in one or two sentences.
-  Agents read this line to decide whether the skill fits the brief.
+  ${DESCRIPTION.join("\n  ")}
 compatibility: Written for Shipped Agents. List the hosts it calls and what it may spend.
 ---
 

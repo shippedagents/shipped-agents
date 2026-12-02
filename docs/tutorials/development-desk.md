@@ -103,6 +103,8 @@ differs from the one shown whenever the web app has changed since this page was 
 
 Point the script at the public RPC and at your anvil, and start it with `--keep` so it stays up after its checks.
 `FORK_PORT` is the fork's port, and the desk takes the next one: 8641 and 8642, the pair every page of these docs uses.
+When another program already holds either port, the script stops before it starts anything and says which port; pick
+another `FORK_PORT` and run it again.
 
 ```sh
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com

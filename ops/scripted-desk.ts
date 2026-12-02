@@ -29,7 +29,7 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { anvilBin, forkFailed, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkFailed, portFree, startFork, watchFork } from "./anvil.ts";
 import { deskLog, scriptedWork } from "./scripted.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -71,6 +71,8 @@ async function ownFork() {
 
   const bin = anvilBin();
   step(bin.line);
+  exitWithParent();
+  await portFree(port + 1, "desk");
   const anvil = await startFork(bin.path, upstream, port);
   const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-scripted-"));
   process.on("exit", () => {

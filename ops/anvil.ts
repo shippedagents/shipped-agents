@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { scrub } from "../src/log.ts";
@@ -41,11 +42,41 @@ export function forkTrouble(text: string): string | null {
   return null;
 }
 
+/** Whether something already takes connections on 127.0.0.1 at `port`, where the scripts' requests would reach it. */
+function taken(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
+/** Stops a fork script before it starts anything on a port another program holds. */
+export async function portFree(port: number, what: "fork" | "desk"): Promise<void> {
+  if (await taken(port)) throw new ForkError(`Port ${port} is in use by another program, so the ${what} cannot start on it. Set FORK_PORT to a free port: the fork takes that port and the desk the next one.`);
+}
+
 /**
- * Starts anvil on a fork of `upstream` and resolves once it serves on `port`. When the RPC refuses or does not answer,
- * it rejects with one line from `forkTrouble` within `seconds`, and leaves no anvil running.
+ * Ends this script through its exit handlers, which stop the fork and the desk, when the terminal closes or the
+ * process that started it goes away, as `npm run` does when it is killed.
+ */
+export function exitWithParent(every = 1_000) {
+  const parent = process.ppid;
+  process.once("SIGHUP", () => process.exit(129));
+  setInterval(() => {
+    if (process.ppid !== parent) process.exit(129);
+  }, every).unref();
+}
+
+/**
+ * Starts anvil on a fork of `upstream` and resolves once it serves on `port`. When the port is taken, or the RPC refuses
+ * or does not answer, it rejects with one line, within `seconds` for the RPC, and leaves no anvil running.
  */
 export async function startFork(bin: string, upstream: string, port: number, { seconds = FORK_START_SECONDS } = {}): Promise<ChildProcess> {
+  await portFree(port, "fork");
   const anvil = spawn(bin, ["--fork-url", upstream, "--port", String(port), "--chain-id", "4663", "--retries", "20", "--timeout", "60000", "--auto-impersonate", "--silent"], { stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   let closed = false;

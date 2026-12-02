@@ -5,6 +5,7 @@ import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import { MANIFEST, parseManifest, RUNTIME_TOOLS, skillNameProblem, type Manifest } from "./manifest.ts";
 import type { Rule } from "./rules.ts";
+import { TEMPLATE_DESCRIPTION } from "./template.ts";
 import { frontMatter, YamlError, type Value } from "./yaml.ts";
 
 export { MANIFEST, type Manifest } from "./manifest.ts";
@@ -175,6 +176,7 @@ function readMeta(fields: Record<string, Value>, problems: Problem[], warnings: 
   if (description) {
     if (description.length > 1024) problem("front-matter-description-length", `The description is at most 1024 characters. This one is ${description.length}.`, "description");
     if (XML_TAG.test(description)) problem("front-matter-description-markup", "The description cannot contain tags such as <b> or </skill>. Describe the skill in plain words.", "description");
+    if (description === TEMPLATE_DESCRIPTION) warn("template-unedited", "The description is still the template's. Say what this skill does and when an agent should use it: agents pick skills by this line.", "description");
   }
 
   const optional = (field: string, max: number): string | null => {

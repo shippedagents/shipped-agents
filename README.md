@@ -134,7 +134,8 @@ It does not protect:
 
 ## Quickstart
 
-You need Node 24 and [Foundry](https://getfoundry.sh). The unit tests start a local anvil and need nothing else; the
+You need Node 24, which `.nvmrc` names for nvm (`npm ci` stops at once on an older Node), and
+[Foundry](https://getfoundry.sh). The unit tests start a local anvil and need nothing else; the
 web app's browser tests also need the Chromium build `playwright-core` expects (`npx playwright-core install chromium`),
 and skip without it.
 
