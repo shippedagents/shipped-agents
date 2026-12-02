@@ -61,10 +61,13 @@ test("the job timing settings are bounded, and each message names its setting", 
   for (const value of ["3599", "2592001"]) assert.throws(load({ SA_REVIEW_WINDOW: value }), /^Error: SA_REVIEW_WINDOW is a whole number from 3600 to 2592000\.$/, value);
   assert.throws(load({ SA_DEADLINE_MARGIN_SECONDS: "3600", SA_MIN_WORK_SECONDS: "7200" }), /^Error: SA_DEADLINE_MARGIN_SECONDS is a whole number from 60 to 3599\.$/);
   assert.throws(load({ SA_MIN_WORK_SECONDS: "604801" }), /^Error: SA_MIN_WORK_SECONDS is a whole number from 1 to 604800\.$/);
-  assert.throws(load({ SA_MIN_WORK_SECONDS: "900" }), /^Error: SA_MIN_WORK_SECONDS has to be at least SA_DEADLINE_MARGIN_SECONDS plus SA_FUND_BY_GRACE_SECONDS plus 300 seconds, 1260 here/, "as before");
+  assert.throws(load({ SA_MIN_WORK_SECONDS: "900" }), /^Error: SA_MIN_WORK_SECONDS is 900, and it has to be at least 1260: SA_DEADLINE_MARGIN_SECONDS \(900\) plus SA_FUND_BY_GRACE_SECONDS \(60\) plus 300 seconds/, "as before");
   // A payment seen at the end of the grace has the bond posted then: the least work time leaves a run after it.
-  assert.throws(load({ SA_DEADLINE_MARGIN_SECONDS: "3000", SA_MIN_WORK_SECONDS: "3001", SA_FUND_BY_GRACE_SECONDS: "600" }), /^Error: SA_MIN_WORK_SECONDS has to be at least SA_DEADLINE_MARGIN_SECONDS plus SA_FUND_BY_GRACE_SECONDS plus 300 seconds, 3900 here, so a job funded at the last moment still leaves its agent time to work\.$/);
+  assert.throws(load({ SA_DEADLINE_MARGIN_SECONDS: "3000", SA_MIN_WORK_SECONDS: "3001", SA_FUND_BY_GRACE_SECONDS: "600" }), /^Error: SA_MIN_WORK_SECONDS is 3001, and it has to be at least 3900: SA_DEADLINE_MARGIN_SECONDS \(3000\) plus SA_FUND_BY_GRACE_SECONDS \(600\) plus 300 seconds, so a job funded at the last moment still leaves its agent time to work\.$/);
   assert.equal(load({ SA_DEADLINE_MARGIN_SECONDS: "3000", SA_MIN_WORK_SECONDS: "3900", SA_FUND_BY_GRACE_SECONDS: "600" })().minWorkSeconds, 3_900);
+  // Every margin the setting allows boots with the default least work time, which rises to meet it.
+  assert.equal(load({ SA_DEADLINE_MARGIN_SECONDS: "3599" })().minWorkSeconds, 3_959);
+  assert.equal(load({ SA_DEADLINE_MARGIN_SECONDS: "1620" })().minWorkSeconds, 1_980);
   assert.throws(() => workerSettings({ SA_TASK_MAX_SECONDS: "86401" }), /^Error: SA_TASK_MAX_SECONDS is a whole number from 300 to 86400\.$/);
   assert.throws(() => workerSettings({ SA_DEADLINE_MARGIN_SECONDS: "3600" }), /^Error: SA_DEADLINE_MARGIN_SECONDS is a whole number from 60 to 3599\.$/);
   assert.deepEqual([workerSettings({}).maxSeconds, workerSettings({}).margin], [7_200, 900], "the defaults are unchanged");
