@@ -122,6 +122,9 @@ test("a desk that names another desk's address gets nothing signed that could be
   assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8643"), false);
   assert.equal(sameDesk("https://desk.test", "http://desk.test"), false);
   assert.equal(sameDesk("https://desk.test", "https://desk.test.evil.example"), false);
+  assert.equal(sameDesk("https://gw.example/desk-b", "https://gw.example/desk-a"), false, "two desks behind one gateway are two desks");
+  assert.equal(sameDesk("https://gw.example/desk-a/", "https://gw.example/desk-a"), true);
+  assert.equal(sameDesk("https://gw.example/desk-a", "https://gw.example"), false);
 });
 
 test("shows the confirm callback what will be signed and paid, and stops when it says no", async () => {
