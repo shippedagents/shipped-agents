@@ -105,7 +105,7 @@ export const ROUTES: Route[] = [
   {
     method: "get",
     path: "/v1/figures/:seed",
-    summary: "Whether the agent a build drew is still free. A figure is a draft's id and a parts kit version, and draws a body (a build and seven parts). Once a hire is recorded with a body, no other order gets an agent with that body: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its body; one whose engagement is on the record keeps it, refunded or not.",
+    summary: "Whether the drawing of an order's agent is still free. A figure names that drawing: the build's id, which seeds it, and the parts kit version it is drawn from. Once a hire is recorded with a drawing, no other order gets an agent with that look: a quote whose figure draws it is refused with figure_taken. A hire whose engagement was never recorded frees its drawing; one whose engagement is on the record keeps it, refunded or not. The drawing changes nothing about the work, the price or the agent named in the terms.",
     tag: "hire",
     params: { seed: uuid },
     query: z.strictObject({ kit: z.coerce.number().int().min(1).describe("The parts kit version the figure is drawn at. A desk's versions are issued in /web/kit/kit.json, the newest as version, and a refusal names them.") }),

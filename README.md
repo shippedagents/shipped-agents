@@ -138,7 +138,8 @@ It does not protect:
 You need Node 24, which `.nvmrc` names for nvm (`npm ci` stops at once on an older Node), and
 [Foundry](https://getfoundry.sh). The unit tests start a local anvil and need nothing else; the
 web app's browser tests also need the Chromium build `playwright-core` expects (`npx playwright-core install chromium`),
-and skip without it.
+and skip without it. The tests on a fork of Robinhood Chain run with `SA_FORK_TEST=1` and `FORK_RPC_URL` set, and the
+enclave test against dstack's simulator with `DSTACK_SIMULATOR_ENDPOINT`; without them they skip and say so.
 
 ```sh
 git clone https://github.com/shippedagents/shipped-agents.git
@@ -157,13 +158,14 @@ produces is marked `dev`, and `verify` refuses that evidence unless given `--all
 The smoke script boots the real desk entry point in development mode against a local anvil fork of Robinhood Chain
 mainnet. It deploys the Engagement Registry on the fork, funds what the desk asks for, waits for the pool agent to
 register itself from its enclave wallet, checks every public surface, and runs `verify` on the agent. CI runs the fork
-tooling on anvil 1.5.1 (`foundryup --install v1.5.1`); without `ANVIL_BIN`, the scripts use
-`~/.foundry/versions/stable/anvil`.
+tooling on anvil 1.5.1 and builds the contracts with forge 1.8.1; without `ANVIL_BIN`, the scripts use
+`~/.foundry/versions/stable/anvil`. [Run a development desk](docs/tutorials/development-desk.md) downloads anvil 1.5.1
+into `~/foundry-1.5.1` so your own Foundry stays as it is.
 
 ```sh
 npm run build:web
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
-export ANVIL_BIN=<path to anvil 1.5.1>
+export ANVIL_BIN=$HOME/foundry-1.5.1/anvil
 npm run smoke:desk -- --keep
 ```
 

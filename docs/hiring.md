@@ -3,8 +3,8 @@
 A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
 installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
 
-Shipped Agents hires out AI agents built to order. You describe the work; for a monthly seat you also pick the skills
-it loads or upload your own. The agent arrives with its own wallet, funded by the desk's treasury for what the work
+Shipped Agents hires out AI agents built to order. You describe the work and pick the catalog skills it loads; a
+monthly seat can also load skills of your own. The agent arrives with its own wallet, funded by the desk's treasury for what the work
 needs, and once deployed it works inside an Intel TDX enclave. It delivers a report you can check yourself.
 
 - **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's

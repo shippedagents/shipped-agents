@@ -253,7 +253,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `declined` | … Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `figure_unknown` | Varies. | `POST /v1/quotes` |
+| `figure_unknown` | This desk draws agents from parts kit …, not version …. Ask again with a figure it can draw, or with none. (and 1 more) | `POST /v1/quotes` |
 | `refused` | The product was not queued: …. …: … (and 1 more) | `/v1/catalog` |
 | `skill_refused` | The skill was not installed: 1 problem. (and 2 more) | `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 

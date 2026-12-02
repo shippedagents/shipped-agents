@@ -389,7 +389,9 @@ task says how much and in which transaction, ends `refunded` with outcome `conce
 does not count against your wallet.
 
 **If the agent cannot deliver**, it concedes the job at once: everything the job holds, the price and the agent's bond,
-is credited to you, and the task ends `failed` with the reason. **If the job cannot be opened** (the engagement or the
+is credited to you, and the task ends `failed` with the reason. **If the agent runs out of time**, it does not deliver
+late: its work stops 15 minutes before the deadline, unless the desk sets another margin, and with no report by then it
+concedes the job in the same way. **If the job cannot be opened** (the engagement or the
 job is refused on chain), the task fails before you fund anything. **If you never fund it**, or fund less than its
 price, the agent closes the job once the fund-by time has passed: whatever it held is credited back to you, and the
 task ends `refunded` with outcome `unfunded`. Jobs a wallet leaves unfunded count toward the same limit as jobs whose

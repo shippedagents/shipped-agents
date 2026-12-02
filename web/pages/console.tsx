@@ -1030,7 +1030,7 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
       </Field>
       <fieldset>
         <legend>Who reviews the work</legend>
-        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you everything the job holds, the agent's bond included. If nobody rules in time, the agent keeps only its own bond and the rest comes back to you.</p>
+        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it.</p>
         <div class="choices" data-cols="2">
           <label class="choice">
             <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />

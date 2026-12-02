@@ -967,7 +967,7 @@ test("over stdio it starts from its environment, lists the writes only with a ke
         assert.doesNotMatch(instructions, new RegExp(key.slice(2)));
         assert.ok(!`${instructions} ${JSON.stringify(tools)}`.includes(folder), "the agent is never told where the limits are kept");
         assert.equal(refusal((await mcp.callTool({ name: "get_registry", arguments: {} })) as Result), "chain_unavailable: Robinhood Chain did not answer. Try again shortly, or set SHIPPED_AGENTS_RPC to another endpoint.");
-        if (writes) assert.equal(logged, `npm run mcp:jobs: counting what ${privateKeyToAccount(key).address} moves in ${file}\n`, "the user finds it on the host's log");
+        if (writes) assert.equal(logged, `The jobs MCP server: counting what ${privateKeyToAccount(key).address} moves in ${file}\n`, "the user finds it on the host's log");
       } finally {
         await mcp.close();
       }
@@ -996,7 +996,7 @@ test("when it cannot start, it says which setting is wrong, and that a keystore 
     ] as const) {
       const out = start(env);
       assert.equal(out.status, 1, JSON.stringify(env));
-      assert.equal(out.stderr, `npm run mcp:jobs could not start: ${said}\n`);
+      assert.equal(out.stderr, `The jobs MCP server could not start: ${said}\n`);
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });

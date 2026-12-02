@@ -134,3 +134,9 @@ test("both example skills pass the checker without a warning", () => {
   assert.deepEqual(connected.mcp.map((m) => [m.name, m.secret, m.tools]), [["crm", "CRM_MCP_TOKEN", ["search_contacts", "get_contact"]]]);
   assert.deepEqual(connected.secrets, ["CRM_API_KEY", "CRM_MCP_TOKEN"]);
 });
+
+test("a mistyped skills command is named, with where to read the right ones", async (t) => {
+  const io = capture(t);
+  assert.equal(await skillsMain(["chek", "."]), 2);
+  assert.equal(io.err(), "There is no skills command chek. Run npm run cli -- skills --help.");
+});
