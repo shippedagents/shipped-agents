@@ -2864,7 +2864,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991,
-              "description": "The parts kit version the figure is drawn at."
+              "description": "The parts kit version the figure is drawn at. A desk's versions are issued in /web/kit/kit.json, the newest as version, and a refusal names them."
             }
           }
         ],
@@ -2899,7 +2899,7 @@
             }
           },
           "404": {
-            "description": "This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued.",
+            "description": "This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued. detail names the versions it draws from.",
             "content": {
               "application/json": {
                 "schema": {

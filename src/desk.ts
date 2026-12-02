@@ -242,6 +242,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return body;
   }
 
+  /** The parts kit versions this desk draws agents from, or null without a kit. */
+  const figureKits = () => kit()?.issued ?? null;
+
   /** Whether a recorded hire holds the agent `figure` draws; null when this desk cannot draw it. */
   function figureTaken(figure: FigureRef): boolean | null {
     const k = kit();
@@ -953,7 +956,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, figureTaken, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, quote, figureKits, figureTaken, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

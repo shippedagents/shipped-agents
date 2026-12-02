@@ -180,7 +180,7 @@ Whether the agent a build drew is still free. A figure is a draft's id and a par
 Answers:
 
 - `200` Taken by a recorded hire, or free. Fields: `seed`, `kit`, `taken`.
-- `404` This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued.
+- `404` This desk cannot draw that figure: not a lowercase UUID, or a kit version it never issued. detail names the versions it draws from.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

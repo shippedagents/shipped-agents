@@ -928,8 +928,9 @@ it("the console draws the order's agent: an empty place first, then each part as
   await context.close();
 });
 
-it("an agent another order hired is never drawn again: a link to it draws a new one, and a quote refused for it is asked again with a new one", async () => {
-  const TAKEN = "This agent has already been hired, so a new one was built for this order.";
+it("an agent another order hired is never drawn again: a link to it draws a new one, a quote refused for it is asked again with a new one, and a signature refused for it says so at the button", async () => {
+  const TAKEN = "Another order already has an agent with this look, so yours got a new one. Your brief, skills and terms are unchanged.";
+  const UNUSED = "Your first signature was not used: another order took that look first, and nothing was charged. Sign this quote for the same brief, skills and terms with a new look.";
   const hireVia = async (seed: string) => {
     const client = await world.client(10_000_000n);
     const reviewer = await world.client();
@@ -958,6 +959,17 @@ it("an agent another order hired is never drawn again: a link to it draws a new 
   assert.notEqual(terms.figure.seed, drawn, "the quote was asked again for a new agent");
   assert.equal(terms.figure.seed, await seedOf(mine.page));
   await mine.page.getByText(TAKEN).waitFor();
+  assert.equal(await mine.page.getByText(UNUSED).count(), 0, "no signature was refused yet");
+
+  // Taken between this quote and its signature: the desk records nothing, and the next quote says why it is asked for.
+  const quoted = await seedOf(mine.page);
+  await hireVia(quoted);
+  await reviewAndSign(mine.page);
+  const review = mine.page.locator("#step-review-body");
+  await review.getByRole("status").filter({ hasText: UNUSED }).waitFor({ timeout: 20_000 });
+  await review.getByRole("button", { name: "Review what you sign" }).waitFor();
+  assert.notEqual(await seedOf(mine.page), quoted, "a new agent for the new quote");
+  assert.ok(!world.store.tasks.forQuote(quoteId), "nothing was recorded for the refused signature");
   assert.deepEqual([...problems, ...mine.problems], []);
   await mine.context.close();
   await context.close();

@@ -176,7 +176,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `figure_unknown` | This desk cannot draw that figure. Give the seed as a lowercase UUID and kit as a parts kit version it holds. | `GET /v1/figures/{seed}` |
+| `figure_unknown` | This desk cannot draw that figure. Give the seed as a lowercase UUID and kit as a parts kit version it draws from: …. (and 1 more) | `GET /v1/figures/{seed}` |
 | `no_inbox` | No inbox is configured. | `POST /v1/inbound/email` |
 | `no_payment` | That task has no x402 payment. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
