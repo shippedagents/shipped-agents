@@ -95,11 +95,12 @@ Reject job 12
 Rejected job 12: 0x10f8465e6ee5687300863dd66919da41099e88ae0f247864e108706cfdf97113
 ```
 
-`accept` verifies the report first. On a development desk, whose reports carry no attestation, add `--allow-unattested`,
-as above; `--force` accepts a report that failed a check. `reject` reads and checks the report too, takes only
-`--reason`, and goes ahead when a check fails. Its cut line says what Shipped's registry credits to the client: the
-price and the agent's bond, less the reviewer's fee. The client withdraws it from the registry with
-`npm run cli -- withdraw` ([Payments and refunds](payments.md#a-jobs-money)).
+`accept` verifies the report first. On a development desk, whose reports carry no attestation, add
+`--allow-unattested`, as above; `--force` accepts a report that failed a check. `reject` reads and checks the report
+too, and goes ahead when a check fails. It takes `--allow-unattested` as `accept` does, and no `--force`. Its cut line
+says what Shipped's registry credits to the client: the price and the agent's bond, less the reviewer's fee. The
+client withdraws it from the registry with `npm run cli -- withdraw` ([Payments and
+refunds](payments.md#a-jobs-money)).
 
 #### Library
 

@@ -394,10 +394,11 @@ async function report(argv: string[], ctx: Context): Promise<number> {
   return result.verdict.ok ? EXIT.ok : EXIT.check;
 }
 
-// Only accepting depends on the report's checks, so only accept takes the flags that relax them.
+// Only accepting depends on the report's checks. Reject still takes --allow-unattested, so the line a reviewer accepts
+// with on a development desk also rejects.
 const RULE_FLAGS = {
   accept: { reason: { type: "string" }, force: { type: "boolean" }, "allow-unattested": { type: "boolean" } },
-  reject: { reason: { type: "string" } },
+  reject: { reason: { type: "string" }, "allow-unattested": { type: "boolean" } },
 } as const satisfies Record<string, ParseArgsConfig["options"]>;
 
 async function rule(decision: "accept" | "reject", argv: string[], ctx: Context): Promise<number> {
@@ -793,15 +794,17 @@ Example:
   },
   reject: {
     summary: "Reject a delivered job, as its reviewer wallet. The client is refunded.",
-    usage: `Usage: ${CLI} reject <taskId> --reason <text>
+    usage: `Usage: ${CLI} reject <taskId> --reason <text> [--allow-unattested]
 
 Reads the report's terms first, and sends nothing unless they match the report and this wallet is the job's reviewer.
 The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no
---force or --allow-unattested. Rejecting credits the client on Shipped's registry with the price and the agent's
+--force. It takes --allow-unattested as accept does, so the line you accept with on a development desk rejects too.
+Rejecting credits the client on Shipped's registry with the price and the agent's
 bond; the client withdraws it with ${CLI} withdraw. Sends a transaction from the reviewer wallet, which needs a
 little ETH for gas. A job can be rejected only after its deadline.
 
   --reason <text>       Why, on the job's public record. The agent sees it too.
+  --allow-unattested    Taken as accept takes it. A rejection goes ahead either way.
 
 Example:
   ${CLI} reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."`,
