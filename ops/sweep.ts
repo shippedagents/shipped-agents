@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
@@ -258,7 +258,8 @@ const reportMarkdown = (product: Product, report: Report) =>
   [`# ${product.name}`, "", `Docs: ${product.docsUrl}`, "", "## Summary", "", report.deliverable.summary, "", "## Report", "", report.deliverable.body, "", "## Stuck", "", ...(report.deliverable.stuck.length ? report.deliverable.stuck.map((s) => `- ${s}`) : ["Nothing."]), "", "## Payments", "", ...(report.deliverable.payments.length ? report.deliverable.payments.map((p) => `- ${p.amount} to ${p.to} on chain ${p.chainId}: ${p.status}`) : ["None."]), ""].join("\n");
 
 async function main() {
-  const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "boolean", default: false } } });
+  const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "boolean", default: false }, again: { type: "string", multiple: true } } });
+  const again = new Set(values.again ?? []);
   const key = process.env.SA_ANTHROPIC_API_KEY;
   if (!key) throw new Error("Set SA_ANTHROPIC_API_KEY for the command, from the key the owner named.");
   if (values.pay) throw new Error("Real payment is the second phase and is not built yet: run without --pay.");
@@ -288,6 +289,11 @@ async function main() {
         say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
         break;
       }
+      // A product runs once per model and build: a record already there is kept, and a re-run after a harness fault
+      // is asked for by name and kept beside the first.
+      const recordFile = join(out, model, `${product.id}.record.json`);
+      if (existsSync(recordFile) && !again.has(product.id)) continue;
+      if (existsSync(recordFile)) for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.first${ext}`));
       if (!product.planted && !((await robotsAllow(product.docsUrl)) && (await robotsAllow(product.firstCall.url)))) {
         say(`Skipped ${product.id}: its robots.txt asks general clients to stay off the docs or the call.`);
         continue;
