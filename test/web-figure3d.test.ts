@@ -91,6 +91,9 @@ it("reduced motion holds one view still, and without it the figure turns", async
     const { page, problems, context } = await world.open({ figure: true, motion, width: 1024, height: 720 });
     await fillJob(page);
     await drawn(page);
+    // Held still, the figure is compared once it is whole: built a part at a time, it changes until then, for seconds
+    // where WebGL is drawn in software. Turning, it differs from frame to frame whether whole or not.
+    if (motion === "reduce") await page.locator(".figure3d[data-whole=true]").waitFor({ timeout: 60_000 });
     await page.waitForTimeout(2_500);
     const first = await shot(page);
     await page.waitForTimeout(1_000);
