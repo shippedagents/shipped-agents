@@ -391,6 +391,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     if (task.state !== "awaiting_funds") {
       hire.jobId = task.jobId;
+      if (hire.funded || ["working", "delivered", "paid"].includes(task.state)) onProgress?.({ step: "funded", detail: `Job ${task.jobId} is already funded.`, hire, task });
       return { hire, task };
     }
     const fund = task.fund ?? (() => {

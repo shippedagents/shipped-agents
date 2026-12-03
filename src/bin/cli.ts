@@ -245,8 +245,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const save = saver(io);
   const print = progressPrinter(io, save);
   let funded = false;
+  // Only a run that sent the funding says it funded the job; a resumed one hears from the client that it already is.
+  let funding = false;
   const onProgress = (p: Progress) => {
     if (p.step === "funded") funded = true;
+    if (p.step === "funding") funding = true;
     print(p);
   };
   let request: QuoteInput;
@@ -308,7 +311,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.json) json(io, { hire: result.hire, task });
   else {
     io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${formatUsdg(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
-    if (result.hire.funded) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
+    if (result.hire.funded && funding) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
     printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
   }
   return EXIT.ok;

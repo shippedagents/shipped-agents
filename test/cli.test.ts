@@ -100,6 +100,10 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.doesNotMatch(t.text(), new RegExp(clientKey.slice(2)), "the key is never printed");
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
+  const again = terminal(clientKey);
+  assert.equal(await again.run(["hire", "job", "--resume", readdirSync(join(home, "hires"))[0]!.replace(/\.json$/, ""), "--yes"]), EXIT.ok, again.text());
+  assert.match(again.text(), /^Job \d+ is already funded\.$/m, "a resumed hire says the job is funded");
+  assert.doesNotMatch(again.text(), /Funded job/, "and does not read as a second funding");
 
   // The desk notes the payment once it sees it land; the task stays awaiting_funds until the agent's bond.
   if (h.store.tasks.get(taskId)!.funded_at === null) h.store.tasks.update(taskId, { funded_at: Math.floor(Date.now() / 1000) });
