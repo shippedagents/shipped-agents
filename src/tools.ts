@@ -361,8 +361,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       now,
     });
     // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
-    const asked = bought.offers.map((o) => `${describe(o)} to ${o.payTo} (scheme ${o.scheme}, network ${o.network}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
-    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked });
+    const asked = bought.offers.map((o) => `${describe(o)} to ${o.payTo} (scheme ${o.scheme}, network ${o.network}, asset ${o.asset}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    // A payment waiting for funds still came back a 402: what it asked and what it said go with the wait.
+    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked, ...(bought.answer ? { answer: await answerOf(bought.answer) } : {}) });
     // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
     const res = bought.res ?? bought.answer ?? null;
     if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
@@ -372,6 +373,11 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       const status = book.status(bought.entry.seq);
       paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail };
     }
+    return { ...(await answerOf(res)), paid, refused: bought.refused, ...(asked.length ? { asked } : {}) };
+  }
+
+  /** A response as the model reads it: text in full up to the cut, an HTML page lean, anything else by its size. */
+  async function answerOf(res: Response) {
     const type = res.headers.get("content-type");
     const bytes = new Uint8Array(await res.arrayBuffer());
     const textual = !type || TEXTUAL.test(type);
@@ -384,9 +390,6 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       body: text === null ? null : text.slice(0, MAX_TEXT),
       ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
       truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
-      paid,
-      refused: bought.refused,
-      ...(asked.length ? { asked } : {}),
     };
   }
 

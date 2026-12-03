@@ -58,7 +58,10 @@ test("an x402 purchase none of whose offers the wallet can cover waits for funds
   assert.equal(shop.seen.length, 0, "nothing was signed");
   assert.deepEqual(book.payments(), [], "nothing counts against the caps");
   // What the 402 asked, payee included, so the report can say it: beside the detail, whole however many offers it made.
-  assert.deepEqual(output(result).asked, [`0.85 USDG on Robinhood Chain to ${seller} (scheme exact, network eip155:4663, authorization valid up to 300 s)`, `0.9 USDC on Base to ${seller} (scheme exact, network eip155:8453, authorization valid up to 300 s)`]);
+  assert.deepEqual(output(result).asked, [`0.85 USDG on Robinhood Chain to ${seller} (scheme exact, network eip155:4663, asset ${USDG}, authorization valid up to 300 s)`, `0.9 USDC on Base to ${seller} (scheme exact, network eip155:8453, asset ${USDC_BASE}, authorization valid up to 300 s)`]);
+  // And what the 402 said, as the seller sent it.
+  const said = output(result).answer as { status: number; contentType: string; body: string };
+  assert.deepEqual([said.status, said.contentType, JSON.parse(said.body).error], [402, "application/json", "payment_required"]);
   const many = mockSeller([offer({ amount: "850000" }), ...Array.from({ length: 6 }, (_, i) => baseOffer({ amount: String(900_000 + i) }))]);
   const crowded = await context({ ...paysBoth }, { ...both, seller: many, chains: [{ id: BASE, balance: 200_000n }], homeBalance: 150_000n }).call("http_request", ask);
   assert.equal((output(crowded).asked as string[]).length, 7);
