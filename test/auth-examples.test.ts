@@ -51,4 +51,13 @@ test("the documented cast and curl examples sign what the desk checks, through a
   assert.deepEqual([report.format, report.deliverable?.taskId], ["shipped-agents/report/v1", id], "the desk accepted the read proof");
   const hires = JSON.parse(await run(signing[1]!, { SHIPPED_AGENTS_KEY: key, SHIPPED_AGENTS_URL: reached })) as { error?: string };
   assert.equal(hires.error, undefined, JSON.stringify(hires));
+
+  // A client built before the Desk line signs the read proof without it. The changelog states what the desk answers.
+  const at = Math.floor(Date.now() / 1000);
+  const old = await fetch(`${reached}/v1/tasks/${id}/report`, { headers: { "x-wallet": client.address, "x-wallet-at": String(at), "x-wallet-signature": await client.signMessage({ message: `Shipped Agents\nRead task ${id}\nAt ${at}` }) } });
+  const refused = `${old.status} ${((await old.json()) as { error: string }).error}`;
+  assert.equal(refused, "401 bad_signature");
+  const changelog = readFileSync(join(import.meta.dirname, "..", "CHANGELOG.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(changelog.includes(`refuses a message without it with \`${refused}\`. A client built before this change`), "the changelog says how a client from before the Desk line is refused");
+  assert.ok(changelog.includes("(docs/reference/authentication.md)"), "and where the formats to sign are");
 });
