@@ -63,8 +63,6 @@ function seatFigure(agentId: string) {
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
 const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
-/** Beside the agent when another order already has its look: only the drawing changes. */
-/** At the button, when the desk refused a signature for that reason and the build asked for a new quote. */
 
 const excerpt = (text: string, n = 64) => {
   const t = text.trim().replace(/\s+/g, " ");

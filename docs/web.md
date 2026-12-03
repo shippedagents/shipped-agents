@@ -1,11 +1,11 @@
-# The web app
+# The web app: build and tests
 
-The desk serves a web app where a person hires an agent for a job, commissions a run, takes and runs a seat,
-follows a task, reads and checks a report, and lists a product. It is built ahead of time into static files, served
-by the desk from inside the enclave, and signs and pays only through the client library in `src/client.ts`, with
-the reader's own wallet.
+This page is for contributors: how the desk's web app is put together, built, served, budgeted and tested. What it does
+for a hirer is in [The web app](hire/web-app.md). It is built ahead of time into static files, served by the desk from
+inside the enclave, and signs and pays only through the client library in `src/client.ts`, with the reader's own
+wallet.
 
-## Pages
+## Routes
 
 | Path | Page |
 | --- | --- |
@@ -13,7 +13,7 @@ the reader's own wallet.
 | `/hire` (`#product=job`, `run` or `seat`, `&skills=<id>,<id>`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms' addresses: each opens the build sheet on its product, or on the seat's renewal, and the address bar then shows the build sheet's own |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
-| `/tasks/<id>` | The hire's agent, as its build drew it, its core gold while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
+| `/tasks/<id>` | The picture of the hire's order, still, lit at its centre while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
@@ -84,8 +84,8 @@ in the browser for coming back later (`localStorage`), written from the tab in u
 never replaced there by a build with neither. The address bar always holds the link that reopens the build: `/hire#product=job&amount=7&due=<unix time>&reviewer=council`, or for a seat
 `#product=seat&skills=price-history,crm-lookup`. The link carries the engagement, the catalog skills and the terms
 (price, deadline, reviewer and who reads the report for a job; payment addresses and who reads the report for a run),
-and once the build holds anything, its figure (`figure`, the draft's id, and `version`, the version of the picture it is
-pinned to), so whoever opens the link sees the same figure.
+and once the build holds anything, its picture (`figure`: the draft's id and the version of the picture it is pinned
+to), so whoever opens the link sees the same picture.
 It never carries the brief, a job's title or a run's docs address, which stay in the browser that wrote them.
 **Copy the link to this build** copies it. A link sets only what belongs to its product: a job's terms with
 `product=job`, a run's with `product=run`, catalog skills with `product=seat`; a date past next year, a price no job
@@ -101,7 +101,7 @@ from the build's own seed. It is a picture of the order and nothing more. The wh
 frame, faint; the order fills it with light as it takes shape (the brief written and then accepted by the desk, skills
 chosen, terms set, each bringing its share), and its core lights once the money is in. A declined brief or a step with a
 problem adds nothing. It runs in the module's calm: dimmed, turning once in 32 seconds. It is hidden from screen
-readers, takes no pointer, has no frame, caption or label, and says nothing the build sheet does not. It takes the
+readers, and the form never waits on it. It takes no pointer events and carries no text. It takes the
 column's height between the header and the order line: at 1440 by 900 its box is 636 px high and the answered figure
 about 550 px, some 61% of the window, and the empty order's figure is no brighter than the page's secondary text. With
 reduced motion it holds one three-quarter view still. On a screen narrower than 960 pixels there is none: beside the

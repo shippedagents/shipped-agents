@@ -66,6 +66,7 @@ export const SECTIONS = [
       { source: "docs/hire/reports.md", slug: "hire/reports", kind: "How-to", label: "Read and verify a report" },
       { source: "docs/hire/privacy.md", slug: "hire/privacy", kind: "Explanation", label: "Who can read what" },
       { source: "docs/hire/payments.md", slug: "hire/payments", kind: "Explanation", label: "Payments and refunds" },
+      { source: "docs/hire/web-app.md", slug: "hire/web-app", kind: "How-to", label: "The web app" },
       { source: "docs/hire/troubleshooting.md", slug: "hire/troubleshooting", kind: "How-to", label: "When something fails" },
     ],
   },
@@ -124,7 +125,7 @@ export const SECTIONS = [
       { source: "docs/reference/configuration.md", slug: "operate/configuration", kind: "Reference", label: "Configuration" },
       { source: "docs/operate/operations.md", slug: "operate/operations", kind: "How-to", label: "Operate a desk" },
       { source: "docs/release.md", slug: "operate/release", kind: "How-to", label: "Releasing" },
-      { source: "docs/web.md", slug: "operate/web-app", kind: "Reference", label: "The web app" },
+      { source: "docs/web.md", slug: "operate/web-app", kind: "Reference", label: "The web app: build and tests" },
     ],
   },
   {

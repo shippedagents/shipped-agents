@@ -317,7 +317,7 @@ curl -s http://127.0.0.1:8642/web/settings.json
 ```
 
 A remote `SA_RPC_URL` is never handed to the page, since it can carry a key; on chain 4663 the page then reads
-Robinhood Chain's public endpoints. [The web app](../web.md) covers the build and the headers.
+Robinhood Chain's public endpoints. [The web app: build and tests](../web.md) covers the build and the headers.
 
 ### The data folder
 

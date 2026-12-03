@@ -48,7 +48,7 @@ All notable changes to this project are recorded here. The format follows
   catalog version and hash. A skill that needs a secret is refused on a job, since only a seat holds secrets.
 - The hiring console and the task page show a job's fund-by time and the wait for the agent's bond, offer the earliest
   deadline a busy agent can take, and explain a job its agent gave up.
-- The hiring console draws the agent an order builds, and the task page and the agent's record show it.
+- The hiring console shows a picture of the order as it takes shape, and the task page shows the same picture.
 - The jobs MCP server reads every job and bond on Shipped's job registry and, with a key and a spend limit the user
   sets, opens, funds and runs jobs. It runs from a checkout with `npm run mcp:jobs`.
 - Rotating an agent's wallet moves its tokens and ETH on every chain it pays on.
@@ -130,6 +130,6 @@ All notable changes to this project are recorded here. The format follows
 
 ### Removed
 
-- The rule that two hires may not show the same picture of their agent. The desk no longer refuses a quote, an accept
+- The rule that two hires may not show the same picture. The desk no longer refuses a quote, an accept
   or a payment over a picture, and the build never asks for a second signature because of one. `GET /v1/figures/:seed`
   and the `figure_taken` and `figure_unknown` codes are gone.

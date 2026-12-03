@@ -75,7 +75,7 @@ reference](../products/connectors.md) has the rules.
 The desk serves its web app with a content security policy that allows scripts, styles and fonts from the desk only,
 no inline script and no `eval`, and no other site may frame it. Images in a report are never loaded by the page. The build is
 reproducible byte for byte, and its manifest's tree hash is in the image, so anyone can rebuild it from the release's
-commit and compare. [The web app](../web.md) lists every header.
+commit and compare. [The web app: build and tests](../web.md) lists every header.
 
 ## The contracts
 
