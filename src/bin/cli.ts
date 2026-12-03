@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { getAddress, isAddress, type Address } from "viem";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, describeState, OverLimit, ShippedError, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { formatUsdg, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -74,8 +74,10 @@ async function clientFor(values: Values, { io, overrides }: Context, { needsWall
   const till = str(values, "till") ?? env.SHIPPED_AGENTS_TILL;
   const max = str(values, "max");
   const publicUrl = env.SHIPPED_AGENTS_PUBLIC_URL;
+  const desk = str(values, "desk") ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK;
+  if (!URL.canParse(desk) || !/^https?:$/.test(new URL(desk).protocol)) throw new Usage(`${str(values, "desk") ? "--desk" : "SHIPPED_AGENTS_URL"} is the desk's address, such as ${DEFAULT_DESK}.`);
   return createClient({
-    desk: str(values, "desk") ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK,
+    desk,
     ...(publicUrl ? { publicUrl } : {}),
     ...(wallet ? { wallet } : {}),
     ...(rpc ? { rpc } : {}),
@@ -996,6 +998,11 @@ export async function main(argv: string[], io: Io = processIo(), overrides: Part
     if (error instanceof Usage) {
       io.err(`${error.message}\n\nRun ${CLI} ${name} --help for its flags and an example.`);
       return EXIT.usage;
+    }
+    if (error instanceof Unreachable && error.why) {
+      const from = argv.some((a) => a === "--desk" || a.startsWith("--desk=")) ? "from --desk" : io.env.SHIPPED_AGENTS_URL ? "from SHIPPED_AGENTS_URL" : "the default";
+      io.err(`The desk at ${error.desk} (${from}) ${error.why}. Name the desk with --desk <url> or SHIPPED_AGENTS_URL${error.why.startsWith("did not answer") ? ", or try again: a repeated request is safe" : ""}.`);
+      return exitFor(error);
     }
     if (error instanceof ShippedError) {
       io.err(error.message);

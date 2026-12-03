@@ -430,7 +430,12 @@ export function createClient(options: ClientOptions = {}) {
       hire.funded = sent.tx.hash;
     } catch (error) {
       refund();
-      throw error;
+      // A second run of the same hire, as from another terminal, can fund the job first; the SDK then reports a send
+      // it cannot name as an unreachable chain. The job on chain says what happened.
+      const after = await job("fund", (j) => j.get(jobId), { jobId }).catch(() => null);
+      if (!after || !(agreement.bondAfterFunding ? BigInt(after.escrow) >= price : after.funded)) throw error;
+      onProgress?.({ step: "funded", detail: `Job ${fund.jobId} was funded by another run while this one was sending, so this run funded nothing.`, hire });
+      return { hire, task: await getTask(hire.taskId, signal) };
     }
     onProgress?.({ step: "funded", detail: agreement.bondAfterFunding ? `Funded job ${fund.jobId}: ${hire.funded}. The agent posts its bond once it sees your payment, usually within a minute.` : `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
     return { hire, task: await getTask(hire.taskId, signal) };

@@ -80,6 +80,30 @@ function terminal(key: Hex | null, { answers = [] as string[], interactive = fal
 
 const taskIn = (text: string) => /Task\s+([0-9a-f-]{36})/.exec(text)![1]!;
 
+test("a desk address that is wrong says what is wrong with it, where it came from and how to name another", async () => {
+  let calls = 0;
+  const failing = (code: string) => (async () => {
+    calls++;
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+  }) as typeof fetch;
+  const bare = terminal(null, { fetch: failing("ENOTFOUND") });
+  bare.io.env = { ...bare.io.env, SHIPPED_AGENTS_URL: undefined };
+  assert.equal(await bare.run(["agents"]), EXIT.refused, bare.text());
+  assert.equal(bare.text(), "The desk at https://desk.shippedagents.com (the default) could not be reached: no host is named desk.shippedagents.com. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.");
+  assert.equal(calls, 1, "a name that does not resolve is not tried again");
+  const closed = terminal(null, { fetch: failing("ECONNREFUSED") });
+  assert.equal(await closed.run(["agents", "--desk", "http://127.0.0.1:9"]), EXIT.refused);
+  assert.equal(closed.text(), "The desk at http://127.0.0.1:9 (from --desk) could not be reached: nothing answers at 127.0.0.1:9. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.");
+  calls = 0;
+  const word = terminal(null, { fetch: failing("ENOTFOUND") });
+  assert.equal(await word.run(["agents", "--desk", "foo"]), EXIT.usage);
+  assert.match(word.text(), /^--desk is the desk's address, such as https:\/\/desk\.shippedagents\.com\./);
+  assert.equal(calls, 0, "nothing is asked of an address that is not one");
+  const rpc = terminal(null, { fetch: (async () => new Response("not found", { status: 404 })) as typeof fetch });
+  assert.equal(await rpc.run(["agents", "--desk", "http://127.0.0.1:8641"]), EXIT.refused);
+  assert.equal(rpc.text(), "http://127.0.0.1:8641 answered 404 without a desk's explanation. Check that it is the address of a Shipped Agents desk.");
+});
+
 test("hire job with flags, then the reviewer reads, verifies and accepts the report", async () => {
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();

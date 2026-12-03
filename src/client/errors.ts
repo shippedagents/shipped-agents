@@ -29,8 +29,14 @@ export class DeskRefusal extends ShippedError {
 /** Too many requests: wait `retryAfter` seconds. */
 export class RateLimited extends DeskRefusal {}
 
-/** The desk could not be reached, or kept answering that it is restarting, after every retry. */
-export class Unreachable extends ShippedError {}
+/**
+ * The desk could not be reached, or kept answering that it is restarting, after every retry. `desk` is the address
+ * tried and `why` what happened there, for a caller that words it with where the address came from.
+ */
+export class Unreachable extends ShippedError {
+  desk = "";
+  why = "";
+}
 
 /** The quote ran out, or is too close to running out to sign. Ask for a new one; nothing was charged. */
 export class QuoteExpired extends ShippedError {}

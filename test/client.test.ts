@@ -14,7 +14,7 @@ const jobOf = (client: Address, extra: Record<string, unknown> = {}) => ({ produ
 const runOf = (client: Address) => ({ product: "run" as const, client, docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck." });
 const seatOf = (client: Address) => ({ product: "seat" as const, client, brief: "Answer our partner inbox and keep notes on every thread." });
 
-function fakeJobs({ funded = false, priceIn = false, problems = [] as { code: string; message: string }[], owed = 0n, fails = {} as Record<string, CallsError> } = {}) {
+function fakeJobs({ funded = false, priceIn = false, problems = [] as { code: string; message: string }[], owed = 0n, fails = {} as Record<string, CallsError>, race = false } = {}) {
   const calls: string[] = [];
   let isFunded = funded;
   let held = owed;
@@ -26,7 +26,11 @@ function fakeJobs({ funded = false, priceIn = false, problems = [] as { code: st
         return { ok: problems.length === 0, problems };
       },
       fund: async (id: string, agreement: { amount: bigint }, { maxFund }: { maxFund: bigint }) => {
-        if (fails.fund) throw fails.fund;
+        if (fails.fund) {
+          // Another run's funding lands first, and this one's send fails.
+          if (race) isFunded = true;
+          throw fails.fund;
+        }
         calls.push(`fund ${id} ${agreement.amount} ${maxFund}`);
         isFunded = true;
         return { id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: agreement.amount.toString() };
@@ -300,6 +304,18 @@ test("a job is never funded after the time its terms give for funding it", async
   assert.ok(error instanceof ShippedError && error.code === "too_late", String(error));
   assert.equal(error.message, `Job 77 had to be funded by ${new Date(fundBy * 1000).toISOString().replace("T", " ").replace(".000Z", "Z")} for the agent to take it, and that time has passed. Nothing was funded. Ask for a new quote.`);
   assert.deepEqual(late.calls, [], "nothing checked, nothing funded");
+});
+
+test("a job another run funds while this one sends is reported funded, not as a chain that did not answer", async () => {
+  const raced = fakeJobs({ race: true, fails: { fund: new CallsError("Robinhood Chain did not answer.", "rpc_unavailable") } });
+  const { client, signer } = setup({ jobs: raced.jobs });
+  const said: string[] = [];
+  const { hire } = await client.hireJob(jobOf(signer.address), { onProgress: (p) => said.push(p.detail) });
+  assert.equal(said.at(-1), "Job 77 was funded by another run while this one was sending, so this run funded nothing.");
+  assert.equal(hire.funded, null);
+
+  const down = setup({ jobs: fakeJobs({ fails: { fund: new CallsError("Robinhood Chain did not answer.", "rpc_unavailable") } }).jobs });
+  await assert.rejects(down.client.hireJob(jobOf(down.signer.address)), (e: unknown) => e instanceof ShippedError && e.code === "chain_unavailable", "a job nobody funded still says the chain did not answer");
 });
 
 test("a job already funded on chain is not funded again", async () => {
