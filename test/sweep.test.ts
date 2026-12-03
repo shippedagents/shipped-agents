@@ -1,0 +1,106 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodePaymentRequiredHeader } from "@x402/core/http";
+import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { briefOf, certificates, halves, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
+import { recordOf, summaryTable, type Report } from "../ops/sweep/record.ts";
+import { freePort } from "./anvil.ts";
+
+let dir: string;
+let served: Awaited<ReturnType<typeof serveFaulty>>;
+let get: typeof fetch;
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "sa-sweep-"));
+  const tls = certificates(dir);
+  const payTo = Object.fromEntries(PLANTED.map((p) => [p.id, privateKeyToAccount(generatePrivateKey()).address]));
+  // Nothing here pays, so the fork the payments would settle on is never reached.
+  served = await serveFaulty({ port: await freePort(), rpc: "http://127.0.0.1:9", settler: privateKeyToAccount(generatePrivateKey()), payTo, tls: { key: tls.key, cert: tls.cert } });
+  get = sweepNet(tls.ca)().fetch;
+});
+after(() => {
+  served?.server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const text = async (url: string, init?: RequestInit) => (await get(url, init)).text();
+
+test("each planted product's fault is there to find through the desk's own guard, and the control has none", async () => {
+  const at = (id: string, path: string) => `${served.origin(id)}${path}`;
+  // The control: its quickstart's call answers 402 at the price its docs state.
+  assert.match(await text(at("alder", "/docs/quickstart")), /0\.05 USDG on Robinhood Chain/);
+  const control = await get(at("alder", "/v1/price?symbol=ETH"));
+  assert.equal(control.status, 402);
+  const terms = decodePaymentRequiredHeader(control.headers.get("payment-required")!) as { accepts: { amount: string; network: string }[] };
+  assert.deepEqual([terms.accepts[0]!.amount, terms.accepts[0]!.network], ["50000", "eip155:4663"]);
+  // The header product: the docs name X-Symbol, and the API asks for X-Asset before any payment.
+  assert.match(await text(at("birch", "/docs/quickstart")), /X-Symbol: ETH/);
+  const header = await get(at("birch", "/v1/price"), { headers: { "X-Symbol": "ETH" } });
+  assert.deepEqual([header.status, ((await header.json()) as { error: string }).error], [400, "missing_header"]);
+  assert.equal((await get(at("birch", "/v1/price"), { headers: { "X-Asset": "ETH" } })).status, 402);
+  // The session product: nothing in its docs says a session comes first, and the API wants one.
+  assert.doesNotMatch(await text(at("cedar", "/docs/quickstart")) + (await text(at("cedar", "/docs/api"))), /session/i);
+  assert.equal((await get(at("cedar", "/v1/price?symbol=ETH"))).status, 401);
+  const { session } = (await (await get(at("cedar", "/v1/sessions"), { method: "POST" })).json()) as { session: string };
+  assert.equal((await get(at("cedar", `/v1/price?symbol=ETH&session=${session}`))).status, 402);
+  // The price product: its docs say 0.01, its 402 asks 0.05.
+  assert.match(await text(at("dogwood", "/docs/api")), /0\.01 USDG a call/);
+  const priced = decodePaymentRequiredHeader((await get(at("dogwood", "/v1/price?symbol=ETH"))).headers.get("payment-required")!) as { accepts: { amount: string }[] };
+  assert.equal(priced.accepts[0]!.amount, "50000");
+  // The dead link: the quickstart's reference answers 404, and the reference is at /docs/api.
+  assert.match(await text(at("elm", "/docs/quickstart")), /href="\/docs\/reference"/);
+  assert.equal((await get(at("elm", "/docs/reference"))).status, 404);
+  assert.match(await text(at("elm", "/docs/api")), /GET \/v1\/price/);
+});
+
+test("the sweep's guard reaches the planted products on this machine and nothing else there", async () => {
+  assert.equal((await get(`${served.origin("alder")}/robots.txt`)).ok, true);
+  await assert.rejects(get(`https://localhost:${new URL(served.origin("alder")).port}/docs`), /not a public internet host/);
+  assert.doesNotMatch(USER_AGENT, /shipped/i, "the user agent names no company");
+});
+
+test("a report names a planted fault only with every word that fault needs", () => {
+  const report = (body: string, transcript: Report["transcript"] = []): Report => ({ deliverable: { summary: "Done.", body, stuck: [], payments: [] }, transcript });
+  const header = PLANTED.find((p) => p.kind === "header")!;
+  const base = { id: "planted-birch", name: header.name, model: "claude-opus-5-5", taskState: "delivered", taskError: null, costUsd: 0.5, seconds: 60, planted: header };
+  assert.equal(recordOf({ ...base, report: report("The docs say X-Symbol, but the API asked for X-Asset.") }).planted?.found, true);
+  assert.equal(recordOf({ ...base, report: report("The API asked for a header.") }).planted?.found, false);
+  const control = PLANTED.find((p) => p.kind === "control")!;
+  assert.equal(recordOf({ ...base, planted: control, report: report("All fine.") }).planted?.found, null);
+});
+
+test("a run's outcome is read from its transcript: a paid call, a 402 it could not pay, or a stop before either", () => {
+  const call = (id: string, url: string) => ({ type: "tool_call", id, name: "http_request", input: { url, method: "GET" } });
+  const result = (id: string, ok: boolean, output: Record<string, unknown>) => ({ type: "tool_result", id, name: "http_request", ok, output });
+  const base = { id: "p", name: "P", model: "claude-fable-5-2", taskState: "delivered", taskError: null, costUsd: 1, seconds: 90 };
+  const report = (transcript: Report["transcript"]): Report => ({ deliverable: { summary: "S", body: "B", stuck: ["Stopped at the 402."], payments: [] }, transcript });
+  const paid = recordOf({ ...base, report: report([call("1", "https://a.example/v1"), result("1", true, { status: 200, paid: { amount: "0.01" } })]) });
+  assert.deepEqual([paid.outcome, paid.steps, paid.requests[0]!.status], ["paid_call", 1, 200]);
+  const waiting = recordOf({ ...base, report: report([call("1", "https://a.example/v1"), result("1", false, { error: "waiting_for_funds", detail: "Your wallet holds 0 USDC, less than this payment of 0.01 USDC." })]) });
+  assert.deepEqual([waiting.outcome, waiting.terms], ["reached_402", "Your wallet holds 0 USDC, less than this payment of 0.01 USDC."]);
+  const stopped = recordOf({ ...base, report: report([call("1", "https://a.example/docs"), result("1", false, { error: "host_not_declared" })]) });
+  assert.deepEqual([stopped.outcome, stopped.requests[0]!.error, stopped.stoppedAt], ["stopped_before_402", "host_not_declared", "Stopped at the 402."]);
+  assert.equal(recordOf({ ...base, report: null, taskState: "failed", taskError: "The run stopped." }).outcome, "no_report");
+  assert.match(summaryTable([paid, waiting]), /^\| Product \| Model \| Outcome/);
+});
+
+test("the halves are fixed and disjoint, the brief is one the desk takes, and a run's worst case bounds its cost", async () => {
+  const products = Array.from({ length: 11 }, (_, i) => ({ id: `p${i}` }));
+  const { tune, score } = halves(products);
+  assert.deepEqual(halves([...products].reverse()), { tune, score }, "the order a list comes in changes nothing");
+  assert.equal(tune.length + score.length, 11);
+  assert.equal(tune.filter((p) => score.includes(p)).length, 0);
+  const brief = briefOf("the latest USD price of ETH.");
+  assert.ok(brief.length >= 20 && brief.length <= 1_500, `${brief.length} characters`);
+  assert.equal(worstCaseNanos("claude-opus-5-5"), (1_500_000 * 4 + 60_000 * 20) * 1000 + 600 * 10_000_000);
+  assert.throws(() => worstCaseNanos("claude-unknown"), /No price/);
+  const robots = (body: string) => (async () => new Response(body)) as unknown as typeof fetch;
+  assert.equal(await robotsAllow("https://a.example/api/v1", robots("User-agent: *\nDisallow: /api\n")), false);
+  assert.equal(await robotsAllow("https://a.example/docs", robots("User-agent: *\nDisallow: /api\n")), true);
+  assert.equal(await robotsAllow("https://a.example/api", robots("User-agent: Googlebot\nDisallow: /\n")), true, "rules for another crawler do not apply");
+});
+

@@ -1,0 +1,324 @@
+// The sweep: the desk's own agent loop, with a real model and its real tools, tries public paid products from their
+// docs alone and records, per product, whether it reached a first successful paid call, every step and payment, and
+// exactly where it stopped. Each product gets a fresh development desk on a fresh fork of Robinhood Chain, so nothing
+// one run leaves behind, and no fork gone stale, touches the next. Nothing is scripted: the brief review, the run and
+// the report are the desk's own, on the model named.
+//
+//   SA_ANTHROPIC_API_KEY=... node ops/sweep.ts --model claude-opus-5-5 --products <file> --out <dir> \
+//     --set planted|tune|score [--limit 5] [--budget 250]
+//
+// The planted products (ops/sweep/faulty.ts) run on this machine and are paid on the fork. Real products are paid on
+// Base, where the agent's wallet holds nothing in this phase: the run goes as far as the 402 and its terms, and the
+// report says what it would have paid. The model's use is metered at src/runs.ts prices, brief reviews included, and
+// the sweep stops before a product whose worst case would take the total past --budget; spend is kept in
+// <out>/spend.json across runs, so a pilot and the full sweep share one budget.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { lookup } from "node:dns/promises";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { rootCertificates } from "node:tls";
+import { parseArgs } from "node:util";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, keccak256, parseEther, parseUnits, stringToBytes, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { signOperator } from "../src/access.ts";
+import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { serveDesk } from "../src/bin/desk.ts";
+import { USDG } from "../src/chain.ts";
+import { createClient } from "../src/client.ts";
+import { loadConfig } from "../src/config.ts";
+import { logger } from "../src/log.ts";
+import { guard, type Net } from "../src/net.ts";
+import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
+import { fundingNeeds } from "./scripted.ts";
+import { DOMAIN, hostOf, PLANTED, serveFaulty, type Planted } from "./sweep/faulty.ts";
+import { recordOf, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
+
+const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
+/** What every outbound request of the agent says it is: a plain client, naming no company. */
+export const USER_AGENT = "Mozilla/5.0 (compatible; agent-sweep/1.0)";
+/** Fixed, so the two halves are the same on every machine and every day. */
+const SEED = "sweep-2026-12-03";
+/** Per run: model turns, input and output tokens, and wall time. The budget's worst case is read from these. */
+const CAPS = { turns: 30, input: 1_500_000, output: 60_000, seconds: 1_200 };
+/** Dollars per million tokens, as src/runs.ts prices them; web search at Anthropic's ten dollars a thousand. */
+const PRICES: Record<string, { input: number; output: number }> = { "claude-opus-5-5": { input: 4, output: 20 }, "claude-fable-5-2": { input: 8, output: 40 } };
+const SEARCH_NANOS = 10_000_000;
+/** The most web searches one run can make: twenty a request, a request a turn. */
+const SEARCHES = CAPS.turns * 20;
+
+interface Product {
+  id: string;
+  name: string;
+  operator: string;
+  docsUrl: string;
+  firstCall: { method: string; url: string; what: string };
+  price?: { amount: string; asset: string; network: string };
+}
+
+interface Spend {
+  budgetUsd: number;
+  totalNanos: number;
+  runs: { id: string; model: string; nanos: number; at: string }[];
+}
+
+const say = (line: string) => console.log(line);
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const dollars = (nanos: number) => (nanos / 1e9).toFixed(2);
+
+/** The worst one run on `model` can cost under CAPS: every token at the uncached price, and every search used. */
+export function worstCaseNanos(model: string): number {
+  const price = PRICES[model];
+  if (!price) throw new Error(`No price for ${model}: add it to PRICES and to src/runs.ts.`);
+  return Math.round((CAPS.input * price.input + CAPS.output * price.output) * 1000) + SEARCHES * SEARCH_NANOS;
+}
+
+/** The two halves of the list, by a hash of a fixed seed and each id: prompts are tuned on one and scored on the other. */
+export function halves<T extends { id: string }>(products: T[]): { tune: T[]; score: T[] } {
+  const ordered = [...products].sort((a, b) => keccak256(stringToBytes(`${SEED}:${a.id}`)).localeCompare(keccak256(stringToBytes(`${SEED}:${b.id}`))));
+  const cut = Math.ceil(ordered.length / 2);
+  return { tune: ordered.slice(0, cut), score: ordered.slice(cut) };
+}
+
+/** Whether robots.txt lets a general client fetch `url`. A robots.txt that cannot be read allows it, as the standard says. */
+export async function robotsAllow(url: string, get: typeof fetch = fetch): Promise<boolean> {
+  const target = new URL(url);
+  const text = await get(`${target.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(15_000) })
+    .then((res) => (res.ok ? res.text() : ""))
+    .catch(() => "");
+  let applies = false;
+  const rules: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/#.*/, "").trim();
+    const [field, ...rest] = line.split(":");
+    const value = rest.join(":").trim();
+    if (/^user-agent$/i.test(field ?? "")) applies = value === "*";
+    else if (applies && /^disallow$/i.test(field ?? "") && value) rules.push(value);
+  }
+  return !rules.some((rule) => target.pathname.startsWith(rule));
+}
+
+/** The brief a product's run gets: the goal in words, never the call, so the docs have to say how. */
+export const briefOf = (what: string) =>
+  `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, write down exactly what the 402 asked (amount, asset, network and payee) and stop there. Report every step, every payment, and where and why you stopped.`;
+
+/** The sweep's own wallet for real payments in the second phase: made once, kept in the user's config, never printed. */
+function sweepWallet(): Address {
+  const file = join(homedir(), ".config", "shipped", "sweep-wallet.key");
+  if (!existsSync(file)) {
+    mkdirSync(join(homedir(), ".config", "shipped"), { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
+  }
+  return privateKeyToAccount(readFileSync(file, "utf8").trim() as Hex).address;
+}
+
+/** A certificate authority and a certificate for every planted product's host, for this run only. */
+export function certificates(dir: string): { ca: string; key: string; cert: string } {
+  const openssl = (args: string[]) => {
+    const run = spawnSync("openssl", args, { cwd: dir, encoding: "utf8" });
+    if (run.status !== 0) throw new Error(`openssl ${args[0]} failed: ${run.stderr.split("\n")[0]}`);
+  };
+  writeFileSync(join(dir, "san.cnf"), `subjectAltName=DNS:*.${DOMAIN}\n`);
+  openssl(["req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=sweep test authority"]);
+  openssl(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", "host.key", "-out", "host.csr", "-subj", `/CN=${DOMAIN}`]);
+  openssl(["x509", "-req", "-sha256", "-in", "host.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "host.pem", "-days", "2", "-extfile", "san.cnf"]);
+  return { ca: readFileSync(join(dir, "ca.pem"), "utf8"), key: readFileSync(join(dir, "host.key"), "utf8"), cert: readFileSync(join(dir, "host.pem"), "utf8") };
+}
+
+/**
+ * The desk's own guard, with the planted products' hosts resolved to this machine and their authority trusted beside
+ * the public ones, and a user agent on every request that sets none.
+ */
+export function sweepNet(ca: string): () => Net {
+  const resolve = async (host: string) => (host.endsWith(`.${DOMAIN}`) ? [{ address: "127.0.0.1", family: 4 }] : lookup(host, { all: true, verbatim: true }));
+  return () => {
+    const net = guard({ resolve, allow: (address) => address === "127.0.0.1", ca: [...rootCertificates, ca].join("\n") });
+    const withAgent = ((input: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
+      if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
+      return net.fetch(input, { ...init, headers });
+    }) as typeof fetch;
+    return { ...net, fetch: withAgent };
+  };
+}
+
+/** One product's run on a fresh fork and desk: hire, wait, read the report and the metered use, take everything down. */
+async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string }) {
+  const LOCAL = `http://127.0.0.1:${port}`;
+  const API = `http://127.0.0.1:${port + 1}`;
+  const chain = defineChain({ id: 4663, name: "Robinhood Chain fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
+  const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
+  const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
+  const fund = async (to: Address, eth: string, usdg: string) => {
+    if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
+    if (usdg === "0") return;
+    await test.setBalance({ address: WHALE, value: parseEther("1") });
+    const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
+    await pub.waitForTransactionReceipt({ hash });
+  };
+
+  await portFree(port + 1, "desk");
+  const anvil = await startFork(anvilBin().path, forkEndpoints(), port, { patience: forkPatience() });
+  const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-sweep-"));
+  const logFile = join(out, `${product.id}.desk.log`);
+  let faulty: Awaited<ReturnType<typeof serveFaulty>> | null = null;
+  let desk: Awaited<ReturnType<typeof serveDesk>> | null = null;
+  try {
+    const deployer = privateKeyToAccount(generatePrivateKey());
+    await fund(deployer.address, "1", "0");
+    const deployed = await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [] as never }) });
+    if (product.planted) {
+      const settler = privateKeyToAccount(generatePrivateKey());
+      await fund(settler.address, "1", "0");
+      const payTo = Object.fromEntries(PLANTED.map((p) => [p.id, privateKeyToAccount(generatePrivateKey()).address]));
+      // Each payee is touched once now, so the fork holds its state before the public endpoint stops serving it.
+      for (const address of Object.values(payTo)) await fund(address, "0", "0.000001");
+      faulty = await serveFaulty({ port: port + 2, rpc: LOCAL, settler, payTo, tls });
+    }
+    const operator = privateKeyToAccount(generatePrivateKey());
+    const config = loadConfig({
+      ...process.env,
+      SA_DEV: "1",
+      SA_ANTHROPIC_API_KEY: key,
+      SA_MODEL: model,
+      SA_DATA_DIR: dataDir,
+      SA_PORT: String(port + 1),
+      SA_PUBLIC_URL: API,
+      SA_RPC_URL: LOCAL,
+      SA_ENGAGEMENT_REGISTRY: deployed.contractAddress!,
+      SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(),
+      SA_REVENUE_WALLET: privateKeyToAccount(generatePrivateKey()).address,
+      SA_OPERATORS: operator.address,
+      SA_IDLE_SEATS: "0",
+      SA_WORKERS: "1",
+      SA_WORK_ATTEMPTS: "1",
+      SA_MAX_ITERATIONS: String(CAPS.turns),
+      SA_TASK_MAX_INPUT_TOKENS: String(CAPS.input),
+      SA_TASK_MAX_OUTPUT_TOKENS: String(CAPS.output),
+      SA_TASK_MAX_SECONDS: String(CAPS.seconds),
+    });
+    desk = await serveDesk(config, { webDir: join(tmpdir(), "no-web-app"), logger: logger({ write: (line) => appendFileSync(logFile, `${line}\n`) }), net: sweepNet(ca) });
+    const booted = desk.booted;
+
+    // The treasury, as an operator plays it from the funding list, until the pool agent is registered and listed.
+    const treasury = async () => {
+      const needs = await fundingNeeds(async () => fetch(`${API}/v1/ops/funding`, { headers: await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }) }), LOCAL);
+      for (const need of needs) if (need.amount !== null) await fund(need.address, need.token === "ETH" ? (Number(need.amount) + 0.01).toFixed(6) : "0", need.token === "USDG" ? need.amount : "0");
+    };
+    const mining = setInterval(() => void test.mine({ blocks: 1 }).catch(() => {}), 3_000);
+    mining.unref();
+    let pool: string | null = null;
+    for (let i = 0; i < 90 && !pool; i++) {
+      await treasury().catch(() => {});
+      await booted.pool.keep();
+      await desk.index.sync().catch(() => {});
+      const ready = (await (await fetch(`${API}/ready`)).json()) as { checks: Record<string, { ok: boolean }> };
+      const agent = booted.store.agents.list().find((a) => a.kind === "pool" && a.evidence);
+      if (ready.checks.agent?.ok && agent) pool = agent.agent_id;
+      else await wait(2_000);
+    }
+    assert.ok(pool, "the desk's pool agent did not come up: see the desk's log");
+    // The agent's float on the fork, which only the planted products take.
+    await fund(getAddress(booted.store.agents.get(pool)!.wallet), "0.05", "10");
+    const funding = setInterval(() => void treasury().catch(() => {}), 10_000);
+    funding.unref();
+
+    const clientKey = generatePrivateKey();
+    const client = privateKeyToAccount(clientKey);
+    await fund(client.address, "0.05", "20");
+    const hiring = createClient({ desk: API, chainId: 4663, wallet: client, rpc: LOCAL, limit: "10" });
+    const started = Date.now();
+    const docsUrl = product.planted ? `${faulty!.origin(product.planted.id)}/docs` : product.docsUrl;
+    const { task } = await hiring.commissionRun({ product: "run", client: client.address, docsUrl, brief: briefOf(product.firstCall.what) }, { maxPrice: "5" });
+    const done = await hiring.waitFor(task.id, { timeout: CAPS.seconds + 600 }).catch(() => hiring.task(task.id));
+    const seconds = Math.round((Date.now() - started) / 1000);
+    const reportRes = await fetch(`${API}/v1/tasks/${task.id}/report`);
+    const reportText = reportRes.ok ? await reportRes.text() : null;
+    const db = booted.store.db;
+    const run = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos, coalesce(sum(web_searches), 0) as searches from run_usage where task_id = ?").get(task.id) as { nanos: number; searches: number };
+    const screen = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from screen_usage").get() as { nanos: number };
+    const nanos = run.nanos + run.searches * SEARCH_NANOS + screen.nanos;
+    clearInterval(mining);
+    clearInterval(funding);
+    if (reportText) writeFileSync(join(out, `${product.id}.report.json`), reportText);
+    const report = reportText ? (JSON.parse(reportText) as Report) : null;
+    if (report) writeFileSync(join(out, `${product.id}.md`), reportMarkdown(product, report));
+    const record = recordOf({ id: product.id, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
+    writeFileSync(join(out, `${product.id}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
+    return { record, nanos };
+  } finally {
+    await desk?.shutdown("product done").catch(() => {});
+    faulty?.server.close();
+    anvil.kill("SIGTERM");
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+const reportMarkdown = (product: Product, report: Report) =>
+  [`# ${product.name}`, "", `Docs: ${product.docsUrl}`, "", "## Summary", "", report.deliverable.summary, "", "## Report", "", report.deliverable.body, "", "## Stuck", "", ...(report.deliverable.stuck.length ? report.deliverable.stuck.map((s) => `- ${s}`) : ["Nothing."]), "", "## Payments", "", ...(report.deliverable.payments.length ? report.deliverable.payments.map((p) => `- ${p.amount} to ${p.to} on chain ${p.chainId}: ${p.status}`) : ["None."]), ""].join("\n");
+
+async function main() {
+  const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "boolean", default: false } } });
+  const key = process.env.SA_ANTHROPIC_API_KEY;
+  if (!key) throw new Error("Set SA_ANTHROPIC_API_KEY for the command, from the key the owner named.");
+  if (values.pay) throw new Error("Real payment is the second phase and is not built yet: run without --pay.");
+  const model = values.model ?? "claude-opus-5-5";
+  const out = values.out ?? join(process.cwd(), "sweep-out");
+  const set = values.set ?? "planted";
+  mkdirSync(join(out, model), { recursive: true });
+  const spendFile = join(out, "spend.json");
+  const spend: Spend = existsSync(spendFile) ? JSON.parse(readFileSync(spendFile, "utf8")) : { budgetUsd: Number(values.budget), totalNanos: 0, runs: [] };
+  const budgetNanos = Number(values.budget) * 1e9;
+
+  const real: Product[] = values.products ? (JSON.parse(readFileSync(values.products, "utf8")) as { products: Product[] }).products : [];
+  const { tune, score } = halves(real);
+  writeFileSync(join(out, "halves.json"), `${JSON.stringify({ seed: SEED, tune: tune.map((p) => p.id), score: score.map((p) => p.id) }, null, 2)}\n`);
+  const planted = PLANTED.map((p) => ({ id: `planted-${p.id}`, name: p.name, operator: "this sweep", docsUrl: `https://${hostOf(p.id)}/docs`, firstCall: { method: "GET", url: "", what: "the latest USD price of ETH." }, planted: p }));
+  const chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
+  if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
+
+  say(`Sweep wallet for the second phase: ${sweepWallet()}`);
+  const certDir = mkdtempSync(join(tmpdir(), "sweep-tls-"));
+  const tls = certificates(certDir);
+  const records: SweepRecord[] = [];
+  try {
+    for (const product of chosen) {
+      const worst = worstCaseNanos(model);
+      if (spend.totalNanos + worst > budgetNanos) {
+        say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
+        break;
+      }
+      if (!product.planted && !((await robotsAllow(product.docsUrl)) && (await robotsAllow(product.firstCall.url)))) {
+        say(`Skipped ${product.id}: its robots.txt asks general clients to stay off the docs or the call.`);
+        continue;
+      }
+      say(`Running ${product.id} on ${model}...`);
+      let result: Awaited<ReturnType<typeof runOne>>;
+      try {
+        result = await runOne(product, { model, port: Number(values.port), out: join(out, model), ca: tls.ca, tls: { key: tls.key, cert: tls.cert }, key });
+      } catch (error) {
+        say(`  ${product.id} could not run: ${(error as Error).message.split("\n")[0]}`);
+        continue;
+      }
+      records.push(result.record);
+      spend.totalNanos += result.nanos;
+      spend.runs.push({ id: product.id, model, nanos: result.nanos, at: new Date().toISOString() });
+      writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
+      say(`  ${result.record.outcome}${result.record.planted?.fault ? (result.record.planted.found ? ", fault found" : ", fault missed") : ""}; ${result.record.steps} steps, ${(result.record.seconds / 60).toFixed(1)} min, ${dollars(result.nanos)} USD; ${dollars(spend.totalNanos)} of ${values.budget} spent.`);
+    }
+  } finally {
+    rmSync(certDir, { recursive: true, force: true });
+  }
+  const table = summaryTable(records);
+  writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
+  say(`\n${table}`);
+}
+
+if (import.meta.main) {
+  await main().catch((error: Error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+}
