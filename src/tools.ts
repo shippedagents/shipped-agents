@@ -657,7 +657,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
         summary: z.string().min(10).max(2_000).describe("What was done, in a few sentences"),
-        body: z.string().min(1).max(100_000).describe("The full result, in Markdown"),
+        body: z.string().min(1).max(100_000).describe("The full result, in Markdown. The summary, the stuck list and the payments are shown with it, so leave them out of the body"),
         stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
       }),
       run: async (delivery, call) => {

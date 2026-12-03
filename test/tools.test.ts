@@ -340,6 +340,9 @@ test("an interrupted note write is recovered by checking what was saved, and del
   assert.equal((await call("deliver", { summary: "Here is the result.", body: "x", stuck: [] })).ok, true);
   assert.equal(done, true);
   assert.match(JSON.stringify((await call("deliver", { summary: "Here is the result.", body: "x", stuck: [] })).output), /already delivered/);
+  // The report shows the summary, the stuck list and the payments beside the body, so the body is asked not to repeat them.
+  const deliver = tools.find((t) => t.name === "deliver")!.input as unknown as { shape: { body: { description: string } } };
+  assert.match(deliver.shape.body.description, /The summary, the stuck list and the payments are shown with it, so leave them out of the body/);
 });
 
 test("every call and result is in the transcript, refusals included", async () => {
