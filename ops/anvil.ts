@@ -131,7 +131,7 @@ export async function startFork(bin: string, upstreams: string | readonly string
     }
     if (Date.now() + wait * 1000 > started + patience * 1000) {
       const minutes = Math.round((Date.now() - started) / 60_000);
-      throw new ForkError(`Every Robinhood Chain RPC endpoint tried turned this machine away${minutes ? ` for ${minutes} min` : ""} (${turnedAway.join("; ")}), so the fork did not start and none of the code under test ran. Try again later, or set FORK_RPC_URL to an endpoint that serves this machine.`);
+      throw new ForkError(`Every Robinhood Chain RPC endpoint tried turned this machine away${minutes ? ` for ${minutes} min` : ""} (${turnedAway.join("; ")}), so the fork did not start and nothing else ran. Try again later, or set FORK_RPC_URL to an endpoint that serves this machine.`);
     }
     say(`- every RPC endpoint turned the fork away (${turnedAway.join("; ")}); trying again in ${wait} s`);
     await new Promise((resolve) => setTimeout(resolve, wait * 1000));

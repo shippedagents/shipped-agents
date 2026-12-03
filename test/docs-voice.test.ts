@@ -44,3 +44,9 @@ test("a page a newcomer can start from says first that nothing is deployed yet",
   assert.deepEqual(late, [], "in its first screen");
   assert.match(readFileSync(join(DOCS, "hiring.md"), "utf8"), /^# Before you hire\n\nShipped Agents is in pre-release: nothing is deployed, so no agent can be hired yet\./, "and the hiring guide before anything else");
 });
+
+test("what readers see describes the product, not how the repository got here", () => {
+  const history = /\b(your change|code under test|before this change|built before this change)\b/i;
+  const found = [...pages, join(DOCS, "..", "CHANGELOG.md"), join(DOCS, "..", "README.md")].filter((page) => history.test(readFileSync(page, "utf8"))).map((page) => relative(DOCS, page));
+  assert.deepEqual(found, []);
+});
