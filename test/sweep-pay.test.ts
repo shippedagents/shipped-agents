@@ -297,7 +297,7 @@ test("on a paid run each product is paid once at most, and no more than the pric
 test("the owner reads the plan before anything is signed, and the payments with their transactions after", () => {
   const plan = { call: [{ id: "seller", asked: { amount: 7_000n, payTo: PAYEE, from: "r" } }], refuse: [{ id: "big", why: "its 402 asked 0.75 USDC, more than the 0.1 USDC a call may pay" }], worst: 7_000n, left: 3_000_000n, short: true };
   const text = preflightText({ wallet: PAYEE, usdcHeld: 0n, eth: 0n, plan, model: "claude-opus-5-5", modelUsd: 0.36 });
-  for (const said of [/The wallet holds 0 USDC and 0 ETH on Base/, /at most 0\.1 USDC a call/, /cheapest first \(1\)/, /seller +0\.007 USDC {2}to 0x1111/, /- big: its 402 asked 0\.75 USDC/, /Worst case: 0\.007 USDC/, /stops before the first product it cannot pay/, /about 0\.36 US dollars/]) assert.match(text, said);
+  for (const said of [/The wallet holds 0 USDC and 0 ETH on Base/, /at most 0\.1 USDC a call, each product once at most, at most the price its 402 asked when the sweep recorded it and only to the payee the record kept/, /cheapest first \(1\)/, /seller +0\.007 USDC {2}to 0x1111111111111111111111111111111111111111, and to no other/, /- big: its 402 asked 0\.75 USDC/, /Worst case: 0\.007 USDC/, /stops before the first product it cannot pay/, /about 0\.36 US dollars/]) assert.match(text, said);
   const tx = `0x${"ab".repeat(32)}` as Hash;
   const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "seller", model: "m", url: API, payee: PAYEE, amount: "7000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], 993_000n, 2_993_000n);
   assert.match(after, new RegExp(`\\| seller \\| ${PAYEE} \\| 0\\.007 USDC \\| settled \\| https://basescan\\.org/tx/${tx} \\|`));
@@ -346,4 +346,17 @@ test("one paid run at a time holds the ledger, so two at once cannot pay twice",
     writeFileSync(products, JSON.stringify({ products: [] }));
     await assert.rejects(main(["--pay", "base", "--products", products, "--out", join(home, "out")]), /Another paid run holds the ledger \(4242 /);
   });
+});
+
+test("on a paid run the payee must be the one the sweep recorded, when it kept one", async () => {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const other = getAddress("0x4444444444444444444444444444444444444444");
+  const terms = termsSeen(["https://docs.seller.example/start"]);
+  terms.note(API, answer402([offer("10000"), offer("10000", { payTo: other })]));
+  const sign = (payee: string | null, to: Address) => payingAccount(wallet, { ledger: payLedger(join(scratch(), "ledger.jsonl")), terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 1n, limit: 10_000n, payee, now: () => NOW }).signTypedData(transfer(wallet.address, 10_000n, { to }) as never);
+  // The live 402 names both, and only the recorded one is paid.
+  await assert.rejects(sign(PAYEE, other), new RegExp(`it pays ${other}, and the sweep recorded ${PAYEE} as this product's payee`));
+  await sign(PAYEE, PAYEE);
+  // A record that kept no payee leaves it to the live 402, as the plan says.
+  await sign(null, other);
 });

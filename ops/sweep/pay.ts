@@ -137,7 +137,7 @@ interface Typed {
  * within the caps, recording it first, and transactions on the fork the desk runs on, which never reach a public chain.
  * Anything else it refuses: raw hashes, messages, delegations, other typed data, and any transaction on Base.
  */
-export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, homeChainId, fromBlock, limit, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; homeChainId: number; fromBlock: bigint; limit?: bigint; now?: () => number }): PrivateKeyAccount {
+export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, homeChainId, fromBlock, limit, payee, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; homeChainId: number; fromBlock: bigint; limit?: bigint; payee?: string | null; now?: () => number }): PrivateKeyAccount {
   const refuse = (why: string): never => {
     throw new PayRefused(`The sweep's wallet refused to sign: ${why}.`);
   };
@@ -165,6 +165,8 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
       if (ledger.entries().some((e) => e.product === product && e.status !== "unused")) refuse(`${product} was paid once already`);
       if (value > limit) refuse(`${usdc(value)} is more than the ${usdc(limit)} its 402 asked when the sweep recorded it`);
     }
+    // And only to the payee the sweep recorded, when it kept one, which the owner saw in the plan.
+    if (payee && to !== getAddress(payee)) refuse(`it pays ${to}, and the sweep recorded ${getAddress(payee)} as this product's payee`);
     const committed = ledger.committed();
     if (committed + value > caps.total) refuse(`it would take what the sweep has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} total`);
     if (ledger.entries().some((e) => e.nonce === m.nonce)) refuse("its nonce was signed for before");

@@ -152,6 +152,8 @@ interface Paying {
   ledger: PayLedger;
   /** On Base, the most each product may be paid: what the sweep recorded its 402 asking. */
   limits?: Map<string, bigint>;
+  /** On Base, the payee each product's recorded 402 named, when the record kept it. */
+  payees?: Map<string, string | null>;
 }
 
 /**
@@ -308,7 +310,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     // The desk connects its other chains from the process's own environment, so the rehearsal's Base goes there.
     if (paying?.mode === "fork") process.env[`SA_RPC_URL_${BASE}`] = BASE_LOCAL;
     const net = terms ? terms.watch(sweepNet(ca)) : sweepNet(ca);
-    const keys = paying ? { keys: (store: Parameters<typeof withWallet>[0]) => withWallet(store, queued(payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, homeChainId: 4663, fromBlock, limit: paying.limits?.get(product.id) }))) } : {};
+    const keys = paying ? { keys: (store: Parameters<typeof withWallet>[0]) => withWallet(store, queued(payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, homeChainId: 4663, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }))) } : {};
     desk = await serveDesk(config, { webDir: join(tmpdir(), "no-web-app"), logger: logger({ write: (line) => appendFileSync(logFile, `${line}\n`) }), net, ...keys });
     const booted = desk.booted;
     if (paying?.mode === "fork") assert.deepEqual(booted.chains.networks?.get(BASE)?.urls, [BASE_LOCAL], "the rehearsal's desk is not on the fork of Base");
@@ -413,10 +415,10 @@ export function preflightText({ wallet, usdcHeld, eth, plan, model, modelUsd }: 
   const lines = [
     `Real payments on Base, from the sweep's wallet ${wallet}.`,
     `The wallet holds ${usdc(usdcHeld)} and ${formatUnits(eth, 18)} ETH on Base. Sellers settle the payments, so it needs no ETH.`,
-    `Caps, held at the key: at most ${usdc(PAY_CAPS.perCall)} a call, each product at most once and at most the price its 402 asked when the sweep recorded it, and ${usdc(PAY_CAPS.total)} in total. Left of that total: ${usdc(plan.left)}.`,
+    `Caps, held at the key: at most ${usdc(PAY_CAPS.perCall)} a call, each product once at most, at most the price its 402 asked when the sweep recorded it and only to the payee the record kept, and ${usdc(PAY_CAPS.total)} in total. Left of that total: ${usdc(plan.left)}.`,
     "",
     `Would call, ${plan.short ? "cheapest first" : "in the list's order"} (${plan.call.length}):`,
-    ...plan.call.map((c, i) => `  ${String(i + 1).padStart(2)}. ${c.id.padEnd(32)} ${usdc(c.asked.amount).padStart(14)}  to ${c.asked.payTo ?? "the payee its 402 names (the record kept no payee)"}`),
+    ...plan.call.map((c, i) => `  ${String(i + 1).padStart(2)}. ${c.id.padEnd(32)} ${usdc(c.asked.amount).padStart(14)}  to ${c.asked.payTo ? `${c.asked.payTo}, and to no other` : "the payee its 402 names (the record kept none)"}`),
     "",
     `Would not call (${plan.refuse.length}):`,
     ...plan.refuse.map((r) => `  - ${r.id}: ${r.why}.`),
@@ -491,6 +493,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
         return;
       }
       paying!.limits = new Map(plan.call.map((c) => [c.id, c.asked.amount]));
+      paying!.payees = new Map(plan.call.map((c) => [c.id, c.asked.payTo]));
       chosen = plan.call.map((c) => real.find((p) => p.id === c.id)!);
       say("");
     } else {
