@@ -125,6 +125,15 @@ test("an address or an amount that is wrong is a flag to fix: exit 2, before any
   assert.equal(await terminal(null).run(["agents", "--registry", flipped]), EXIT.usage, "every flag that takes an address checks it");
 });
 
+test("a wallet short of USDG at accept is told the command that takes the hire up again", async () => {
+  // Its saved hire stays out of the folder the other tests count.
+  const t = terminal(generatePrivateKey(), { env: { SHIPPED_AGENTS_HOME: join(home, "short") } });
+  const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", privateKeyToAccount(generatePrivateKey()).address, "--yes"]);
+  assert.equal(code, EXIT.refused, t.text());
+  const quote = /Quote ([0-9a-f-]{36})/.exec(t.text())![1]!;
+  assert.match(t.text(), new RegExp(`^This wallet holds 0 USDG\\. Funding this job takes 10 USDG\\. .* To accept again: npm run cli -- hire job --resume ${quote} --yes$`, "m"));
+});
+
 test("hire job with flags, then the reviewer reads, verifies and accepts the report", async () => {
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();

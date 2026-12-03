@@ -189,3 +189,33 @@ test("a fork script with no anvil at ANVIL_BIN stops with that one line, not a s
     assert.equal(run.stderr.trim(), `No anvil runs at ${missing} (from ANVIL_BIN). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested, and the development desk tutorial downloads it.`, script);
   }
 });
+
+test("a second stop signal ends a fork script with its exit handlers run, so no fork or data folder is left behind", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-signal-"));
+  const marker = join(dir, "cleaned");
+  const script = join(dir, "script.ts");
+  writeFileSync(
+    script,
+    `import { writeFileSync } from "node:fs";
+import { exitOnSecondSignal } from ${JSON.stringify(join(import.meta.dirname, "..", "ops", "anvil.ts"))};
+exitOnSecondSignal();
+process.on("exit", () => writeFileSync(${JSON.stringify(marker)}, "cleaned"));
+// The desk's own handler: a shutdown that takes its time.
+process.once("SIGTERM", () => setTimeout(() => process.exit(0), 30_000));
+console.log("ready");
+setInterval(() => {}, 1_000);
+`,
+  );
+  try {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", script], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((resolve) => child.stdout!.once("data", resolve));
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    child.kill("SIGTERM");
+    await exited;
+    assert.equal(readFileSync(marker, "utf8"), "cleaned", "the exit handlers ran");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

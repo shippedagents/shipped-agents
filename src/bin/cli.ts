@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { getAddress, isAddress, type Address } from "viem";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { formatUsdg, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -266,9 +266,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   let funded = false;
   // Only a run that sent the funding says it funded the job; a resumed one hears from the client that it already is.
   let funding = false;
+  let quoteId: string | null = prior?.quote.quoteId ?? null;
   const onProgress = (p: Progress) => {
     if (p.step === "funded") funded = true;
     if (p.step === "funding") funding = true;
+    if (p.hire) quoteId = p.hire.quote.quoteId;
     print(p);
   };
   let request: QuoteInput;
@@ -321,7 +323,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   }
   const result =
     request.product === "job"
-      ? await client.hireJob(request, { resume: start, onProgress })
+      ? await client.hireJob(request, { resume: start, onProgress }).catch((error: unknown) => {
+          // The signature is saved with the quote, so the way back is the same command with the quote's id.
+          if (error instanceof DeskRefusal && error.code === "insufficient_usdg" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To accept again: ${CLI} hire job --resume ${quoteId} --yes`, error.retryAfter, error.facts);
+          throw error;
+        })
       : request.product === "run"
         ? await client.commissionRun(request, { resume: start, onProgress, maxPrice })
         : await client.takeSeat(request, { resume: start, onProgress, maxPrice });

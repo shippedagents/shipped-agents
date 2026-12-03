@@ -96,6 +96,21 @@ export async function portFree(port: number, what: "fork" | "desk"): Promise<voi
  * Ends this script through its exit handlers, which stop the fork and the desk, when the terminal closes or the
  * process that started it goes away, as `npm run` does when it is killed.
  */
+/**
+ * Ends the script on a second stop signal, with its exit handlers run. The first signal is the desk's to shut down on;
+ * a second, as when npm and the script are stopped together, would otherwise end the script with its fork running and
+ * its data folder, keys included, left in the temporary directory. Before anything else listens, the first one ends it.
+ */
+export function exitOnSecondSignal() {
+  let seen = 0;
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      seen += 1;
+      if (seen > 1 || process.listenerCount(signal) === 1) process.exit(130);
+    });
+  }
+}
+
 export function exitWithParent(every = 1_000) {
   const parent = process.ppid;
   process.once("SIGHUP", () => process.exit(129));

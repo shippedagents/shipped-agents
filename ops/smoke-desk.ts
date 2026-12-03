@@ -23,7 +23,7 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
@@ -43,6 +43,7 @@ const step = (message: string) => console.log(`- ${message}`);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 exitWithParent();
+exitOnSecondSignal();
 step(ANVIL.line);
 await portFree(PORT + 1, "desk");
 const upstreams = forkEndpoints();

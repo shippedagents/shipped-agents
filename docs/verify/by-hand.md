@@ -41,14 +41,18 @@ cargo install dcap-qvl-cli
 
 Set the desk, a Robinhood Chain endpoint, the Engagement Registry and the agent. Take the registry's address from a
 source you trust; reading it from the desk's own `/v1/config` means trusting the desk for it. Every step below reads
-this address and never one the desk names.
+this address and never one the desk names. On a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk)
+your own run is that source: it deployed the registry, and its env file holds the address and the pool agent's id.
 
 ```sh
-DESK=http://127.0.0.1:8642
-RPC=http://127.0.0.1:8641
-REGISTRY=0xF25CD8e23A70AD0c2c0EEd6ae440E2aAb94B4D4F
-ID=26704
+. ops/out/scripted-desk.env
+DESK=$SHIPPED_AGENTS_URL
+RPC=$SHIPPED_AGENTS_RPC
+REGISTRY=$SHIPPED_AGENTS_REGISTRY
+ID=$AGENT
 ```
+
+The outputs below are from one such run; your addresses, ids and hashes differ.
 
 `cast logs` sends one request for the whole block range it is given. If your endpoint refuses a range that wide, split
 it with `--from-block` and `--to-block` into pieces it accepts.

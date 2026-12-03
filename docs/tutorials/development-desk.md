@@ -411,7 +411,8 @@ Scripted development desk: a script plays the model, so the work in every report
   client    0x1F72E85612D00615B96C275cDC61EB78adC591d3  100 USDG and gas on the fork
   reviewer  0x10d530be8d15705f7ACE1BfE1d7F0b9dd044ecdb  gas on the fork
   shop      0x251ABa89be997CF95d5062822044161BAB6a44BF  the stand-in shop every canned task pays
-Load the desk's address, both wallets and the shop's address into a shell with:  . ops/out/scripted-desk.env
+  data      /var/folders/…/T/shipped-agents-scripted-Xr2Lq0  (dev-seal.key here is what a restore of this desk needs; Ctrl-C removes the folder)
+Load the desk's address, the pool agent's id, both wallets and the shop's address into a shell with:  . ops/out/scripted-desk.env
 Ctrl-C stops the desk and the fork.
 ```
 
@@ -439,12 +440,13 @@ export REVIEWER_KEY
 export REVIEWER
 export SHOP
 export SA_OPERATOR_KEY
+export AGENT
 ```
 
 `SHIPPED_AGENTS_URL`, `SHIPPED_AGENTS_RPC` and `SHIPPED_AGENTS_REGISTRY` point every command below at this desk and
 this fork. `SHIPPED_AGENTS_KEY` and `CLIENT` are the client wallet's key and address, `REVIEWER_KEY` and `REVIEWER`
-the reviewer wallet's, `SHOP` the stand-in shop's address, and `SA_OPERATOR_KEY` the desk's operator key. Every key is
-new for this run and holds money only on the fork.
+the reviewer wallet's, `SHOP` the stand-in shop's address, `SA_OPERATOR_KEY` the desk's operator key, and `AGENT` the
+pool agent's id. Every key is new for this run and holds money only on the fork.
 
 The desk says it is scripted wherever it shows: in `/v1/config`, in `/ready`, in the web app's top strip ("Scripted
 development desk: the work is canned and reports are not attested") and at the top of every record page ("A script
