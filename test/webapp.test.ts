@@ -59,12 +59,12 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
- * them past these numbers fails the build; anything that can wait loads later (docs/web.md). The raw budget took 1 KiB
- * more for the client library's refusals, which the page shows as the client words them and cannot load later.
+ * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
+ * is idle (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_113_088, brotli: 272_384 };
+const FIRST_LOAD = { raw: 1_088_512, brotli: 263_168 };
 
-test("the first load stays within its budget, and carries English alone of zod's error messages", () => {
+test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
   const raw = size(first.entry.js) + size(first.entry.css);
   const brotli = size(`${first.entry.js}.br`) + size(`${first.entry.css}.br`);
@@ -73,6 +73,18 @@ test("the first load stays within its budget, and carries English alone of zod's
   const app = readFileSync(join(first.out, first.entry.js), "utf8");
   // zod's German messages: in the bundle only if every language's are.
   assert.doesNotMatch(app, /Ungültige Eingabe/);
+  const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
+  assert.ok(figure, "the figure is a file of its own");
+  assert.doesNotMatch(app, /__THREE__/, "three.js is not in the app's script");
+  assert.match(readFileSync(join(first.out, figure.path), "utf8"), /__THREE__/);
+  assert.ok(app.includes(`/web/${figure.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, figure.path))).digest("base64")}`), "the app knows the figure by name and hash");
+  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /figure3d/, "the page does not ask for it");
+});
+
+test("the figure module calls nothing the page's policy refuses", () => {
+  const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
+  const text = readFileSync(join(first.out, figure.path), "utf8");
+  for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), call);
 });
 
 test("the policy forbids inline script, eval and every foreign origin but the RPC endpoints", () => {

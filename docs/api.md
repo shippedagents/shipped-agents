@@ -47,7 +47,7 @@ With `product` "job":
 | `visibility` | "public" \| "parties" | no |  |
 | `ownPayees` | address[] | no | At most 20. |
 | `skills` | string[] | no | At most 20. Default []. |
-| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture. |
+| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 
 With `product` "run":
 
@@ -59,7 +59,7 @@ With `product` "run":
 | `brief` | string | yes | 20 to 1,500 characters. |
 | `visibility` | "public" \| "parties" | no |  |
 | `ownPayees` | address[] | no | At most 20. |
-| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture. |
+| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 
 With `product` "seat":
 
@@ -73,7 +73,7 @@ With `product` "seat":
 | `ownPayees` | address[] | no | At most 20. |
 | `uploads` | object[] | no | At most 20. Default []. |
 | `agentId` | string | no | Matches `^\d+$`. |
-| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture. |
+| `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 
 Answers:
 

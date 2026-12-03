@@ -21,7 +21,8 @@ import type { Terms } from "../src/quote.ts";
 import type { SkillSource } from "../src/worker.ts";
 import { filesUnder } from "../src/seal.ts";
 import { notebookRoot } from "../src/notes.ts";
-import { deskWorld, KIT, until, type DeskWorld } from "./desk-world.ts";
+import { FIGURE_VERSION } from "../src/figure/version.ts";
+import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
 const DAY = 86_400;
@@ -837,10 +838,10 @@ function skillFiles(id: string, { publisher }: { publisher?: Address } = {}): En
 }
 
 test("a renewal keeps the seat's picture whatever its request names", async () => {
-  const figure = { seed: randomUUID(), kit: KIT.version };
+  const figure = { seed: randomUUID(), version: FIGURE_VERSION };
   const { client, agentId, holding } = await buy(undefined, { figure });
   await d.travel(holding().ends_at - now() - 6 * DAY);
-  for (const asked of [undefined, { seed: randomUUID(), kit: KIT.version }, figure]) {
+  for (const asked of [undefined, { seed: randomUUID(), version: FIGURE_VERSION }, figure]) {
     const q = await d.quote({ product: "seat", client: client.address, brief, agentId, ...(asked ? { figure: asked } : {}) });
     assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, `asked for ${JSON.stringify(asked)}`);
   }

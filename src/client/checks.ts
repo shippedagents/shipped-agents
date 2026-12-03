@@ -90,7 +90,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (canonical([...terms.ownPayees].map((p) => getAddress(p)).sort()) !== canonical(payees)) fail("request", "The quote lists payees other than the ones you sent. Nothing was signed.");
   // A renewal carries its seat's figure, whatever the request named; anything else carries exactly the one asked for.
   const renewing = request.product === "seat" && request.agentId !== undefined;
-  const drawn = (f: unknown) => f === undefined || (!!f && typeof f === "object" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String((f as { seed?: unknown }).seed)) && Number.isInteger((f as { kit?: unknown }).kit));
+  const drawn = (f: unknown) => f === undefined || (!!f && typeof f === "object" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String((f as { seed?: unknown }).seed)) && Number.isInteger((f as { version?: unknown }).version));
   if (renewing ? !drawn(terms.figure) : canonical(terms.figure ?? null) !== canonical(request.figure ?? null)) fail("request", "The agent's figure in the quote is not the one your build drew. Nothing was signed.");
   const visibility = request.visibility ?? defaultVisibility(request);
   if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);

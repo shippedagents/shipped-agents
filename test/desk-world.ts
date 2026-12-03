@@ -1,7 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Kit } from "../src/figure/kit.ts";
 import { createTestClient, createWalletClient, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
@@ -41,8 +40,6 @@ import { localFacilitator } from "../src/x402.ts";
 import { world } from "./anvil.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 
-/** The parts kit in the source tree, as the web build serves it. */
-export const KIT = JSON.parse(readFileSync(join(import.meta.dirname, "..", "web", "kit", "kit.json"), "utf8")) as Kit;
 
 export const stubViews: Views = {
   agentPage: async () => null,

@@ -359,12 +359,10 @@ html:has(.order-line) { scroll-padding-block: 140px 200px; }
 .skill-page { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .reach-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); }
 .reach-sheet h3 { font-size: 16px; }
-/* The column beside the build sheet belongs to the picture of the order, from the top of the page: it stands there as
-   large as the window allows, with the drafted label under it. Text inside the build keeps a reading measure however
-   wide the frame grows. */
+/* The column beside the build sheet holds the order's figure and nothing else, from the top of the page, as large as
+   the window allows. Text inside the build keeps a reading measure however wide the frame grows. */
 @media (min-width: 960px) {
   .console-page .split { grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 600px); }
-  .console-page .split .aside { max-height: calc(100vh - 112px); overflow: auto; scrollbar-width: thin; }
 }
 .build-step-body { container: build / inline-size; }
 .console-page :is(.build-step-body p, .build-step-body .legend li, .build-step-body .field-hint, .order-line dd, .files .finding, .files .meta-line, .label-title p, .lede, .page-head .field-hint) { max-width: 54ch; }
@@ -561,17 +559,13 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
 
-/* The order's agent, drawn on the black ground beside the build sheet, above it on a phone, and small after the hire. */
-.agent { position: relative; width: 100%; background: var(--paper); }
-.agent canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.agent[data-size="large"] { height: clamp(360px, calc(100vh - 250px), 660px); }
-.agent[data-size="small"] { height: 260px; }
-/* On a phone the agent stands beside the title and the lede, so the first field stays where it was. */
-.agent[data-size="medium"] { height: 196px; }
-.console-page .page-head:has(> .agent) { grid-template-columns: minmax(0, 1fr) 100px; column-gap: 12px; }
-.console-page .page-head:has(> .agent) > * { grid-column: 1; }
-.console-page .page-head:has(> .agent) > :is(.caps, h1) { grid-column: 1 / -1; }
-.console-page .page-head > .agent { grid-column: 2; grid-row: 3 / span 3; align-self: start; }
+/* The order as a turning figure in the column beside the build sheet, and still beside a hire's task. Decoration: it
+   takes no pointer, and its box is held empty until the figure has loaded. */
+.figure3d { position: relative; width: 100%; background: var(--paper); pointer-events: none; }
+.figure3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* Beside the steps the figure takes the column's height, from under the header to above the order line. */
+.figure3d[data-size="large"] { height: clamp(360px, calc(100vh - 264px), 860px); }
+.figure3d[data-size="small"] { height: 260px; }
 /* On a phone every control a finger taps is at least 44 px each way, the size a fingertip covers. */
 @media (max-width: 719px) {
   .btn-sm, .chip button { min-height: 44px; }

@@ -84,8 +84,8 @@ in the browser for coming back later (`localStorage`), written from the tab in u
 never replaced there by a build with neither. The address bar always holds the link that reopens the build: `/hire#product=job&amount=7&due=<unix time>&reviewer=council`, or for a seat
 `#product=seat&skills=price-history,crm-lookup`. The link carries the engagement, the catalog skills and the terms
 (price, deadline, reviewer and who reads the report for a job; payment addresses and who reads the report for a run),
-and once the build holds anything, the agent drawn for it (`figure`, the draft's id, and `kit`, its parts kit version),
-so whoever opens the link sees the same agent.
+and once the build holds anything, its figure (`figure`, the draft's id, and `version`, the version of the picture it is
+pinned to), so whoever opens the link sees the same figure.
 It never carries the brief, a job's title or a run's docs address, which stay in the browser that wrote them.
 **Copy the link to this build** copies it. A link sets only what belongs to its product: a job's terms with
 `product=job`, a run's with `product=run`, catalog skills with `product=seat`; a date past next year, a price no job
@@ -96,11 +96,17 @@ A build with a quote or a seat is never changed by a link. A skill's own page in
 this site as plain text. A seat's own skill whose files are not in the tab any more (another tab, or a browser
 that kept the build but not the files) stops the quote until its folder is dropped again or it is removed.
 
-Beside the build sheet, from the top of the page (on a phone, beside the title), the page shows a picture of the
-order: an agent drawn from the build's own seed, which fills in as the steps are answered and takes gold only once the
-money is in. It is decoration. It is hidden from screen readers, it says nothing the build sheet does not, and the form
-never waits on it. With no seed, a kit version the page does not hold, a screen under 300 by 440 pixels, or an image
-that does not load, nothing is drawn and nothing takes its place.
+Beside the build sheet, in the column from the top of the page, the order is shown as a figure turning slowly, drawn
+from the build's own seed. It is a picture of the order and nothing more. The whole figure is there from the first
+frame, faint; the order fills it with light as it takes shape (the brief written and then accepted by the desk, skills
+chosen, terms set, each bringing its share), and its core lights once the money is in. A declined brief or a step with a
+problem adds nothing. It runs in the module's calm: dimmed, turning once in 32 seconds. It is hidden from screen
+readers, takes no pointer, has no frame, caption or label, and says nothing the build sheet does not. It takes the
+column's height between the header and the order line: at 1440 by 900 its box is 636 px high and the answered figure
+about 550 px, some 61% of the window, and the empty order's figure is no brighter than the page's secondary text. With
+reduced motion it holds one three-quarter view still. On a screen narrower than 960 pixels there is none: beside the
+title on a phone it pushed the first field below the order line (at 360 by 800, the field ended at 673 px against a
+line at 625; without it, at 588), and the column it stands in is not there.
 
 The build sheet says where the order stands: each step's heading carries its summary and its state, and a declined
 brief is explained under the field. For a screen reader, one polite line says each change once the build has been still
@@ -117,14 +123,23 @@ field (`aria-describedby`, `aria-invalid`). The wallet prompt is a modal dialog 
 Escape closes it. With reduced motion the page moves nothing for longer than a frame.
 
 The picture's seed is the draft's id, a random UUID the build takes on its first visit, kept with the build in the
-browser and pinned to the parts kit version of that moment (`figure` in `sa:build:console`). The quote request carries
-both, the desk copies them into the terms, whose hash the engagement signs, and the task page and the agent's record
-page draw the same picture from the terms. Any number of hires may show one picture: the seed makes each build's its own,
+browser and pinned to the figure version of that moment (`figure` in `sa:build:console`, `src/figure/version.ts`). The quote request carries
+both, the desk copies them into the terms, whose hash the engagement signs, and the task page draws the same figure from
+the terms. Any number of hires may show one picture: the seed makes each build's its own,
 and nothing enforces it. A renewal keeps the picture of the seat it renews. **Start a new build** draws a new one.
 
-The picture is a 2D canvas drawn by `web/compositor.ts` from the layout in `src/figure/`, from the kit's image files
-under `/web/kit/`, loaded once anything of it shows and decoded off the first paint. One picture is at most about 225 KB
-of images.
+The figure is `web/figure3d/`, one ES module on three.js 0.186.1 from the figure lab (its README there says which
+commit), built on its own as `figure3d.<hash>.js`: 617 KB, 136 KB with brotli. Nothing of it is in the first load. The
+page asks for it once it has loaded and the browser is idle, and draws it only where WebGL 2 does. Beside the build
+sheet it is built a part at a time in idle slices of a few milliseconds (the module's `deferBuild`), each part showing
+when it is ready, so typing is never held up: with a GPU, no task of more than 50 ms runs between the form becoming
+usable and the figure being whole. A device that reports fewer than four cores or under 4 GB of memory, or asks for
+reduced data, does without it. The page preloads the module with its sha384, which the build writes into the app, so
+the browser checks it as it checks the app's own script. It runs
+under the same policy as the rest of the page: no eval, no inline code, no workers, no network calls. A module that
+does not load, or does not match its hash, leaves an empty box and nothing else, and the page is whole without it. The
+task page shows the hire's figure the same way, whole and still, its core lit while the money is in. The agent's record
+page shows none.
 
 **Start a new build**, at the top of the page, clears this tab's build after one more click. A hire signed in this
 browser and not recorded yet, from any tab, is listed at the top as "Signed and not finished" with a link to its quote,
@@ -180,8 +195,8 @@ node ops/build-web.ts --audit      # bundle bytes by package
 ```
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
-and the x402 libraries. Output: `app.<hash>.js`, `styles.<hash>.css`, the five fonts and the icon under content
-hashes, the parts kit's images under `kit/` with their content hash in their names and `kit/kit.json` naming them,
+and the x402 libraries, and `web/figure3d/` with three.js as a module of its own. Output: `app.<hash>.js`,
+`styles.<hash>.css`, `figure3d.<hash>.js`, the five fonts and the icon under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
@@ -195,26 +210,14 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The first load is the script and the stylesheet: 1,070,272 and 41,044 bytes, 263,960 and 7,794 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,112,064 bytes, 272,384 with brotli, and fails the build past it. zod
-(pulled in by `@x402/core`) and viem are the script's largest parts, and `node ops/build-web.ts --audit` lists the
-bytes each package adds. zod re-exports its error messages in some fifty languages; the build answers that re-export
-with English alone, the language the app speaks, which keeps about 190 KB out of the script. The pages are not split
-out of the script: the browser checks the script the page names against its hash, and a page split off into a file of
-its own would load unchecked. The agent's drawing adds about 27 KB of the script (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
-images, 2 MB in all, of which one agent loads about 180 KB (225 KB at most) after `kit/kit.json` (57 KB, 13 KB brotli).
-
-The parts kit lives in `web/kit/`: `kit.json` lists every part with its file, slot, build, sockets, side, silhouette and
-sha256, and the kit version each part arrived in. `node ops/figure-kit.ts --lab <the kit's folder>` rebuilds it from the
-parts kit's own folder, the one holding its `manifest.json`, `assemble.js` and `parts/`. It copies only parts drawn from
-text alone (`source: "original"`) and refuses to copy any other part; it writes each torso's gold core layer smaller
-through `cwebp`; and it refuses any change to a part an issued kit version can pick. Each issued version also has a
-frozen digest in `kit.json`: 20,000 agents drawn from fixed draft ids by the code as it is, one sha256 per thousand
-(`src/figure/frozen.ts`). The tool refuses a rebuild that changes it, and `test/figure-kit.test.ts` holds the code to
-it, so neither a new part nor a new rule changes the picture of a hire already recorded. A refusal writes nothing and leaves no staging
-folder. The tool also writes `src/figure/version.ts`, the version new builds are pinned to and the versions that hold
-pictures (a build at any other version draws a new one), and
-`test/fixtures/kit-recipes.json`, the kit's own choices for 500 seeds, which the port is held to.
+The first load is the script and the stylesheet: 1,047,262 and 40,640 bytes, 255,012 and 7,711 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,088,512 bytes, 263,168 with brotli, and fails the build past it; the
+figure loads later, so it may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
+largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
+in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
+about 190 KB out of the script. The pages are not split out of the script: the browser checks the script the page
+names against its hash, and a page split off into a file of its own would load unchecked. The fonts are 450 KB (190 KB
+brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.
@@ -250,10 +253,8 @@ The record pages the desk renders itself (`/agents`, `/agents/<id>`, `/products/
 JSON) share the web app's origin and carry their own policy: `default-src 'none'`, the one inline stylesheet by its
 hash, `font-src 'self'` for the web app's fonts, `base-uri 'none'`, `form-action 'none'` and `frame-ancestors 'none'`,
 with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`
-([The public record](verify/public-record.md#caching-cors-and-limits)). An agent's page also allows `img-src 'self'`:
-beside each of its twelve most recent hires whose terms carry a figure, it draws that hire's agent small, as inline
-SVG of the web build's own images placed by attributes alone (`src/figure/svg.ts`), its core gold while the hire's money
-is in. A desk without the web build draws none.
+([The public record](verify/public-record.md#caching-cors-and-limits)). An agent's page shows no picture beside its
+hires: the figure is drawn only in the browser, and the page runs no script.
 
 ## Wallets
 
@@ -280,7 +281,7 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
 - `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
 - `sessionStorage` `sa:build:console` (and `sa:build:console:renew:<agentId>` for a renewal): this tab's build sheet,
   with the id of its quote, the desk's last answer on the brief, the names, versions and hashes of a seat's own
-  skills, and the draft id and kit version its agent is drawn from. Every value read back is held to what the page
+  skills, and the draft id and version its figure is drawn at. Every value read back is held to what the page
   can show; one out of range is dropped.
 - `localStorage` under the same keys: the copy for coming back later, from the tab in use. Both are dropped once the
   hire has its task, or, for a seat with skills of its own, once the client opens the seat console.
@@ -337,20 +338,23 @@ of the build it serves.
 - `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
   catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
   for after signing, and the template passing the check.
-- `test/web-figure.test.ts`: what the picture shows for each kind of build and hire, with gold only once the money is
-  in; the live line, each change once in the build sheet's words and nothing for what was only typed; the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
-  never do), and the draft id and kit version that seed the agent, kept through a reload, a link, the quote request
+- `test/web-figure.test.ts`: the figure's pose for each kind of build and hire, each step bringing its parts only once
+  it is answered without a problem and the core lit only once the money is in; the live line, each change once in the build sheet's words and nothing for what was only typed; the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
+  never do), and the draft id and version that pin the figure, kept through a reload, a link, the quote request
   and back.
-- `test/figure-kit.test.ts`: the kit in the repository (original parts only, every file at its hash), the assembler's
-  port making the kit's own choices and layouts for 500 seeds (and for 2,000 against the kit's own code with `KIT_LAB`
-  set), the kit's rules (hands, hips, proportions, fit, fittings on their mounts) on the first 2,000 orders and on 2,000
-  draft ids, the same agent for the same draft at a later kit version, no two of 10,000 pairs of drafts alike and every
-  build drawn, each agent under 250 KB, the canvas placing each part where the layout puts it with gold only once the
-  money is in, and the record pages' drawing; every agent wearing shoulder guards; and 100 drawn agents kept exactly.
+- `test/web-figure3d.test.ts`: the figure fetched only after the page has loaded and gone idle, by the name and hash
+  the build gave it, with the form in use while it is on its way; the accessibility tree the same with it and without
+  it; reduced motion holding one view still (two frames a second apart the same) and the figure turning without it; a
+  blocked or altered module leaving the page whole with nothing drawn; twenty visits to the build sheet and away leaving
+  no WebGL context alive; and, at 1440 by 900, the figure's box between the header and the order line, the whole
+  figure faint before anything is answered and no brighter than the secondary text, and the answered figure at least
+  58% of the window's height; a device with two cores or 2 GB of memory fetching and drawing none of it; and, where
+  a GPU draws WebGL, no task of more than 50 ms between the form becoming usable and the figure being whole (skipped
+  where WebGL is drawn in software, as on CI, where each part's first draw holds the page for hundreds of
+  milliseconds).
 - `test/figures.test.ts`: hires from one shared link, two racing for one picture, and two seats paid over x402 with one
-  picture are all recorded with the picture they asked for; a picture at a kit version the desk never issued is quoted
-  as asked. `test/kit-tool.test.ts` runs `ops/figure-kit.ts` on a stand-in kit and holds it to its refusals, leaving
-  nothing behind. `test/seats.test.ts` holds a renewal to its seat's picture.
+  picture are all recorded with the picture they asked for; a picture at a version the web app no longer draws is quoted
+  as asked. `test/seats.test.ts` holds a renewal to its seat's picture.
 - `test/web-boundary.test.ts`: in Chromium, a child that throws while it renders shows "This page stopped", and
   starting again clears the kept builds and keeps every saved hire.
 - `test/web-drafts.test.ts`: links read per product and held to range, an empty build told what a link set and a

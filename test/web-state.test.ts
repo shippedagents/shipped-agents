@@ -15,7 +15,7 @@ import { posix as shim } from "../web/shims/path.ts";
 import { createHash as shimHash } from "../web/shims/crypto.ts";
 import { createHash } from "node:crypto";
 import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
-import { phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
+import { moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
 import { skillFolder } from "./web-flows.ts";
 import type { TaskView } from "../src/client.ts";
@@ -317,4 +317,17 @@ test("skill folders: checked in the page with the desk's own checker, packed exa
   assert.equal(bad.checked.ok, false);
   assert.ok(bad.files.find((f) => f.path === "run.sh")!.problems.some((p) => /runs no code/.test(p.message) && p.rule === "file-type"));
   assert.ok(bad.files.find((f) => f.path === "SKILL.md")!.problems.length > 0, "a missing SKILL.md is listed against its own path");
+});
+
+test("money is in once a job is funded and until it goes back, once a run or a seat is paid", () => {
+  assert.equal(moneyIn({ product: "job", state: "awaiting_funds", fundedAt: null }), false);
+  assert.equal(moneyIn({ product: "job", state: "awaiting_funds", fundedAt: 1 }), true, "paid in, the agent's bond to follow");
+  assert.equal(moneyIn({ product: "job", state: "working" }), true);
+  assert.equal(moneyIn({ product: "job", state: "paid", outcome: "accepted", fundedAt: 1 }), true);
+  for (const outcome of ["rejected", "conceded", "unfunded"]) assert.equal(moneyIn({ product: "job", state: "refunded", outcome, fundedAt: 1 }), false, outcome);
+  assert.equal(moneyIn({ product: "job", state: "failed", fundedAt: 1 }), false);
+  assert.equal(moneyIn({ product: "run", state: "paying", payment: "pending" }), false);
+  assert.equal(moneyIn({ product: "run", state: "working", payment: "held" }), true);
+  assert.equal(moneyIn({ product: "seat", state: "working" }), true);
+  assert.equal(moneyIn({ product: "run", state: "refunded", payment: "refunded" }), false);
 });

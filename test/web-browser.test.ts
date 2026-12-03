@@ -7,7 +7,8 @@ import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
-import { KIT, until } from "./desk-world.ts";
+import { FIGURE_VERSION } from "../src/figure/version.ts";
+import { until } from "./desk-world.ts";
 import { launch, MISSING, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -42,22 +43,9 @@ const it = (name: string, run: () => Promise<void>) =>
     }
   });
 
-/** What a canvas holds: its size, and how many of its pixels are lit and how many gold. */
-const pixels = async (page: import("playwright-core").Page, selector: string) =>
-  (await page.evaluate(`(() => {
-    const c = document.querySelector(${JSON.stringify(selector)});
-    if (!c) return null;
-    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
-    let lit = 0;
-    let gold = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i] + d[i + 1] + d[i + 2] > 90) lit++;
-      // The line art is warm white, red within a few points of blue; only the gold layer leans far to red.
-      if (d[i] > 70 && d[i] - d[i + 2] > 30) gold++;
-    }
-    const box = c.getBoundingClientRect();
-    return { lit, gold, width: box.width, height: box.height };
-  })()`)) as { lit: number; gold: number; width: number; height: number } | null;
+/** Waits for the figure module to load and draw into its canvas under `within`: a drawing buffer sized to its box. */
+const figureDrawn = (page: import("playwright-core").Page, within: string) =>
+  until(async () => Boolean(await page.evaluate(`(() => { const c = document.querySelector(${JSON.stringify(`${within} .figure3d canvas`)}); return Boolean(c && c.width > 300 && c.height > 150); })()`)), "the figure drawn", 30_000);
 
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
@@ -75,7 +63,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   const id = await taskId(page);
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   assert.equal(world.store.tasks.get(id)!.state, "working");
-  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.gold ?? 0) > 4, "the hire's agent on its task page, its core lit once the job is funded", 20_000);
+  await figureDrawn(page, ".aside");
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
@@ -839,7 +827,6 @@ it("a seat's own skill from the build sheet: a folder refused in the page, the c
   assert.match(page.url(), /\/hire/, "the build sheet stays to upload the seat's own skills");
   const seatId = /Seat (\d+)/.exec((await active.textContent()) ?? "")![1]!;
   await page.locator("#step-review .build-step-status").getByText("Active").waitFor();
-  await page.locator(".aside .stamp").getByText("Active").waitFor();
   await page.getByText("price-notes is loaded").waitFor({ timeout: 20_000 });
   assert.equal(await page.getByRole("button", { name: "Sign and upload price-notes" }).count(), 0, "staged with the hire, nothing more to sign for it");
   assert.deepEqual(world.seatSkills.list(seatId).uploads.map((u) => [u.name, u.loads]), [["price-notes", true]]);
@@ -891,59 +878,37 @@ it("a seat hired on a quote from before skills were staged still uploads them af
   await context.close();
 });
 
-it("the console draws a picture of the order: an empty place first, then more of it as each step is answered, beside the sheet and above it on a phone, hidden from screen readers; with its images blocked nothing stands in its place", async () => {
+it("the console shows the order as a figure beside the sheet once the page is idle, hidden from screen readers and pointers; on a phone it is absent and the first field stays above the order line", async () => {
   const { page, problems, context } = await world.open();
-  await page.goto(`${DESK}/hire`);
-  await heading(page, "Hire an agent");
-  const wide = ".aside .agent canvas";
-  await page.locator(wide).waitFor();
-  const empty = (await pixels(page, wide))!;
-  assert.ok(empty.width >= 340 && empty.height >= 360, `the agent has the column: ${empty.width} by ${empty.height}`);
-  assert.equal(empty.lit, 0, "before anything is written, only the place where the agent will stand");
-  assert.equal(await page.locator(wide).getAttribute("aria-hidden"), "true");
   await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
-  await openStep(page, "brief");
-  await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
-  await page.getByLabel("Brief", { exact: true }).fill("Check twelve months of supplier prices against what we paid and list every overcharge.");
-  await until(async () => ((await pixels(page, wide))?.lit ?? 0) > 400, "the head and the torso to be drawn, hollow until the desk accepts the brief", 20_000);
-  const brief = (await pixels(page, wide))!;
-  assert.equal(brief.gold, 0, "no gold before the money is in");
+  const box = page.locator(".aside .figure3d");
+  await box.waitFor();
+  assert.equal(await box.getAttribute("aria-hidden"), "true");
+  assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.aside .figure3d')).pointerEvents"), "none");
+  const { width, height } = (await box.boundingBox())!;
+  assert.ok(width >= 340 && height >= 360, `the figure has the column: ${width} by ${height}`);
+  await figureDrawn(page, ".aside");
+  const seed = await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id");
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("7");
   await page.getByRole("button", { name: "In a week" }).click();
-  await until(async () => ((await pixels(page, wide))?.lit ?? 0) > brief.lit * 1.3, "the hips and the legs to be drawn", 20_000);
-  const seed = await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id");
-  assert.match(page.url(), new RegExp(`figure=${seed}&kit=\\d+`), "the link carries the agent");
+  assert.match(page.url(), new RegExp(`figure=${seed}&version=\\d+`), "the link carries the figure's seed");
 
-  // On a phone, beside the title: the first field stays above the order line.
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.reload();
-  await heading(page, "Hire an agent for a job");
-  const narrow = ".page-head .agent canvas";
-  await until(async () => ((await pixels(page, narrow))?.lit ?? 0) > 300, "the agent drawn on a phone", 20_000);
-  const phone = (await pixels(page, narrow))!;
-  assert.ok(phone.height >= 180 && phone.width <= 120, `${phone.width} by ${phone.height}`);
-  assert.equal(await page.locator(narrow).getAttribute("aria-hidden"), "true");
-  const fresh = await world.open({ width: 390, height: 844 });
-  await fresh.page.goto(`${DESK}/hire`);
-  await heading(fresh.page, "Hire an agent");
-  const field = (await fresh.page.getByText("A job", { exact: true }).first().boundingBox())!;
-  const line = (await fresh.page.locator(".order-line").boundingBox())!;
-  assert.ok(field.y + field.height <= line.y, `the first field (${field.y + field.height}) is above the order line (${line.y})`);
-  await fresh.context.close();
-
-  // The images do not load: no canvas, and nothing in its place. The build sheet says where the order stands.
-  const blocked = await world.open({ width: 390, height: 844 });
-  await blocked.page.route(`${DESK}/web/kit/**`, (route) => (route.request().url().endsWith(".webp") ? route.abort() : route.fallback()));
-  await blocked.page.goto(`${DESK}/hire#product=seat`);
-  await heading(blocked.page, "Take a monthly seat");
-  await openStep(blocked.page, "brief");
-  await blocked.page.getByLabel("Brief", { exact: true }).fill("Each week, list the new x402 sellers on Base with what each one charges.");
-  await until(async () => (await blocked.page.locator(".agent").count()) === 0, "the drawing to step aside");
-  const words = (await blocked.page.locator("body").textContent()) ?? "";
-  assert.doesNotMatch(words, /fitted|hollow|struck|fitting|agent so far|torso|shoulder/i, "nothing on the page is phrased in the picture's pieces");
-  await blocked.context.close();
+  // On a phone there is no figure, and the first field stays above the order line (at 390 by 844 it ends 118 px
+  // above it, at 360 by 800 37 px; a still beside the title pushed it below the line at 360).
+  for (const size of [{ width: 390, height: 844 }, { width: 360, height: 800 }]) {
+    const phone = await world.open(size);
+    await phone.page.goto(`${DESK}/hire`);
+    await heading(phone.page, "Hire an agent");
+    const field = (await phone.page.getByText("A job", { exact: true }).first().boundingBox())!;
+    const line = (await phone.page.locator(".order-line").boundingBox())!;
+    assert.ok(field.y + field.height <= line.y, `${size.width}: the first field (${field.y + field.height}) is above the order line (${line.y})`);
+    await phone.page.waitForTimeout(2_500);
+    assert.equal(await phone.page.locator(".figure3d").count(), 0);
+    assert.deepEqual(phone.problems, []);
+    await phone.context.close();
+  }
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -953,13 +918,13 @@ it("a picture another order shows costs nothing: a link to it keeps it, and the 
   const hirer = await world.client(10_000_000n);
   const other = await world.client();
   const shared = crypto.randomUUID();
-  const first = await world.quote({ product: "job", client: hirer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: other.address, figure: { seed: shared, kit: KIT.version } });
+  const first = await world.quote({ product: "job", client: hirer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer: other.address, figure: { seed: shared, version: FIGURE_VERSION } });
   assert.equal((await world.post(`/v1/quotes/${first.quoteId}/accept`, { signature: await world.sign(hirer, first) })).status, 201);
 
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
   const { page, problems, context } = await world.open({ wallet: client });
-  await page.goto(`${DESK}/hire#product=job&figure=${shared}&kit=${KIT.version}`);
+  await page.goto(`${DESK}/hire#product=job&figure=${shared}&version=${FIGURE_VERSION}`);
   await heading(page, "Hire an agent for a job");
   assert.equal(await seedOf(page), shared, "the link's picture is kept");
   await fillJob(page, { reviewer: reviewer.account.address });
@@ -973,18 +938,18 @@ it("a picture another order shows costs nothing: a link to it keeps it, and the 
   await context.close();
 });
 
-it("a link naming a kit version that holds no agents opens the build sheet with a new agent at the current version", async () => {
+it("a link naming a version no longer drawn, or the earlier field, opens the build sheet with a new figure at the current version", async () => {
   const { page, problems, context } = await world.open();
   const named = crypto.randomUUID();
-  await page.goto(`${DESK}/hire#product=job&figure=${named}&kit=3`);
+  await page.goto(`${DESK}/hire#product=job&figure=${named}&kit=31`);
   await heading(page, "Hire an agent for a job");
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
   await page.getByLabel("Brief", { exact: true }).fill("Check twelve months of supplier prices against what we paid and list every overcharge.");
-  await until(async () => ((await pixels(page, ".aside .agent canvas"))?.lit ?? 0) > 400, "the new agent drawn", 20_000);
-  const figure = (await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure")) as { id: string; kit: number };
+  await figureDrawn(page, ".aside");
+  const figure = (await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure")) as { id: string; version: number };
   assert.notEqual(figure.id, named);
-  assert.equal(figure.kit, KIT.version);
+  assert.equal(figure.version, FIGURE_VERSION);
   assert.equal(await page.getByText("This page stopped").count(), 0);
   assert.deepEqual(problems, []);
   await context.close();
@@ -1163,6 +1128,8 @@ it("two tabs never sign or pay for the same build twice, and a signed hire is re
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const a = await world.open({ wallet: client });
   await fillRun(a.page);
+  // Tab B starts from the build tab A keeps in the browser, so it opens once A has kept the brief just typed.
+  await until(async () => Boolean(await a.page.evaluate("(localStorage.getItem('sa:build:console') || '').includes('new customer would get stuck')")), "tab A to keep its build");
   const b = await world.open({ wallet: client, tab: a.context });
   await b.page.goto(`${DESK}/hire`);
   await heading(b.page, "Commission a run");

@@ -1,75 +1,51 @@
-// What the picture beside the build sheet shows, as a pure function of the build. The picture is decoration and the
-// screen reader never meets it: the build sheet's steps say where the order stands. The brief orders the head and the
-// torso, the skills the arms and the shoulder guards, the terms the hips and the legs, and money the core, and each
-// shows no more than the form says.
+// The picture beside the build sheet takes its shape from the order: the brief brings the torso once it is written and
+// the head once the desk accepts it, the skills step the arms and the shoulder guards, the terms the hips and the legs,
+// and money in lights the core. A declined brief or a step with a problem brings nothing. The picture is decoration;
+// the build sheet's steps say where the order stands.
 
 import type { Errors } from "./hire.ts";
 import type { Build, StepKey } from "./console.ts";
-import type { Staged } from "./uploads.ts";
 
-export type PartKey = "head" | "torso" | "arms" | "shoulders" | "hips" | "legs" | "core";
-export type PartStatus = "absent" | "hollow" | "solid" | "struck";
-
-export interface Part {
-  target: 0 | 1;
-  status: PartStatus;
+/** The figure module's pose: one scalar per part, 0 absent and 1 seated, and the core lit at `paid` 1. */
+export interface Pose {
+  torso: number;
+  head: number;
+  armL: number;
+  armR: number;
+  shoulderL: number;
+  shoulderR: number;
+  hips: number;
+  legL: number;
+  legR: number;
+  paid: number;
 }
 
-/** A chosen skill, drawn as a fitting at one of the agent's mounts while there is a mount for it. */
-export interface Fitting extends Part {
-  skill: string;
-  /** A catalog skill at its listed version, or one of the client's own. */
-  source: "catalog" | "own";
-}
-
-export interface Figure {
-  parts: Record<PartKey, Part>;
-  fittings: Fitting[];
-}
-
-export interface FigureInput {
+export interface PoseInput {
   build: Build;
   problems: Record<StepKey, Errors>;
-  /** Whether the hire is recorded, and whether its money is in. */
-  hire: { accepted: boolean; paid: boolean };
-  /**
-   * The desk's answer on the brief as it stands, before signing or at it: accepted after every check it runs, declined,
-   * or none yet (unchecked, changed since, or read by the fixed rules alone).
-   */
+  /** The desk's answer on the brief as it stands, or none yet. */
   verdict: "accepted" | "declined" | null;
-  /** The folder checked last, when it is refused: its fitting shows struck until a corrected one replaces it. */
-  refused: string | null;
+  /** Whether the hire is recorded, which the desk does only for a brief it took. */
+  recorded: boolean;
+  /** Whether the money is in: a job funded, a run or a seat paid. */
+  paid: boolean;
 }
 
-const bad = (errors: Errors) => Object.keys(errors).length > 0;
-const ABSENT: Part = { target: 0, status: "absent" };
+const clear = (errors: Errors) => Object.keys(errors).length === 0;
 
-const fittingOf = (u: Staged): Fitting => ({ skill: u.name, source: "own", target: 1, status: u.state === "loaded" ? "solid" : u.state === "refused" ? "struck" : "hollow" });
-
-export function figureOf({ build, problems, hire, verdict, refused }: FigureInput): Figure {
-  const chosen = build.product !== null;
-  const confirmed = (step: StepKey) => build.confirmed.includes(step);
+export function poseOf({ build, problems, verdict, recorded, paid }: PoseInput): Pose {
   const takes = build.product === "job" || build.product === "seat";
-  // The brief: hollow until the desk accepts it, at step 02 or when the hire is recorded; struck when it declines.
-  const brief: Part = verdict === "declined" ? { target: 1, status: "struck" } : bad(problems.brief) ? (confirmed("brief") ? { target: 1, status: "hollow" } : ABSENT) : { target: 1, status: verdict === "accepted" || hire.accepted ? "solid" : "hollow" };
-  // The skills: a run takes none, so its engagement answers the step; a job or a seat answers it with a pick, an upload
-  // or Continue.
-  const answered = build.product === "run" || (takes && (build.skills.length > 0 || build.uploads.length > 0 || confirmed("skills")));
-  const skills: Part = !answered ? ABSENT : { target: 1, status: bad(problems.skills) ? "hollow" : "solid" };
-  const terms: Part = !chosen ? ABSENT : bad(problems.terms) ? (confirmed("terms") ? { target: 1, status: "hollow" } : ABSENT) : { target: 1, status: "solid" };
-  // Gold, in the drawing, means money: the core fills only once the client has paid or funded.
-  const core: Part = !chosen ? ABSENT : { target: 1, status: hire.paid ? "solid" : "hollow" };
-
-  const fittings: Fitting[] = !takes
-    ? []
-    : [
-        ...build.skills.map((skill): Fitting => ({ skill, source: "catalog", target: 1, status: "solid" })),
-        ...(build.product === "seat" ? build.uploads.map(fittingOf) : []),
-        ...(build.product === "seat" && refused && !build.uploads.some((u) => u.name === refused) ? [{ skill: refused, source: "own" as const, target: 1 as const, status: "struck" as const }] : []),
-      ];
-
-  return {
-    parts: { head: brief, torso: brief, arms: skills, shoulders: skills, hips: terms, legs: terms, core },
-    fittings,
-  };
+  const written = verdict !== "declined" && build.brief.trim() !== "" && clear(problems.brief) ? 1 : 0;
+  const accepted = written && (verdict === "accepted" || recorded) ? 1 : 0;
+  // A run takes no skills, so choosing it answers the step; a job or a seat answers it with a pick, an upload or Continue.
+  const answered = build.product === "run" || (takes && (build.skills.length > 0 || build.uploads.length > 0 || build.confirmed.includes("skills")));
+  const skills = answered && clear(problems.skills) ? 1 : 0;
+  const terms = build.product !== null && clear(problems.terms) ? 1 : 0;
+  return { torso: written, head: accepted, armL: skills, armR: skills, shoulderL: skills, shoulderR: skills, hips: terms, legL: terms, legR: terms, paid: paid ? 1 : 0 };
 }
+
+/** A hire's figure as its task shows it: whole, its core lit while the money is in. */
+export const wholePose = (paid: boolean): Pose => ({ torso: 1, head: 1, armL: 1, armR: 1, shoulderL: 1, shoulderR: 1, hips: 1, legL: 1, legR: 1, paid: paid ? 1 : 0 });
+
+/** The figure module's 128-bit seed from a draft's id: the UUID's 32 hex digits. */
+export const seedOf = (id: string) => id.replace(/-/g, "").toLowerCase();

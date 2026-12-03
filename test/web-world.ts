@@ -57,7 +57,8 @@ export async function launch(): Promise<Browser | null> {
     return null;
   }
   if (!existsSync(pw[ENGINE].executablePath())) return null;
-  return pw[ENGINE].launch({ headless: true });
+  // On a Mac, Chromium draws WebGL on the GPU through Metal; elsewhere, as on CI, it draws it in software (SwiftShader).
+  return pw[ENGINE].launch({ headless: true, args: ENGINE === "chromium" && process.platform === "darwin" ? ["--use-angle=metal"] : [] });
 }
 
 const PROVIDER = `(() => {

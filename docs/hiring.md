@@ -233,16 +233,14 @@ job you accept, and have your reviewer rule before the window closes.
 
 ## The picture of your order
 
-The web app shows a picture of your order beside the build sheet, and the same picture on the hire's task page and
-beside the hire on the agent's record. It is a picture and nothing more. It changes nothing about the work, the price
-or which agent does the job: the quote names the agent by its number, and that agent does the work. Each order made in
-the web app has its own picture, so one agent appears with a different look beside each of its hires. Screen readers
-skip it; the build sheet says where your order stands.
+The web app shows your order as a figure beside the build sheet, turning slowly as the order takes shape, and the same
+figure, still, on the hire's task page. It is a picture and nothing more. It changes nothing about the work, the price
+or which agent does the job: the quote names the agent by its number, and that agent does the work. Each order made in the web app has its own picture, so one agent appears
+with a different look beside each of its hires. Screen readers skip it; the build sheet says where your order stands.
 
-The quote request names the picture as `figure`, the build's own id and the parts kit version it is drawn from, and the
+The quote request names the picture as `figure`, the build's own id and the version it is pinned to, and the
 desk copies it into the terms your wallet signs. Any number of hires may show the same picture, and none is ever
-refused or charged for one. A hire from the CLI or the library carries no picture unless its request names one, and a
-picture at a kit version the desk does not draw is simply not drawn.
+refused or charged for one. A hire from the CLI or the library carries no picture unless its request names one.
 
 ## What the desk does not take
 
