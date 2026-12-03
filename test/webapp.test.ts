@@ -155,7 +155,7 @@ test("only a scripted desk's own pages carry the development wallet: not the pro
   for (const path of ["/", "/hire"]) {
     const [ours, theirs] = [await scripted.get(path, { "accept-encoding": "br, gzip" }), await plain.get(path, { "accept-encoding": "br, gzip" })];
     assert.equal(ours.headers.get("content-security-policy"), theirs.headers.get("content-security-policy"), "the scripted desk's policy is the product's");
-    assert.match(await ours.text(), new RegExp(name.replace(/\./g, "\\.")), `${path} on the scripted desk`);
+    assert.ok((await ours.text()).includes(`/web/${name}`), `${path} on the scripted desk`);
     assert.doesNotMatch(await theirs.text(), TRACE, `${path} on another desk`);
   }
   const served = await scripted.get(`/web/${name}`);

@@ -52,7 +52,8 @@ async function figureDrawn(page: import("playwright-core").Page, within: string)
     await page.locator(`${within} .figure3d`).waitFor();
     return;
   }
-  await until(async () => Boolean(await page.evaluate(`(() => { const c = document.querySelector(${JSON.stringify(`${within} .figure3d canvas`)}); return Boolean(c && c.width > 300 && c.height > 150); })()`)), "the figure drawn", 30_000);
+  const canvas = page.locator(`${within} .figure3d canvas`);
+  await until(async () => (await canvas.count()) > 0 && (await canvas.first().evaluate((c) => (c as unknown as { width: number }).width > 300 && (c as unknown as { height: number }).height > 150)), "the figure drawn", 30_000);
 }
 
 it("the Terms step says the lowest price Shipped's council reviews on this desk before any quote, and so does a link's preview", async () => {
