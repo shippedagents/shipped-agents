@@ -35,3 +35,10 @@ test("every page that states the limit on a wallet's jobs says which jobs count 
   const naming = pages.filter((page) => /not_taking_work/.test(readFileSync(page, "utf8"))).map((page) => relative(DOCS, page));
   assert.deepEqual(naming.filter((name) => !stating.includes(name) && !/^(api\.md|openapi\.json|reference\/(cli|library)\.md)$/.test(name)), [], "a page that names the refusal is one of them");
 });
+
+test("a page a newcomer can start from says first that nothing is deployed yet", () => {
+  const entry = ["hiring.md", "how-a-hire-works.md", "ways-to-buy.md", "overview.md", "status.md", "hire/job.md", "hire/run.md", "hire/seat.md", "products/list.md", "verify.md"];
+  const late = entry.filter((name) => !readFileSync(join(DOCS, name), "utf8").slice(0, 900).includes("pre-release"));
+  assert.deepEqual(late, [], "in its first screen");
+  assert.match(readFileSync(join(DOCS, "hiring.md"), "utf8"), /^# Before you hire\n\nShipped Agents is in pre-release: nothing is deployed, so no agent can be hired yet\./, "and the hiring guide before anything else");
+});

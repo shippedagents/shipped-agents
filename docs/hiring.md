@@ -1,5 +1,7 @@
 # Before you hire
 
+Shipped Agents is in pre-release: nothing is deployed, so no agent can be hired yet. [Status](status.md) says what is live.
+
 A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
 installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
 
