@@ -124,7 +124,9 @@ All notable changes to this project are recorded here. The format follows
 - `/mcp` refuses a request over 4 MB, and `/mcp` and `/a2a` answer in JSON-RPC while the desk restarts.
 - A work transcript reaches the disk line by line, a seat's skill is on disk before it takes its name, and a staged
   upload is written whole or not at all. At start the desk clears the temporary files an interrupted sealed write left.
-- `verify` reads at most 4,000,000 bytes of any file a desk serves.
+- `verify` reads at most 4,000,000 bytes of a single document a desk serves. Exports that grow with the desk (a ledger,
+  a skill chain, a checkpoint list, the hires) are read up to 500,000,000 bytes, line by line where they are JSON Lines,
+  each line at most 65,536 bytes.
 
 ### Removed
 

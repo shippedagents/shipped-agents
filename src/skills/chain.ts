@@ -56,9 +56,9 @@ export function skillsBrokenAt(lines: readonly SkillLine[], agentId: string): { 
   return null;
 }
 
-/** Parses a skill export: one canonical JSON line each. A line that is not in canonical form is refused. */
-export function parseSkillExport(text: string): SkillLine[] {
-  const lines = text.split("\n");
+/** Parses a skill export, or its lines: one canonical JSON line each. A line that is not in canonical form is refused. */
+export function parseSkillExport(text: string | readonly string[]): SkillLine[] {
+  const lines = typeof text === "string" ? text.split("\n") : [...text];
   if (lines.at(-1) === "") lines.pop();
   return lines.map((line, i) => {
     let parsed: SkillLine;

@@ -351,14 +351,31 @@ class Answered extends Error {
 /** How long, in all, the skill check waits out the desk's rate limit while it reads hires' terms. */
 const TERMS_PATIENCE = 120;
 
-async function fetchText(get: Fetch, url: string, what: string): Promise<string> {
-  const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+/**
+ * Bounds on a whole-history export: an agent's ledger, skill chain and checkpoint list, and a desk's hires, which grow
+ * with the desk as no single document does. A line of a ledger or a skill chain is under 1 KB, so 64 KiB leaves it room
+ * and still refuses a line built to fill memory. 500,000,000 bytes in all is some 400,000 payments of one agent (two
+ * lines of about 600 bytes each), years of a busy one, and still parses within the memory Node gives a process by
+ * default. Five minutes reads that much over a slow link.
+ */
+const EXPORT_LIMITS = { lineBytes: 65_536, maxBytes: 500_000_000, ms: 300_000 };
+/** A single document the desk serves, such as a hire's terms, one checkpoint or its configuration. */
+const SINGLE = { maxBytes: DOCUMENT_LIMITS.maxBytes, ms: 30_000 };
+const bytes = (n: number) => `${n.toLocaleString("en")} bytes`;
+
+/** Asks the desk for `url` and returns its body as it arrives; an error status is thrown as Answered. */
+async function open(get: Fetch, url: string, what: string, ms: number) {
+  const response = await get(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(ms) });
   if (!response.ok) {
     const after = Number(response.headers.get("retry-after"));
     throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status, retryAfter: Number.isFinite(after) && after >= 0 && response.headers.has("retry-after") ? after : null });
   }
-  // The whole answer is read before it is checked, so it is bounded as a document is: a desk cannot fill the memory.
-  const reader = response.body?.getReader();
+  return response.body?.getReader() ?? null;
+}
+
+/** A document read whole, up to `limits.maxBytes`: past that the read stops and nothing is decoded, so a desk cannot fill the memory. */
+async function fetchText(get: Fetch, url: string, what: string, limits: { maxBytes: number; ms: number } = SINGLE): Promise<string> {
+  const reader = await open(get, url, what, limits.ms);
   if (!reader) return "";
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -366,13 +383,49 @@ async function fetchText(get: Fetch, url: string, what: string): Promise<string>
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > DOCUMENT_LIMITS.maxBytes) {
+    if (size > limits.maxBytes) {
       await reader.cancel();
-      throw new Error(`${what} at ${url} is larger than ${DOCUMENT_LIMITS.maxBytes.toLocaleString("en")} bytes.`);
+      throw new Error(`${what} at ${url} is larger than ${bytes(limits.maxBytes)}.`);
     }
     chunks.push(value);
   }
   return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+/** An export of JSON Lines, read line by line as it arrives, each line and the whole within EXPORT_LIMITS. */
+async function fetchLines(get: Fetch, url: string, what: string): Promise<string[]> {
+  const reader = await open(get, url, what, EXPORT_LIMITS.ms);
+  if (!reader) return [];
+  const decoder = new TextDecoder();
+  const lines: string[] = [];
+  let line: Uint8Array[] = [];
+  let lineSize = 0;
+  let size = 0;
+  const refuse = async (message: string) => {
+    await reader.cancel();
+    throw new Error(message);
+  };
+  // A newline byte never occurs inside a UTF-8 character, so each line decodes on its own.
+  const take = async (part: Uint8Array) => {
+    lineSize += part.length;
+    if (lineSize > EXPORT_LIMITS.lineBytes) await refuse(`Line ${lines.length + 1} of ${what.charAt(0).toLowerCase()}${what.slice(1)} at ${url} is longer than ${bytes(EXPORT_LIMITS.lineBytes)}.`);
+    line.push(part);
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > EXPORT_LIMITS.maxBytes) await refuse(`${what} at ${url} is larger than ${bytes(EXPORT_LIMITS.maxBytes)}.`);
+    let start = 0;
+    for (let end = value.indexOf(10); end !== -1; end = value.indexOf(10, start)) {
+      await take(value.subarray(start, end));
+      lines.push(decoder.decode(Buffer.concat(line)));
+      [line, lineSize, start] = [[], 0, end + 1];
+    }
+    await take(value.subarray(start));
+  }
+  if (lineSize) lines.push(decoder.decode(Buffer.concat(line)));
+  return lines;
 }
 
 export interface PaymentCheck {
@@ -506,10 +559,10 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   add("agent_runtime", agent.ok, agent.ok ? `The agent's runtime evidence passed${agent.verified ? " every check" : `, with ${plural(agent.unchecked.length, "item")} not checked`}.` : `The agent's runtime evidence failed: ${agent.failures.join(", ")}. Run verify agent ${agentId} for details.`);
   if (agent.unchecked.length) unchecked.push({ name: "agent_unchecked", ok: false, detail: `Items of the agent's evidence that were not checked: ${agent.unchecked.map((c) => c.name).join(", ")}.` });
 
-  let text: string;
+  let exported: string[];
   let list: z.infer<typeof checkpointsSchema>;
   try {
-    [text, list] = await Promise.all([fetchText(get, `${base}/agents/${agentId}/ledger.jsonl`, "The ledger export"), fetchText(get, `${base}/agents/${agentId}/checkpoints.json`, "The checkpoint list").then((t) => checkpointsSchema.parse(JSON.parse(t)))]);
+    [exported, list] = await Promise.all([fetchLines(get, `${base}/agents/${agentId}/ledger.jsonl`, "The ledger export"), fetchText(get, `${base}/agents/${agentId}/checkpoints.json`, "The checkpoint list", EXPORT_LIMITS).then((t) => checkpointsSchema.parse(JSON.parse(t)))]);
   } catch (error) {
     if (error instanceof Unreached) throw error;
     if (error instanceof Answered && error.status === 404) add("export", false, `The desk at ${base} does not run agent ${agentId}, so it publishes no ledger for it.`);
@@ -517,7 +570,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     return finish();
   }
   try {
-    entries = parseExport(text);
+    entries = parseExport(exported);
     add("export", true, `Downloaded ${plural(entries.length, "entry", "entries")}, each in canonical form.`);
   } catch (error) {
     add("export", false, (error as Error).message);
@@ -666,7 +719,7 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
 }): Promise<SkillCheck[]> {
   let lines: SkillLine[];
   try {
-    lines = parseSkillExport(await fetchText(get, `${base}/agents/${agentId}/skills.jsonl`, "The skill chain"));
+    lines = parseSkillExport(await fetchLines(get, `${base}/agents/${agentId}/skills.jsonl`, "The skill chain"));
   } catch (error) {
     if (error instanceof Unreached) throw error;
     if (error instanceof Answered && error.status === 404) unchecked.push({ name: "skills", ok: false, detail: "The desk publishes no skill chain for this agent, so no hire's skills were checked." });
@@ -950,7 +1003,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   let hires: Hire[];
   try {
     doc = JSON.parse(await fetchText(get, `${base}/numbers.json`, "The numbers")) as NumbersDocument;
-    hires = z.object({ hires: z.array(hireSchema) }).parse(JSON.parse(await fetchText(get, `${base}${doc.hires}`, "The hires export"))).hires as Hire[];
+    hires = z.object({ hires: z.array(hireSchema) }).parse(JSON.parse(await fetchText(get, `${base}${doc.hires}`, "The hires export", EXPORT_LIMITS))).hires as Hire[];
   } catch (error) {
     if (error instanceof Unreached) throw error;
     add("exports", false, `The numbers or the hires export could not be downloaded: ${reasonOf(error)}`);

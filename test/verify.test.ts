@@ -671,17 +671,37 @@ test("verify names a command it does not have, and an agent id that is not a num
   assert.deepEqual(said, ["There is no verify command agnet. Run npm run cli -- verify --help.", "An agent id is a number, and abc is not one. Run npm run cli -- verify ledger <agentId>."]);
 });
 
-// Last: its hires and its checkpoint over a skill chain would change what the tests above count.
-test("verify ledger reads no more of a desk's answer than of a document", async () => {
-  const oversized = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (!new URL(String(url)).pathname.endsWith("/ledger.jsonl")) return deskFetch(url, init);
-    let sent = 0;
-    return new Response(new ReadableStream({ pull: (c) => (sent++ < 5 ? c.enqueue(new Uint8Array(1_000_000).fill(97)) : c.close()) }));
-  }) as typeof fetch;
-  const v = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: oversized, fetchEvidence: plainFetch, verifyQuote, allowUnattested: true });
-  assert.match(v.checks.find((c) => c.name === "export")!.detail, /^The ledger or its checkpoints could not be downloaded: The ledger export at \S+ is larger than 4,000,000 bytes\.$/);
+test("verify reads a single document up to 4,000,000 bytes, and an export line by line, each line up to 65,536 bytes", async () => {
+  const flood = (path: string, chunk: Uint8Array) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!new URL(String(url)).pathname.endsWith(path)) return deskFetch(url, init);
+      let sent = 0;
+      return new Response(new ReadableStream({ pull: (c) => (sent++ < 5 ? c.enqueue(chunk) : c.close()) }));
+    }) as typeof fetch;
+  const long = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: flood("/ledger.jsonl", new Uint8Array(1_000_000).fill(97)), fetchEvidence: plainFetch, verifyQuote, allowUnattested: true });
+  assert.match(long.checks.find((c) => c.name === "export")!.detail, /^The ledger or its checkpoints could not be downloaded: Line 1 of the ledger export at \S+ is longer than 65,536 bytes\.$/);
+  const numbers = await numbersRun(flood("/numbers.json", new Uint8Array(1_000_000).fill(32)));
+  assert.match(numbers.checks.find((c) => c.name === "exports")!.detail, /^The numbers or the hires export could not be downloaded: The numbers at \S+ is larger than 4,000,000 bytes\.$/);
 });
 
+test("verify ledger reads an export larger than a single document may be, and it verifies", async () => {
+  const book = ledgers(ids.dev);
+  // Long product names stand in for the thousands of payments that make a busy agent's ledger this large.
+  const product = "p".repeat(30_000);
+  for (let i = 0; i < 150; i++) {
+    const entry = book.authorize(policy, w.accounts.agent.address, { kind: "payment", agentId: ids.dev.toString(), scope: "task:large", client: null, mark: "earned", product, skill: "pay", purpose: `row ${i}`, chainId: 31337, asset: USDG, amount: 1n, to: shop });
+    book.fail(entry.seq, "not sent");
+  }
+  await record.checkpoint(ids.dev.toString(), "schedule");
+  const size = (await (await deskFetch(`${DESK}/agents/${ids.dev}/ledger.jsonl`)).arrayBuffer()).byteLength;
+  assert.ok(size > 4_000_000, `the export is ${size} bytes`);
+  const v = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, allowUnattested: true });
+  // The tests before this one change the agent's evidence and its earlier payments; what reads the export is what counts.
+  for (const name of ["export", "chain", "checkpoint_history", "checkpoint_data", "checkpoint_head"]) assert.equal(v.checks.find((c) => c.name === name)?.ok, true, `${name}: ${v.report}`);
+  assert.match(v.checks.find((c) => c.name === "export")!.detail, /^Downloaded \d+ entries, each in canonical form\.$/);
+});
+
+// Last: its hires and its checkpoint over a skill chain would change what the tests above count.
 test("verify ledger compares each hire's skills with the skill chain: checked, mismatched, or unchecked with the reason", async () => {
   const { clientA, clientB } = w.accounts;
   const agentId = ids.tdx.toString();

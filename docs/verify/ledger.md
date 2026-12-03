@@ -70,8 +70,10 @@ never add the two labels together.
 
 1. The agent's runtime evidence, through the same checks as [verify agent](agent.md), with the same `--registry`,
    `--rpc`, `--pins`, `--max-age` and `--allow-unattested`.
-2. `/agents/<agentId>/ledger.jsonl` and `/agents/<agentId>/checkpoints.json` from `--desk`, each with a 30-second
-   limit and at most 4,000,000 bytes, as every file it reads from the desk.
+2. `/agents/<agentId>/ledger.jsonl` and `/agents/<agentId>/checkpoints.json` from `--desk`. Each grows with the
+   agent's history, so each may take up to five minutes and 500,000,000 bytes, some 400,000 payments; the export is
+   read line by line, and a line over 65,536 bytes stops the read (an entry is under 1 KB). A single document read from
+   the desk, such as a hire's terms or one checkpoint, has 30 seconds and at most 4,000,000 bytes.
 3. The receipt of every settled entry's transaction, on the chain the entry names: Robinhood Chain through `--rpc`, any
    other chain through `--chain-rpc <chainId>=<url>`, then `SA_RPC_URL_<chainId>` or `SA_CHAINS` from your
    environment, then the public endpoints built in for Base.

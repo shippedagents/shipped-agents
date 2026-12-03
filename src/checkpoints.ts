@@ -133,9 +133,9 @@ export function brokenAt(entries: readonly PublicEntry[], agentId: string): { at
   return null;
 }
 
-/** Parses an export: one canonical JSON entry per line. A line that is not in canonical form is refused. */
-export function parseExport(text: string): PublicEntry[] {
-  const lines = text.split("\n");
+/** Parses an export, or its lines: one canonical JSON entry per line. A line that is not in canonical form is refused. */
+export function parseExport(text: string | readonly string[]): PublicEntry[] {
+  const lines = typeof text === "string" ? text.split("\n") : [...text];
   if (lines.at(-1) === "") lines.pop();
   return lines.map((line, i) => {
     let entry: PublicEntry;
