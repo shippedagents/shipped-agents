@@ -26,7 +26,7 @@ import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
-import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type ToolSpec } from "./tools.ts";
+import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
 
@@ -165,7 +165,7 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance, gas }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance, gas, payer }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer }) {
   const now = () => Math.floor(Date.now() / 1000);
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -623,6 +623,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         chains,
         vault,
         ...(cards ? { cards } : {}),
+        ...(payer ? { payer } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
     ];

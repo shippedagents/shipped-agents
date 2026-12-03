@@ -1,4 +1,4 @@
-import { encodeFunctionData, erc20Abi, getAddress, isAddress, parseUnits, type Address, type Hash, type PublicClient, type WalletClient } from "viem";
+import { encodeFunctionData, erc20Abi, getAddress, isAddress, parseUnits, type Address, type Hash, type LocalAccount, type PublicClient, type WalletClient } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { getDomain } from "tldts";
 import { z } from "zod";
@@ -61,6 +61,15 @@ export interface Interim {
   posted: (n: number, tx: Hash) => void;
 }
 
+/**
+ * A wallet that pays on one chain in place of the agent's own: its payments there are signed by it and read against
+ * its balance. A development desk's harness hands one in; nothing else of the agent's changes.
+ */
+export interface Payer {
+  chainId: number;
+  account: LocalAccount;
+}
+
 export interface ToolContext {
   config: Config;
   /** The home chain's clients. Other chains come from `chains`, or from `reads` when `connect` made it. */
@@ -103,6 +112,7 @@ export interface ToolContext {
   cards?: CardDesk;
   /** Tells the client something about how the task runs, in words the client reads. */
   notice?: (text: string) => void;
+  payer?: Payer;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -197,6 +207,8 @@ function requestsMade(lines: readonly Line[], skillFor: (input: { url?: unknown;
 export function buildTools(ctx: ToolContext): ToolSpec[] {
   const { config, policy, book, account } = ctx;
   const self = account.address;
+  /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
+  const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);
   const net = ctx.net ?? guard();
   const now = ctx.now ?? (() => Math.floor(Date.now() / 1000));
   const taskId = ctx.scope.replace(/^task:/, "");
@@ -220,8 +232,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
 
   const connected = [...new Set([home, ...policy.rules.map((r) => r.chainId)])].filter((id) => clients(id) !== null);
   const payable = policy.rules.filter((r) => connected.includes(r.chainId));
-  // A chain where agents hold no gas is paid on by signed authorizations only.
-  const transferable = payable.filter((r) => specOf(registry, r.chainId)?.gas !== false && clients(r.chainId)?.writes);
+  // A chain where agents hold no gas is paid on by signed authorizations only, and so is the chain a payer pays on.
+  const transferable = payable.filter((r) => specOf(registry, r.chainId)?.gas !== false && clients(r.chainId)?.writes && r.chainId !== ctx.payer?.chainId);
   const transferChains = [...new Set(transferable.map((r) => r.chainId))];
   const symbolsOn = (chainId: number) => transferable.filter((r) => r.chainId === chainId).map(symbolOf);
   const payNetworks = [...new Set(payable.filter((r) => r.asset !== NATIVE).map((r) => `eip155:${r.chainId}` as const))];
@@ -264,15 +276,16 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
 
   /** The skill's limits, then the policy, in the ledger's single step. With `dry`, the same checks and no record. */
   function authorize(p: Payment, dry = false): Authorized | null {
-    checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, self);
+    const from = walletOn(p.chainId).address;
+    checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, from);
     checkSkillSpend(p.skill ? limited(p.skill) : null, { chainId: p.chainId, asset: p.asset, to: p.to, amount: p.value }, p.skill ? skillSpent(p.skill, p.chainId, p.asset) : { job: 0n, day: 0n });
     const marked = markOf(p.to, hirer, ctx.products);
     const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call };
     if (dry) {
-      book.preview(policy, self, auth);
+      book.preview(policy, from, auth);
       return null;
     }
-    return book.authorize(policy, self, auth);
+    return book.authorize(policy, from, auth);
   }
 
   const allowedHost = (host: string) => declaring(host).length > 0 || ownSite(host);
@@ -318,7 +331,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const rule = ruleFor(policy, chainId, getAddress(o.asset))!;
         const value = BigInt(o.amount);
         const reads = readsFor(chainId);
-        const balance = reads ? await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] }).catch(() => null) : null;
+        const balance = reads ? await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [walletOn(chainId).address] }).catch(() => null) : null;
         if (balance !== null && balance < value) short.set(offerKey(o), balance);
         return { o, covered: balance === null ? 1 : balance >= value ? 0 : 2, price: value * 10n ** BigInt(36 - rule.decimals), home: chainId === home ? 0 : 1 };
       }),
@@ -343,6 +356,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     let waiting = null as ToolError | null;
     const bought = await payFetch(url, init, {
       account,
+      accountOn: walletOn,
       book,
       net,
       networks: payNetworks,
@@ -410,7 +424,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!entry) return { interrupted: true, paid: null, note: "This call was cut off by a restart before any payment was authorized, and it was not repeated. The request may or may not have reached the server; repeat it only if repeating is harmless." };
     const reads = readsFor(entry.chainId);
     const known = book.status(entry.seq);
-    const outcome = reads ? await resolve(reads, book, entry, self, now()) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
+    const outcome = reads ? await resolve(reads, book, entry, walletOn(entry.chainId).address, now()) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
     return { interrupted: true, paid: { amount: amountOf(entry), chain: nameOf(entry.chainId), to: entry.to, status: outcome.status, tx: outcome.tx, detail: outcome.detail }, note: "This call was cut off by a restart and was not repeated. Its response is lost." };
   }
 
@@ -530,10 +544,11 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const chains = await Promise.all(
           connected.map(async (chainId) => {
             const reads = readsFor(chainId)!;
-            const gas = await reads.getBalance({ address: self }).catch(() => null);
+            const holder = walletOn(chainId).address;
+            const gas = await reads.getBalance({ address: holder }).catch(() => null);
             const assets = await Promise.all(
               payable.filter((r) => r.chainId === chainId).map(async (rule) => {
-                const balance = rule.asset === NATIVE ? gas : await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [self] }).catch(() => null);
+                const balance = rule.asset === NATIVE ? gas : await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [holder] }).catch(() => null);
                 const room = book.headroom(rule, who);
                 return { asset: symbolOf(rule), balance: balance === null ? null : format(balance, rule), perPayment: format(room.perPayment, rule), leftThisTask: format(room.job, rule), leftToday: format(room.day, rule), moreFreesAt: room.dayFreesAt ? iso(room.dayFreesAt) : null };
               }),
