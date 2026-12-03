@@ -195,9 +195,13 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The script is about 1.26 MB minified and 290 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
-parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The agent's drawing adds about 27 KB of
-it (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
+The first load is the script and the stylesheet: 1,070,272 and 41,044 bytes, 263,960 and 7,794 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,112,064 bytes, 272,384 with brotli, and fails the build past it. zod
+(pulled in by `@x402/core`) and viem are the script's largest parts, and `node ops/build-web.ts --audit` lists the
+bytes each package adds. zod re-exports its error messages in some fifty languages; the build answers that re-export
+with English alone, the language the app speaks, which keeps about 190 KB out of the script. The pages are not split
+out of the script: the browser checks the script the page names against its hash, and a page split off into a file of
+its own would load unchecked. The agent's drawing adds about 27 KB of the script (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
 images, 2 MB in all, of which one agent loads about 180 KB (225 KB at most) after `kit/kit.json` (57 KB, 13 KB brotli).
 
 The parts kit lives in `web/kit/`: `kit.json` lists every part with its file, slot, build, sockets, side, silhouette and
