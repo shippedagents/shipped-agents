@@ -10,6 +10,7 @@ IPFS
 keccak
 laso
 llms
+llvmpipe
 malleated
 MCOPY
 MRTD
