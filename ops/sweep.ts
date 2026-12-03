@@ -229,6 +229,15 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
   let faulty: Awaited<ReturnType<typeof serveFaulty>> | null = null;
   let desk: Awaited<ReturnType<typeof serveDesk>> | null = null;
   let baseFork: ChildProcess | null = null;
+  let taskId: string | null = null;
+  // The model's use so far, from the desk's own meter: the run's turns and searches, and every brief review.
+  const metered = () => {
+    const db = desk?.booted.store.db;
+    if (!db) return 0;
+    const run = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos, coalesce(sum(web_searches), 0) as searches from run_usage where task_id = ?").get(taskId ?? "") as { nanos: number; searches: number };
+    const screen = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from screen_usage").get() as { nanos: number };
+    return run.nanos + run.searches * SEARCH_NANOS + screen.nanos;
+  };
   try {
     if (paying?.mode === "fork") {
       baseFork = await startBaseFork(port + 3);
@@ -319,12 +328,10 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     const { task } = await hiring.commissionRun({ product: "run", client: client.address, docsUrl, brief: briefOf(product.firstCall.what) }, { maxPrice: "5" });
     const done = await hiring.waitFor(task.id, { timeout: CAPS.seconds + 600 }).catch(() => hiring.task(task.id));
     const seconds = Math.round((Date.now() - started) / 1000);
+    taskId = task.id;
     const reportRes = await fetch(`${API}/v1/tasks/${task.id}/report`);
     const reportText = reportRes.ok ? await reportRes.text() : null;
-    const db = booted.store.db;
-    const run = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos, coalesce(sum(web_searches), 0) as searches from run_usage where task_id = ?").get(task.id) as { nanos: number; searches: number };
-    const screen = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from screen_usage").get() as { nanos: number };
-    const nanos = run.nanos + run.searches * SEARCH_NANOS + screen.nanos;
+    const nanos = metered();
     clearInterval(mining);
     if (reportText) writeFileSync(join(out, `${product.id}.report.json`), reportText);
     const report = reportText ? (JSON.parse(reportText) as Report) : null;
@@ -334,6 +341,16 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     const record = recordOf({ id: product.id, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
     writeFileSync(join(out, `${product.id}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
     return { record, nanos };
+  } catch (error) {
+    // A run that fails after the model worked still spent, and the budget counts it. An unreadable meter counts
+    // nothing rather than hide the run's own error.
+    let nanos = 0;
+    try {
+      nanos = metered();
+    } catch {
+      nanos = 0;
+    }
+    throw Object.assign(error as Error, { nanos });
   } finally {
     await desk?.shutdown("product done").catch(() => {});
     faulty?.server.close();
@@ -409,7 +426,13 @@ async function main() {
       try {
         result = await runOne(product, { model, port: Number(values.port), out: join(out, model), ca: tls.ca, tls: { key: tls.key, cert: tls.cert }, key, paying });
       } catch (error) {
-        say(`  ${product.id} could not run: ${(error as Error).message.split("\n")[0]}`);
+        const spent = (error as { nanos?: number }).nanos ?? 0;
+        if (spent > 0) {
+          spend.totalNanos += spent;
+          spend.runs.push({ id: product.id, model, nanos: spent, at: new Date().toISOString() });
+          writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
+        }
+        say(`  ${product.id} could not run: ${(error as Error).message.split("\n")[0]}${spent > 0 ? ` (${dollars(spent)} USD of model use counted)` : ""}`);
         continue;
       }
       records.push(result.record);
