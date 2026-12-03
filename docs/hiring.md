@@ -296,9 +296,9 @@ POST /v1/briefs/check
 
 An accepted brief comes back with `code: "taken"`, the model's reason and `deliverable`, the result the agent would hand
 over. A decline carries `change`, what to change, unless nothing would make the desk take the work. The answer is
-advice: nothing is recorded against you, nothing is charged, and the review when you sign is the one that binds. It
-reads the price and the terms as well, so it can still decline a brief the check took. Its decline reads exactly as
-the check's: `422 declined` with the reason, what to change, and "Nothing was charged."
+advice: nothing is recorded against you, and the review when you sign is the one that binds. It reads the price and
+the terms as well, so it can still decline a brief the check took. Its decline reads exactly as the check's:
+`422 declined` with the reason and what to change.
 
 The web app, the CLI and the client library run this check before the wallet signs. On a decline they stop there and
 show the reason and what to change; the wallet signs nothing.

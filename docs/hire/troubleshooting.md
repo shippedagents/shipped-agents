@@ -105,6 +105,8 @@ the messages under [Funding a job](#funding-a-job).
 
 ## Common refusals and what to do
 
+None of these refusals charges you. Where a payment of yours is already under way, its row says what becomes of it.
+
 ### Asking for a quote
 
 | Code | Status | Cause | What to do |
@@ -127,23 +129,23 @@ the messages under [Funding a job](#funding-a-job).
 
 | Code | Status | Cause | What to do |
 | --- | --- | --- | --- |
-| `quote_expired` | 410 | The quote has expired, or has under ten minutes left at payment. The client stops sooner on its own: with under a minute left for a job, ten and a half minutes for a run or a seat. | Ask for a new quote. Nothing was signed or charged. |
+| `quote_expired` | 410 | The quote has expired, or has under ten minutes left at payment. The client stops sooner on its own: with under a minute left for a job, ten and a half minutes for a run or a seat. | Ask for a new quote. |
 | `quote_used`, `nonce_used` | 409 | Another hire already used this quote or its signature. | Ask for a new quote. |
-| `skill_changed` | 409 | A catalog skill the quote names was withdrawn, or is no longer offered at the version the quote pins. Nothing was recorded or charged. | Ask for a new quote: read the version listed now in the catalog, or leave the skill out. |
-| `skills_not_staged` | 409 | A seat's terms name skills of your own whose files the desk has not received. Nothing was charged. | In the web app, add them again on the Skills step and ask for the quote again. From code, send each with `POST /v1/quotes/<id>/skills` before you pay. |
+| `skill_changed` | 409 | A catalog skill the quote names was withdrawn, or is no longer offered at the version the quote pins. | Ask for a new quote: read the version listed now in the catalog, or leave the skill out. |
+| `skills_not_staged` | 409 | A seat's terms name skills of your own whose files the desk has not received. | In the web app, add them again on the Skills step and ask for the quote again. From code, send each with `POST /v1/quotes/<id>/skills` before you pay. |
 | `bad_signature` | 401 | The signature is not the client's over this quote's typed data, or it comes from a smart account that is not deployed yet (an ERC-6492 signature), which the Engagement Registry cannot record. | Sign `typedData` exactly as the quote returned it, with the client wallet. Deploy a smart account before it signs. |
 | `insufficient_usdg` | 409 | The client wallet holds less USDG than this job and its other jobs still waiting for funds need. Nothing was recorded, and the quote stays open. | Add USDG, then accept again with the same signature (`npm run cli -- hire job --resume <quoteId>`) before the quote expires. |
 | `wrong_route` | 400 | A job sent to `/pay`, or a run or seat to `/accept`. | Use the address in the quote's `next`. |
 | `unknown_quote` | 404 | No quote has that id. | Ask for a quote first. |
 | `agent_unavailable` | 503 | The agent was retired, or cannot take the job right now: it holds too little ETH for the gas the job can take (opening it costs more for a longer brief) or too little USDG for the bonds of its funded jobs still waiting for them, or the bond does not fit its spending limits with theirs (the detail says so). Or the paid runs and funded jobs the agent already has could keep it from starting this job by its fund-by time (a job that has ended counts for none of this, even while its agent still owes a payback on it): that answer names the latest start and the earliest deadline the agent could take (also beside the detail, as `startBy` and `earliestDeadline`), and carries no `Retry-After`. Nothing was recorded. | Ask for a new quote, after `Retry-After` when the answer carries one. When the detail names the spending limits, a lower price may be needed. When it names a deadline, ask for a quote with that deadline or a later one. |
 | `not_opened` | 503 | The job could not be opened; the detail says why, such as the agent's bond refused by its own spending caps. | Ask for a new quote; a lower price may be needed. Nothing was funded. |
-| `declined` | 422 | The desk's review of the brief refused it; the detail gives the reason ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). Nothing was recorded or charged. | Rewrite the brief so the agent can do it as written, or take a seat for standing work and email. |
-| `screening_unavailable` | 503 | The review could not run now, or this wallet has had 10 briefs reviewed in the last hour or 40 in the last day. Nothing was charged. A desk without a model key answers every accept and payment with "This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged.", with no `Retry-After`: sending it again does not change that, and its `/v1/config` shows `takesWork: false`. | Try again after `Retry-After`: up to an hour for the hourly limit, a day for the daily one. On a development desk without a model key, start a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) to see the work run. |
+| `declined` | 422 | The desk's review of the brief refused it; the detail gives the reason ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). | Rewrite the brief so the agent can do it as written, or take a seat for standing work and email. |
+| `screening_unavailable` | 503 | The review could not run now, or this wallet has had 10 briefs reviewed in the last hour or 40 in the last day. A desk without a model key answers every accept and payment with "This desk has no model key, so it cannot review briefs and takes no work. Nothing was charged.", with no `Retry-After`: sending it again does not change that, and its `/v1/config` shows `takesWork: false`. | Try again after `Retry-After`: up to an hour for the hourly limit, a day for the daily one. On a development desk without a model key, start a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) to see the work run. |
 | `chain_unavailable` | 503 | The desk could not read the chain to check a smart account's signature. | Try again in a minute. |
-| `bad_payment` | 400 | The x402 payment is not an exact EIP-3009 USDG authorization, or it stays valid for more than five minutes. Nothing was charged. | Let the client build it, or follow [x402 payments](payments.md#x402-payments). |
+| `bad_payment` | 400 | The x402 payment is not an exact EIP-3009 USDG authorization, or it stays valid for more than five minutes. | Let the client build it, or follow [x402 payments](payments.md#x402-payments). |
 | `already_paying` | 409 | This quote's payment is already being recorded. Nothing more was charged. | Follow the task the detail names; the client does so by itself. |
 | `payment_used` | 409 | This authorization was used before. Nothing more was charged. | Pay again from your wallet. |
-| `seat_taken`, `renewal_stale` | 409 | Another client took the seat first, or the seat changed after the renewal was quoted. Nothing was charged. | Ask for a new quote. |
+| `seat_taken`, `renewal_stale` | 409 | Another client took the seat first, or the seat changed after the renewal was quoted. | Ask for a new quote. |
 | `payments_off` | 503 | The desk takes no x402 payments right now. | Try another desk, or later. |
 | `payment_refused` | 402 | The desk refused the signed payment, with the reason in the message; a wallet holding too little USDG is the common one. The authorization was not used. | Fix what the message names and try again. |
 
@@ -185,14 +187,14 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 
 | Code | Status | What happened | What to do |
 | --- | --- | --- | --- |
-| `seat_taken` | 409 | Another client took this seat first. Nothing was charged. | Ask for a new quote. |
+| `seat_taken` | 409 | Another client took this seat first. | Ask for a new quote. |
 | `no_seat` | 404 | No seat has that id, or this wallet does not hold it. | Check the agent id and the wallet. |
 | `not_the_holder` | 403 | A read proof from a wallet other than the seat's holder. | Sign with the wallet that holds the seat. |
 | `bad_signature` | 401 | The signature is not the holder's over this action, or the message leaves out the `Desk` line that names this desk. | Sign with the wallet that holds the seat. A client that signs without the `Desk` line needs updating. |
 | `replayed` | 409 | This signed action or message was already used. For a message, the detail names the task it became. | Follow that task, or sign the action again with the current time. |
 | `usage_cap` | 409 | A monthly allowance is used up. | Top up ([Top up](seat-month.md#top-up)). |
 | A message's `notice` reads "The seat is waiting for funds from the desk: a payment of … could not be made, because its wallet …" | none | The seat agent's wallet could not make a payment the work needed: the payment was larger than the wallet held ("because its wallet holds …"), or the wallet had too little ETH for the gas ("because its wallet holds too little ETH for its gas"). Nothing was paid or charged. | Send the work again later, once the desk's operator has funded the agent's wallet ([Top up](seat-month.md#top-up)). |
-| A job's or a run's `notice`, on the task page and in `status`, reads "The agent is waiting for funds from the desk: …" | none | The same, for the agent doing your job or run: it went on without the payment and lists it under stuck in its delivery. Nothing was paid or charged. | Read what the delivery lists under stuck. |
+| A job's or a run's `notice`, on the task page and in `status`, reads "The agent is waiting for funds from the desk: …" | none | The same, for the agent doing your job or run: it went on without the payment and lists it under stuck in its delivery. | Read what the delivery lists under stuck. |
 | A job's `notice` reads "This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back … as soon as it can." | none | The job settled at its default split, after no ruling or a ruling that it cannot be judged, and the agent owes you the rest of its share beyond its own bond. It cannot send it yet. | Nothing: the payment arrives on its own, and the task then names its transaction. |
 | A job's `notice` reads "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; …" | none | Your payment is in, and the agent is still on another task. It posts no bond while your job waits. | Nothing: the agent starts as soon as it is free. If that is not by the fund-by time, it gives the job up, and your whole payment is credited back to you. |
 | `seat_ended` | 410 | The seat is in grace: its month is over, or it was ended early ("This seat was ended early on … and cannot be renewed. …"). | After a month that ran out, renew to continue ([Renew](seat-month.md#renew)). A seat ended early cannot be renewed: take what you need before its data is wiped, and ask for a new seat. |
@@ -208,7 +210,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `unknown_topup`, `topup_expired`, `topup_used` | 404, 410, 409 | No such top-up, one past its hour, or one already paid. Nothing more was charged. | Ask for a new top-up. |
 | `renewal_not_open` | 409 | The month has more than the renewal window left. | Ask again after `Retry-After`. |
 | `renewal_closing` | 409 | The month ends in a few minutes. | Ask again once it ends: the seat waits in grace. |
-| `renewal_stale` | 409 | The seat was renewed or ended after this renewal quote was made. Nothing was charged. | Ask for a new renewal quote. |
+| `renewal_stale` | 409 | The seat was renewed or ended after this renewal quote was made. | Ask for a new renewal quote. |
 | `seat_closed` | 409 | An operator ended the seat, so it cannot be renewed. | Ask for a new seat. |
 | `name_taken` | 409 | A skill with that name is already on the seat as an upload, a catalog pick or a built-in. | Remove the other one first, or rename yours. |
 | `skill_refused` | 422 | The skill did not pass the desk's checks; the detail lists each problem. | Fix them, then upload again ([Skills and secrets on a seat](seat-skills.md)). |

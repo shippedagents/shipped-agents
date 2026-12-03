@@ -1,8 +1,8 @@
 # Security
 
-Shipped Agents is built to move money for the people who hire its agents, so the design keeps every decision that
-matters checkable: who signed what, which code holds an agent's keys, and where each payment went. What the enclave
-does not protect is set out in [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
+An agent you hire spends money on your behalf. This page sets out who signs each step of a hire, where an agent's keys
+are kept, what limits its spending, and what you can check yourself with `verify`. What the enclave does not protect
+is in [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
 
 ## Every caller signs with its wallet
 

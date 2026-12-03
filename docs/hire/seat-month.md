@@ -167,7 +167,7 @@ wallet that holds the seat.
   ended, during grace.
 - **How long the quote lasts.** An hour, or until 15 minutes before the month ends if that comes first. Several
   renewal quotes can be open at once, and paying one makes the others stale: paying a quote the seat has outgrown is
-  refused with `renewal_stale`, and nothing is charged.
+  refused with `renewal_stale`.
 - **What it bills.** The quote's terms, titled "Monthly seat, renewed", carry the bill as totals:
   `bill: { fee, usage: { due }, total }`, where `due` is the usage since the last bill after top-up credit. The total
   is the fee plus what is due, and you sign it with the terms. Only your usage statement itemises the usage: each paid

@@ -96,7 +96,7 @@ A run, a seat and a seat's top-up are paid over x402 in USDG on Robinhood Chain.
 `TransferWithAuthorization`: EIP-712 typed data under USDG's own domain (`Global Dollar`, version `1`, chain 4663),
 from your wallet, to the desk's till, for exactly the quoted price in base units, with a random nonce and a time it
 expires. The desk asks for an authorization that lasts five minutes, and refuses one that stays valid longer than that
-(two more minutes are allowed for a client clock running ahead): `400 bad_payment`, and nothing is charged.
+(two more minutes are allowed for a client clock running ahead) with `400 bad_payment`.
 
 1. The client sends the engagement signature to `POST /v1/quotes/<quoteId>/pay` with no payment. The desk answers 402
    with a `PAYMENT-REQUIRED` header: the `exact` scheme on `eip155:4663`, USDG, the amount and the till.
