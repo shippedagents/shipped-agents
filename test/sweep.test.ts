@@ -1,11 +1,11 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { briefOf, certificates, halves, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { briefOf, certificates, halves, keptAs, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
 import { recordOf, stuckSample, summaryTable, type Report } from "../ops/sweep/record.ts";
 import { freePort } from "./anvil.ts";
@@ -122,4 +122,18 @@ test("a report is written out as the desk's report page shows it to the client, 
   const paid = reportMarkdown("Seller quotes", { deliverable: { ...deliverable, stuck: [], payments: [{ status: "settled", amount: "0.05 USDC", to: "0x1111111111111111111111111111111111111111", chainId: 8453, purpose: "The quote", tx: "0xab" }] }, transcript: [] });
   assert.match(paid, /The agent did not report getting stuck\./);
   assert.match(paid, /\| 0x1111111111111111111111111111111111111111 \| 0\.05 USDC \| The quote \| settled \| 0xab \|/);
+});
+
+test("a product run again keeps every earlier run, each under its own name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-sweep-kept-"));
+  try {
+    assert.equal(keptAs(dir, "p"), "first");
+    writeFileSync(join(dir, "p.first.record.json"), "{}");
+    assert.equal(keptAs(dir, "p"), "second");
+    writeFileSync(join(dir, "p.second.record.json"), "{}");
+    assert.equal(keptAs(dir, "p"), "third");
+    assert.equal(keptAs(dir, "q"), "first");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

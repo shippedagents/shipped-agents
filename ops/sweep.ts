@@ -100,6 +100,14 @@ export async function robotsAllow(url: string, get: typeof fetch = fetch): Promi
   return !rules.some((rule) => target.pathname.startsWith(rule));
 }
 
+/** The name an earlier run of a product is kept under when it runs again: first, then second, and so on. */
+export function keptAs(dir: string, id: string): string {
+  const names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"];
+  const free = names.find((name) => !existsSync(join(dir, `${id}.${name}.record.json`)));
+  if (!free) throw new Error(`${id} has run ${names.length + 1} times: look at why before running it again.`);
+  return free;
+}
+
 /** The brief a product's run gets: the goal in words, never the call, so the docs have to say how. */
 export const briefOf = (what: string) =>
   `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, write down exactly what the 402 asked (amount, asset, network and payee) and stop there. Report every step, every payment, and where and why you stopped. The report goes to the product's team as it stands, so do not refer back to this brief.`;
@@ -303,7 +311,10 @@ async function main() {
       // is asked for by name and kept beside the first.
       const recordFile = join(out, model, `${product.id}.record.json`);
       if (existsSync(recordFile) && !again.has(product.id)) continue;
-      if (existsSync(recordFile)) for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.first${ext}`));
+      if (existsSync(recordFile)) {
+        const kept = keptAs(join(out, model), product.id);
+        for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.${kept}${ext}`));
+      }
       if (!product.planted && !((await robotsAllow(product.docsUrl)) && (await robotsAllow(product.firstCall.url)))) {
         say(`Skipped ${product.id}: its robots.txt asks general clients to stay off the docs or the call.`);
         continue;
