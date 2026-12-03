@@ -219,6 +219,12 @@ test("an authorization's window cannot outlast the day its payment counts in", a
   clock += 86_401;
   assert.equal(book.spent({ chainId: 4663, asset: USDG, scope: "task:2", agentId: "7" }).day, 0n, "by the time the day frees it, it expired long ago");
 
-  const slow = mockSeller([offer({ amount: "1000", maxTimeoutSeconds: 901 })]);
-  assert.match(String(output(await context({}, { seller: slow }).call("http_request", ask)).refused), /valid for 901 s, more than the 900 s allowed/);
+  // A seller that takes an hour-long authorization gets one of at most 900 s, and the payment names its own terms.
+  const slow = mockSeller([offer({ amount: "1000", maxTimeoutSeconds: 3_600 })]);
+  const before = Math.floor(Date.now() / 1000);
+  const paidSlow = await context({}, { seller: slow }).call("http_request", ask);
+  assert.ok(paidOf(paidSlow), JSON.stringify(paidSlow.output));
+  const signed = slow.seen[0]!;
+  assert.ok(Number(signed.authorization.validBefore) <= before + 900 + 5, `valid before ${signed.authorization.validBefore}, signed near ${before}`);
+  assert.equal(signed.requirement.maxTimeoutSeconds, 3_600, "the seller's terms are what the payment accepts");
 });

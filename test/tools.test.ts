@@ -42,7 +42,7 @@ test("a Permit2 offer gets nothing signed, and an EIP-3009 offer beside it is th
   assert.equal((mixed.seen[0]!.requirement as { extra: Record<string, unknown> }).extra.assetTransferMethod, undefined);
 });
 
-test("offers are chosen by the policy, cheapest first; other networks, schemes, domains and long windows are refused", async () => {
+test("offers are chosen by the policy, cheapest first; other networks, schemes and domains are refused, and a long window is signed short", async () => {
   const shop = mockSeller([
     offer({ amount: "10", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }),
     offer({ amount: "10", scheme: "upto" }),
@@ -55,7 +55,8 @@ test("offers are chosen by the policy, cheapest first; other networks, schemes, 
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Pick an offer", skill: "acme-data" });
   assert.equal(result.ok, true, JSON.stringify(result.output));
   assert.equal(shop.seen.length, 1);
-  assert.equal(shop.seen[0]!.authorization.value, "600000");
+  assert.equal(shop.seen[0]!.authorization.value, "10", "the day-long offer is the cheapest the policy lets through");
+  assert.ok(Number(shop.seen[0]!.authorization.validBefore) <= Math.floor(Date.now() / 1000) + 900, "and its authorization lasts the agent's window, not the seller's");
 
   const none = mockSeller([offer({ amount: "10", scheme: "upto" }), offer({ amount: "10", extra: { name: "Fake Dollar", version: "1" } })]);
   const refused = await context({}, { seller: none }).call("http_request", { url: "https://api.acme.test/rows", purpose: "Nothing payable", skill: "acme-data" });

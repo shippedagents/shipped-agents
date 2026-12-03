@@ -2,7 +2,7 @@ import { getAddress, isAddress, parseAbi, parseAbiItem, parseEventLogs, Transact
 import { canonical } from "@shippedcalls/sdk";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
-import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { on, type Chains } from "./chain.ts";
 import type { Domain } from "./chains.ts";
 import { ranges } from "./indexer.ts";
@@ -175,7 +175,7 @@ export function shapeProblem(offer: Offer, pinned: (chainId: number, asset: Addr
   if (!domain) return `${offer.asset} on chain ${chainId} is not an asset the agent may pay in`;
   if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return `it names a signing domain other than ${domain.symbol}'s own`;
   if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || BigInt(offer.amount) === 0n) return "it asks for no valid amount";
-  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0 && offer.maxTimeoutSeconds <= MAX_AUTHORIZATION_SECONDS)) return `it wants an authorization valid for ${offer.maxTimeoutSeconds} s, more than the ${MAX_AUTHORIZATION_SECONDS} s allowed`;
+  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0)) return "it names no valid time for the authorization";
   return null;
 }
 
@@ -305,7 +305,15 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   };
   const client = new x402Client((_version, accepts) => pick(accepts as Offer[]));
   // With no networks the library would register every EVM network, so none is registered instead.
-  if (b.networks.length > 0) registerExactEvmScheme(client, { signer: strictSigner(b.account, b.book, () => entry, b.domainOf, b.now) as never, networks: b.networks });
+  if (b.networks.length > 0) {
+    // A seller's maxTimeoutSeconds is the longest authorization it takes; a shorter one is valid too. Every one is
+    // signed for at most MAX_AUTHORIZATION_SECONDS, and the payment still names the seller's own terms as accepted.
+    const exact = new ExactEvmScheme(strictSigner(b.account, b.book, () => entry, b.domainOf, b.now) as never);
+    const windowed = Object.assign(Object.create(exact) as ExactEvmScheme, {
+      createPaymentPayload: (version: number, requirements: Offer, context?: unknown) => exact.createPaymentPayload(version as never, { ...requirements, maxTimeoutSeconds: Math.min(requirements.maxTimeoutSeconds, MAX_AUTHORIZATION_SECONDS) } as never, context as never),
+    });
+    for (const network of b.networks) client.register(network as never, windowed);
+  }
   client.setSpendControls(false);
   client.registerPolicy((version, accepts) =>
     accepts.filter((offer) => {
