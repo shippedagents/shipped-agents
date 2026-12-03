@@ -117,17 +117,26 @@ export function keptAs(dir: string, id: string): string {
 export const briefOf = (what: string) =>
   `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, write down exactly what the 402 asked (amount, asset, network and payee) and stop there. Report every step, every payment, and where and why you stopped. The report goes to the product's team as it stands, so do not refer back to this brief.`;
 
-const WALLET_FILE = join(homedir(), ".config", "shipped", "sweep-wallet.key");
+const walletFile = () => join(homedir(), ".config", "shipped", "sweep-wallet.key");
 /** Every payment the sweep's wallet signs on Base, kept beside it, so the total holds whatever --out a run names. */
-const LEDGER_FILE = join(homedir(), ".config", "shipped", "sweep-wallet.ledger.jsonl");
+const ledgerFile = () => join(homedir(), ".config", "shipped", "sweep-wallet.ledger.jsonl");
 
-/** The sweep's own wallet for real payments in the second phase: made once, kept in the user's config, never printed. */
-function sweepKey(): PrivateKeyAccount {
-  if (!existsSync(WALLET_FILE)) {
+/** The sweep's own wallet for real payments on Base, if it was ever made. Read only; it is never printed. */
+function existingKey(): PrivateKeyAccount | null {
+  return existsSync(walletFile()) ? privateKeyToAccount(readFileSync(walletFile(), "utf8").trim() as Hex) : null;
+}
+
+/**
+ * The wallet a paid mode signs with. A rehearsal on a fork of Base gets one made for it and thrown away, so nothing a
+ * rehearsal signs is ever worth anything on Base; only a real run on Base reads, or first makes, the sweep's own.
+ */
+export function walletFor(mode: "fork" | "base"): PrivateKeyAccount {
+  if (mode === "fork") return privateKeyToAccount(generatePrivateKey());
+  if (!existsSync(walletFile())) {
     mkdirSync(join(homedir(), ".config", "shipped"), { recursive: true, mode: 0o700 });
-    writeFileSync(WALLET_FILE, `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
+    writeFileSync(walletFile(), `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
   }
-  return privateKeyToAccount(readFileSync(WALLET_FILE, "utf8").trim() as Hex);
+  return privateKeyToAccount(readFileSync(walletFile(), "utf8").trim() as Hex);
 }
 
 /** --pay: off unless named, then a rehearsal on a fork of Base or real payments on Base. */
@@ -428,11 +437,12 @@ export function paidText(entries: readonly Paid[], usdcHeld: bigint, left: bigin
   return [...lines, "", `Paid in this run: ${usdc(paid)}. Left: the wallet holds ${usdc(usdcHeld)} on Base, and ${usdc(left)} of the sweep's ${usdc(PAY_CAPS.total)} total.`].join("\n");
 }
 
-async function main() {
-  const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
+export async function main(args: string[] = process.argv.slice(2)) {
+  const { values } = parseArgs({ args, options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
   const again = new Set(values.again ?? []);
   const mode = payModeOf(values.pay);
   if (values["dry-run"] && mode !== "base") throw new Error("--dry-run goes with --pay base: it shows what a paid run on Base would do.");
+  if (mode === "fork" && (values.set ?? "planted") !== "planted") throw new Error("--pay fork rehearses on the planted products only, so no real seller ever gets a payment a rehearsal signed.");
   if (mode === "base" && (!values.products || !values.out)) throw new Error("--pay base needs --products, the product list, and --out, the sweep's folder with its records.");
   const model = values.model ?? "claude-opus-5-5";
   const sweepDir = values.out ?? join(process.cwd(), "sweep-out");
@@ -449,12 +459,17 @@ async function main() {
   if (real.length && mode !== "base") writeFileSync(join(out, "halves.json"), `${JSON.stringify({ seed: SEED, tune: tune.map((p) => p.id), score: score.map((p) => p.id) }, null, 2)}\n`);
   const planted = PLANTED.map((p) => ({ id: `planted-${p.id}`, name: p.name, operator: "this sweep", docsUrl: `https://${hostOf(p.id)}/docs`, firstCall: { method: "GET", url: "", what: "the latest USD price of ETH." }, planted: p }));
 
-  const wallet = sweepKey();
-  const paying: Paying | null = mode ? { mode, wallet, ledger: payLedger(mode === "fork" ? join(out, "pay-ledger.jsonl") : LEDGER_FILE) } : null;
+  // A dry run makes no key: it reads the sweep's wallet if there is one, and says so if there is none.
+  const wallet = mode === "base" && values["dry-run"] ? existingKey() : mode ? walletFor(mode) : null;
+  const paying: Paying | null = mode && wallet ? { mode, wallet, ledger: payLedger(mode === "fork" ? join(out, "pay-ledger.jsonl") : ledgerFile()) } : null;
   let chosen: (Product & { planted?: Planted })[];
   let start: { usdc: bigint } | null = null;
   const startedAt = new Date().toISOString();
-  if (mode === "base") {
+  if (mode === "base" && !wallet) {
+    say(`No sweep wallet exists yet (${walletFile().replace(homedir(), "~")}): the real run makes one, and it holds nothing until it is funded.`);
+    return;
+  }
+  if (mode === "base" && wallet) {
     const held = await heldOnBase(wallet.address);
     start = held;
     const plan = planOf(real, (id) => lastAsked(sweepDir, MODELS, id), { ledger: paying!.ledger.entries(), held: held.usdc });
@@ -477,8 +492,7 @@ async function main() {
     say("");
   } else {
     chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
-    say(`Sweep wallet for the second phase: ${wallet.address}`);
-    if (paying) say(`Paying on a fork of Base from that wallet: ${formatUnits(paying.ledger.committed(), 6)} of ${formatUnits(PAY_CAPS.total, 6)} USDC signed for so far.`);
+    if (paying) say(`Rehearsing on a fork of Base, paying from a wallet made for this rehearsal: ${paying.wallet.address}.`);
   }
   if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
   const key = modelKey();
@@ -503,7 +517,7 @@ async function main() {
         for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.${kept}${ext}`));
       }
       if (mode === "base") {
-        const now = (await heldOnBase(wallet.address)).usdc;
+        const now = (await heldOnBase(paying!.wallet.address)).usdc;
         const price = paying!.limits!.get(product.id)!;
         if (now < price) {
           say(`Stopped before ${product.id}: the wallet holds ${usdc(now)}, less than the ${usdc(price)} it asks.`);
@@ -529,7 +543,7 @@ async function main() {
         continue;
       }
       records.push(result.record);
-      if (paying?.mode === "base" && existsSync(LEDGER_FILE)) copyFileSync(LEDGER_FILE, join(out, "pay-ledger.jsonl"));
+      if (paying?.mode === "base" && existsSync(ledgerFile())) copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
       spend.totalNanos += result.nanos;
       spend.runs.push({ id: product.id, model, nanos: result.nanos, at: new Date().toISOString() });
       writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
@@ -543,12 +557,12 @@ async function main() {
   writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
   say(`\n${table}`);
   if (mode !== "base" || !start) return;
-  const held = await heldOnBase(wallet.address);
-  await settle(paying!.ledger, held.reads, wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
+  const held = await heldOnBase(paying!.wallet.address);
+  await settle(paying!.ledger, held.reads, paying!.wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
   // The ledger keeps whole seconds, so a payment signed in the run's first second still counts as this run's.
   const mine = paying!.ledger.entries().filter((e) => Date.parse(e.at) >= Date.parse(startedAt) - 1_000);
   const paid = paidText(mine, held.usdc, PAY_CAPS.total > paying!.ledger.committed() ? PAY_CAPS.total - paying!.ledger.committed() : 0n);
-  copyFileSync(LEDGER_FILE, join(out, "pay-ledger.jsonl"));
+  copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
   writeFileSync(join(out, "paid.md"), `${paid}\n`);
   say(`\n${paid}`);
 }

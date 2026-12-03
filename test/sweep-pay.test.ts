@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -11,7 +11,7 @@ import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
 import { keystore } from "../src/keystore.ts";
 import { sealer } from "../src/seal.ts";
-import { certificates, paidText, payCaps, payModeOf, preflightText, sweepNet } from "../ops/sweep.ts";
+import { certificates, main, paidText, payCaps, payModeOf, preflightText, sweepNet, walletFor } from "../ops/sweep.ts";
 import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
@@ -277,4 +277,30 @@ test("the owner reads the plan before anything is signed, and the payments with 
   const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "seller", model: "m", url: API, payee: PAYEE, amount: "7000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], 993_000n, 2_993_000n);
   assert.match(after, new RegExp(`\\| seller \\| ${PAYEE} \\| 0\\.007 USDC \\| settled \\| https://basescan\\.org/tx/${tx} \\|`));
   assert.match(after, /Paid in this run: 0\.007 USDC\. Left: the wallet holds 0\.993 USDC on Base, and 2\.993 USDC of the sweep's 3 USDC total\./);
+});
+
+/** Runs `work` with HOME pointed at a scratch folder, so the sweep's wallet and ledger paths land there. */
+async function withHome<T>(work: (home: string) => Promise<T> | T): Promise<T> {
+  const before = process.env.HOME;
+  const home = scratch();
+  process.env.HOME = home;
+  try {
+    return await work(home);
+  } finally {
+    process.env.HOME = before;
+  }
+}
+
+test("a rehearsal on a fork of Base runs only the planted products and never loads the sweep's key", async () => {
+  await withHome(async (home) => {
+    // A folder where the key file would be: any read of the sweep's key throws.
+    mkdirSync(join(home, ".config", "shipped", "sweep-wallet.key"), { recursive: true });
+    const one = walletFor("fork");
+    const two = walletFor("fork");
+    assert.notEqual(one.address, two.address, "each rehearsal gets a wallet of its own");
+    assert.throws(() => walletFor("base"), /EISDIR|illegal operation on a directory/);
+    const products = join(home, "products.json");
+    writeFileSync(products, JSON.stringify({ products: [] }));
+    for (const set of ["tune", "score"]) await assert.rejects(main(["--pay", "fork", "--set", set, "--products", products, "--out", join(home, "out")]), /--pay fork rehearses on the planted products only/);
+  });
 });
