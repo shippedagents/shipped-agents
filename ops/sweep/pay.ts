@@ -120,7 +120,7 @@ interface Typed {
  * within the caps, recording it first, and transactions on the fork the desk runs on, which never reach a public chain.
  * Anything else it refuses: raw hashes, messages, delegations, other typed data, and any transaction on Base.
  */
-export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, homeChainId, fromBlock, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; homeChainId: number; fromBlock: bigint; now?: () => number }): PrivateKeyAccount {
+export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, homeChainId, fromBlock, limit, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; homeChainId: number; fromBlock: bigint; limit?: bigint; now?: () => number }): PrivateKeyAccount {
   const refuse = (why: string): never => {
     throw new PayRefused(`The sweep's wallet refused to sign: ${why}.`);
   };
@@ -143,6 +143,9 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
     if (typeof m.nonce !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(m.nonce)) refuse("its nonce is not 32 bytes");
     const asked = terms.named.find((o) => o.scheme === "exact" && o.network === BASE_NETWORK && isAddress(o.asset) && getAddress(o.asset) === USDC_BASE && isAddress(o.payTo) && getAddress(o.payTo) === to && o.amount === value.toString());
     if (!asked) refuse(`no 402 from the product's own site asked for ${usdc(value)} to ${to} by the exact scheme`);
+    // A paid run on Base pays each product at most what the sweep recorded its 402 asking, which the owner saw first.
+    const forProduct = ledger.entries().filter((e) => e.product === product && e.status !== "unused").reduce((sum, e) => sum + BigInt(e.amount), 0n);
+    if (limit !== undefined && forProduct + value > limit) refuse(`it would take what ${product} is paid to ${usdc(forProduct + value)}, past the ${usdc(limit)} its 402 asked when the sweep recorded it`);
     const committed = ledger.committed();
     if (committed + value > caps.total) refuse(`it would take what the sweep has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} total`);
     if (ledger.entries().some((e) => e.nonce === m.nonce)) refuse("its nonce was signed for before");

@@ -37,7 +37,8 @@ import { guard, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
-import { PAY_CAPS, payingAccount, payLedger, settle, termsSeen, withWallet, type PayLedger } from "./sweep/pay.ts";
+import { PAY_CAPS, payingAccount, payLedger, settle, termsSeen, withWallet, type Paid, type PayLedger } from "./sweep/pay.ts";
+import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
 
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
@@ -140,15 +141,21 @@ interface Paying {
   mode: "fork" | "base";
   wallet: PrivateKeyAccount;
   ledger: PayLedger;
+  /** On Base, the most each product may be paid: what the sweep recorded its 402 asking. */
+  limits?: Map<string, bigint>;
 }
 
-/** What the desk's own caps allow on Base for a paid run: a call's cap, or what is left of the total when less. */
-export function payCaps(committed: bigint) {
+/**
+ * What the desk's own caps allow on Base for a paid run: a call's cap, or what is left of the total when less, and on
+ * a product with a recorded price, no more than that price.
+ */
+export function payCaps(committed: bigint, limit?: bigint) {
+  const least = (...xs: bigint[]) => xs.reduce((a, b) => (b < a ? b : a));
   const left = committed < PAY_CAPS.total ? PAY_CAPS.total - committed : 0n;
-  const perCall = left < PAY_CAPS.perCall ? left : PAY_CAPS.perCall;
+  const job = limit === undefined ? left : least(left, limit);
   return [
     { chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" },
-    { chainId: BASE, asset: USDC_BASE, symbol: "USDC", decimals: 6, perPayment: perCall.toString(), perJob: left.toString(), perDay: left.toString() },
+    { chainId: BASE, asset: USDC_BASE, symbol: "USDC", decimals: 6, perPayment: least(job, PAY_CAPS.perCall).toString(), perJob: job.toString(), perDay: left.toString() },
   ];
 }
 
@@ -287,12 +294,12 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
       SA_TASK_MAX_INPUT_TOKENS: String(CAPS.input),
       SA_TASK_MAX_OUTPUT_TOKENS: String(CAPS.output),
       SA_TASK_MAX_SECONDS: String(CAPS.seconds),
-      ...(paying ? { SA_CAPS: JSON.stringify(payCaps(paying.ledger.committed())) } : {}),
+      ...(paying ? { SA_CAPS: JSON.stringify(payCaps(paying.ledger.committed(), paying.limits?.get(product.id))) } : {}),
     });
     // The desk connects its other chains from the process's own environment, so the rehearsal's Base goes there.
     if (paying?.mode === "fork") process.env[`SA_RPC_URL_${BASE}`] = BASE_LOCAL;
     const net = terms ? terms.watch(sweepNet(ca)) : sweepNet(ca);
-    const keys = paying ? { keys: (store: Parameters<typeof withWallet>[0]) => withWallet(store, queued(payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, homeChainId: 4663, fromBlock }))) } : {};
+    const keys = paying ? { keys: (store: Parameters<typeof withWallet>[0]) => withWallet(store, queued(payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, homeChainId: 4663, fromBlock, limit: paying.limits?.get(product.id) }))) } : {};
     desk = await serveDesk(config, { webDir: join(tmpdir(), "no-web-app"), logger: logger({ write: (line) => appendFileSync(logFile, `${line}\n`) }), net, ...keys });
     const booted = desk.booted;
     if (paying?.mode === "fork") assert.deepEqual(booted.chains.networks?.get(BASE)?.urls, [BASE_LOCAL], "the rehearsal's desk is not on the fork of Base");
@@ -374,32 +381,109 @@ export const reportMarkdown = (title: string, report: Report) => {
   return [`# ${title}`, "", d.summary, "", d.body.trim(), "", "## Where the agent got stuck", "", ...stuck, "", "## What the agent paid for", "", ...paid, ""].join("\n");
 };
 
+const MODELS = ["claude-opus-5-5", "claude-fable-5-2"];
+
+/** The model key from the command's environment, or else from the owner's keys file. It is never printed. */
+function modelKey(): string | null {
+  if (process.env.SA_ANTHROPIC_API_KEY) return process.env.SA_ANTHROPIC_API_KEY;
+  const file = join(homedir(), ".config", "shipped", "keys.env");
+  if (!existsSync(file)) return null;
+  const line = readFileSync(file, "utf8").split("\n").find((l) => l.startsWith("SHIPPED_ANTHROPIC_API_KEY="));
+  return line?.slice(line.indexOf("=") + 1).trim().replace(/^["']|["']$/g, "") || null;
+}
+
+/** What a wallet holds on Base, read from Base's public endpoints. */
+async function heldOnBase(address: Address) {
+  const reads = createPublicClient({ transport: http(specOf(chainRegistry({}), BASE)!.rpc[0]!, { timeout: 30_000 }) });
+  const [usdcHeld, eth] = await Promise.all([reads.readContract({ address: USDC_BASE, abi: erc20Abi, functionName: "balanceOf", args: [address] }), reads.getBalance({ address })]);
+  return { usdc: usdcHeld, eth, reads };
+}
+
+/** What a paid run on Base would do, as the owner reads it before anything is signed. */
+export function preflightText({ wallet, usdcHeld, eth, plan, model, modelUsd }: { wallet: Address; usdcHeld: bigint; eth: bigint; plan: Plan; model: string; modelUsd: number }): string {
+  const lines = [
+    `Real payments on Base, from the sweep's wallet ${wallet}.`,
+    `The wallet holds ${usdc(usdcHeld)} and ${formatUnits(eth, 18)} ETH on Base. Sellers settle the payments, so it needs no ETH.`,
+    `Caps, held at the key: at most ${usdc(PAY_CAPS.perCall)} a call, each product at most once and at most the price its 402 asked when the sweep recorded it, and ${usdc(PAY_CAPS.total)} in total. Left of that total: ${usdc(plan.left)}.`,
+    "",
+    `Would call, ${plan.short ? "cheapest first" : "in the list's order"} (${plan.call.length}):`,
+    ...plan.call.map((c, i) => `  ${String(i + 1).padStart(2)}. ${c.id.padEnd(32)} ${usdc(c.asked.amount).padStart(14)}  to ${c.asked.payTo ?? "the payee its 402 names (the record kept no payee)"}`),
+    "",
+    `Would not call (${plan.refuse.length}):`,
+    ...plan.refuse.map((r) => `  - ${r.id}: ${r.why}.`),
+    "",
+    `Worst case: ${usdc(plan.worst)}, one paid call each at the recorded price. The wallet holds ${usdc(usdcHeld)}.`,
+    ...(plan.short ? ["The wallet holds less than the worst case, so the cheapest run first, and the run stops before the first product it cannot pay."] : []),
+    `Model use: about ${modelUsd.toFixed(2)} US dollars on ${model}, by the sweep's own runs of these products.`,
+  ];
+  return lines.join("\n");
+}
+
+/** The payments a run made, with their transactions on Base, and what is left. */
+export function paidText(entries: readonly Paid[], usdcHeld: bigint, left: bigint): string {
+  const lines = entries.length
+    ? ["| Product | Paid to | Amount | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...entries.map((e) => `| ${e.product} | ${e.payee} | ${usdc(BigInt(e.amount))} | ${e.status === "signed" ? "signed, not yet seen on Base" : e.status} | ${e.tx ? `https://basescan.org/tx/${e.tx}` : ""} |`)]
+    : ["Nothing was paid in this run."];
+  const paid = entries.filter((e) => e.status !== "unused").reduce((sum, e) => sum + BigInt(e.amount), 0n);
+  return [...lines, "", `Paid in this run: ${usdc(paid)}. Left: the wallet holds ${usdc(usdcHeld)} on Base, and ${usdc(left)} of the sweep's ${usdc(PAY_CAPS.total)} total.`].join("\n");
+}
+
 async function main() {
-  const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
+  const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
   const again = new Set(values.again ?? []);
-  const key = process.env.SA_ANTHROPIC_API_KEY;
-  if (!key) throw new Error("Set SA_ANTHROPIC_API_KEY for the command, from the key the owner named.");
   const mode = payModeOf(values.pay);
+  if (values["dry-run"] && mode !== "base") throw new Error("--dry-run goes with --pay base: it shows what a paid run on Base would do.");
+  if (mode === "base" && (!values.products || !values.out)) throw new Error("--pay base needs --products, the product list, and --out, the sweep's folder with its records.");
   const model = values.model ?? "claude-opus-5-5";
-  const out = values.out ?? join(process.cwd(), "sweep-out");
-  const set = values.set ?? "planted";
-  mkdirSync(join(out, model), { recursive: true });
-  const spendFile = values.spend ?? join(out, "spend.json");
+  const sweepDir = values.out ?? join(process.cwd(), "sweep-out");
+  // A paid run on Base reads the sweep's records for the prices and writes its own beside them, under paid/.
+  const out = mode === "base" ? join(sweepDir, "paid") : sweepDir;
+  const set = mode === "base" ? "paid" : (values.set ?? "planted");
+  const spendFile = values.spend ?? join(sweepDir, "spend.json");
   const spend: Spend = existsSync(spendFile) ? JSON.parse(readFileSync(spendFile, "utf8")) : { budgetUsd: Number(values.budget), totalNanos: 0, runs: [] };
   const budgetNanos = Number(values.budget) * 1e9;
 
   const real: Product[] = values.products ? (JSON.parse(readFileSync(values.products, "utf8")) as { products: Product[] }).products : [];
   const { tune, score } = halves(real);
   // Without a product list there is no split to write, and the one a full sweep wrote stays as it is.
-  if (real.length) writeFileSync(join(out, "halves.json"), `${JSON.stringify({ seed: SEED, tune: tune.map((p) => p.id), score: score.map((p) => p.id) }, null, 2)}\n`);
+  if (real.length && mode !== "base") writeFileSync(join(out, "halves.json"), `${JSON.stringify({ seed: SEED, tune: tune.map((p) => p.id), score: score.map((p) => p.id) }, null, 2)}\n`);
   const planted = PLANTED.map((p) => ({ id: `planted-${p.id}`, name: p.name, operator: "this sweep", docsUrl: `https://${hostOf(p.id)}/docs`, firstCall: { method: "GET", url: "", what: "the latest USD price of ETH." }, planted: p }));
-  const chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
-  if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
 
   const wallet = sweepKey();
-  say(`Sweep wallet for the second phase: ${wallet.address}`);
   const paying: Paying | null = mode ? { mode, wallet, ledger: payLedger(mode === "fork" ? join(out, "pay-ledger.jsonl") : LEDGER_FILE) } : null;
-  if (paying) say(`Paying on ${mode === "fork" ? "a fork of Base" : "Base"} from that wallet: ${formatUnits(paying.ledger.committed(), 6)} of ${formatUnits(PAY_CAPS.total, 6)} USDC signed for so far.`);
+  let chosen: (Product & { planted?: Planted })[];
+  let start: { usdc: bigint } | null = null;
+  const startedAt = new Date().toISOString();
+  if (mode === "base") {
+    const held = await heldOnBase(wallet.address);
+    start = held;
+    const plan = planOf(real, (id) => lastAsked(sweepDir, MODELS, id), { ledger: paying!.ledger.entries(), held: held.usdc });
+    const costs = plan.call.map((c) => {
+      const file = join(sweepDir, model, `${c.id}.record.json`);
+      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as SweepRecord).costUsd : 0.5;
+    });
+    say(preflightText({ wallet: wallet.address, usdcHeld: held.usdc, eth: held.eth, plan, model, modelUsd: costs.reduce((a, b) => a + b, 0) }));
+    if (values["dry-run"]) {
+      say("\nDry run: nothing was signed and nothing was sent.");
+      return;
+    }
+    if (held.usdc === 0n) {
+      say("\nThe wallet holds no USDC on Base, so nothing was run.");
+      process.exitCode = 1;
+      return;
+    }
+    paying!.limits = new Map(plan.call.map((c) => [c.id, c.asked.amount]));
+    chosen = plan.call.map((c) => real.find((p) => p.id === c.id)!);
+    say("");
+  } else {
+    chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
+    say(`Sweep wallet for the second phase: ${wallet.address}`);
+    if (paying) say(`Paying on a fork of Base from that wallet: ${formatUnits(paying.ledger.committed(), 6)} of ${formatUnits(PAY_CAPS.total, 6)} USDC signed for so far.`);
+  }
+  if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
+  const key = modelKey();
+  if (!key) throw new Error("No model key: set SA_ANTHROPIC_API_KEY for the command, or keep SHIPPED_ANTHROPIC_API_KEY in ~/.config/shipped/keys.env.");
+  mkdirSync(join(out, model), { recursive: true });
   const certDir = mkdtempSync(join(tmpdir(), "sweep-tls-"));
   const tls = certificates(certDir);
   const records: SweepRecord[] = [];
@@ -417,6 +501,14 @@ async function main() {
       if (existsSync(recordFile)) {
         const kept = keptAs(join(out, model), product.id);
         for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.${kept}${ext}`));
+      }
+      if (mode === "base") {
+        const now = (await heldOnBase(wallet.address)).usdc;
+        const price = paying!.limits!.get(product.id)!;
+        if (now < price) {
+          say(`Stopped before ${product.id}: the wallet holds ${usdc(now)}, less than the ${usdc(price)} it asks.`);
+          break;
+        }
       }
       if (!product.planted && !((await robotsAllow(product.docsUrl)) && (await robotsAllow(product.firstCall.url)))) {
         say(`Skipped ${product.id}: its robots.txt asks general clients to stay off the docs or the call.`);
@@ -450,6 +542,15 @@ async function main() {
   writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
   writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
   say(`\n${table}`);
+  if (mode !== "base" || !start) return;
+  const held = await heldOnBase(wallet.address);
+  await settle(paying!.ledger, held.reads, wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
+  // The ledger keeps whole seconds, so a payment signed in the run's first second still counts as this run's.
+  const mine = paying!.ledger.entries().filter((e) => Date.parse(e.at) >= Date.parse(startedAt) - 1_000);
+  const paid = paidText(mine, held.usdc, PAY_CAPS.total > paying!.ledger.committed() ? PAY_CAPS.total - paying!.ledger.committed() : 0n);
+  copyFileSync(LEDGER_FILE, join(out, "pay-ledger.jsonl"));
+  writeFileSync(join(out, "paid.md"), `${paid}\n`);
+  say(`\n${paid}`);
 }
 
 if (import.meta.main) {

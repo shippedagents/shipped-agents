@@ -11,7 +11,8 @@ import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
 import { keystore } from "../src/keystore.ts";
 import { sealer } from "../src/seal.ts";
-import { certificates, payCaps, payModeOf, sweepNet } from "../ops/sweep.ts";
+import { certificates, paidText, payCaps, payModeOf, preflightText, sweepNet } from "../ops/sweep.ts";
+import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
 import { payingAccount, payLedger, settle, termsSeen, withWallet, type Paid } from "../ops/sweep/pay.ts";
@@ -217,4 +218,63 @@ test("the rehearsal's planted products sell in USDC on Base, docs and 402 alike"
   } finally {
     served.server.close();
   }
+});
+
+test("a paid run reads each product's price from the latest 402 the sweep recorded, exact scheme on Base only", () => {
+  const offers = (list: string) => ({ requests: [{ status: 200 }, { status: 402, asked: list }] });
+  const exact = askedIn(offers(`7000 of EPjF on solana:5eyk to 12Ec (scheme exact, network solana:5eyk, asset EPjF, authorization valid up to 60 s); 0.007 USDC on Base to ${PAYEE} (scheme exact, network eip155:8453, asset ${USDC_BASE}, authorization valid up to 60 s)`), "r.json");
+  assert.deepEqual(exact, { amount: 7_000n, payTo: PAYEE, from: "r.json" });
+  assert.deepEqual(askedIn(offers(`0.001 USDC on Base to ${PAYEE} (scheme batch-settlement, network eip155:8453, asset ${USDC_BASE}, authorization valid up to 60 s)`), "r"), { none: "its 402 offered USDC on Base only by the batch-settlement scheme, and only the exact scheme is paid" });
+  // Records from before each offer was listed keep the price in the wait or the refusal, without a payee.
+  assert.deepEqual(askedIn({ terms: "Your wallet holds 0 USDC, less than this payment of 0.01 USDC. Nothing was paid." }, "r"), { amount: 10_000n, payTo: null, from: "r" });
+  assert.deepEqual(askedIn({ terms: "None of the seller's offers can be paid: 0.75 USDC on Base: it asks for 0.75 USDC, more than the 0.1 USDC maxPay you set" }, "r"), { amount: 750_000n, payTo: null, from: "r" });
+  assert.deepEqual(askedIn({ terms: null, requests: [] }, "r"), { none: "no 402 was recorded for it" });
+});
+
+test("a paid run calls what fits the caps, leaves out the rest with the reason, and runs the cheapest first when the wallet is short", () => {
+  const price: Record<string, bigint> = { a: 50_000n, b: 10_000n, c: 750_000n, d: 2_000n };
+  const asked = (id: string) => (id in price ? { amount: price[id]!, payTo: PAYEE, from: `${id}.record.json` } : { none: "the sweep did not run it (its robots.txt asks general clients to stay off), so no 402 is recorded" });
+  const products = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id }));
+  const earlier = [{ at: "2026-12-03T00:00:00.000Z", product: "f", model: "m", url: API, payee: PAYEE, amount: "1000", nonce: nonce(), validBefore: 0, block: "1", status: "settled" as const, tx: null }];
+  price.f = 1_000n;
+  const rich = planOf(products, asked, { ledger: earlier, held: 1_000_000n });
+  assert.deepEqual(rich.call.map((c) => c.id), ["a", "b", "d"], "in the list's order when the wallet covers the worst case");
+  assert.equal(rich.worst, 62_000n);
+  assert.equal(rich.left, 2_999_000n);
+  assert.equal(rich.short, false);
+  assert.deepEqual(Object.fromEntries(rich.refuse.map((r) => [r.id, r.why])), {
+    c: "its 402 asked 0.75 USDC, more than the 0.1 USDC a call may pay",
+    e: "the sweep did not run it (its robots.txt asks general clients to stay off), so no 402 is recorded",
+    f: "the sweep's wallet already paid it in an earlier run",
+  });
+  const poor = planOf(products, asked, { ledger: earlier, held: 20_000n });
+  assert.deepEqual([poor.call.map((c) => c.id), poor.short], [["d", "b", "a"], true]);
+  // What would take the sweep past its total is left out, the cheapest kept.
+  const full = [...earlier, ...Array.from({ length: 29 }, () => ({ ...earlier[0]!, product: "x", amount: "100000", nonce: nonce() })), { ...earlier[0]!, product: "y", amount: "84000", nonce: nonce() }];
+  const capped = planOf(products, asked, { ledger: full, held: 1_000_000n });
+  assert.deepEqual(capped.call.map((c) => c.id), ["b", "d"]);
+  assert.match(capped.refuse.find((r) => r.id === "a")!.why, /past its 3 USDC total/);
+});
+
+test("on a paid run each product is paid once at most, and no more than the price the owner saw", async () => {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const ledger = payLedger(join(scratch(), "ledger.jsonl"));
+  const terms = termsSeen(["https://docs.seller.example/start"]);
+  terms.note(API, answer402([offer("50000"), offer("60000")]));
+  const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 1n, limit: 50_000n, now: () => NOW });
+  await assert.rejects(account.signTypedData(transfer(wallet.address, 60_000n) as never), /past the 0\.05 USDC its 402 asked when the sweep recorded it/);
+  await account.signTypedData(transfer(wallet.address, 50_000n) as never);
+  await assert.rejects(account.signTypedData(transfer(wallet.address, 50_000n) as never), /it would take what seller is paid to 0\.1 USDC/);
+  const base = (limit?: bigint) => payCaps(0n, limit).find((r) => r.chainId === 8453)!;
+  assert.deepEqual([base(7_000n).perPayment, base(7_000n).perJob, base(7_000n).perDay], ["7000", "7000", "3000000"]);
+});
+
+test("the owner reads the plan before anything is signed, and the payments with their transactions after", () => {
+  const plan = { call: [{ id: "seller", asked: { amount: 7_000n, payTo: PAYEE, from: "r" } }], refuse: [{ id: "big", why: "its 402 asked 0.75 USDC, more than the 0.1 USDC a call may pay" }], worst: 7_000n, left: 3_000_000n, short: true };
+  const text = preflightText({ wallet: PAYEE, usdcHeld: 0n, eth: 0n, plan, model: "claude-opus-5-5", modelUsd: 0.36 });
+  for (const said of [/The wallet holds 0 USDC and 0 ETH on Base/, /at most 0\.1 USDC a call/, /cheapest first \(1\)/, /seller +0\.007 USDC {2}to 0x1111/, /- big: its 402 asked 0\.75 USDC/, /Worst case: 0\.007 USDC/, /stops before the first product it cannot pay/, /about 0\.36 US dollars/]) assert.match(text, said);
+  const tx = `0x${"ab".repeat(32)}` as Hash;
+  const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "seller", model: "m", url: API, payee: PAYEE, amount: "7000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], 993_000n, 2_993_000n);
+  assert.match(after, new RegExp(`\\| seller \\| ${PAYEE} \\| 0\\.007 USDC \\| settled \\| https://basescan\\.org/tx/${tx} \\|`));
+  assert.match(after, /Paid in this run: 0\.007 USDC\. Left: the wallet holds 0\.993 USDC on Base, and 2\.993 USDC of the sweep's 3 USDC total\./);
 });
