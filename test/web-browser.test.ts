@@ -1480,3 +1480,28 @@ it("a seat note that no longer opens is listed as unreadable and left out of the
   assert.deepEqual(problems, []);
   await context.close();
 });
+
+it("a field taken on a page the app has just opened keeps its focus: the page's heading takes it only when nothing on the page has", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/work`);
+  await heading(page, /./);
+  // Follow a link inside the app and take the new page's first field in the same moment, before the next frame.
+  const kept = (await page.evaluate(`new Promise((done) => {
+    const link = [...document.querySelectorAll("header a")].find((a) => a.textContent.trim() === "Commission a run");
+    link.click();
+    const take = () => {
+      const field = document.querySelector("main h1")?.textContent === "Commission a run" && document.querySelector("main input, main textarea");
+      if (!field) return setTimeout(take, 0);
+      field.focus();
+      requestAnimationFrame(() => requestAnimationFrame(() => done(document.activeElement === field)));
+    };
+    take();
+  })`)) as boolean;
+  assert.equal(kept, true, "the field keeps the focus it was given");
+  // Followed by itself, a link still hands the focus to the new page's heading.
+  await page.getByRole("link", { name: "Your work" }).first().click();
+  await page.waitForURL(/\/work$/);
+  await until(async () => (await page.evaluate("document.activeElement?.tagName")) === "H1", "the heading to take focus");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
