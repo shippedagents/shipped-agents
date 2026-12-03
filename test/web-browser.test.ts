@@ -43,9 +43,17 @@ const it = (name: string, run: () => Promise<void>) =>
     }
   });
 
-/** Waits for the figure module to load and draw into its canvas under `within`: a drawing buffer sized to its box. */
-const figureDrawn = (page: import("playwright-core").Page, within: string) =>
-  until(async () => Boolean(await page.evaluate(`(() => { const c = document.querySelector(${JSON.stringify(`${within} .figure3d canvas`)}); return Boolean(c && c.width > 300 && c.height > 150); })()`)), "the figure drawn", 30_000);
+/**
+ * Waits for the figure module to load and draw into its canvas under `within`: a drawing buffer sized to its box. Where
+ * the browser draws no WebGL 2, as Firefox on CI does not, the figure's box stays empty and the page goes on without it.
+ */
+async function figureDrawn(page: import("playwright-core").Page, within: string) {
+  if (!(await page.evaluate("Boolean(document.createElement('canvas').getContext('webgl2'))"))) {
+    await page.locator(`${within} .figure3d`).waitFor();
+    return;
+  }
+  await until(async () => Boolean(await page.evaluate(`(() => { const c = document.querySelector(${JSON.stringify(`${within} .figure3d canvas`)}); return Boolean(c && c.width > 300 && c.height > 150); })()`)), "the figure drawn", 30_000);
+}
 
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
