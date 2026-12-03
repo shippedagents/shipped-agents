@@ -26,7 +26,7 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
-import { USDG } from "../src/chain.ts";
+import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
@@ -168,7 +168,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
   try {
     const deployer = privateKeyToAccount(generatePrivateKey());
     await fund(deployer.address, "1", "0");
-    const deployed = await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [] as never }) });
+    const deployed = await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] }) });
     if (product.planted) {
       const settler = privateKeyToAccount(generatePrivateKey());
       await fund(settler.address, "1", "0");
@@ -220,10 +220,9 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
       else await wait(2_000);
     }
     assert.ok(pool, "the desk's pool agent did not come up: see the desk's log");
-    // The agent's float on the fork, which only the planted products take.
+    // The agent's float on the fork, which only the planted products take. The treasury stops here: a top-up during
+    // the run would move the balance the agent reads under it, and it would report that as the product's doing.
     await fund(getAddress(booted.store.agents.get(pool)!.wallet), "0.05", "10");
-    const funding = setInterval(() => void treasury().catch(() => {}), 10_000);
-    funding.unref();
 
     const clientKey = generatePrivateKey();
     const client = privateKeyToAccount(clientKey);
@@ -241,10 +240,9 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     const screen = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from screen_usage").get() as { nanos: number };
     const nanos = run.nanos + run.searches * SEARCH_NANOS + screen.nanos;
     clearInterval(mining);
-    clearInterval(funding);
     if (reportText) writeFileSync(join(out, `${product.id}.report.json`), reportText);
     const report = reportText ? (JSON.parse(reportText) as Report) : null;
-    if (report) writeFileSync(join(out, `${product.id}.md`), reportMarkdown(product, report));
+    if (report) writeFileSync(join(out, `${product.id}.md`), reportMarkdown({ ...product, docsUrl }, report));
     const record = recordOf({ id: product.id, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
     writeFileSync(join(out, `${product.id}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
     return { record, nanos };
