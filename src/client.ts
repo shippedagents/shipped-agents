@@ -166,8 +166,9 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt">) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & { notice?: string | null }) => {
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
   if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
@@ -610,7 +611,7 @@ export function createClient(options: ClientOptions = {}) {
         onProgress?.({ step: "retry", detail: `${error.message.split(".")[0]}. Still waiting.` });
       }
       if (task) {
-        const key = `${task.state}:${task.updatedAt}`;
+        const key = `${task.state}:${task.updatedAt}:${task.notice}`;
         if (key !== last) {
           // A job's payment landing changes what its state means, so a new description is news even in the same state.
           const said = describeState(task);

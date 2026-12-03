@@ -31,8 +31,11 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 import { deskLog, fundingNeeds, scriptedWork } from "./scripted.ts";
+
+/** What a hire still being recorded says once the fork is stale: the client following it may be in another terminal. */
+const STALE_NOTICE = "This development desk's fork of Robinhood Chain has gone stale, so new hires cannot be recorded on it. Stop the desk, start it again, and ask for a new quote.";
 
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
@@ -109,8 +112,14 @@ async function ownFork() {
   });
   const log = deskLog();
   const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
-  // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first.
-  watchFork(port, (answer) => log.warn("fork: an unused address cannot be read", { error: answer }));
+  // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first. A
+  // hire still being recorded says it too, so the terminal that hired hears it; and this one repeats the line each
+  // minute, so it stays at the bottom where the eye lands.
+  watchFork(port, (answer) => {
+    log.warn("fork: an unused address cannot be read", { error: answer });
+    desk.booted.chainState.notice = STALE_NOTICE;
+    setInterval(() => console.log(forkTrouble(answer)), 60_000).unref();
+  });
 
   // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list. A seat agent
   // is listed only once a client holds it, so each one also gets a float when it appears: a reader's first message

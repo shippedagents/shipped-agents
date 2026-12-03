@@ -5,11 +5,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { keccak256, stringToBytes } from "viem";
 import { WEBHOOK_MAX } from "../src/email.ts";
-import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskViewSchema } from "../src/hiring.ts";
+import { acceptedSchema, configSchema, quoteLookupSchema, quoteViewSchema, taskView, taskViewSchema } from "../src/hiring.ts";
 import { openapi, openapiPath, ROUTES } from "../src/openapi.ts";
 import { OPENING_HOLD } from "../src/desk.ts";
 import { messageFromJson } from "../src/quote.ts";
 import { loops, run } from "../src/server.ts";
+import type { TaskRow } from "../src/store.ts";
 import { deskWorld, until, type DeskWorld, type Jobs } from "./desk-world.ts";
 
 const SCRAPER = "scrape-token-0123456789abcdef";
@@ -397,4 +398,17 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   await stopping;
   assert.equal(closed, true);
   assert.equal(scheduled, "stopped", "the backup schedule stops with the desk");
+});
+
+test("a hire still being recorded carries what the desk says about its chain, and a hire past that keeps its own notice", () => {
+  const rows: Record<string, TaskRow> = {
+    opening: { id: "a", parent: null, quote_id: "q", state: "opening", notice: null } as TaskRow,
+    working: { id: "b", parent: null, quote_id: "q", state: "working", notice: "The agent is waiting for funds from the desk." } as TaskRow,
+  };
+  let said: string | null = null;
+  const sources = { config: { publicUrl: "https://desk.test" }, store: { quotes: { get: () => ({ terms: "{}" }) }, tasks: { get: () => undefined } }, chainNotice: () => said } as never;
+  assert.equal(taskView(rows.opening!, sources).notice, null);
+  said = "This development desk's fork of Robinhood Chain has gone stale.";
+  assert.equal(taskView(rows.opening!, sources).notice, said);
+  assert.equal(taskView(rows.working!, sources).notice, "The agent is waiting for funds from the desk.");
 });

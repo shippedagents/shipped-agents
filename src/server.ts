@@ -285,7 +285,9 @@ export async function boot(config: Config, options: BootOptions) {
     ];
   }
 
-  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work };
+  // A development harness sets this when the chain under the desk fails it, so a client following a hire hears why.
+  const chainState = { notice: null as string | null };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState };
   const views = options.views(booted);
   const app = createApi({
     config,
@@ -314,6 +316,7 @@ export async function boot(config: Config, options: BootOptions) {
     lifecycle,
     log,
     work,
+    chainNotice: () => chainState.notice,
   });
   return { ...booted, views, app, ready, log, cards };
 }

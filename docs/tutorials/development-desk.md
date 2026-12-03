@@ -70,6 +70,11 @@ The fork has gone stale: its RPC no longer serves the state of the block it was 
 ```
 
 Start the desk again for a fresh fork, or set `FORK_RPC_URL` to an archive endpoint, which keeps every block's state.
+A fork reads the state it needs only when it first needs it, and no public endpoint keeps older state, so a desk
+cannot read ahead to last longer. A scripted desk also tells the client: a hire still being recorded on a stale fork
+says so in `status` and in the `hire` command's progress, "This development desk's fork of Robinhood Chain has gone
+stale, so new hires cannot be recorded on it. Stop the desk, start it again, and ask for a new quote." The desk's own
+terminal repeats the line every minute.
 If the fork itself stops, its treasury says so on each pass, in the `treasury pass failed` line: "The fork at
 http://127.0.0.1:8641 has stopped answering, so the treasury funded nothing."
 

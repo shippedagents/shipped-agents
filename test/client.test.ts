@@ -585,6 +585,7 @@ test("withdraw shows what Shipped's registry holds before it sends, and sends no
 
 test("a task's state reads by product: a run or a seat has no job, and a job's refund waits in the registry", () => {
   assert.equal(describeState({ state: "opening", product: "job", error: null }), "The engagement is being recorded and the job opened.");
+  assert.equal(describeState({ state: "opening", product: "job", error: null, notice: "The fork has gone stale." }), "The engagement is being recorded and the job opened. The fork has gone stale.", "what the desk says about its chain, while the hire waits on it");
   assert.equal(describeState({ state: "opening", product: "run", error: null }), "The payment settled, and the engagement is being recorded.");
   assert.equal(describeState({ state: "working", product: "seat", error: null }), "The seat is active.");
   assert.equal(describeState({ state: "refunded", product: "job", error: null }), "Shipped's registry holds the job's money for the client to withdraw.");
