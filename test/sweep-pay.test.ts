@@ -360,3 +360,15 @@ test("on a paid run the payee must be the one the sweep recorded, when it kept o
   // A record that kept no payee leaves it to the live 402, as the plan says.
   await sign(null, other);
 });
+
+test("the key signs a transfer authorization only in EIP-3009's own shape, so what it checked is what it signs", async () => {
+  const { sign, wallet, account, ledger } = setup();
+  const tampered = (types: Record<string, unknown>) => account.signTypedData({ ...transfer(wallet.address, 100_000n), types } as never);
+  const fields = TYPES.TransferWithAuthorization;
+  await assert.rejects(tampered({ TransferWithAuthorization: fields.map((f) => (f.name === "value" ? { ...f, type: "uint128" } : f)) }), /its types are not EIP-3009's transfer authorization, field for field/);
+  await assert.rejects(tampered({ TransferWithAuthorization: [...fields.slice(0, 2), fields[3]!, fields[2]!, ...fields.slice(4)] }), /field for field/);
+  await assert.rejects(tampered({ TransferWithAuthorization: [...fields, { name: "memo", type: "string" }] }), /field for field/);
+  await assert.rejects(tampered({ TransferWithAuthorization: fields, Extra: [{ name: "x", type: "uint256" }] }), /field for field/);
+  assert.equal(ledger.entries().length, 0);
+  await sign(100_000n);
+});

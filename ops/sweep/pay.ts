@@ -128,9 +128,27 @@ export type Terms = ReturnType<typeof termsSeen>;
 
 interface Typed {
   domain?: { name?: unknown; version?: unknown; chainId?: unknown; verifyingContract?: unknown };
+  types?: Record<string, unknown>;
   primaryType?: unknown;
   message?: Record<string, unknown>;
 }
+
+/** EIP-3009's transfer authorization, field for field: the only shape the key signs, so the digest is what it reads. */
+const TRANSFER_WITH_AUTHORIZATION = [
+  { name: "from", type: "address" },
+  { name: "to", type: "address" },
+  { name: "value", type: "uint256" },
+  { name: "validAfter", type: "uint256" },
+  { name: "validBefore", type: "uint256" },
+  { name: "nonce", type: "bytes32" },
+];
+
+const shapeOf = (types: Record<string, unknown> | undefined) => {
+  if (!types) return false;
+  const named = Object.keys(types).filter((name) => name !== "EIP712Domain");
+  const fields = types.TransferWithAuthorization;
+  return named.length === 1 && Array.isArray(fields) && JSON.stringify(fields.map((f: { name?: unknown; type?: unknown }) => ({ name: f.name, type: f.type }))) === JSON.stringify(TRANSFER_WITH_AUTHORIZATION);
+};
 
 /**
  * The sweep's wallet as the desk's agent holds it. It signs the exact scheme's USDC transfer authorization on Base
@@ -146,6 +164,7 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
 
   async function signTypedData(typed: Typed) {
     if (typed.primaryType !== "TransferWithAuthorization") refuse("it signs only the exact scheme's transfer authorization");
+    if (!shapeOf(typed.types)) refuse("its types are not EIP-3009's transfer authorization, field for field");
     const d = typed.domain ?? {};
     const m = typed.message ?? {};
     if (Number(d.chainId) !== BASE) refuse("it pays on Base only");
