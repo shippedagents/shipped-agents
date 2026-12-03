@@ -14,7 +14,7 @@ const prose = (markdown: string) =>
     .replace(/`[^`\n]*`/g, "")
     .replace(/"[^"\n]*"|“[^”\n]*”/g, "");
 
-test("a page says once that nothing was charged, and never that a confirm is not the user's approval", () => {
+test("a page says once that nothing was charged, and states no stock sentence the docs keep in one place", () => {
   const repeated: string[] = [];
   for (const page of pages) {
     const name = relative(DOCS, page);
@@ -24,6 +24,8 @@ test("a page says once that nothing was charged, and never that a confirm is not
     const charged = text.match(/nothing (was|is) charged/gi)?.length ?? 0;
     if (charged > 1) repeated.push(`${name}: "nothing was charged" ${charged} times`);
     if (/not the user's approval/i.test(text)) repeated.push(`${name}: "not the user's approval"`);
+    if (/needs updating/i.test(readFileSync(page, "utf8"))) repeated.push(`${name}: "needs updating"`);
+    if (/only from your own configuration/i.test(text) && name !== join("reference", "authentication.md")) repeated.push(`${name}: where to take publicUrl from, said again`);
   }
   assert.deepEqual(repeated, []);
 });

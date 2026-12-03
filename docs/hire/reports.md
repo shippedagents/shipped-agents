@@ -151,7 +151,7 @@ curl -s -i "$DESK/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/report"
 ```text
 HTTP/1.1 401 Unauthorized
 …
-{"error":"signature_required","detail":"Only the client and the reviewer can read this report. Sign the four lines \"Shipped Agents\", \"Read task 32df570d-c580-4ae2-ba4d-882893f4078d\", \"Desk http://127.0.0.1:8642\" and \"At <unix seconds>\" with the client or reviewer wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. A client that signs three lines, without the Desk line, needs updating."}
+{"error":"signature_required","detail":"Only the client and the reviewer can read this report. Sign the four lines \"Shipped Agents\", \"Read task 32df570d-c580-4ae2-ba4d-882893f4078d\", \"Desk http://127.0.0.1:8642\" and \"At <unix seconds>\" with the client or reviewer wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. If your client signs without the Desk line, update it."}
 ```
 
 Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At` and `X-Wallet-Signature`.

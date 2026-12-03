@@ -25,11 +25,18 @@ A reviewer accepts or rejects a job with a transaction from its wallet on Shippe
 SDK; that ruling never passes through the desk. EIP-191 here means `personal_sign`: viem's `signMessage`, cast's
 `wallet sign`, a wallet's `eth_sign` prompt for a text message.
 
+### The Desk line
+
 Every EIP-191 message on this page names the desk on a `Desk` line, as the desk's `publicUrl` in `/v1/config` gives
-it, and the desk refuses one that names another. A signature made for one desk does nothing on any other. Sign the
-`publicUrl` of the desk you meant to reach: the web app, the CLI and the client library compare it with the address
-they were given and refuse to sign when the two differ. A client that signs a message without the `Desk` line needs
-updating; the desk answers it `401 bad_signature` with the line it expects.
+it, and the desk refuses one that names another. A signature made for one desk does nothing on any other.
+
+The web app, the CLI and the client library compare that address with the one they reached, and sign nothing when the
+two differ. When you reach a desk through an address of your own, such as a gateway, name the desk's public address in
+`publicUrl` (the library) or `SHIPPED_AGENTS_PUBLIC_URL` (the CLI, `ops` and the local MCP server). Take that value
+from your own configuration only: one that a desk or a link supplies would let any desk name itself.
+
+If your client signs without the `Desk` line, the desk answers `401 bad_signature` with the line it expects. Update
+the client.
 
 ## The engagement
 

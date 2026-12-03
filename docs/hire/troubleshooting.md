@@ -173,7 +173,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | --- | --- | --- |
 | `not_found` (404) | No task has that id on this desk. | Check the id and the desk address. |
 | `not_delivered` (404) | The report is not ready. | Follow the task until it is delivered. |
-| `signature_required`, `bad_signature` (401) | A private report or a seat read without a valid read proof. | Sign the four lines the detail gives with the client's or reviewer's wallet. A client that signs three, without the `Desk` line, needs updating. |
+| `signature_required`, `bad_signature` (401) | A private report or a seat read without a valid read proof. | Sign the four lines the detail gives with the client's or reviewer's wallet ([The Desk line](../reference/authentication.md#the-desk-line)). |
 | `stale` (401) | The signed time is more than five minutes from the desk's clock (ten for a seat action). | Check your clock and sign again. |
 | `not_a_party` (403) | The wallet is neither the client nor the job's reviewer. | Read with the client or reviewer wallet. |
 | `Before the deadline the reviewer can only accept. No ruling was sent. Reject job <id> after <time>.` (`too_early`) | A rejection before the deadline. | Wait for the deadline, or accept. |
@@ -190,7 +190,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `seat_taken` | 409 | Another client took this seat first. | Ask for a new quote. |
 | `no_seat` | 404 | No seat has that id, or this wallet does not hold it. | Check the agent id and the wallet. |
 | `not_the_holder` | 403 | A read proof from a wallet other than the seat's holder. | Sign with the wallet that holds the seat. |
-| `bad_signature` | 401 | The signature is not the holder's over this action, or the message leaves out the `Desk` line that names this desk. | Sign with the wallet that holds the seat. A client that signs without the `Desk` line needs updating. |
+| `bad_signature` | 401 | The signature is not the holder's over this action, or the message leaves out the `Desk` line that names this desk. | Sign with the wallet that holds the seat ([The Desk line](../reference/authentication.md#the-desk-line)). |
 | `replayed` | 409 | This signed action or message was already used. For a message, the detail names the task it became. | Follow that task, or sign the action again with the current time. |
 | `usage_cap` | 409 | A monthly allowance is used up. | Top up ([Top up](seat-month.md#top-up)). |
 | A message's `notice` reads "The seat is waiting for funds from the desk: a payment of … could not be made, because its wallet …" | none | The seat agent's wallet could not make a payment the work needed: the payment was larger than the wallet held ("because its wallet holds …"), or the wallet had too little ETH for the gas ("because its wallet holds too little ETH for its gas"). Nothing was paid or charged. | Send the work again later, once the desk's operator has funded the agent's wallet ([Top up](seat-month.md#top-up)). |
@@ -230,7 +230,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `not_pending` | 409 | The submission was already approved, refused or withdrawn. | Read its state with `npm run cli -- catalog submission <id>`. |
 | `payee_taken` | 409 | The payee already counts toward another product. | Sign its release from that product first ([Have each payee sign](../products/list.md#have-each-payee-sign-for-the-product)). |
 | `bad_deadline` | 400 | A signed statement's deadline is in the past or too far ahead. | Sign it again. |
-| `bad_signature` | 401 | The signature is not the named wallet's over this submission or statement, or the message leaves out the `Desk` line that names this desk. | Sign with that wallet, for this product and this desk. A client that signs without the `Desk` line needs updating. |
+| `bad_signature` | 401 | The signature is not the named wallet's over this submission or statement, or the message leaves out the `Desk` line that names this desk. | Sign with that wallet, for this product and this desk ([The Desk line](../reference/authentication.md#the-desk-line)). |
 | `replayed` | 409 | This signed statement was already used. | Sign a new one. |
 
 ## Rate limits

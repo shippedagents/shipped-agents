@@ -109,7 +109,7 @@ export interface ClientOptions {
   /**
    * The address the desk names itself by, for a caller who reaches it through another one, such as a gateway or a
    * tunnel. What the wallet signs names the desk, so the client refuses to sign unless the desk names this address, or
-   * `desk` when this is not set. Set it only from your own configuration, never from what a desk or a link gives you.
+   * `desk` when this is not set. Take it from your own configuration only (docs/reference/authentication.md#the-desk-line).
    */
   publicUrl?: string;
   /**
