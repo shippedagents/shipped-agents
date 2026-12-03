@@ -37,7 +37,7 @@ import { guard, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
-import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, withWallet, type Paid, type PayLedger } from "./sweep/pay.ts";
+import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
 
@@ -310,8 +310,9 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     // The desk connects its other chains from the process's own environment, so the rehearsal's Base goes there.
     if (paying?.mode === "fork") process.env[`SA_RPC_URL_${BASE}`] = BASE_LOCAL;
     const net = terms ? terms.watch(sweepNet(ca)) : sweepNet(ca);
-    const keys = paying ? { keys: (store: Parameters<typeof withWallet>[0]) => withWallet(store, queued(payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, homeChainId: 4663, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }))) } : {};
-    desk = await serveDesk(config, { webDir: join(tmpdir(), "no-web-app"), logger: logger({ write: (line) => appendFileSync(logFile, `${line}\n`) }), net, ...keys });
+    // The agent keeps its own key for everything it sends; the paying wallet only signs its payments on Base.
+    const payer = paying ? { payer: { chainId: BASE, account: payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }) } } : {};
+    desk = await serveDesk(config, { webDir: join(tmpdir(), "no-web-app"), logger: logger({ write: (line) => appendFileSync(logFile, `${line}\n`) }), net, ...payer });
     const booted = desk.booted;
     if (paying?.mode === "fork") assert.deepEqual(booted.chains.networks?.get(BASE)?.urls, [BASE_LOCAL], "the rehearsal's desk is not on the fork of Base");
 
@@ -333,7 +334,6 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
       else await wait(2_000);
     }
     assert.ok(pool, "the desk's pool agent did not come up: see the desk's log");
-    if (paying) assert.equal(getAddress(booted.store.agents.get(pool)!.wallet), paying.wallet.address, "the pool agent's wallet is not the sweep's");
     // The agent's float on the fork, which only the planted products take. The treasury stops here: a top-up during
     // the run would move the balance the agent reads under it, and it would report that as the product's doing.
     await fund(getAddress(booted.store.agents.get(pool)!.wallet), "0.05", "10");

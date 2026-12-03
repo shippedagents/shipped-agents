@@ -17,6 +17,7 @@ import { openEnclave, type Enclave } from "./enclave.ts";
 import { fundingNeeds } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import { keystore, type Keystore } from "./keystore.ts";
+import type { Payer } from "./tools.ts";
 import { books as openBooks, type Books } from "./ledger.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
@@ -78,8 +79,11 @@ export interface BootOptions {
   screen?: (parts: Omit<Parts, "desk">) => Screening;
   /** The outbound HTTP guard for each task. Tests and rehearsals only. */
   net?: () => Net;
-  /** Wraps the desk's key store, as a rehearsal does to give an agent a wallet of its own. Refused outside development mode. */
-  keys?: (keys: Keystore) => Keystore;
+  /**
+   * A wallet that pays on one chain in place of every agent's own, as the sweep's paid runs hand the desk. It only
+   * signs payments there; the agents keep their own keys for everything they send. Refused outside development mode.
+   */
+  payer?: Payer;
   /** Parts a seat's release wipes besides the desk's own, such as fetched mail. */
   wipers?: (parts: Parts) => Wiper[];
   logger?: Logger;
@@ -137,7 +141,7 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "operator
 export async function boot(config: Config, options: BootOptions) {
   if (options.scripted && !config.dev) throw new Error("A scripted desk runs only in development mode (SA_DEV=1): its work is canned.");
   if (options.scripted && !(options.driver && options.screen)) throw new Error("A scripted desk needs the script's driver and screen.");
-  if (options.keys && !config.dev) throw new Error("A desk with its key store wrapped runs only in development mode (SA_DEV=1).");
+  if (options.payer && !config.dev) throw new Error("A desk with a payer of its own runs only in development mode (SA_DEV=1).");
   const work: Work = options.scripted ? "scripted" : "model";
   if (!config.dev && config.blocked === null) throw new Error("SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.");
   if (!config.dev && !config.operators.length) throw new Error("SA_OPERATORS is not set. Outside development mode it is required: the wallets, comma-separated, that sign operator requests such as refunds, backups and wallet rotations.");
@@ -150,8 +154,7 @@ export async function boot(config: Config, options: BootOptions) {
   const chains = connect({ chainId: config.chainId, rpc: config.rpc });
   // A restore has to land before the keystore makes keys of its own.
   if (config.restore) await awaitRestore({ config, enclave, reads: chains.reads, log });
-  const sealed = keystore(config.dataDir, enclave.sealer);
-  const keys = options.keys ? options.keys(sealed) : sealed;
+  const keys = keystore(config.dataDir, enclave.sealer);
   const deskAccount = keys.loadOrCreate("desk");
   const tillAccount = keys.loadOrCreate("till");
   const mismatched = await verifyDomains(chains);
@@ -221,7 +224,7 @@ export async function boot(config: Config, options: BootOptions) {
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
-  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, ...(options.net ? { net: options.net } : {}) });
+  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, ...(options.net ? { net: options.net } : {}), ...(options.payer ? { payer: options.payer } : {}) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer);

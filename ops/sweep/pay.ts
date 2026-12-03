@@ -10,7 +10,6 @@ import { getDomain } from "tldts";
 import { formatUnits, getAddress, isAddress, parseAbi, parseAbiItem, type Address, type Hash, type PublicClient } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { BASE, USDC_BASE } from "../../src/chains.ts";
-import type { Keystore } from "../../src/keystore.ts";
 import type { Net } from "../../src/net.ts";
 import { writeAtomic } from "../../src/seal.ts";
 
@@ -151,11 +150,11 @@ const shapeOf = (types: Record<string, unknown> | undefined) => {
 };
 
 /**
- * The sweep's wallet as the desk's agent holds it. It signs the exact scheme's USDC transfer authorization on Base
- * within the caps, recording it first, and transactions on the fork the desk runs on, which never reach a public chain.
- * Anything else it refuses: raw hashes, messages, delegations, other typed data, and any transaction on Base.
+ * The wallet a paid run pays from, as the desk holds it for Base. It signs the exact scheme's USDC transfer
+ * authorization on Base within the caps, recording it first, and nothing else: no transaction on any chain, no raw
+ * hash, message, delegation or other typed data. The desk's agent keeps its own key for what it sends.
  */
-export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, homeChainId, fromBlock, limit, payee, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; homeChainId: number; fromBlock: bigint; limit?: bigint; payee?: string | null; now?: () => number }): PrivateKeyAccount {
+export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, fromBlock, limit, payee, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; fromBlock: bigint; limit?: bigint; payee?: string | null; now?: () => number }): PrivateKeyAccount {
   const refuse = (why: string): never => {
     throw new PayRefused(`The sweep's wallet refused to sign: ${why}.`);
   };
@@ -198,35 +197,8 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
     sign: async () => refuse("it signs no raw hashes"),
     signAuthorization: async () => refuse("it signs no delegations"),
     signMessage: async () => refuse("it signs no messages"),
-    signTransaction: (async (transaction: { chainId?: number }, options?: never) => {
-      if (transaction.chainId !== homeChainId) refuse(`it sends transactions only on the fork of chain ${homeChainId}, and this one is for chain ${String(transaction.chainId)}`);
-      return account.signTransaction(transaction as never, options);
-    }) as PrivateKeyAccount["signTransaction"],
+    signTransaction: async () => refuse("it sends no transactions on any chain: the sellers settle its payments"),
     signTypedData: signTypedData as PrivateKeyAccount["signTypedData"],
-  };
-}
-
-/**
- * The desk's key store, with the first agent key it makes being the sweep's wallet instead. Nothing of that wallet is
- * written to the desk's data; every other key is the store's own.
- */
-export function withWallet(keys: Keystore, wallet: PrivateKeyAccount): Keystore {
-  let name: string | null = null;
-  return {
-    ...keys,
-    create(key: string) {
-      if (name !== null || !key.startsWith("agent-") || keys.has(key)) return keys.create(key);
-      name = key;
-      return wallet;
-    },
-    has: (key: string) => key === name || keys.has(key),
-    load: (key: string) => (key === name ? wallet : keys.load(key)),
-    loadOrCreate: (key: string) => (key === name ? wallet : keys.loadOrCreate(key)),
-    list: () => [...keys.list(), ...(name ? [name] : [])].sort(),
-    retire(key: string) {
-      if (key === name) throw new Error("The sweep's wallet is not the desk's to retire.");
-      return keys.retire(key);
-    },
   };
 }
 

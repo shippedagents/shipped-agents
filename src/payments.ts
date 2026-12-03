@@ -225,6 +225,8 @@ export function strictSigner(account: LocalAccount, book: Ledger, paying: () => 
 export interface Buyer {
   /** Signs the authorizations: the agent's wallet, or the desk's card wallet for a card. */
   account: LocalAccount;
+  /** The wallet that signs on a chain, when it is not `account`. */
+  accountOn?: (chainId: number) => LocalAccount;
   book: Ledger;
   net: Net;
   /** CAIP-2 networks the client signs for. */
@@ -273,6 +275,7 @@ const UNSENT = ["bad_url", "blocked_host", "blocked_address", "dns_failed", "bud
  * what was recorded. A settled payment is closed at once; anything short of that stays open until the chain says.
  */
 export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<Bought> {
+  const signerOn = (chainId: number) => b.accountOn?.(chainId) ?? b.account;
   let entry: Authorized | null = null;
   let refused: string | null = null;
   let offered: Offer[] | null = null;
@@ -312,11 +315,13 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   if (b.networks.length > 0) {
     // A seller's maxTimeoutSeconds is the longest authorization it takes; a shorter one is valid too. Every one is
     // signed for at most MAX_AUTHORIZATION_SECONDS, and the payment still names the seller's own terms as accepted.
-    const exact = new ExactEvmScheme(strictSigner(b.account, b.book, () => entry, b.domainOf, b.now) as never);
-    const windowed = Object.assign(Object.create(exact) as ExactEvmScheme, {
-      createPaymentPayload: (version: number, requirements: Offer, context?: unknown) => exact.createPaymentPayload(version as never, { ...requirements, maxTimeoutSeconds: Math.min(requirements.maxTimeoutSeconds, MAX_AUTHORIZATION_SECONDS) } as never, context as never),
-    });
-    for (const network of b.networks) client.register(network as never, windowed);
+    const windowed = (account: LocalAccount) => {
+      const exact = new ExactEvmScheme(strictSigner(account, b.book, () => entry, b.domainOf, b.now) as never);
+      return Object.assign(Object.create(exact) as ExactEvmScheme, {
+        createPaymentPayload: (version: number, requirements: Offer, context?: unknown) => exact.createPaymentPayload(version as never, { ...requirements, maxTimeoutSeconds: Math.min(requirements.maxTimeoutSeconds, MAX_AUTHORIZATION_SECONDS) } as never, context as never),
+      });
+    };
+    for (const network of b.networks) client.register(network as never, windowed(signerOn(Number(network.split(":")[1]))));
   }
   client.setSpendControls(false);
   client.registerPolicy((version, accepts) =>
@@ -352,7 +357,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   const unreadable = { detail: "The chain could not be read just now, so it counts against the caps until it can be." };
   const resolved = (paying: Authorized) => {
     const reads = b.reads(paying.chainId);
-    return reads ? resolve(reads, b.book, paying, b.account.address, b.now()).catch(() => unreadable) : Promise.resolve(unreadable);
+    return reads ? resolve(reads, b.book, paying, signerOn(paying.chainId).address, b.now()).catch(() => unreadable) : Promise.resolve(unreadable);
   };
 
   let res: Response;

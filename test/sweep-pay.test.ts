@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -9,15 +9,15 @@ import { getAddress, verifyTypedData, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
-import { keystore } from "../src/keystore.ts";
-import { sealer } from "../src/seal.ts";
 import { certificates, main, paidText, payCaps, payModeOf, preflightText, sweepNet, walletFor } from "../ops/sweep.ts";
 import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
-import { lockLedger, payingAccount, payLedger, settle, termsSeen, withWallet, type Paid } from "../ops/sweep/pay.ts";
+import { baseOffer, cleanup, context, dataSkill, mockSeller, output, USDC_RULE, USDG_RULE } from "./tool-world.ts";
+import { lockLedger, payingAccount, payLedger, settle, termsSeen, type Paid } from "../ops/sweep/pay.ts";
 
 const dirs: string[] = [];
+after(cleanup);
 after(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -63,7 +63,7 @@ function setup(seen: Record<string, unknown>[] = [offer("100000")], earlier: Par
   for (const e of earlier) ledger.add({ at: "2026-12-03T00:00:00.000Z", product: "earlier", model: "m", url: API, payee: PAYEE, amount: "100000", nonce: nonce(), validBefore: NOW - 1000, block: "1", status: "settled", tx: null, ...e });
   const terms = termsSeen(["https://docs.seller.example/start"]);
   terms.note(API, answer402(seen));
-  const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 42n, now: () => NOW });
+  const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", fromBlock: 42n, now: () => NOW });
   const sign = (value: bigint, over: Parameters<typeof transfer>[2] = {}) => account.signTypedData(transfer(wallet.address, value, over) as never);
   return { wallet, ledger, terms, account, sign };
 }
@@ -127,16 +127,14 @@ test("the sweep's wallet pays in Base's USDC from itself only, briefly valid, ea
   await assert.rejects(sign(100_000n, { nonce: once }), /its nonce was signed for before/);
 });
 
-test("the sweep's wallet sends no transaction on Base and signs no message, hash or delegation; the fork's own chain it signs on", async () => {
+test("the paying wallet sends no transaction on any chain and signs no message, hash or delegation", async () => {
   const { account } = setup();
   const tx = { to: PAYEE, value: 1n, gas: 21_000n, maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, nonce: 0, type: "eip1559" as const };
-  await assert.rejects(account.signTransaction({ ...tx, chainId: 8453 }), /sends transactions only on the fork of chain 4663, and this one is for chain 8453/);
-  assert.match(await account.signTransaction({ ...tx, chainId: 4663 }), /^0x02/);
+  for (const chainId of [8453, 4663, 1]) await assert.rejects(account.signTransaction({ ...tx, chainId }), /it sends no transactions on any chain: the sellers settle its payments/);
   await assert.rejects(account.signMessage({ message: "hello" }), /signs no messages/);
   await assert.rejects(account.sign!({ hash: nonce() }), /signs no raw hashes/);
   await assert.rejects(account.signAuthorization!({ address: PAYEE, chainId: 8453, nonce: 0 }), /signs no delegations/);
 });
-
 test("only a 402 from the product's own site names terms, read through the desk's guard as the agent's requests come back", async () => {
   const terms = termsSeen(["https://docs.seller.example/start", "https://seller.example/v1/quote"]);
   terms.note("https://api.seller.example/v1/quote", answer402([offer("1000")]));
@@ -148,24 +146,6 @@ test("only a 402 from the product's own site names terms, read through the desk'
   const net = terms.watch(() => ({ fetch: (async () => answer402([offer("3000")])) as typeof fetch }) as never)();
   await net.fetch(new Request("https://seller.example/v1/other"));
   assert.deepEqual(terms.named.map((n) => [n.url, n.amount]), [["https://api.seller.example/v1/quote", "1000"], ["https://seller.example/v1/other", "3000"]]);
-});
-
-test("the desk's first agent key is the sweep's wallet, none of it is written to the desk's data, and every other key is the store's", () => {
-  const dir = scratch();
-  const store = keystore(dir, sealer(randomBytes(32)));
-  const wallet = privateKeyToAccount(generatePrivateKey());
-  const keys = withWallet(store, wallet);
-  assert.equal(keys.create("desk-x").address === wallet.address, false);
-  const agent = keys.create("agent-1");
-  assert.equal(agent, wallet);
-  assert.equal(keys.load("agent-1"), wallet);
-  assert.equal(keys.has("agent-1"), true);
-  assert.deepEqual(readdirSync(join(dir, "keys")).filter((f) => f.startsWith("agent-1")), []);
-  const second = keys.create("agent-2");
-  assert.notEqual(second.address, wallet.address);
-  assert.ok(existsSync(join(dir, "keys", "agent-2.sealed")));
-  assert.deepEqual(keys.list(), ["agent-1", "agent-2", "desk-x"]);
-  assert.throws(() => keys.retire("agent-1"), /not the desk's to retire/);
 });
 
 test("each payment takes its transaction from Base, and an authorization that expired unused stops counting", async () => {
@@ -283,7 +263,7 @@ test("on a paid run each product is paid once at most, and no more than the pric
   const ledger = payLedger(join(scratch(), "ledger.jsonl"));
   const terms = termsSeen(["https://docs.seller.example/start"]);
   terms.note(API, answer402([offer("10000"), offer("20000"), offer("60000")]));
-  const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 1n, limit: 50_000n, now: () => NOW });
+  const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", fromBlock: 1n, limit: 50_000n, now: () => NOW });
   await assert.rejects(account.signTypedData(transfer(wallet.address, 60_000n) as never), /0\.06 USDC is more than the 0\.05 USDC its 402 asked when the sweep recorded it/);
   await account.signTypedData(transfer(wallet.address, 10_000n) as never);
   // A second, smaller payment fits under the price, and is still refused: once means once.
@@ -353,7 +333,7 @@ test("on a paid run the payee must be the one the sweep recorded, when it kept o
   const other = getAddress("0x4444444444444444444444444444444444444444");
   const terms = termsSeen(["https://docs.seller.example/start"]);
   terms.note(API, answer402([offer("10000"), offer("10000", { payTo: other })]));
-  const sign = (payee: string | null, to: Address) => payingAccount(wallet, { ledger: payLedger(join(scratch(), "ledger.jsonl")), terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 1n, limit: 10_000n, payee, now: () => NOW }).signTypedData(transfer(wallet.address, 10_000n, { to }) as never);
+  const sign = (payee: string | null, to: Address) => payingAccount(wallet, { ledger: payLedger(join(scratch(), "ledger.jsonl")), terms, product: "seller", model: "m", fromBlock: 1n, limit: 10_000n, payee, now: () => NOW }).signTypedData(transfer(wallet.address, 10_000n, { to }) as never);
   // The live 402 names both, and only the recorded one is paid.
   await assert.rejects(sign(PAYEE, other), new RegExp(`it pays ${other}, and the sweep recorded ${PAYEE} as this product's payee`));
   await sign(PAYEE, PAYEE);
@@ -371,4 +351,39 @@ test("the key signs a transfer authorization only in EIP-3009's own shape, so wh
   await assert.rejects(tampered({ TransferWithAuthorization: fields, Extra: [{ name: "x", type: "uint256" }] }), /field for field/);
   assert.equal(ledger.entries().length, 0);
   await sign(100_000n);
+});
+
+test("a payer handed to the desk for Base signs the Base payment through http_request and the x402 library, and the agent's key signs nothing", async () => {
+  const payerKey = privateKeyToAccount(generatePrivateKey());
+  const tx = `0x${"cd".repeat(32)}` as Hash;
+  const skill = { skills: [{ ...dataSkill, spend: [USDG_RULE, USDC_RULE].map((r) => ({ chainId: r.chainId, asset: r.asset, perCall: 10n ** 30n, perJob: 10n ** 30n })) }] };
+  const world = (payee?: string) => {
+    const ledger = payLedger(join(scratch(), "ledger.jsonl"));
+    const terms = termsSeen(["https://api.acme.test/"]);
+    const shop = mockSeller([baseOffer({ amount: "50000" })], { success: true, transaction: tx, network: "eip155:8453", payer: payerKey.address });
+    // The seller's own 402 is read as it comes back, as the sweep's guard reads it.
+    const watched = { ...shop, handler: async (request: Request) => {
+      const res = await shop.handler(request);
+      terms.note(request.url, res);
+      return res;
+    } };
+    const payer = { chainId: 8453, account: payingAccount(payerKey, { ledger, terms, product: "acme", model: "m", fromBlock: 1n, limit: 50_000n, payee }) };
+    return { ledger, shop, ...context({ ...skill, payer }, { rules: [USDG_RULE, USDC_RULE], seller: watched, chains: [{ id: 8453, balance: 1_000_000n }], homeBalance: 0n }) };
+  };
+
+  const paid = world();
+  const result = await paid.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs", skill: "acme-data" });
+  assert.equal(result.ok, true, JSON.stringify(result.output));
+  assert.deepEqual([(output(result).paid as { chain: string }).chain, (output(result).paid as { status: string }).status], ["Base", "settled"]);
+  const [seen] = paid.shop.seen;
+  assert.equal(getAddress(seen!.authorization.from), payerKey.address, "the payer signed, not the agent");
+  const [entry] = paid.ledger.entries();
+  assert.deepEqual([entry!.nonce, entry!.amount, entry!.product], [seen!.authorization.nonce, "50000", "acme"]);
+  assert.ok(await verifyTypedData({ address: payerKey.address, domain: { name: "USD Coin", version: "2", chainId: 8453, verifyingContract: USDC_BASE }, types: TYPES, primaryType: "TransferWithAuthorization", message: { ...seen!.authorization, value: BigInt(seen!.authorization.value), validAfter: BigInt(seen!.authorization.validAfter), validBefore: BigInt(seen!.authorization.validBefore) }, signature: seen!.signature } as never));
+
+  // The key's own refusal comes back the same way, and nothing reaches the seller.
+  const refused = world(getAddress("0x4444444444444444444444444444444444444444"));
+  const out = output(await refused.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs", skill: "acme-data" }));
+  assert.match(String(out.refused), /refused to sign: it pays .*, and the sweep recorded 0x4444444444444444444444444444444444444444 as this product's payee/);
+  assert.deepEqual([refused.shop.seen.length, refused.ledger.entries().length], [0, 0]);
 });
