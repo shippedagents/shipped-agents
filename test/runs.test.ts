@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { notebook, notebookRoot } from "../src/notes.ts";
-import { openRuns, openUsage, type TurnUsage } from "../src/runs.ts";
+import type { TurnUsage } from "../src/prices.ts";
+import { openRuns, openUsage } from "../src/runs.ts";
 import { sealer } from "../src/seal.ts";
 
 const made: string[] = [];

@@ -125,9 +125,12 @@ export interface ToolSpec {
 /** A refusal or failure the model can act on: `code` says what kind, the message says what to do next. */
 export class ToolError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** Fields the model gets beside the code and the detail, kept whole where the detail is cut short. */
+  readonly data: Record<string, unknown> | undefined;
+  constructor(code: string, message: string, data?: Record<string, unknown>) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -156,12 +159,19 @@ function siteOf(host: string) {
 
 const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
 
+/**
+ * An HTML page without what only a browser uses: scripts, styles, inline SVG and comments. On many sites those are
+ * most of the page, and the text and links a reader needs come after them, past the cut.
+ */
+export const leanHtml = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+
 const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|ld\+json|problem\+json|.*\+json|.*\+xml))/i;
 
 /** An error with the same code whose message went through `redact`, so nothing filled in on the way out comes back. */
 function scrubbed(error: unknown, redact: (value: unknown) => unknown): ToolError {
   const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
-  return new ToolError(code, String(redact((error as Error).message ?? String(error))));
+  const data = error instanceof ToolError && error.data ? (redact(error.data) as Record<string, unknown>) : undefined;
+  return new ToolError(code, String(redact((error as Error).message ?? String(error))), data);
 }
 
 const sentence = (text: string) => text.replace(/\.$/, "");
@@ -350,28 +360,39 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       describe,
       now,
     });
-    if (waiting) throw waiting;
-    if (!bought.res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused };
-    const res = bought.res;
+    // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
+    // A blocked payee is never named back, and a 402 that offered one is not shown: its body may name it.
+    const hidden = bought.offers.some((o) => blocks(policy, String(o.payTo)));
+    const asked = bought.offers.map((o) => `${describe(o)} to ${blocks(policy, String(o.payTo)) ? "a payee that is not allowed" : o.payTo} (scheme ${o.scheme}, network ${o.network}, asset ${o.asset}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    const answer = hidden ? null : (bought.answer ?? null);
+    // A payment waiting for funds still came back a 402: what it asked and what it said go with the wait.
+    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked, ...(answer ? { answer: await answerOf(answer) } : {}) });
+    // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
+    const res = bought.res ?? answer;
+    if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
     let paid: Record<string, unknown> | null = null;
     if (bought.entry) {
       const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
       const status = book.status(bought.entry.seq);
       paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail };
     }
+    return { ...(await answerOf(res)), paid, refused: bought.refused, ...(asked.length ? { asked } : {}) };
+  }
+
+  /** A response as the model reads it: text in full up to the cut, an HTML page lean, anything else by its size. */
+  async function answerOf(res: Response) {
     const type = res.headers.get("content-type");
     const bytes = new Uint8Array(await res.arrayBuffer());
     const textual = !type || TEXTUAL.test(type);
-    const text = textual ? new TextDecoder().decode(bytes) : null;
+    const decoded = textual ? new TextDecoder().decode(bytes) : null;
+    const text = decoded !== null && type && /html/i.test(type) ? leanHtml(decoded) : decoded;
     return {
       status: res.status,
       location: res.headers.get("location"),
       contentType: type,
       body: text === null ? null : text.slice(0, MAX_TEXT),
-      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : {}),
+      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
       truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
-      paid,
-      refused: bought.refused,
     };
   }
 
@@ -654,7 +675,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
         summary: z.string().min(10).max(2_000).describe("What was done, in a few sentences"),
-        body: z.string().min(1).max(100_000).describe("The full result, in Markdown"),
+        body: z.string().min(1).max(100_000).describe("The full result, in Markdown. The summary, the stuck list and the payments are shown with it, so leave them out of the body"),
         stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
       }),
       run: async (delivery, call) => {

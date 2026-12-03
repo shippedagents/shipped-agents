@@ -2,7 +2,7 @@ import { getAddress, isAddress, parseAbi, parseAbiItem, parseEventLogs, Transact
 import { canonical } from "@shippedcalls/sdk";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
-import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { on, type Chains } from "./chain.ts";
 import type { Domain } from "./chains.ts";
 import { ranges } from "./indexer.ts";
@@ -175,7 +175,7 @@ export function shapeProblem(offer: Offer, pinned: (chainId: number, asset: Addr
   if (!domain) return `${offer.asset} on chain ${chainId} is not an asset the agent may pay in`;
   if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return `it names a signing domain other than ${domain.symbol}'s own`;
   if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || BigInt(offer.amount) === 0n) return "it asks for no valid amount";
-  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0 && offer.maxTimeoutSeconds <= MAX_AUTHORIZATION_SECONDS)) return `it wants an authorization valid for ${offer.maxTimeoutSeconds} s, more than the ${MAX_AUTHORIZATION_SECONDS} s allowed`;
+  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0)) return "it names no valid time for the authorization";
   return null;
 }
 
@@ -251,6 +251,10 @@ export interface Bought {
   refused: string | null;
   /** What became of the payment, for the model, when one was made. */
   detail: string | null;
+  /** Every offer the seller's 402 made, whether or not one was paid: what the call was asked to pay. */
+  offers: Offer[];
+  /** The seller's 402 itself when nothing was paid, so what it said beside its terms can be read. */
+  answer?: Response | null;
 }
 
 interface Settlement {
@@ -274,11 +278,13 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   let offered: Offer[] | null = null;
   let order: string[] = [];
   let unsigned: string | null = null;
+  let answer: Response | null = null;
   const passed: string[] = [];
   // @x402/core drops offers on networks and schemes nothing is registered for before any policy sees them, so the
   // seller's full list is read here to explain a refusal, and ranked here, where reading a balance can wait.
   const watched = (async (input: string | URL | Request, request?: RequestInit) => {
     const res = await b.net.fetch(input, request);
+    if (res.status === 402 && !answer) answer = res.clone();
     const header = res.status === 402 && !offered ? res.headers.get("PAYMENT-REQUIRED") : null;
     if (header) {
       try {
@@ -303,7 +309,15 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   };
   const client = new x402Client((_version, accepts) => pick(accepts as Offer[]));
   // With no networks the library would register every EVM network, so none is registered instead.
-  if (b.networks.length > 0) registerExactEvmScheme(client, { signer: strictSigner(b.account, b.book, () => entry, b.domainOf, b.now) as never, networks: b.networks });
+  if (b.networks.length > 0) {
+    // A seller's maxTimeoutSeconds is the longest authorization it takes; a shorter one is valid too. Every one is
+    // signed for at most MAX_AUTHORIZATION_SECONDS, and the payment still names the seller's own terms as accepted.
+    const exact = new ExactEvmScheme(strictSigner(b.account, b.book, () => entry, b.domainOf, b.now) as never);
+    const windowed = Object.assign(Object.create(exact) as ExactEvmScheme, {
+      createPaymentPayload: (version: number, requirements: Offer, context?: unknown) => exact.createPaymentPayload(version as never, { ...requirements, maxTimeoutSeconds: Math.min(requirements.maxTimeoutSeconds, MAX_AUTHORIZATION_SECONDS) } as never, context as never),
+    });
+    for (const network of b.networks) client.register(network as never, windowed);
+  }
   client.setSpendControls(false);
   client.registerPolicy((version, accepts) =>
     accepts.filter((offer) => {
@@ -354,17 +368,17 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
       b.book.fail(paying.seq, `the paid request was never sent: ${(error as Error).message.slice(0, 160)}`);
       throw new PaymentError((error as NetError).code, `${(error as Error).message} The signed payment was never sent, so nothing was paid.`);
     }
-    if (refused) return { res: null, entry: null, refused, detail: null };
-    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null };
+    if (refused) return { res: null, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
+    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
     const seen = offered as Offer[] | null;
     const reasons = seen ? seen.map((o) => `${label(o)}: ${b.refusal(o) ?? "payable, but the payment could not be signed"}`) : passed;
-    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null };
+    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
     if (error instanceof NetError) throw new PaymentError(error.code, `${error.message} Nothing was paid.`);
     throw error;
   }
 
   const paying = entry as Authorized | null;
-  if (!paying) return { res, entry: null, refused, detail: null };
+  if (!paying) return { res, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [] };
   const header = res.headers.get("PAYMENT-RESPONSE") ?? res.headers.get("X-PAYMENT-RESPONSE");
   let settled: Settlement | null = null;
   try {
@@ -380,7 +394,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   const sent = b.book.status(paying.seq).sent;
   if (hash && sameNetwork && sent && "authorization" in sent && !sent.tx) b.book.sent(paying.seq, { authorization: sent.authorization, tx: hash });
   const outcome = await resolved(paying);
-  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled." };
+  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled.", offers: (offered as Offer[] | null) ?? [] };
   const detail = settled?.success ? `The seller reports it settled, and the chain does not show it yet. ${outcome.detail}` : settled?.errorReason === "settlement_pending" ? `The seller is still settling. ${outcome.detail}` : settled ? `The seller reports the payment failed (${String(settled.errorReason ?? "no reason").slice(0, 80)}). ${outcome.detail}` : `The seller did not say whether it settled. ${outcome.detail}`;
-  return { res, entry: paying, refused, detail };
+  return { res, entry: paying, refused, detail, offers: (offered as Offer[] | null) ?? [] };
 }

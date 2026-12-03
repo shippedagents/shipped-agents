@@ -98,7 +98,7 @@ for it, so a long reference costs nothing until it is needed.
 
 | Tool | What it does |
 | --- | --- |
-| `http_request` | Calls an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). When the server answers 402, it pays the x402 offer once, within the caps and `maxPay`, and repeats the call. Redirects are not followed; bodies over 100,000 characters are cut off. |
+| `http_request` | Calls an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). When the server answers 402, it pays the x402 offer once, within the caps and `maxPay`, and repeats the call. Its answer lists what the 402 asked (each offer's amount, token, payee, network and window), paid or not, and a 402 it did not pay comes back as the seller sent it, a payment waiting for funds included. An offer that allows an authorization longer than 900 seconds is signed for 900. Redirects are not followed; an HTML page comes without its scripts, styles, inline SVG and comments, and bodies over 100,000 characters are cut off. |
 | `pay_transfer` | Sends an allowed asset to an address as an on-chain transfer, waiting for it to be mined. |
 | `wallet_status` | The wallet's balances and what is left under every cap, every skill's limits and, on a seat, the month's allowance. |
 | `time_left` | The deadline, when the run is cut off, and the turns and tokens left. |

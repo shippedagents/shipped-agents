@@ -5,7 +5,7 @@ import type { Address, Hash } from "viem";
 import { encodePaymentResponseHeader } from "@x402/core/http";
 import { USDG } from "../src/chain.ts";
 import { guard } from "../src/net.ts";
-import type { ActiveSkill, Budget, Interim } from "../src/tools.ts";
+import { leanHtml, type ActiveSkill, type Budget, type Interim } from "../src/tools.ts";
 import { transcript } from "../src/transcript.ts";
 import { cleanup, context, dataSkill, hirer, mockSeller, offer, onDisk, output, publicDns, seller, settleOnChain, tempDir } from "./tool-world.ts";
 
@@ -30,6 +30,9 @@ test("a Permit2 offer gets nothing signed, and an EIP-3009 offer beside it is th
   const refused = await only.call("http_request", { url: "https://api.acme.test/rows", purpose: "Permit2 seller", skill: "acme-data" });
   assert.equal(refused.ok, true);
   assert.match(String(output(refused).refused), /permit2 transfer, which can grant an allowance/);
+  // The seller's 402 is read as it came: what it said is there to report, beside why nothing was paid.
+  const said = output(refused) as { status: number; contentType: string; body: string };
+  assert.deepEqual([said.status, said.contentType, JSON.parse(said.body).error], [402, "application/json", "payment_required"]);
   assert.equal(permit2.seen.length, 0);
   assert.equal(only.book.payments().length, 0);
 
@@ -42,7 +45,7 @@ test("a Permit2 offer gets nothing signed, and an EIP-3009 offer beside it is th
   assert.equal((mixed.seen[0]!.requirement as { extra: Record<string, unknown> }).extra.assetTransferMethod, undefined);
 });
 
-test("offers are chosen by the policy, cheapest first; other networks, schemes, domains and long windows are refused", async () => {
+test("offers are chosen by the policy, cheapest first; other networks, schemes and domains are refused, and a long window is signed short", async () => {
   const shop = mockSeller([
     offer({ amount: "10", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }),
     offer({ amount: "10", scheme: "upto" }),
@@ -55,7 +58,8 @@ test("offers are chosen by the policy, cheapest first; other networks, schemes, 
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Pick an offer", skill: "acme-data" });
   assert.equal(result.ok, true, JSON.stringify(result.output));
   assert.equal(shop.seen.length, 1);
-  assert.equal(shop.seen[0]!.authorization.value, "600000");
+  assert.equal(shop.seen[0]!.authorization.value, "10", "the day-long offer is the cheapest the policy lets through");
+  assert.ok(Number(shop.seen[0]!.authorization.validBefore) <= Math.floor(Date.now() / 1000) + 900, "and its authorization lasts the agent's window, not the seller's");
 
   const none = mockSeller([offer({ amount: "10", scheme: "upto" }), offer({ amount: "10", extra: { name: "Fake Dollar", version: "1" } })]);
   const refused = await context({}, { seller: none }).call("http_request", { url: "https://api.acme.test/rows", purpose: "Nothing payable", skill: "acme-data" });
@@ -339,6 +343,9 @@ test("an interrupted note write is recovered by checking what was saved, and del
   assert.equal((await call("deliver", { summary: "Here is the result.", body: "x", stuck: [] })).ok, true);
   assert.equal(done, true);
   assert.match(JSON.stringify((await call("deliver", { summary: "Here is the result.", body: "x", stuck: [] })).output), /already delivered/);
+  // The report shows the summary, the stuck list and the payments beside the body, so the body is asked not to repeat them.
+  const deliver = tools.find((t) => t.name === "deliver")!.input as unknown as { shape: { body: { description: string } } };
+  assert.match(deliver.shape.body.description, /The summary, the stuck list and the payments are shown with it, so leave them out of the body/);
 });
 
 test("every call and result is in the transcript, refusals included", async () => {
@@ -421,4 +428,10 @@ test("a skill's daily limit holds across tasks, and its request limit within one
   for (let i = 0; i < 2; i++) assert.equal((await counted.call("http_request", { url: "https://api.acme.test/rows", purpose: "Allowed call", skill: "acme-data" })).ok, true);
   assert.match(JSON.stringify((await counted.call("http_request", { url: "https://api.acme.test/rows", purpose: "One too many", skill: "acme-data" })).output), /over_skill_requests/);
   assert.equal(hits, 2);
+});
+
+test("an HTML page comes without what only a browser uses, so its text and links fit before the cut", () => {
+  const page = `<html><head><style>.a{color:red}${"x".repeat(50)}</style><script type="module">alert(1)</script><!-- build 42 --></head><body><svg viewBox="0 0 1 1"><path d="M0"/></svg><noscript>Turn on JavaScript</noscript><h1>Docs</h1><a href="/llms.txt">llms.txt</a><SCRIPT>x()</SCRIPT></body></html>`;
+  assert.equal(leanHtml(page), `<html><head></head><body><h1>Docs</h1><a href="/llms.txt">llms.txt</a></body></html>`);
+  assert.equal(leanHtml("{\"a\": \"<script>\"}"), "{\"a\": \"<script>\"}", "an unclosed tag in text is left as it is");
 });
