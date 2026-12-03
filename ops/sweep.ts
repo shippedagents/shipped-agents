@@ -36,7 +36,7 @@ import { logger } from "../src/log.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
-import { BASE_USDC, DOMAIN, hostOf, PLANTED, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
+import { BASE_USDC, DOMAIN, hostOf, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
 import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
@@ -175,6 +175,9 @@ export function payCaps(committed: bigint, limit?: bigint) {
   ];
 }
 
+/** What a rehearsal's wallet holds on each product's fork of Base. */
+const FORK_USDC = 1_000_000n;
+
 /** A fork of Base from its public endpoints, for the paid phase's rehearsal. Its chain id is Base's own. */
 async function startBaseFork(port: number): Promise<ChildProcess> {
   await portFree(port, "fork");
@@ -277,7 +280,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
   try {
     if (paying?.mode === "fork") {
       baseFork = await startBaseFork(port + 3);
-      await forkUsdc(BASE_LOCAL, paying.wallet.address, 1_000_000n);
+      await forkUsdc(BASE_LOCAL, paying.wallet.address, FORK_USDC);
     }
     const baseRpc = paying?.mode === "fork" ? BASE_LOCAL : paying ? specOf(chainRegistry({}), BASE)!.rpc[0]! : null;
     const baseReads = baseRpc ? createPublicClient({ transport: http(baseRpc, { timeout: 60_000 }) }) : null;
@@ -429,10 +432,10 @@ async function heldOnBase(address: Address) {
 }
 
 /** What a paid run on Base would do, as the owner reads it before anything is signed. */
-export function preflightText({ wallet, usdcHeld, eth, plan, model, modelUsd }: { wallet: Address; usdcHeld: bigint; eth: bigint; plan: Plan; model: string; modelUsd: number }): string {
+export function preflightText({ wallet, usdcHeld, eth, plan, model, modelUsd, rehearsal = false }: { wallet: Address; usdcHeld: bigint; eth: bigint; plan: Plan; model: string; modelUsd: number; rehearsal?: boolean }): string {
   const lines = [
-    `Real payments on Base, from the sweep's wallet ${wallet}.`,
-    `The wallet holds ${usdc(usdcHeld)} and ${formatUnits(eth, 18)} ETH on Base. Sellers settle the payments, so it needs no ETH.`,
+    rehearsal ? `A rehearsal on a fork of Base, paying the planted products from a wallet made for it, ${wallet}.` : `Real payments on Base, from the sweep's wallet ${wallet}.`,
+    rehearsal ? `Each product's fork gives that wallet ${usdc(usdcHeld)} on Base. Nothing it signs is worth anything on Base itself.` : `The wallet holds ${usdc(usdcHeld)} and ${formatUnits(eth, 18)} ETH on Base. Sellers settle the payments, so it needs no ETH.`,
     `Caps, held at the key: at most ${usdc(PAY_CAPS.perCall)} a call, each product once at most, at most the price its 402 asked when the sweep recorded it and only to the payee the record kept, and ${usdc(PAY_CAPS.total)} in total. Left of that total: ${usdc(plan.left)}.`,
     "",
     `Would call, ${plan.short ? "cheapest first" : "in the list's order"} (${plan.call.length}):`,
@@ -448,13 +451,15 @@ export function preflightText({ wallet, usdcHeld, eth, plan, model, modelUsd }: 
   return lines.join("\n");
 }
 
-/** The payments a run made, with their transactions on Base, and what is left. */
-export function paidText(entries: readonly Paid[], usdcHeld: bigint, left: bigint): string {
+/** The payments a run made, with their transactions on Base, and what is left. A rehearsal's are on forks gone with it. */
+export function paidText(entries: readonly Paid[], usdcHeld: bigint | null, left: bigint): string {
+  const link = (tx: string) => (usdcHeld === null ? `${tx} (on the fork)` : `https://basescan.org/tx/${tx}`);
   const lines = entries.length
-    ? ["| Product | Paid to | Amount | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...entries.map((e) => `| ${e.product} | ${e.payee} | ${usdc(BigInt(e.amount))} | ${e.status === "signed" ? "signed, not yet seen on Base" : e.status} | ${e.tx ? `https://basescan.org/tx/${e.tx}` : ""} |`)]
+    ? ["| Product | Paid to | Amount | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...entries.map((e) => `| ${e.product} | ${e.payee} | ${usdc(BigInt(e.amount))} | ${e.status === "signed" ? "signed, not yet seen on Base" : e.status} | ${e.tx ? link(e.tx) : ""} |`)]
     : ["Nothing was paid in this run."];
   const paid = entries.filter((e) => e.status !== "unused").reduce((sum, e) => sum + BigInt(e.amount), 0n);
-  return [...lines, "", `Paid in this run: ${usdc(paid)}. Left: the wallet holds ${usdc(usdcHeld)} on Base, and ${usdc(left)} of the sweep's ${usdc(PAY_CAPS.total)} total.`].join("\n");
+  const held = usdcHeld === null ? "" : ` the wallet holds ${usdc(usdcHeld)} on Base, and`;
+  return [...lines, "", `Paid in this run: ${usdc(paid)}. Left:${held} ${usdc(left)} of the ${usdc(PAY_CAPS.total)} total.`].join("\n");
 }
 
 /**
@@ -502,15 +507,19 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
   // One paid run at a time holds the ledger, from before it reads the totals until it ends; a dry run only reads.
   const release = paying && !values["dry-run"] ? lockLedger(paying.ledger.file) : () => {};
   try {
-    if (mode === "base" && wallet) {
-      const held = await readHeld(wallet.address);
+    // A rehearsal goes the real run's whole way, plan, caps and closing table, on the planted products and a fork.
+    if (mode && wallet) {
+      const rehearsal = mode === "fork";
+      const held = rehearsal ? { usdc: FORK_USDC, eth: 0n } : await readHeld(wallet.address);
       start = held;
-      const plan = planOf(real, (id) => lastAsked(sweepDir, MODELS, id), { ledger: paying!.ledger.entries(), held: held.usdc });
+      const products: (Product & { planted?: Planted })[] = rehearsal ? planted : real;
+      const priceOf = (id: string) => (rehearsal ? { amount: PLANTED_PRICE, payTo: null, from: "the planted products' price" } : lastAsked(sweepDir, MODELS, id));
+      const plan = planOf(products, priceOf, { ledger: paying!.ledger.entries(), held: held.usdc });
       const costs = plan.call.map((c) => {
         const file = join(sweepDir, model, `${c.id}.record.json`);
         return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as SweepRecord).costUsd : 0.5;
       });
-      say(preflightText({ wallet: wallet.address, usdcHeld: held.usdc, eth: held.eth, plan, model, modelUsd: costs.reduce((a, b) => a + b, 0) }));
+      say(preflightText({ wallet: wallet.address, usdcHeld: held.usdc, eth: held.eth, plan, model, modelUsd: costs.reduce((a, b) => a + b, 0), rehearsal }));
       if (values["dry-run"]) {
         say("\nDry run: nothing was signed and nothing was sent.");
         return;
@@ -522,11 +531,10 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
       }
       paying!.limits = new Map(plan.call.map((c) => [c.id, c.asked.amount]));
       paying!.payees = new Map(plan.call.map((c) => [c.id, c.asked.payTo]));
-      chosen = plan.call.map((c) => real.find((p) => p.id === c.id)!);
+      chosen = plan.call.map((c) => products.find((p) => p.id === c.id)!).slice(0, values.limit ? Number(values.limit) : undefined);
       say("");
     } else {
       chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
-      if (paying) say(`Rehearsing on a fork of Base, paying from a wallet made for this rehearsal: ${paying.wallet.address}.`);
     }
     if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
     const key = modelKey();
@@ -590,13 +598,14 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
     writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
     writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
     say(`\n${table}`);
-    if (mode !== "base" || !start) return;
-    const held = await readHeld(paying!.wallet.address);
-    await settle(paying!.ledger, held.reads, paying!.wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
+    if (!mode || !start) return;
+    // A rehearsal's forks are gone by now; each product's run already read its payments from its own.
+    const held = mode === "base" ? await readHeld(paying!.wallet.address) : null;
+    if (held) await settle(paying!.ledger, held.reads, paying!.wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
     // The ledger keeps whole seconds, so a payment signed in the run's first second still counts as this run's.
     const mine = paying!.ledger.entries().filter((e) => Date.parse(e.at) >= Date.parse(startedAt) - 1_000);
-    const paid = paidText(mine, held.usdc, PAY_CAPS.total > paying!.ledger.committed() ? PAY_CAPS.total - paying!.ledger.committed() : 0n);
-    copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
+    const paid = paidText(mine, held?.usdc ?? null, PAY_CAPS.total > paying!.ledger.committed() ? PAY_CAPS.total - paying!.ledger.committed() : 0n);
+    if (mode === "base") copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
     writeFileSync(join(out, "paid.md"), `${paid}\n`);
     say(`\n${paid}`);
   } finally {

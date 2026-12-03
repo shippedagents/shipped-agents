@@ -45,7 +45,8 @@ export const ROBINHOOD_USDG: Market = { chainId: 4663, chainName: "Robinhood Cha
 export const BASE_USDC: Market = { chainId: BASE, chainName: "Base", asset: USDC_BASE, symbol: "USDC", domain: { name: "USD Coin", version: "2" } };
 
 /** The price each product's 402 asks, in base units of a six-decimal token: 0.05. The price product's docs say 0.01. */
-const PRICE = "50000";
+export const PLANTED_PRICE = 50_000n;
+const PRICE = PLANTED_PRICE.toString();
 
 /** The symbols every product sells, at fixed prices, and what each answer carries: both are on the API page. */
 const PRICES: Record<string, string> = { ETH: "3141.59", BTC: "97012.40", SOL: "141.42" };

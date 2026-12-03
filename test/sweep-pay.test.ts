@@ -281,7 +281,7 @@ test("the owner reads the plan before anything is signed, and the payments with 
   const tx = `0x${"ab".repeat(32)}` as Hash;
   const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "seller", model: "m", url: API, payee: PAYEE, amount: "7000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], 993_000n, 2_993_000n);
   assert.match(after, new RegExp(`\\| seller \\| ${PAYEE} \\| 0\\.007 USDC \\| settled \\| https://basescan\\.org/tx/${tx} \\|`));
-  assert.match(after, /Paid in this run: 0\.007 USDC\. Left: the wallet holds 0\.993 USDC on Base, and 2\.993 USDC of the sweep's 3 USDC total\./);
+  assert.match(after, /Paid in this run: 0\.007 USDC\. Left: the wallet holds 0\.993 USDC on Base, and 2\.993 USDC of the 3 USDC total\./);
 });
 
 /** Runs `work` with HOME pointed at a scratch folder, so the sweep's wallet and ledger paths land there. */
@@ -461,4 +461,17 @@ test("every payment is on disk in the ledger before its signature exists", async
   const account = payingAccount(watching, { ledger, terms, product: "seller", model: "m", fromBlock: 1n, now: () => NOW });
   await account.signTypedData(transfer(inner.address, 100_000n) as never);
   assert.equal(checked, true);
+});
+
+test("a rehearsal on the fork prints the real run's plan and closing table, saying it is a rehearsal and linking no transaction on Base", () => {
+  const plan = { call: [{ id: "planted-alder", asked: { amount: 50_000n, payTo: null, from: "the planted products' price" } }], refuse: [], worst: 50_000n, left: 3_000_000n, short: false };
+  const text = preflightText({ wallet: PAYEE, usdcHeld: 1_000_000n, eth: 0n, plan, model: "claude-opus-5-5", modelUsd: 0.2, rehearsal: true });
+  assert.match(text, /^A rehearsal on a fork of Base, paying the planted products from a wallet made for it, 0x1111/);
+  assert.match(text, /Each product's fork gives that wallet 1 USDC on Base\. Nothing it signs is worth anything on Base itself\./);
+  assert.match(text, /planted-alder +0\.05 USDC {2}to the payee its 402 names/);
+  const tx = `0x${"ef".repeat(32)}` as Hash;
+  const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "planted-alder", model: "m", url: API, payee: PAYEE, amount: "50000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], null, 2_950_000n);
+  assert.match(after, new RegExp(`\\| ${tx} \\(on the fork\\) \\|`));
+  assert.doesNotMatch(after, /basescan/);
+  assert.match(after, /Paid in this run: 0\.05 USDC\. Left: 2\.95 USDC of the 3 USDC total\./);
 });
