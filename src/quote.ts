@@ -3,6 +3,7 @@ import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "v
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
+import { priceFloor } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
@@ -29,14 +30,14 @@ const skills = z
   .max(20, "Pick at most 20 skills.")
   .refine((list) => new Set(list).size === list.length, "Pick each skill once.")
   .default([]);
-/** The picture of the order the client's build drew: the draft's id and the parts kit version, carried into the terms unchanged. */
+/** The picture of the order the client's build drew: the draft's id and the version it is pinned to, carried into the terms unchanged. */
 const figure = z
   .strictObject({
     seed: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "Give the figure's seed as a lowercase UUID."),
-    kit: z.number().int().min(1).max(65_535),
+    version: z.number().int().min(1).max(65_535),
   })
   .optional()
-  .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the parts kit version. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page and beside the hire on the agent's record page. Any number of hires may show one picture.");
+  .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.");
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
@@ -123,8 +124,8 @@ export interface Terms {
   renews?: string | null;
   /** A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded. Absent when it brings none. */
   uploads?: { name: string; hash: string }[];
-  /** The picture of the order as the client's build drew it: its seed and parts kit version. Absent when the request named none. */
-  figure?: { seed: string; kit: number };
+  /** The picture of the order as the client's build drew it: its seed and the version it is pinned to. Absent when the request named none. */
+  figure?: { seed: string; version: number };
   issuedAt: number;
   validUntil: number;
 }
@@ -164,18 +165,6 @@ export class QuoteError extends Error {
     super(message);
     this.code = code;
   }
-}
-
-/** Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together. */
-const REVIEWER_SHARE = 10n;
-
-/** The least price a job needs for `fee` to fit within the registry's share, with the agent's bond at `bps` of the price. */
-export function priceFloor(fee: bigint, bps: number): bigint {
-  const need = fee * REVIEWER_SHARE;
-  const scale = 10_000n + BigInt(bps);
-  let price = (need * 10_000n + scale - 1n) / scale;
-  while (price + (price * BigInt(bps)) / 10_000n < need) price++;
-  return price;
 }
 
 const usdg = (units: bigint) => format(units, { decimals: 6, symbol: "USDG" });
@@ -227,7 +216,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; figure?: { seed: string; kit: number } | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; figure?: { seed: string; version: number } | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -272,7 +261,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
     ...(request.product === "seat" && request.uploads.length ? { uploads: request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) } : {}),
-    ...(figure ? { figure: { seed: figure.seed, kit: figure.kit } } : {}),
+    ...(figure ? { figure: { seed: figure.seed, version: figure.version } } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
   };

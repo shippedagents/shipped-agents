@@ -7,6 +7,7 @@ import { join, relative } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { buildWeb, type Built } from "../ops/build-web.ts";
+import { withDevWallet } from "../ops/dev-wallet.ts";
 import { catalogPage } from "../src/catalog.ts";
 import { notFoundPage } from "../src/pages.ts";
 import { statementPage } from "../src/usage.ts";
@@ -59,12 +60,12 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
- * them past these numbers fails the build; anything that can wait loads later (docs/web.md). The raw budget took 1 KiB
- * more for the client library's refusals, which the page shows as the client words them and cannot load later.
+ * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
+ * is idle (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_113_088, brotli: 272_384 };
+const FIRST_LOAD = { raw: 1_046_528, brotli: 254_976 };
 
-test("the first load stays within its budget, and carries English alone of zod's error messages", () => {
+test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
   const raw = size(first.entry.js) + size(first.entry.css);
   const brotli = size(`${first.entry.js}.br`) + size(`${first.entry.css}.br`);
@@ -73,6 +74,21 @@ test("the first load stays within its budget, and carries English alone of zod's
   const app = readFileSync(join(first.out, first.entry.js), "utf8");
   // zod's German messages: in the bundle only if every language's are.
   assert.doesNotMatch(app, /Ungültige Eingabe/);
+  // zod's schema compiler and its JSON Schema reader, which the page never runs.
+  assert.doesNotMatch(app, /does not support async refinements/);
+  assert.doesNotMatch(app, /Circular reference not resolved/);
+  const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
+  assert.ok(figure, "the figure is a file of its own");
+  assert.doesNotMatch(app, /__THREE__/, "three.js is not in the app's script");
+  assert.match(readFileSync(join(first.out, figure.path), "utf8"), /__THREE__/);
+  assert.ok(app.includes(`/web/${figure.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, figure.path))).digest("base64")}`), "the app knows the figure by name and hash");
+  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /figure3d/, "the page does not ask for it");
+});
+
+test("the figure module calls nothing the page's policy refuses", () => {
+  const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
+  const text = readFileSync(join(first.out, figure.path), "utf8");
+  for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), call);
 });
 
 test("the policy forbids inline script, eval and every foreign origin but the RPC endpoints", () => {
@@ -117,6 +133,35 @@ test("the desk serves the app's pages with the policy and headers, and leaves it
   assert.equal(await (await get("/seats/12/usage")).text(), "statement");
   for (const path of ["/seats/12/usage2", "/hire/other", "/tasks/not-a-task", "/v1/nothing", "/index.html"]) assert.equal((await get(path)).status, 404, path);
   assert.equal((await get("/v1/config")).status, 200);
+});
+
+test("only a scripted desk's own pages carry the development wallet: not the product's build, and not another desk", async () => {
+  const TRACE = /dev-wallet|devwallet|Development wallet/i;
+  for (const file of walk(first.out).filter((f) => !/\.(br|gz|ttf|webp)$/.test(f))) assert.doesNotMatch(readFileSync(file, "utf8"), TRACE, relative(first.out, file));
+  const sources = ["src", "web"].flatMap((dir) => walk(join(import.meta.dirname, "..", dir))).filter((f) => /\.(ts|tsx|js|css)$/.test(f) && !f.includes(`${join("web", "dist")}`));
+  for (const file of sources) assert.doesNotMatch(readFileSync(file, "utf8"), /dev-wallet/, `${relative(join(import.meta.dirname, ".."), file)} reaches the development wallet`);
+
+  const dev = await withDevWallet(first.out, join(root, "dev"), { key: `0x${"11".repeat(32)}`, chainId: 4663, rpc: "http://127.0.0.1:8641", desk: "http://127.0.0.1:8642" });
+  const html = readFileSync(join(dev, "index.html"), "utf8");
+  const [, name, sri] = html.match(/<script src="\/web\/(dev-wallet\.[0-9a-f]{8}\.js)" integrity="(sha384-[^"]+)"><\/script>\n<script type="module"/) ?? [];
+  assert.ok(name, "the wallet's script comes before the app's");
+  const script = readFileSync(join(dev, name));
+  assert.equal(`sha384-${createHash("sha384").update(script).digest("base64")}`, sri);
+  assert.match(script.toString("utf8"), /Development wallet \(fork only\)/);
+  assert.equal(webTree(dev), (JSON.parse(readFileSync(join(dev, "manifest.json"), "utf8")) as { tree: string }).tree);
+
+  const scripted = desk(dev, "http://127.0.0.1:8642");
+  const plain = desk(first.out, "http://127.0.0.1:8642");
+  for (const path of ["/", "/hire"]) {
+    const [ours, theirs] = [await scripted.get(path, { "accept-encoding": "br, gzip" }), await plain.get(path, { "accept-encoding": "br, gzip" })];
+    assert.equal(ours.headers.get("content-security-policy"), theirs.headers.get("content-security-policy"), "the scripted desk's policy is the product's");
+    assert.ok((await ours.text()).includes(`/web/${name}`), `${path} on the scripted desk`);
+    assert.doesNotMatch(await theirs.text(), TRACE, `${path} on another desk`);
+  }
+  const served = await scripted.get(`/web/${name}`);
+  assert.equal(served.status, 200);
+  assert.match(served.headers.get("content-type")!, /^text\/javascript/);
+  assert.equal((await plain.get(`/web/${name}`)).status, 404);
 });
 
 test("assets are content-hashed, cached for a year, and served compressed when the browser asks", async () => {

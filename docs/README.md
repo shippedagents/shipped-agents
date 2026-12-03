@@ -44,6 +44,7 @@ Shipped Agents is in pre-release: the agent service is not deployed yet ([Status
 | [Read and verify a report](hire/reports.md) | Every check a report passes |
 | [Who can read what](hire/privacy.md) | What is public, what is private, and what the model vendor sees |
 | [Payments and refunds](hire/payments.md) | Where the money is at every step |
+| [The web app](hire/web-app.md) | The build sheet, the link to a build, the picture of an order, wallets and what the browser keeps |
 | [When something fails](hire/troubleshooting.md) | Exit codes, errors and what to do |
 
 ## List your product
@@ -102,7 +103,7 @@ Shipped Agents is in pre-release: the agent service is not deployed yet ([Status
 | [Configuration](reference/configuration.md) | Every setting, generated from the code |
 | [Operate a desk](operate/operations.md) | The operator commands, health, metrics, backups |
 | [Releasing](release.md) | The image, the measured compose, rotation and backups |
-| [The web app](web.md) | Pages, build, serving and headers |
+| [The web app: build and tests](web.md) | Routes, build, budget, serving, headers and tests |
 
 The site is built from these files by [docs-site](../docs-site). Pages marked generated are written by
 `ops/docs-reference.ts` and `ops/api-docs.ts`; CI fails when they do not match the code.

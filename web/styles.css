@@ -207,7 +207,6 @@ dialog::backdrop { background: var(--veil); }
 .way { display: flex; flex-direction: column; }
 .way .label { flex: 1; display: flex; flex-direction: column; }
 .way .label-foot { margin-top: auto; justify-content: space-between; align-items: center; gap: 12px; }
-.way-body { padding: 0 18px 18px; color: var(--ink-2); display: grid; gap: 8px; }
 .how { display: grid; gap: 0; margin-top: 8px; border-top: 1px solid var(--line-strong); }
 .how li { list-style: none; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); }
 .how li strong { font-weight: 500; }
@@ -275,7 +274,7 @@ dialog::backdrop { background: var(--veil); }
 .form-section > header h2 { font-size: 28px; line-height: 1.1; }
 .form-section > p { color: var(--ink-2); margin-top: -8px; max-width: 620px; }
 .field { display: grid; gap: 6px; min-width: 0; }
-.field > label, .field > .field-label, fieldset > legend { font-weight: 500; font-size: 14.5px; }
+.field > label, fieldset > legend { font-weight: 500; font-size: 14.5px; }
 .field-optional { font: 400 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); margin-left: 8px; }
 .field-hint { font-size: 13.5px; color: var(--ink-2); max-width: 620px; }
 .field-hint p + p { margin-top: 6px; }
@@ -312,7 +311,6 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; min-width:
 .presets { display: flex; flex-wrap: wrap; gap: 8px; }
 .check-row { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; }
 .check-row input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--ink); flex: none; }
-.form-actions { display: grid; gap: 12px; padding-top: 20px; border-top: 1px solid var(--line-strong); }
 
 /* The hiring console: the build sheet's six steps, one open at a time with each closed one a single line, and the
    order line held at the foot of the screen. */
@@ -359,12 +357,10 @@ html:has(.order-line) { scroll-padding-block: 140px 200px; }
 .skill-page { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .reach-sheet { padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); }
 .reach-sheet h3 { font-size: 16px; }
-/* The column beside the build sheet belongs to the picture of the order, from the top of the page: it stands there as
-   large as the window allows, with the drafted label under it. Text inside the build keeps a reading measure however
-   wide the frame grows. */
+/* The column beside the build sheet holds the order's figure and nothing else, from the top of the page, as large as
+   the window allows. Text inside the build keeps a reading measure however wide the frame grows. */
 @media (min-width: 960px) {
   .console-page .split { grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 600px); }
-  .console-page .split .aside { max-height: calc(100vh - 112px); overflow: auto; scrollbar-width: thin; }
 }
 .build-step-body { container: build / inline-size; }
 .console-page :is(.build-step-body p, .build-step-body .legend li, .build-step-body .field-hint, .order-line dd, .files .finding, .files .meta-line, .label-title p, .lede, .page-head .field-hint) { max-width: 54ch; }
@@ -561,17 +557,13 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
 
-/* The order's agent, drawn on the black ground beside the build sheet, above it on a phone, and small after the hire. */
-.agent { position: relative; width: 100%; background: var(--paper); }
-.agent canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.agent[data-size="large"] { height: clamp(360px, calc(100vh - 250px), 660px); }
-.agent[data-size="small"] { height: 260px; }
-/* On a phone the agent stands beside the title and the lede, so the first field stays where it was. */
-.agent[data-size="medium"] { height: 196px; }
-.console-page .page-head:has(> .agent) { grid-template-columns: minmax(0, 1fr) 100px; column-gap: 12px; }
-.console-page .page-head:has(> .agent) > * { grid-column: 1; }
-.console-page .page-head:has(> .agent) > :is(.caps, h1) { grid-column: 1 / -1; }
-.console-page .page-head > .agent { grid-column: 2; grid-row: 3 / span 3; align-self: start; }
+/* The order as a turning figure in the column beside the build sheet, and still beside a hire's task. Decoration: it
+   takes no pointer, and its box is held empty until the figure has loaded. */
+.figure3d { position: relative; width: 100%; background: var(--paper); pointer-events: none; }
+.figure3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* Beside the steps the figure takes the column's height, from under the header to above the order line. */
+.figure3d[data-size="large"] { height: clamp(360px, calc(100vh - 264px), 860px); }
+.figure3d[data-size="small"] { height: 260px; }
 /* On a phone every control a finger taps is at least 44 px each way, the size a fingertip covers. */
 @media (max-width: 719px) {
   .btn-sm, .chip button { min-height: 44px; }

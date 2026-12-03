@@ -2,7 +2,7 @@
 // everything again; these checks only catch what can be fixed before asking it.
 
 import { getAddress, isAddress, type Address } from "viem";
-import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
+import { councilFloor, type DeskConfig, type QuoteInput } from "../src/client/checks.ts";
 import type { Hire } from "../src/client.ts";
 import { usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
@@ -70,7 +70,14 @@ export function addresses(text: string): { valid: Address[]; invalid: string[] }
   return { valid, invalid };
 }
 
-export function checkJob(form: JobForm, { config, client, now }: { config: Pick<DeskConfig, "prices">; client: Address | null; now: number }): Errors {
+/** The line that says a job is priced below what Shipped's council reviews on this desk, or null. */
+export function councilShort(form: Pick<JobForm, "amount" | "reviewer">, config: Pick<DeskConfig, "workerBondBps">): string | null {
+  const amount = form.amount.trim();
+  const floor = councilFloor(config.workerBondBps);
+  return form.reviewer === "council" && AMOUNT.test(amount) && units(amount) < floor ? `Shipped's council reviews jobs of ${usdg(floor)} or more on this desk. Raise the price, or choose a second wallet of yours to review it.` : null;
+}
+
+export function checkJob(form: JobForm, { config, client, now }: { config: Pick<DeskConfig, "prices" | "workerBondBps">; client: Address | null; now: number }): Errors {
   const errors: Errors = {};
   const title = length(form.title, LIMITS.title, "title");
   if (title) errors.title = title;
@@ -79,9 +86,11 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   const min = BigInt(config.prices.jobMin ?? "0");
   const max = BigInt(config.prices.jobMax ?? "0");
   const amount = form.amount.trim();
+  const short = councilShort(form, config);
   if (!amount) errors.amount = `Set a price between ${usdg(min)} and ${usdg(max)}.`;
   else if (!AMOUNT.test(amount)) errors.amount = "Write the price as a number, such as 10 or 12.5, with at most six decimals.";
   else if (units(amount) < min || units(amount) > max) errors.amount = `A job pays between ${usdg(min)} and ${usdg(max)} on this desk.`;
+  else if (short) errors.amount = short;
   if (form.deadline === null) errors.deadline = "Pick when the work is due.";
   else if (form.deadline <= now + 60) errors.deadline = "Pick a time in the future.";
   if (form.reviewer === "wallet") {

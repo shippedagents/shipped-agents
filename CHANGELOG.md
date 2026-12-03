@@ -48,7 +48,10 @@ All notable changes to this project are recorded here. The format follows
   catalog version and hash. A skill that needs a secret is refused on a job, since only a seat holds secrets.
 - The hiring console and the task page show a job's fund-by time and the wait for the agent's bond, offer the earliest
   deadline a busy agent can take, and explain a job its agent gave up.
-- The hiring console draws the agent an order builds, and the task page and the agent's record show it.
+- The hiring console shows a picture of the order as it takes shape, and the task page shows the same picture.
+- A scripted development desk (`npm run desk:scripted`) gives its own web app a wallet, "Development wallet (fork
+  only)", holding its client's USDG on the fork, so a hire runs from the build sheet to the task page there. It signs
+  for the fork alone, and no other desk serves it.
 - The jobs MCP server reads every job and bond on Shipped's job registry and, with a key and a spend limit the user
   sets, opens, funds and runs jobs. It runs from a checkout with `npm run mcp:jobs`.
 - Rotating an agent's wallet moves its tokens and ETH on every chain it pays on.
@@ -115,6 +118,10 @@ All notable changes to this project are recorded here. The format follows
   end of the grace still leaves its agent time to work. Its default rose to match.
 - A seat's read session ends eight hours after its signature.
 - The picture beside the build sheet is decoration. One line, read to screen readers, says where the order stands.
+- The build sheet's Terms step says, by the price, the lowest price Shipped's council reviews on the desk, and is not
+  done below it; a link that sets a lower price says so too.
+- The web app's script is about 44 KB lighter: it leaves out zod's schema compiler, which the page's policy keeps
+  from running, and its JSON Schema reader.
 - `reject` takes `--allow-unattested`, `catalog submit` reads a skill's payees from its `shipped.json`, and `ops`
   prints a refusal as the desk's sentence with its code.
 - The client, `verify` and the rehearsal write times as `2026-12-04 01:36:01Z`.
@@ -130,6 +137,6 @@ All notable changes to this project are recorded here. The format follows
 
 ### Removed
 
-- The rule that two hires may not show the same picture of their agent. The desk no longer refuses a quote, an accept
+- The rule that two hires may not show the same picture. The desk no longer refuses a quote, an accept
   or a payment over a picture, and the build never asks for a second signature because of one. `GET /v1/figures/:seed`
   and the `figure_taken` and `figure_unknown` codes are gone.

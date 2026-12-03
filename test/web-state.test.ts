@@ -8,19 +8,19 @@ import { headerHtml, footerHtml } from "../web/chrome.ts";
 import { loadDesk } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { date, dateTime, span, usdg } from "../web/format.ts";
-import { addresses, checkJob, checkRun, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
+import { addresses, checkJob, checkRun, councilShort, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
 import { foreign, inline, parse, safeHref, type Block } from "../web/markdown.ts";
 import { APP_PATHS, href, match } from "../web/routes.ts";
 import { posix as shim } from "../web/shims/path.ts";
 import { createHash as shimHash } from "../web/shims/crypto.ts";
 import { createHash } from "node:crypto";
 import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
-import { phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
+import { moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
 import { skillFolder } from "./web-flows.ts";
 import type { TaskView } from "../src/client.ts";
 
-const config = { prices: { jobMin: "5000000", jobMax: "25000000", run: "250000000", seat: "300000000" } };
+const config = { prices: { jobMin: "5000000", jobMax: "25000000", run: "250000000", seat: "300000000" }, workerBondBps: 1000 };
 const client = privateKeyToAccount(generatePrivateKey()).address;
 const other = privateKeyToAccount(generatePrivateKey()).address;
 const NOW = 1_800_000_000;
@@ -78,6 +78,18 @@ test("format: a time reads the same in every engine, whatever its Intl says", as
   } finally {
     Intl.DateTimeFormat = native;
   }
+});
+
+test("job form: Shipped's council reviews no job below the price its fee needs, and a reviewer wallet of your own has no such floor", () => {
+  const low = { prices: { jobMin: "1000000", jobMax: "10000000", run: "1", seat: "1" }, workerBondBps: 1000 };
+  const form = { ...emptyJob(), title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "1", deadline: NOW + 86_400 };
+  const line = "Shipped's council reviews jobs of 2.272728 USDG or more on this desk. Raise the price, or choose a second wallet of yours to review it.";
+  assert.equal(checkJob(form, { config: low, client, now: NOW }).amount, line);
+  assert.equal(councilShort({ ...form, amount: "2.272727" }, low), line);
+  assert.equal(councilShort({ ...form, amount: "2.272728" }, low), null, "the floor itself is enough, as the desk's quote takes it");
+  assert.equal(councilShort({ ...form, amount: "1.5x" }, low), null, "a price that is not a number has its own line");
+  assert.match(councilShort(form, { workerBondBps: 0 })!, /of 2\.5 USDG or more/, "without a bond the price alone holds ten times the fee");
+  assert.deepEqual(checkJob({ ...form, reviewer: "wallet", reviewerWallet: other }, { config: low, client, now: NOW }), {});
 });
 
 test("job form: price within the desk's range, a future deadline, and a reviewer that is not the paying wallet", () => {
@@ -317,4 +329,17 @@ test("skill folders: checked in the page with the desk's own checker, packed exa
   assert.equal(bad.checked.ok, false);
   assert.ok(bad.files.find((f) => f.path === "run.sh")!.problems.some((p) => /runs no code/.test(p.message) && p.rule === "file-type"));
   assert.ok(bad.files.find((f) => f.path === "SKILL.md")!.problems.length > 0, "a missing SKILL.md is listed against its own path");
+});
+
+test("money is in once a job is funded and until it goes back, once a run or a seat is paid", () => {
+  assert.equal(moneyIn({ product: "job", state: "awaiting_funds", fundedAt: null }), false);
+  assert.equal(moneyIn({ product: "job", state: "awaiting_funds", fundedAt: 1 }), true, "paid in, the agent's bond to follow");
+  assert.equal(moneyIn({ product: "job", state: "working" }), true);
+  assert.equal(moneyIn({ product: "job", state: "paid", outcome: "accepted", fundedAt: 1 }), true);
+  for (const outcome of ["rejected", "conceded", "unfunded"]) assert.equal(moneyIn({ product: "job", state: "refunded", outcome, fundedAt: 1 }), false, outcome);
+  assert.equal(moneyIn({ product: "job", state: "failed", fundedAt: 1 }), false);
+  assert.equal(moneyIn({ product: "run", state: "paying", payment: "pending" }), false);
+  assert.equal(moneyIn({ product: "run", state: "working", payment: "held" }), true);
+  assert.equal(moneyIn({ product: "seat", state: "working" }), true);
+  assert.equal(moneyIn({ product: "run", state: "refunded", payment: "refunded" }), false);
 });

@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Context, Hono } from "hono";
-import type { Kit } from "./figure/kit.ts";
 
 /**
  * Serves the web app the build wrote (`node ops/build-web.ts`) from the desk itself: the pages the build lists answer
@@ -150,17 +149,3 @@ export const webTree = (dir: string): string | null => {
   const path = join(dir, "manifest.json");
   return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Manifest).tree : null;
 };
-
-/**
- * The parts kit the build at `dir` serves under `/web/kit/`, read once, for the record pages to draw agents from;
- * null without a build, or with a build from before the kit.
- */
-export function webKit(dir: string): () => Kit | null {
-  let kit: Kit | null | undefined;
-  return () => {
-    if (kit !== undefined) return kit;
-    const path = join(dir, "kit", "kit.json");
-    kit = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Kit) : null;
-    return kit;
-  };
-}

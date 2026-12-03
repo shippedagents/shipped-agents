@@ -8,7 +8,9 @@
 //
 // It deploys the Engagement Registry on the fork, plays treasury (sends the desk and its agents what /v1/ops/funding
 // lists), funds a client and a reviewer wallet with fresh keys, and writes them with the desk's address and the
-// stand-in shop's to ops/out/scripted-desk.env. `--check` then takes the tour a reader would with the CLI, and exits.
+// stand-in shop's to ops/out/scripted-desk.env. The desk's own pages also carry the client as a browser wallet,
+// "Development wallet (fork only)", which signs for the fork alone (ops/dev-wallet.ts), so the web app takes a hire to
+// the end here. `--check` then takes the tour a reader would with the CLI, and exits.
 // FORK_RPC_URL names the Robinhood Chain mainnet endpoints to fork, comma-separated; the SDK's public ones when it is
 // not set. ANVIL_BIN names the anvil to start (1.5.1 is the version tested on a Robinhood Chain fork); FORK_PORT (8641)
 // is the fork's port and the desk's is the next one. When every endpoint refuses or does not answer, it tries them
@@ -20,7 +22,7 @@
 // canned work pays.
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
@@ -31,6 +33,7 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
+import { withDevWallet } from "./dev-wallet.ts";
 import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 import { deskLog, fundingNeeds, scriptedWork } from "./scripted.ts";
 
@@ -97,6 +100,8 @@ async function ownFork() {
 
   const operatorKey = generatePrivateKey();
   const operator = privateKeyToAccount(operatorKey);
+  // The client: the CLI's wallet through the env file, and the web app's development wallet on the desk's own pages.
+  const client = generatePrivateKey();
   const shop = privateKeyToAccount(generatePrivateKey()).address;
   const config = loadConfig({
     ...process.env,
@@ -112,7 +117,9 @@ async function ownFork() {
     SA_IDLE_SEATS: process.env.SA_IDLE_SEATS ?? "1",
   });
   const log = deskLog();
-  const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
+  const built = process.env.SA_WEB_DIR ?? join(ROOT, "web/dist");
+  const webDir = existsSync(join(built, "manifest.json")) ? await withDevWallet(built, join(dataDir, "web"), { key: client, chainId: chain.id, rpc: LOCAL, desk: API }) : built;
+  const desk = await serveDesk(config, { webDir, logger: log, scripted: scriptedWork(shop) });
   // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first. A
   // hire still being recorded says it too, so the terminal that hired hears it; and this one repeats the line each
   // minute, so it stays at the bottom where the eye lands.
@@ -161,7 +168,6 @@ async function ownFork() {
   }
   assert.ok(ready, "the desk's agents did not come up: see the log lines above");
 
-  const client = generatePrivateKey();
   const reviewer = generatePrivateKey();
   await fund(privateKeyToAccount(client).address, "0.05", "100");
   await fund(privateKeyToAccount(reviewer).address, "0.05", "0");
@@ -176,7 +182,7 @@ Scripted development desk: a script plays the model, so the work in every report
   fork      ${LOCAL}  (Robinhood Chain mainnet, forked at block ${deployed.blockNumber})
   registry  ${registry}
   agents    pool agent ${ready.pool}${ready.seat ? `, seat agent ${ready.seat}` : ""}
-  client    ${vars.CLIENT}  100 USDG and gas on the fork
+  client    ${vars.CLIENT}  100 USDG and gas on the fork${desk.web ? `; in the web app, "Development wallet (fork only)"` : ""}
   reviewer  ${vars.REVIEWER}  gas on the fork
   shop      ${shop}  the stand-in shop every canned task pays
   data      ${dataDir}  (dev-seal.key here is what a restore of this desk needs; Ctrl-C removes the folder)

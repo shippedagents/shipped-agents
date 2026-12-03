@@ -6,6 +6,7 @@ import { createWalletClient, getAddress, hexToString, http, isHex, numberToHex, 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { buildWeb } from "../ops/build-web.ts";
+import { withDevWallet } from "../ops/dev-wallet.ts";
 import type { MailProvider } from "../src/email.ts";
 import { policyOf } from "../src/policy.ts";
 import { createScreen, type Screen } from "../src/screen.ts";
@@ -57,7 +58,8 @@ export async function launch(): Promise<Browser | null> {
     return null;
   }
   if (!existsSync(pw[ENGINE].executablePath())) return null;
-  return pw[ENGINE].launch({ headless: true });
+  // On a Mac, Chromium draws WebGL on the GPU through Metal; elsewhere, as on CI, it draws it in software (SwiftShader).
+  return pw[ENGINE].launch({ headless: true, args: ENGINE === "chromium" && process.platform === "darwin" ? ["--use-angle=metal"] : [] });
 }
 
 const PROVIDER = `(() => {
@@ -104,7 +106,8 @@ const reply = (content: string) => {
   return { content: [{ type: "text", text: JSON.stringify(answer) }], stop_reason: "end_turn" } as unknown as BetaMessage;
 };
 
-export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null }) {
+/** With `devWallet`, the desk serves its pages as a scripted desk does: with the development wallet on that key. */
+export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex }) {
   let screen: Screen | null = null;
   const h: HireWorld = await hireWorld({
     mailProvider: mail,
@@ -114,9 +117,10 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     screen: async (terms) => (terms.brief.includes("(declined at signing)") ? { decision: "decline" as const, code: "not_checkable", reason: "No reviewer could check this result against the price.", deliverable: null, caps: null, by: "model" as const, retryAfter: null } : { decision: "take" as const, code: "taken", reason: "Taken.", retryAfter: null }),
   });
   screen = createScreen({ db: new DatabaseSync(":memory:"), api: { create: async (params) => reply(String(params.messages[0]!.content)) }, policy: policyOf(h.config.caps, []) });
-  const dir = mkdtempSync(join(tmpdir(), "sa-web-"));
-  await buildWeb({ out: dir, jobs: "test/web-jobs.ts" });
+  const built = mkdtempSync(join(tmpdir(), "sa-web-"));
+  await buildWeb({ out: built, jobs: "test/web-jobs.ts" });
   // Chromium keeps a page on a public origin from reaching loopback, so the page reads anvil through a stand-in host.
+  const dir = devWallet ? await withDevWallet(built, `${built}-dev`, { key: devWallet, chainId: h.chains.chain.id, rpc: RPC, desk: h.config.publicUrl }) : built;
   mountWebapp(h.app, { dir, rpc: [RPC], publicUrl: h.config.publicUrl });
   const fetchApp = h.fetcher();
   const funded = new Set<string>();
@@ -202,11 +206,15 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     await page.addInitScript(PROVIDER);
   }
 
-  /** A page on the desk, with `wallet` injected when given. */
-  /** A page wired to the desk, in a new browser context, or as another tab of `tab`'s context. */
-  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce" }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference" } = {}) {
+  /**
+   * A page wired to the desk, in a new browser context or as another tab of `tab`'s. With `figure`, the order's figure is
+   * drawn even where WebGL is drawn in software, as on CI, which the page otherwise leaves out.
+   */
+  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce", figure = false }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference"; figure?: boolean } = {}) {
     const context = tab ?? (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: motion }));
     const page = await context.newPage();
+    // The switch `web/figure3d.tsx` reads (DRAW_ON_SOFTWARE).
+    if (figure) await page.addInitScript(`try { localStorage.setItem("sa:figure:software", "draw"); } catch {}`);
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
     // The browser logs every non-2xx response; a 402 before an x402 payment and a 404 for evidence a dev desk lacks are expected.
@@ -233,7 +241,9 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
       const response = await fetchApp(new Request(request.url(), { method, headers, body: method === "GET" || method === "HEAD" ? undefined : request.postDataBuffer() }));
       // This desk has no model key, yet it takes work: its brief review is the test's own. Its settings say so.
       if (url.pathname === "/v1/config" && response.ok) return route.fulfill({ json: { ...((await response.json()) as object), takesWork: true } });
-      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+      // Never kept in the browser's cache: Firefox answers an intercepted request it then takes from its cache with an
+      // empty body, which fails the figure module's integrity check (its sha384 is that of nothing).
+      await route.fulfill({ status: response.status, headers: { ...Object.fromEntries(response.headers), "cache-control": "no-store" }, body: Buffer.from(await response.arrayBuffer()) });
     });
     await page.route(`${RPC}/**`, async (route) => {
       const request = route.request();
@@ -262,7 +272,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     owed,
     stop: () => {
       h.stop();
-      rmSync(dir, { recursive: true, force: true });
+      for (const path of new Set([built, dir])) rmSync(path, { recursive: true, force: true });
     },
   };
 }

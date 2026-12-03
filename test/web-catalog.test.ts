@@ -81,7 +81,7 @@ test("catalog: a chosen skill the page could not read is unread, never an empty 
   assert.deepEqual([nothing.hosts, nothing.payees, nothing.spend, nothing.secrets, nothing.servers], [[], [], [], [], []]);
   const broken = new Map([...read, ["price-history", { ...read.get("price-history")!, manifest: null }]]);
   assert.deepEqual(reachOf([catalog[2]!], broken, null).unread, ["price-history"], "files that do not parse are unread too");
-  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true };
+  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true, workerBondBps: 1000 };
   const seat = { ...emptyBuild(), product: "seat" as const, brief: "Keep a note on every new x402 seller on Base each week.", skills: ["price-history"] };
   assert.equal(problemsOf(seat, { config, client: null, now: 0, listed: null, unread: ["price-history"] }).skills.skills, "This page has not read what price-history lets the agent do. The quote waits until every chosen skill is read.");
   assert.deepEqual(problemsOf(seat, { config, client: null, now: 0, listed: null, unread: [] }).skills, {});
@@ -106,7 +106,7 @@ test("catalog: conflicts are said at the skills that cause them, over the limit 
 });
 
 test("catalog: a chosen skill no longer listed stops the quote, and a link adds skills without replacing the loadout", () => {
-  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true };
+  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true, workerBondBps: 1000 };
   const seat = { ...emptyBuild(), product: "seat" as const, brief: "Keep a note on every new x402 seller on Base each week.", skills: ["price-history", "gone-skill"] };
   assert.match(problemsOf(seat, { config, client: null, now: 0, listed: ["price-history"] }).skills.skills!, /gone-skill is no longer in the catalog/);
   assert.deepEqual(problemsOf(seat, { config, client: null, now: 0, listed: null }).skills, {}, "before the catalog is read, nothing is assumed gone");

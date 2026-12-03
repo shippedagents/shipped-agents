@@ -4,7 +4,6 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { build, version, type Plugin } from "esbuild";
-import type { Kit, KitFile } from "../src/figure/kit.ts";
 import { MARK, SITE } from "../web/chrome.ts";
 import { APP_PATHS } from "../web/routes.ts";
 
@@ -26,24 +25,6 @@ const COMPRESS = /\.(js|css|html|svg|ttf|json)$/;
 
 const sha = (bytes: Uint8Array, algorithm = "sha256", encoding: "hex" | "base64" = "hex") => createHash(algorithm).update(bytes).digest(encoding);
 
-/**
- * The parts kit as the desk serves it: each image under `kit/` with its content hash in its name, and `kit/kit.json`
- * naming them so. The page and the record pages read that one file; it changes only when the kit does.
- */
-function kitFiles(files: Map<string, Uint8Array>) {
-  const source = JSON.parse(readFileSync(join(ROOT, "web", "kit", "kit.json"), "utf8")) as Omit<Kit, "parts"> & { parts: (Kit["parts"][number] & { from?: unknown })[] };
-  const served = (f: KitFile): KitFile => {
-    const bytes = new Uint8Array(readFileSync(join(ROOT, "web", "kit", f.file)));
-    if (sha(bytes) !== f.sha256) throw new Error(`web/kit/${f.file} does not match its hash in web/kit/kit.json. Run ops/figure-kit.ts again.`);
-    const name = `kit/${f.file.split("/").pop()!.replace(/\.webp$/, "")}.${f.sha256.slice(0, 8)}.webp`;
-    files.set(name, bytes);
-    return { file: name, bytes: f.bytes, sha256: f.sha256 };
-  };
-  const parts = source.parts.map(({ from: _from, ...p }) => ({ ...p, ...served(p), ...(p.core ? { core: served(p.core) } : {}) }));
-  const kit: Kit = { format: source.format, version: source.version, issued: source.issued, parts };
-  files.set("kit/kit.json", new TextEncoder().encode(`${JSON.stringify(kit)}\n`));
-}
-
 /** zlib writes the build machine's OS into byte 9 of the gzip header; 255 is "unknown", the same on every machine. */
 const gzip = (bytes: Uint8Array) => {
   const out = gzipSync(bytes, { level: 9 });
@@ -63,6 +44,29 @@ const englishOnly: Plugin = {
   },
 };
 
+/**
+ * Two parts of zod the page never runs, which the `z` namespace still pulls in whole: its schema compiler, which builds
+ * functions with eval (the page's policy refuses eval, and web/zod.ts sets jitless), and its JSON Schema reader, which
+ * nothing here calls. Each is answered with stand-ins that throw if called, about 44 KB lighter.
+ */
+const away = (name: string) => `() => { throw new Error("zod's ${name} is left out of the web app."); }`;
+const STAND_INS: Record<string, string> = {
+  "compile.js": `export const INVALID = Symbol.for("zod.compile.invalid");
+export class ZodCompileAsyncError extends Error {}
+export class ZodCompileUnsupportedError extends Error {}
+export const compile = ${away("compile")};
+export const compileFn = ${away("compileFn")};
+export const withParser = ${away("withParser")};`,
+  "from-json-schema.js": `export const fromJSONSchema = ${away("fromJSONSchema")};`,
+};
+const unusedZod: Plugin = {
+  name: "zod-unused",
+  setup(b) {
+    b.onResolve({ filter: /^\.\/(compile|from-json-schema)\.js$/ }, (args) => (/[\\/]zod[\\/]v4[\\/](core|classic)$/.test(args.resolveDir) ? { path: args.path.slice(2), namespace: "zod-unused" } : undefined));
+    b.onLoad({ filter: /.*/, namespace: "zod-unused" }, (args) => ({ contents: STAND_INS[args.path]! }));
+  },
+};
+
 /** Swaps the module the app takes its Shipped jobs client from, for a test build on a chain without Shipped. */
 const swapJobs = (path: string): Plugin => ({
   name: "jobs",
@@ -71,7 +75,38 @@ const swapJobs = (path: string): Plugin => ({
   },
 });
 
+export const TARGET = ["es2022", "chrome111", "firefox114", "safari16.4"];
+
+/**
+ * The turning figure beside the build sheet: `web/figure3d/` and three.js as one module of its own, which the app
+ * fetches only once the page is idle. The app is built knowing its name and its sha384, and preloads it with that
+ * integrity, so the browser checks it as it checks the app's own script.
+ */
+async function figureModule() {
+  const result = await build({
+    absWorkingDir: ROOT,
+    entryPoints: { figure3d: "web/figure3d/index.js" },
+    bundle: true,
+    write: false,
+    outdir: "dist",
+    entryNames: "[name].[hash]",
+    format: "esm",
+    platform: "browser",
+    target: TARGET,
+    minify: true,
+    treeShaking: true,
+    sourcemap: false,
+    legalComments: "eof",
+    charset: "utf8",
+    logLevel: "warning",
+  });
+  const [file] = result.outputFiles;
+  const name = relative(join(ROOT, "dist"), file!.path).split("\\").join("/");
+  return { name, bytes: file!.contents, integrity: `sha384-${sha(file!.contents, "sha384", "base64")}` };
+}
+
 export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?: string; jobs?: string } = {}): Promise<Built> {
+  const figure = await figureModule();
   const result = await build({
     absWorkingDir: ROOT,
     entryPoints: { app: "web/main.tsx", styles: "web/styles.css" },
@@ -84,7 +119,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     loader: { ".ttf": "file" },
     format: "esm",
     platform: "browser",
-    target: ["es2022", "chrome111", "firefox114", "safari16.4"],
+    target: TARGET,
     minify: true,
     treeShaking: true,
     sourcemap: false,
@@ -92,14 +127,15 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     charset: "utf8",
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }) },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
-    plugins: jobs ? [englishOnly, swapJobs(jobs)] : [englishOnly],
+    plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
   });
 
   const files = new Map<string, Uint8Array>();
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
+  files.set(figure.name, figure.bytes);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
   const css = [...files.keys()].find((p) => /^styles\.[A-Z0-9]+\.css$/.test(p))!;
   // The app's icon: the mark in ink and gold on a black tile, so it reads on a light tab and a dark one.
@@ -109,7 +145,6 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   );
   const iconName = `icon.${sha(icon).slice(0, 8)}.svg`;
   files.set(iconName, icon);
-  kitFiles(files);
   const fonts = [...files.keys()].filter((p) => p.startsWith("fonts/") && /(geist-400|newsreader-300)/.test(p)).sort();
   const integrity = (path: string) => `sha384-${sha(files.get(path)!, "sha384", "base64")}`;
 
@@ -169,9 +204,9 @@ export async function audit() {
     metafile: true,
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
-    plugins: [englishOnly],
+    plugins: [englishOnly, unusedZod],
     logLevel: "silent",
   });
   const by = new Map<string, number>();

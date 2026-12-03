@@ -9,8 +9,7 @@ import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, 
 import { dateTime, plural, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
-import { isSeed } from "../src/figure/kit.ts";
-import { KIT_ISSUED, KIT_VERSION } from "../src/figure/version.ts";
+import { FIGURE_VERSION, FIGURE_VERSIONS, isSeed } from "../src/figure/version.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -46,15 +45,15 @@ export interface Build {
   /** Steps the client has confirmed or tried to leave: their problems show from then on. */
   confirmed: StepKey[];
   /**
-   * The agent this build draws: the draft's id, which seeds it, and the parts kit's version, pinned when the draft
-   * began so a later kit never changes it. Carried into the quote and its terms, so the hire shows the same agent.
+   * The figure this build shows: the draft's id, which seeds it, and the version it was pinned to when the draft began.
+   * Carried into the quote and its terms, so the hire's task page shows the same figure.
    */
   figure: DraftFigure | null;
 }
 
 export interface DraftFigure {
   id: string;
-  kit: number;
+  version: number;
 }
 
 export const emptyBuild = (): Build => {
@@ -72,13 +71,13 @@ export function draftId(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** The build with its agent: the one it has, or a new draft id at the current kit version. */
-export const withFigure = (b: Build): Build => (b.figure ? b : { ...b, figure: { id: draftId(), kit: KIT_VERSION } });
+/** The build with its figure: the one it has, or a new draft id at the current version. */
+export const withFigure = (b: Build): Build => (b.figure ? b : { ...b, figure: { id: draftId(), version: FIGURE_VERSION } });
 
-/** A draft's figure as stored or sent: a lowercase UUID and a kit version the kit issued. Anything else draws anew. */
+/** A draft's figure as stored or sent: a lowercase UUID and a version still drawn. Anything else draws anew. */
 export const draftFigureOf = (raw: unknown): DraftFigure | null => {
   const f = raw as Partial<DraftFigure> | null;
-  return f && typeof f === "object" && isSeed(f.id) && KIT_ISSUED.includes(f.kit as number) ? { id: f.id, kit: f.kit as number } : null;
+  return f && typeof f === "object" && isSeed(f.id) && FIGURE_VERSIONS.includes(f.version as number) ? { id: f.id, version: f.version as number } : null;
 };
 
 /** A catalog skill as the client chose it: its catalog version and that version's skill hash. */
@@ -197,7 +196,7 @@ export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
 export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
 
 export interface Context {
-  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork">;
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps">;
   client: Address | null;
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
@@ -397,7 +396,7 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
 export function requestOf(build: Build, client: Address): QuoteInput {
-  const figure = build.figure ? { figure: { seed: build.figure.id, kit: build.figure.kit } } : {};
+  const figure = build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {};
   if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...figure };
   if (build.product === "run") return { ...runRequest(runForm(build), client), ...figure };
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...figure };
@@ -409,7 +408,7 @@ export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ..
 /** The build a request came from, so "Ask again" and "Change the details" reopen the console filled in. */
 export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build {
   const r = request as Record<string, unknown>;
-  const seeded = request.figure ? { id: request.figure.seed, kit: request.figure.kit } : null;
+  const seeded = request.figure ? { id: request.figure.seed, version: request.figure.version } : null;
   base = { ...base, figure: draftFigureOf(seeded) ?? base.figure };
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   if (request.product === "job") {
@@ -523,7 +522,7 @@ export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): L
     if (payees.length) run.payees = payees.join("\n");
     if (report) run.visibility = report;
   }
-  const figure = draftFigureOf({ id: q.get("figure"), kit: Number(q.get("kit")) });
+  const figure = draftFigureOf({ id: q.get("figure"), version: Number(q.get("version")) });
   return { product, skills, job, run, ...(figure ? { figure } : {}) };
 }
 
@@ -548,7 +547,7 @@ export function linkFor(build: Build): string {
   }
   if (build.figure && hasContent(build)) {
     q.set("figure", build.figure.id);
-    q.set("kit", String(build.figure.kit));
+    q.set("version", String(build.figure.version));
   }
   // Commas and colons stay readable in the address bar.
   return q.toString().replace(/%2C/g, ",");

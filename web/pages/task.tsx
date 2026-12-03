@@ -6,8 +6,9 @@ import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
 import { dateTime, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
-import { dueLine, phaseOf, taskLook, viewerOf } from "../task.ts";
-import { AgentFigure } from "../agent.tsx";
+import { dueLine, moneyIn, phaseOf, viewerOf } from "../task.ts";
+import { seedOf, wholePose } from "../figure.ts";
+import { Figure3D } from "../figure3d.tsx";
 import { Addr, Button, Field, Label, Loading, Notice, ProblemNotice, Skeleton, Stamp, Track, useNow, type LabelField } from "../ui.tsx";
 
 const PAYMENT: Record<string, string> = {
@@ -212,7 +213,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </p>
         </div>
         <aside class="aside stack" aria-label="The task">
-          {terms?.figure && <AgentFigure seed={terms.figure.seed} version={terms.figure.kit} look={taskLook(task, terms)} size="small" />}
+          {terms?.figure && <Figure3D seed={seedOf(terms.figure.seed)} pose={wholePose(moneyIn({ product: task.product, state: task.state, outcome: task.outcome ?? null, fundedAt: task.fundedAt ?? null, payment: task.payment?.state ?? null }))} still size="small" />}
           <Label
             no={`Task ${short(task.id)}`}
             band={`${task.product === "job" ? "Job" : task.product === "run" ? "Run" : "Seat"} · Agent ${task.agentId}`}

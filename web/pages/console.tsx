@@ -9,17 +9,16 @@ import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesS
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
-import { chainName, date, dateTime, plural, relative, short, usdg } from "../format.ts";
-import { fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
+import { chainName, dateTime, plural, relative, short, usdg } from "../format.ts";
+import { councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
-import { Button, Copy, described, Field, Label, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
+import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
 import { useQuote } from "./hire.tsx";
 import { conflictsOf, noFilters, reachOf, type Conflict, type Filters, type Reach } from "../catalog.ts";
 import { Loadout, ReachSheet, SkillPicker, SkillSheet, useCatalog, useWide, type Catalog } from "./skills.tsx";
 import { AfterSign, filesOf, forgetFiles, keepFiles, UploadPanel, WhatBecomesPublic } from "./uploads.tsx";
-import { figureOf } from "../figure.ts";
-import { AgentFigure, lookOf } from "../agent.tsx";
-import type { Piece } from "../../src/figure/layout.ts";
+import { poseOf, seedOf } from "../figure.ts";
+import { Figure3D } from "../figure3d.tsx";
 import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
@@ -57,16 +56,13 @@ function seatFigure(agentId: string) {
     .hires()
     .map((h) => h.quote.terms)
     .find((t) => t.product === "seat" && t.agentId === agentId && t.figure);
-  return terms?.figure ? draftFigureOf({ id: terms.figure.seed, kit: terms.figure.kit }) : null;
+  return terms?.figure ? draftFigureOf({ id: terms.figure.seed, version: terms.figure.version }) : null;
 }
 
 /** The step whose answer brings each piece of the agent: its light lifts off the field answered there. */
-const STEP_OF: Record<Piece | "core", StepKey> = { head: "brief", torso: "brief", arms: "skills", shoulders: "skills", fitting: "skills", hips: "terms", legs: "terms", core: "wallet" };
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
 const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
-/** Beside the agent when another order already has its look: only the drawing changes. */
-/** At the button, when the desk refused a signature for that reason and the build asked for a new quote. */
 
 const excerpt = (text: string, n = 64) => {
   const t = text.trim().replace(/\s+/g, " ");
@@ -105,7 +101,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     setHire(kept);
     // A renewal's terms carry its seat's agent, whatever this build drew.
     const seat = kept.quote.terms.figure;
-    update({ quoteId: kept.quote.quoteId, ...(build.renew && seat ? { figure: draftFigureOf({ id: seat.seed, kit: seat.kit }) } : {}) });
+    update({ quoteId: kept.quote.quoteId, ...(build.renew && seat ? { figure: draftFigureOf({ id: seat.seed, version: seat.version }) } : {}) });
     focusStep("review");
   });
   const skilled = takesSkills(build.product);
@@ -130,6 +126,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   };
   const conflicts = useMemo(() => (build.product === "job" ? conflictsOf(build.skills, reach, SKILL_LIMIT, "job") : [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)]), [build.product, build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
+  // The desk refused the payment because a skill of the client's own did not reach it: the Skills step says what to do.
+  const [unsent, setUnsent] = useState(false);
   const [seatActive, setSeatActive] = useState(false);
   // The draft the desk is reading now, as its JSON, and why the last check could not be made.
   const [checking, setChecking] = useState<string | null>(null);
@@ -303,6 +301,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     book().drop(build);
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
     setBuild(withFigure(emptyBuild()));
+    setUnsent(false);
     setHire(null);
     setPhase("terms");
     setOffer(null);
@@ -332,6 +331,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   const onChecked = (report: Report) => {
     setChecked(report);
+    setUnsent(false);
     const staged = stageOf(report);
     if (!staged) return;
     keepFiles(staged.hash, bundleOf(report.entries));
@@ -370,28 +370,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   const recorded = Boolean(hire?.taskId);
   const paid = build.product === "job" ? Boolean(hire?.funded) : recorded;
-  const figure = figureOf({
-    build,
-    problems,
-    hire: { accepted: recorded, paid },
-    verdict: advice?.decision === "declined" ? "declined" : advice?.complete ? "accepted" : null,
-    refused: checked && !checked.checked.ok ? checked.checked.name : null,
-  });
+  const pose = poseOf({ build, problems, verdict: advice?.decision === "declined" ? "declined" : advice?.complete ? "accepted" : null, recorded, paid });
   const progress = progressOf(build, problems, { signed: Boolean(hire?.signature), recorded, paid, active: seatActive });
-  // The words that ordered the parts, for the drawing to inscribe where it is large enough to read them.
-  const named = (id: string) => catalog.listings?.find((l) => l.id === id)?.name ?? id;
-  const words = {
-    collar: build.brief.trim().split(/\s+/).slice(0, 8).join(" "),
-    arms: figure.fittings.map((f) => (f.source === "catalog" ? named(f.skill) : f.skill)),
-    leg: build.product === "job" && build.job.deadline ? `Due ${date(build.job.deadline)}` : build.product === "seat" ? "One month" : undefined,
-  };
-  const agent = (
-    <>
-      <AgentFigure seed={build.figure?.id ?? null} version={build.figure?.kit ?? null} look={{ ...lookOf(figure), words }} from={(piece) => `step-${STEP_OF[piece]}`} size={wide ? "large" : "medium"} />
-    </>
-  );
-
-  const aside = useScrollStop();
 
   const step = (key: StepKey, body: ComponentChildren) => {
     const meta = STEPS.find((s) => s.key === key)!;
@@ -437,7 +417,6 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           <header class="page-head">
             <span class="caps">Build sheet</span>
             <h1 tabIndex={-1}>{title}</h1>
-            {!wide && agent}
             <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
             <p class="field-hint copy">
               <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills, the terms and the picture of the order. Your brief stays in this browser.
@@ -461,7 +440,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                 </div>
               ))}
           </header>
-          {offer && <LinkOffer offer={offer} onUse={() => {
+          {offer && <LinkOffer offer={offer} short={offer.link.product === "job" ? councilShort(withLink(build, offer.link).job, config) : null} onUse={() => {
             setBuild((b) => withLink(b, offer.link));
             setOffer(null);
           }} onKeep={() => setOffer(null)} />}
@@ -475,7 +454,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           <ol class="build-sheet" aria-label="Build sheet">
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
-            {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
+            {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
             {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
             {step("wallet", <WalletStep build={build} />)}
             {step(
@@ -491,6 +470,10 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                     focusStep("review");
                   }} onGoTo={goTo} onChange={(h, p, e) => {
                     if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
+                    if (e instanceof DeskRefusal && e.code === "skills_not_staged") {
+                      setUnsent(true);
+                      goTo("skills");
+                    }
                     setHire(h);
                     setPhase(p);
                   }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
@@ -498,10 +481,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             )}
           </ol>
         </div>
-        <aside class="aside stack" aria-label="The build as drafted" ref={aside.ref} tabIndex={aside.tabIndex}>
-          {wide && agent}
-          <DraftLabel build={build} hire={stale ? null : hire} phase={phase} active={seatActive} />
-        </aside>
+        {wide && build.figure && (
+          <div class="aside">
+            <Figure3D seed={seedOf(build.figure.id)} pose={pose} size="large" />
+          </div>
+        )}
       </div>
       <OrderLine build={build} hire={stale ? null : hire} />
     </div>
@@ -591,19 +575,22 @@ function Twin({ hire, onAgain }: { hire: Hire; onAgain: () => void }) {
 }
 
 /** What a link would set, field by field: applied on an empty build and shown once, else offered. */
-function LinkOffer({ offer, onUse, onKeep }: { offer: NonNullable<Offer>; onUse: () => void; onKeep: () => void }) {
+function LinkOffer({ offer, short, onUse, onKeep }: { offer: NonNullable<Offer>; short: string | null; onUse: () => void; onKeep: () => void }) {
   const list = (
-    <dl class="terms" aria-label="What the link sets">
-      {offer.changes.map((c: Change) => (
-        <Fragment key={c.label}>
-          <dt>{c.label}</dt>
-          <dd>
-            {c.to}
-            {offer.mode !== "told" && c.from !== null && <span class="muted"> (now {c.from})</span>}
-          </dd>
-        </Fragment>
-      ))}
-    </dl>
+    <>
+      <dl class="terms" aria-label="What the link sets">
+        {offer.changes.map((c: Change) => (
+          <Fragment key={c.label}>
+            <dt>{c.label}</dt>
+            <dd>
+              {c.to}
+              {offer.mode !== "told" && c.from !== null && <span class="muted"> (now {c.from})</span>}
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+      {short && <p class="field-error">{short}</p>}
+    </>
   );
   if (offer.mode === "told") {
     return (
@@ -945,12 +932,14 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
   const job = build.job;
   const set = (patch: Partial<Build["job"]>) => update({ job: { ...job, ...patch } });
   const bond = `${config.workerBondBps / 100}%`;
+  // Shown as soon as it applies: it comes from the desk's rule, so waiting for the step to be confirmed only hides it.
+  const amountError = err("amount") ?? councilShort(job, config);
   return (
     <fieldset disabled={locked} class="stack">
       <legend class="visually-hidden">Terms</legend>
-      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={err("amount")}>
+      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={amountError}>
         <div class="input-suffix">
-          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: err("amount") })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
+          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
           <span>USDG</span>
         </div>
       </Field>
@@ -1165,84 +1154,6 @@ function QuoteInline({ hire: initial, onAskAgain, onEdit, onChange, onDone, befo
   );
 }
 
-function DraftLabel({ build, hire, phase, active = false }: { build: Build; hire: Hire | null; phase: Phase; active?: boolean }) {
-  const { config } = useApp();
-  const stamp = hire ? <Stamp word={active ? "Active" : hire.signature ? "Pending" : phase === "review" ? "Reviewing" : "Quoted"} tone="live" /> : undefined;
-  if (build.product === "job") {
-    const job = build.job;
-    const reviewer = job.reviewer === "council" ? "Shipped's council" : job.reviewerWallet || "A wallet of yours";
-    return (
-      <Label
-        draft={!hire}
-        no={hire ? "Quoted" : "Draft"}
-        band={hire ? `Job · Agent ${hire.quote.terms.agentId}` : "Job · Not quoted yet"}
-        title={job.title.trim() || "Your job's title"}
-        titleEmpty={!job.title.trim()}
-        sub={build.brief.trim() || undefined}
-        fields={[
-          { k: "Price", v: job.amount ? `${job.amount} USDG` : "Not set", big: true },
-          { k: "Due", v: job.deadline ? dateTime(job.deadline) : "Not set" },
-          { k: "Reviewer", v: reviewer.startsWith("0x") ? <span class="addr">{reviewer}</span> : reviewer, wide: true },
-          { k: "Report", v: job.reviewer === "council" || job.visibility === "public" ? "Public" : "You and the reviewer" },
-          { k: "Bond", v: `${config.workerBondBps / 100}% of the price` },
-        ]}
-        foot={stamp}
-      />
-    );
-  }
-  if (build.product === "run") {
-    const host = hostOf(build.run.docsUrl);
-    return (
-      <Label
-        draft={!hire}
-        no={hire ? "Quoted" : "Draft"}
-        band={hire ? `Run · Agent ${hire.quote.terms.agentId}` : "Run · Not quoted yet"}
-        title={host ? `Commissioned run of ${host}` : "Your product's run"}
-        titleEmpty={!host}
-        sub={build.brief.trim() || undefined}
-        fields={[
-          { k: "Price", v: usdg(hire?.quote.terms.price.amount ?? config.prices.run), big: true },
-          { k: "Paid", v: "Now, over x402" },
-          { k: "Held", v: "In the desk's till until delivery", wide: true },
-          { k: "Report", v: build.run.visibility === "public" ? "Public" : "Only you" },
-          { k: "If it fails", v: "Paid back to you" },
-        ]}
-        foot={stamp}
-      />
-    );
-  }
-  if (build.product === "seat") {
-    return (
-      <Label
-        draft={!hire}
-        no={build.renew ? `Seat ${build.renew}` : hire ? "Quoted" : "Draft"}
-        band={hire ? `Seat · Agent ${hire.quote.terms.agentId}` : build.renew ? "Seat · Renewal, not quoted yet" : "Seat · Not quoted yet"}
-        title={build.renew ? "Monthly seat, renewed" : "Monthly seat"}
-        sub={build.brief.trim() || undefined}
-        fields={[
-          { k: "Price", v: hire ? usdg(hire.quote.terms.price.amount) : `${usdg(config.prices.seat)} a month`, big: true },
-          { k: "Skills", v: build.skills.length + build.uploads.length ? `${build.skills.length} from the catalog${build.uploads.length ? `, ${build.uploads.length} of your own` : ""}` : "None yet" },
-          { k: "Includes", v: <>Model use up to {usdg(config.seats.modelCap)} and spending up to {usdg(config.seats.spendCap)} each month. More can be paid in advance.</>, wide: true },
-          { k: "Paid", v: "Now, over x402" },
-          { k: "Report", v: "Only you" },
-        ]}
-        foot={stamp}
-      />
-    );
-  }
-  return (
-    <Label
-      draft
-      no="Draft"
-      band="Not chosen yet"
-      title="Your agent"
-      titleEmpty
-      sub={build.brief.trim() || undefined}
-      fields={[{ k: "Engagement", v: "Choose a job, a run or a seat", wide: true }]}
-    />
-  );
-}
-
 /** What is due now and what the agent may spend later: two figures, never added together. */
 function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
   const { config } = useApp();
@@ -1295,22 +1206,6 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
   );
 }
 
-
-/** A tab stop on a box only while it scrolls, so the keyboard can scroll it and nothing else gains a stop. */
-function useScrollStop() {
-  const ref = useRef<HTMLElement>(null);
-  const [scrolls, setScrolls] = useState(false);
-  const check = () => {
-    const el = ref.current;
-    if (el) setScrolls(el.scrollHeight > el.clientHeight + 1);
-  };
-  useEffect(check);
-  useEffect(() => {
-    addEventListener("resize", check);
-    return () => removeEventListener("resize", check);
-  }, []);
-  return { ref, tabIndex: scrolls ? 0 : undefined };
-}
 
 /** How long the build stays still before the line says what changed, so a field cleared and retyped says nothing. */
 const SETTLE = 700;

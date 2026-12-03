@@ -14,6 +14,7 @@ const config = {
   revenueWallet: "0x0000000000000000000000000000000000000e03",
   prices: { jobMin: "5000000", jobMax: "25000000", run: "2000000", seat: "3000000" },
   takesWork: true,
+  workerBondBps: 1000,
   caps: [
     { chainId: 8453, asset: "0xusdc", symbol: "USDC", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" },
     { chainId: 4663, asset: "0xusdg", symbol: "USDG", decimals: 6, perPayment: "4000000", perJob: "15000000", perDay: "40000000" },

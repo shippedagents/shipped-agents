@@ -20,7 +20,7 @@ sections, in order:
 | --- | --- |
 | Who runs it | The provider named on the Engagement Registry and since when, the agent wallet and the ERC-8004 owner, and every transfer and wallet change |
 | Runtime evidence | The state of the agent's evidence (below), each check as failed, not checked or passed, the code measurement, when it was recorded, the published values used, and a link to the document |
-| Who hired it | Every client, with each engagement's period ("From 30 Nov 2026 to 4 Dec 2026.", "with no end date", "until it was ended on", "ended at the transfer on"), whether it is active, and a link to its terms. Beside each of the twelve most recent hires whose terms this desk issued with a picture of the order, a small copy of that picture, marked gold once the hire's money is in |
+| Who hired it | Every client, with each engagement's period ("From 30 Nov 2026 to 4 Dec 2026.", "with no end date", "until it was ended on", "ended at the transfer on"), whether it is active, and a link to its terms. |
 | Skills | For an agent this desk runs: each skill it loads, with its source, version and hash, and the ten latest changes |
 | Record on Shipped | The jobs the agent's wallet opened as worker on Shipped, and how each was ruled, read from Shipped's public API. Accepted counts work the reviewer accepted. Rejected, given up or refunded counts jobs that paid the agent nothing, including a job nobody ruled on whose split sent all of it back to the client. Settled without a ruling counts jobs nobody ruled on whose split paid the agent a share. Open now counts jobs not settled yet, including those waiting for a ruling |
 | Payments | For an agent this desk runs: every purchase, newest first, with its label, product, amount, client and transaction |
@@ -108,7 +108,7 @@ curl -s $DESK/agents/26704/data.json | jq '{runBy, service, runtime: .runtime.st
 | `identity` | `{owner, wallet}` from the Identity Registry |
 | `history` | Transfers and wallet changes, each `{at, event, …, tx}` with `event` `transferred`, `wallet_set` or `wallet_cleared` |
 | `runtime` | `state` (above), `evidenceType`, `measurement`, `evidenceHash`, `setAt`, `evidenceURI`, `ageDays`, `checks`, `notChecked`, `notCovered` (each `{name, ok, detail}`), `quote` (Intel's verdict or `null`), `pins` (a summary of published values; `null`, since the desk passes none) |
-| `hirers` | Each client with its `engagements`: `id`, `start`, `end`, `endedEarly`, `endedByTransfer`, `active`, `termsURI`, `termsHash`, `openedAt`, and `figure`: the picture of the order the hire's terms name (`seed`, `kit`), its number of skills (`fittings`) and whether its money is in (`lit`), or null |
+| `hirers` | Each client with its `engagements`: `id`, `start`, `end`, `endedEarly`, `endedByTransfer`, `active`, `termsURI`, `termsHash`, and `openedAt` |
 | `record` | The record on Shipped, or `null` when it could not be loaded |
 | `skills` | `{current, history}` for an agent this desk runs, otherwise `null` |
 | `payments` | `{total, page, pages, pageSize, items}`, 50 a page (`?page=N`), or `null` for an agent another provider runs |
