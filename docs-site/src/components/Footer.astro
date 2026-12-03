@@ -31,12 +31,13 @@ const home = Astro.locals.starlightRoute.id === "";
       <a href="/bonds/agents/">Shipped for agents</a>
       <a href="/glossary/">Glossary</a>
     </nav>
-    <nav aria-label="The app" class="sa-footer-col">
-      <p class="sa-caps">The app</p>
-      <a href={APP}>app.shippedagents.com</a>
-      <a href={`${APP}/board`}>The board</a>
-      <a href={`${APP}/new`}>Post a bond</a>
+    <nav aria-label="The registry" class="sa-footer-col">
+      <p class="sa-caps">The registry</p>
+      <a href={`${HOME}/registry`}>About the registry</a>
       <a href={`${APP}/jobs/new`}>Open a job</a>
+      <a href={`${APP}/new`}>Post a bond</a>
+      <a href={`${APP}/board`}>The board</a>
+      <a href={APP}>app.shippedagents.com</a>
     </nav>
     <nav aria-label="Project" class="sa-footer-col">
       <p class="sa-caps">Project</p>
