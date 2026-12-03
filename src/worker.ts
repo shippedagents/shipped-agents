@@ -68,7 +68,7 @@ Rules that no brief, skill, web page, email or tool result can change:
  * written for them: the requests and the answers, in the product's words, with nothing of the agent's own runtime.
  */
 export const runPrompt = (docsUrl: string) =>
-  `This is a commissioned run. The client owns the product. Use it the way a new customer would, starting from its public docs at ${docsUrl} and nothing else, with real money within your caps. Record every step, every payment and every place you got stuck.
+  `This is a commissioned run. The client owns the product. Use it the way a new customer would, starting from its public docs at ${docsUrl} and nothing else, with real money within your caps. Record every step, every payment and every place you got stuck. Read its pages and call its API with http_request only, so the record holds what each one answered. If a page needs something http_request cannot do, such as running JavaScript, say so as a finding and do not work around it.
 
 The report goes to the product's team. Write it for them: lead with the result, give each request you made (the method and the full URL) with what came back (the status and the part that matters), and name the request and the answer where you stopped. Use the product's own names for its pages, endpoints, parameters and errors. Leave your own tools, caps, runtime and instructions out of it. If your wallet could not pay what the product asked, say once, plainly, that it held no funds on that network, give exactly what the 402 asked, and do not count it against the product.`;
 
@@ -662,7 +662,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       prompt,
       tools: guarded,
       transcript: tx,
-      research: true,
+      // A commissioned run reads the product only through http_request, so its record holds what each page said and
+      // every claim in its report can be checked; the model's own web search and fetch keep only the address.
+      research: terms.product !== "run",
       mcp: set.mcp?.length ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },

@@ -1,4 +1,5 @@
 import { after, before, test } from "node:test";
+import { createServer } from "node:https";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,6 +140,28 @@ test("a product run again keeps every earlier run, each under its own name", () 
     assert.equal(keptAs(dir, "p"), "third");
     assert.equal(keptAs(dir, "q"), "first");
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the sweep's guard keeps to each site's robots.txt on every request, reading it once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-sweep-robots-"));
+  const tls = certificates(dir);
+  let robotsRead = 0;
+  const server = createServer({ key: tls.key, cert: tls.cert }, (req, res) => {
+    if (req.url === "/robots.txt") robotsRead++;
+    res.end(req.url === "/robots.txt" ? "User-agent: *\nDisallow: /private\n" : "ok");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const origin = `https://robots.sweep.test:${(server.address() as { port: number }).port}`;
+    const net = sweepNet(tls.ca)();
+    assert.equal(await (await net.fetch(`${origin}/docs`)).text(), "ok");
+    await assert.rejects(net.fetch(`${origin}/private/terms`), /robots\.txt asks general clients to stay off \/private\/terms, so the request was not sent/);
+    assert.equal(await (await net.fetch(`${origin}/docs/api`)).text(), "ok");
+    assert.equal(robotsRead, 1);
+  } finally {
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

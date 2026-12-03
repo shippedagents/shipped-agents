@@ -33,7 +33,7 @@ import { BASE, chainRegistry, specOf, USDC_BASE } from "../src/chains.ts";
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
-import { guard, type Net } from "../src/net.ts";
+import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
@@ -87,12 +87,8 @@ export function halves<T extends { id: string }>(products: T[]): { tune: T[]; sc
   return { tune: ordered.slice(0, cut), score: ordered.slice(cut) };
 }
 
-/** Whether robots.txt lets a general client fetch `url`. A robots.txt that cannot be read allows it, as the standard says. */
-export async function robotsAllow(url: string, get: typeof fetch = fetch): Promise<boolean> {
-  const target = new URL(url);
-  const text = await get(`${target.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(15_000) })
-    .then((res) => (res.ok ? res.text() : ""))
-    .catch(() => "");
+/** The paths a robots.txt asks general clients to stay off. */
+function disallowed(text: string): string[] {
   let applies = false;
   const rules: string[] = [];
   for (const raw of text.split("\n")) {
@@ -102,7 +98,16 @@ export async function robotsAllow(url: string, get: typeof fetch = fetch): Promi
     if (/^user-agent$/i.test(field ?? "")) applies = value === "*";
     else if (applies && /^disallow$/i.test(field ?? "") && value) rules.push(value);
   }
-  return !rules.some((rule) => target.pathname.startsWith(rule));
+  return rules;
+}
+
+/** Whether robots.txt lets a general client fetch `url`. A robots.txt that cannot be read allows it, as the standard says. */
+export async function robotsAllow(url: string, get: typeof fetch = fetch): Promise<boolean> {
+  const target = new URL(url);
+  const text = await get(`${target.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(15_000) })
+    .then((res) => (res.ok ? res.text() : ""))
+    .catch(() => "");
+  return !disallowed(text).some((rule) => target.pathname.startsWith(rule));
 }
 
 /** The name an earlier run of a product is kept under when it runs again: first, then second, and so on. */
@@ -209,13 +214,26 @@ export function certificates(dir: string): { ca: string; key: string; cert: stri
 
 /**
  * The desk's own guard, with the planted products' hosts resolved to this machine and their authority trusted beside
- * the public ones, and a user agent on every request that sets none.
+ * the public ones, a user agent on every request that sets none, and each site's robots.txt read once and kept to on
+ * every request: a path it asks general clients to stay off is refused before anything is sent.
  */
 export function sweepNet(ca: string): () => Net {
   const resolve = async (host: string) => (host.endsWith(`.${DOMAIN}`) ? [{ address: "127.0.0.1", family: 4 }] : lookup(host, { all: true, verbatim: true }));
   return () => {
     const net = guard({ resolve, allow: (address) => address === "127.0.0.1", ca: [...rootCertificates, ca].join("\n") });
-    const withAgent = ((input: string | URL | Request, init?: RequestInit) => {
+    const robots = new Map<string, Promise<string[]>>();
+    const kept = async (url: URL) => {
+      if (url.pathname === "/robots.txt") return true;
+      let rules = robots.get(url.origin);
+      if (!rules) {
+        rules = net.fetch(`${url.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } }).then((res) => (res.ok ? res.text() : ""), () => "").then(disallowed);
+        robots.set(url.origin, rules);
+      }
+      return !(await rules).some((rule) => url.pathname.startsWith(rule));
+    };
+    const withAgent = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!(await kept(url))) throw new NetError("blocked_host", `${url.origin}/robots.txt asks general clients to stay off ${url.pathname}, so the request was not sent.`);
       const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
       if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
       return net.fetch(input, { ...init, headers });

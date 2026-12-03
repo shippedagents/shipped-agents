@@ -1230,6 +1230,22 @@ function keeping(summarize: (run: Run) => string = () => "The result, delivered.
   return { driver, runs };
 }
 
+test("a commissioned run reads only through its recorded tool, while a job keeps the model's own web search and fetch", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const { driver, runs } = keeping();
+  await workerIn(w, driver).worker.tick();
+  assert.equal(runs[0]!.research, false);
+  assert.match(runs[0]!.prompt, /Read its pages and call its API with http_request only, so the record holds what each one answered\. If a page needs something http_request cannot do, such as running JavaScript, say so as a finding and do not work around it\./);
+  const v = await world();
+  agentIn(v, "1");
+  taskIn(v, "1", { product: "job", brief: "Scan the five sellers.", jobId: "90", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const job = keeping();
+  await workerIn(v, job.driver).worker.tick();
+  assert.equal(job.runs[0]?.research, true);
+});
+
 test("a commissioned run is told its report goes to the product's team, written in the product's words and without the runtime's", async () => {
   const w = await world();
   agentIn(w, "1");
