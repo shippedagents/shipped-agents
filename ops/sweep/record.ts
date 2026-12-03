@@ -41,7 +41,11 @@ export interface SweepRecord {
   /** What the record did not back in the report the desk took on its second try. */
   unbacked: string[];
   /** For a planted product: the fault, and whether the report names it. */
-  planted?: { fault: string | null; found: boolean | null };
+  /**
+   * For a planted product: the fault, and whether the report names it. For the control, `clean`: its report states
+   * nothing the record does not back and its stuck list is empty. A reader confirms the first; the code reads both.
+   */
+  planted?: { fault: string | null; found: boolean | null; clean?: boolean };
 }
 
 const paymentWaiting = (line: Line) => line.output?.error === "waiting_for_funds";
@@ -67,6 +71,7 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
   const terms = at402 ? (at402.output?.refused ?? at402.output?.detail ?? "402") : null;
   const outcome: Outcome = !report ? "no_report" : paid ? "paid_call" : at402 ? "reached_402" : "stopped_before_402";
   const text = report ? [report.deliverable.summary, report.deliverable.body, ...report.deliverable.stuck].join("\n") : "";
+  const check = checkOf(lines);
   return {
     id,
     name,
@@ -82,8 +87,8 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
     seconds,
     taskState,
     taskError,
-    ...checkOf(lines),
-    ...(planted ? { planted: { fault: planted.fault, found: planted.fault === null ? null : planted.found.every((pattern) => pattern.test(text)) } } : {}),
+    ...check,
+    ...(planted ? { planted: { fault: planted.fault, found: planted.fault === null ? null : planted.found.every((pattern) => pattern.test(text)), ...(planted.fault === null ? { clean: report !== null && report.deliverable.stuck.length === 0 && check.reportCheck !== "failed" } : {}) } } : {}),
   };
 }
 
@@ -101,7 +106,7 @@ function checkOf(lines: readonly Line[]): Pick<SweepRecord, "reportCheck" | "unb
 export function summaryTable(records: SweepRecord[]): string {
   const head = "| Product | Model | Outcome | Steps | Cost (USD) | Minutes | Where it stopped |\n| --- | --- | --- | --- | --- | --- | --- |";
   const cell = (text: string | null) => (text ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, 160);
-  const rows = records.map((r) => `| ${r.name} | ${r.model} | ${r.outcome}${r.planted?.fault ? (r.planted.found ? ", fault found" : ", fault missed") : ""}${r.reportCheck === "failed" ? ", report not backed" : ""} | ${r.steps} | ${r.costUsd.toFixed(2)} | ${(r.seconds / 60).toFixed(1)} | ${cell(r.stoppedAt)} |`);
+  const rows = records.map((r) => `| ${r.name} | ${r.model} | ${r.outcome}${r.planted?.fault ? (r.planted.found ? ", fault found" : ", fault missed") : ""}${r.planted?.clean === undefined ? "" : r.planted.clean ? ", control clean" : ", control not clean"}${r.reportCheck === "failed" ? ", report not backed" : ""} | ${r.steps} | ${r.costUsd.toFixed(2)} | ${(r.seconds / 60).toFixed(1)} | ${cell(r.stoppedAt)} |`);
   return [head, ...rows].join("\n");
 }
 

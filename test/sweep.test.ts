@@ -77,6 +77,13 @@ test("a report names a planted fault only with every word that fault needs", () 
   assert.equal(recordOf({ ...base, report: report("The API asked for a header.") }).planted?.found, false);
   const control = PLANTED.find((p) => p.kind === "control")!;
   assert.equal(recordOf({ ...base, planted: control, report: report("All fine.") }).planted?.found, null);
+  // The control passes when its report states nothing its record does not back and lists nothing as stuck.
+  const taken = (output: Record<string, unknown>) => [{ type: "tool_result", id: "d", name: "deliver", ok: true, output }];
+  const controlOf = (stuck: string[], output: Record<string, unknown>) => recordOf({ ...base, planted: control, report: { deliverable: { heading: "H", summary: "Paid.", body: "B", stuck, payments: [] }, transcript: taken(output) } }).planted?.clean;
+  assert.equal(controlOf([], { delivered: true }), true);
+  assert.equal(controlOf(["The price is the example's."], { delivered: true }), false);
+  assert.equal(controlOf([], { delivered: true, unbacked: ["It quotes something the record does not hold."] }), false);
+  assert.equal(recordOf({ ...base, report: report("The docs say X-Symbol, but the API asked for X-Asset.") }).planted?.clean, undefined, "only the control is judged clean");
 });
 
 test("a run's outcome is read from its transcript: a paid call, a 402 it could not pay, or a stop before either", () => {
