@@ -51,6 +51,18 @@ const gzip = (bytes: Uint8Array) => {
   return out;
 };
 
+/**
+ * zod re-exports its error messages in some fifty languages as `z.locales`, which nothing in the app reads: it speaks
+ * English, which zod loads on its own. The re-export is answered with English alone, about 190 KB lighter.
+ */
+const englishOnly: Plugin = {
+  name: "zod-locales",
+  setup(b) {
+    b.onResolve({ filter: /^\.\.\/locales\/index\.js$/ }, (args) => (/[\\/]zod[\\/]v4[\\/](core|classic)$/.test(args.resolveDir) ? { path: "zod-locales", namespace: "zod-locales" } : undefined));
+    b.onLoad({ filter: /.*/, namespace: "zod-locales" }, () => ({ contents: 'export { default as en } from "zod/v4/locales/en.js";', resolveDir: ROOT }));
+  },
+};
+
 /** Swaps the module the app takes its Shipped jobs client from, for a test build on a chain without Shipped. */
 const swapJobs = (path: string): Plugin => ({
   name: "jobs",
@@ -82,7 +94,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     jsxImportSource: "preact",
     define: { "process.env.NODE_ENV": '"production"' },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
-    plugins: jobs ? [swapJobs(jobs)] : [],
+    plugins: jobs ? [englishOnly, swapJobs(jobs)] : [englishOnly],
     logLevel: "warning",
   });
 
@@ -159,6 +171,7 @@ export async function audit() {
     jsxImportSource: "preact",
     define: { "process.env.NODE_ENV": '"production"' },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
+    plugins: [englishOnly],
     logLevel: "silent",
   });
   const by = new Map<string, number>();

@@ -8,13 +8,21 @@ export const usdg = (units: string | bigint | null | undefined) => {
 
 export const short = (address: string | null | undefined) => (address && address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : (address ?? ""));
 
-const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const DATE_TIME = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
+// Written out from the UTC fields: each engine's Intl words a date its own way (Safari's "3 Sep 2026 at 07:05" is
+// Chromium's "3 Sept 2026, 07:05"). The months are the desk's record pages' own, Node's en-GB.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"];
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** A time no Date can hold reads as words rather than taking the page down. */
+const utc = (seconds: number, words: (d: Date) => string) => {
+  const d = new Date(seconds * 1000);
+  return Number.isFinite(d.getTime()) ? words(d) : "a date out of range";
+};
+const day = (d: Date) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 
 /** Every time on the desk is shown in UTC: the clock deadlines are judged by. */
-export const date = (seconds: number) => (Number.isFinite(new Date(seconds * 1000).getTime()) ? DATE.format(new Date(seconds * 1000)) : "a date out of range");
-// A time no Date can hold reads as words rather than taking the page down.
-export const dateTime = (seconds: number) => (Number.isFinite(new Date(seconds * 1000).getTime()) ? `${DATE_TIME.format(new Date(seconds * 1000))} UTC` : "a date out of range");
+export const date = (seconds: number) => utc(seconds, day);
+export const dateTime = (seconds: number) => utc(seconds, (d) => `${day(d)}, ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`);
 
 const UNITS: [number, string][] = [
   [86_400, "day"],

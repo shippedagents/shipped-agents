@@ -23,7 +23,8 @@ You need:
   chain. CI runs both on Foundry 1.8.1. The fork tooling is tested on anvil 1.5.1, which the Fork rehearsal job pins.
   anvil 1.8.1 runs it too, except that a call made before the fork mines its first block fails there;
 - for the web app's browser tests, the Chromium build that `playwright-core` 1.65.1 expects:
-  `npx playwright-core install chromium`. Without it those tests are skipped.
+  `npx playwright-core install chromium`. Without it those tests are skipped. `WEB_BROWSER=webkit` or `firefox` runs
+  them in that engine instead, after `npx playwright-core install webkit` or `firefox`; CI runs all three.
 
 ```sh
 git clone https://github.com/shippedagents/shipped-agents.git

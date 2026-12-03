@@ -57,6 +57,23 @@ test("index.html runs no inline code and loads only its own hashed files, each p
   }
 });
 
+/**
+ * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
+ * them past these numbers fails the build; anything that can wait loads later (docs/web.md).
+ */
+const FIRST_LOAD = { raw: 1_112_064, brotli: 272_384 };
+
+test("the first load stays within its budget, and carries English alone of zod's error messages", () => {
+  const size = (path: string) => statSync(join(first.out, path)).size;
+  const raw = size(first.entry.js) + size(first.entry.css);
+  const brotli = size(`${first.entry.js}.br`) + size(`${first.entry.css}.br`);
+  assert.ok(raw <= FIRST_LOAD.raw, `the first load is ${raw} bytes, over its budget of ${FIRST_LOAD.raw}`);
+  assert.ok(brotli <= FIRST_LOAD.brotli, `the first load is ${brotli} bytes with brotli, over its budget of ${FIRST_LOAD.brotli}`);
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  // zod's German messages: in the bundle only if every language's are.
+  assert.doesNotMatch(app, /Ungültige Eingabe/);
+});
+
 test("the policy forbids inline script, eval and every foreign origin but the RPC endpoints", () => {
   const csp = contentSecurityPolicy({ rpc: RPC, publicUrl: "https://desk.shippedagents.com" });
   const directives = new Map(csp.split("; ").map((d) => [d.split(" ")[0]!, d.split(" ").slice(1)]));

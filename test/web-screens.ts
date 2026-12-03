@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical } from "@shippedcalls/sdk";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listProduct, openStep, pickWallet, reaches, reviewAndSign, skillFolder, taskId } from "./web-flows.ts";
-import { launch, webWorld } from "./web-world.ts";
+import { launch, MISSING, webWorld } from "./web-world.ts";
 
 /**
  * Every screen of the web app, in each state worth a look, at 1440 and 390 px wide, with the words on it. Run:
@@ -14,7 +14,7 @@ type Page = import("playwright-core").Page;
 const out = resolve(process.argv[2] ?? "web-screens");
 mkdirSync(out, { recursive: true });
 const browser = await launch();
-if (!browser) throw new Error("Playwright's Chromium is not in the local cache. Install it with npx playwright-core install chromium.");
+if (!browser) throw new Error(`${MISSING}.`);
 const world = await webWorld({ browser });
 const shots: { n: number; name: string; what: string; text: string }[] = [];
 
