@@ -349,6 +349,8 @@ test("the key signs a transfer authorization only in EIP-3009's own shape, so wh
   await assert.rejects(tampered({ TransferWithAuthorization: [...fields.slice(0, 2), fields[3]!, fields[2]!, ...fields.slice(4)] }), /field for field/);
   await assert.rejects(tampered({ TransferWithAuthorization: [...fields, { name: "memo", type: "string" }] }), /field for field/);
   await assert.rejects(tampered({ TransferWithAuthorization: fields, Extra: [{ name: "x", type: "uint256" }] }), /field for field/);
+  // A domain type of the seller's choosing would change the digest the key signs.
+  await assert.rejects(tampered({ EIP712Domain: [{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }], TransferWithAuthorization: fields }), /field for field/);
   assert.equal(ledger.entries().length, 0);
   await sign(100_000n);
 });
@@ -475,3 +477,4 @@ test("a rehearsal on the fork prints the real run's plan and closing table, sayi
   assert.doesNotMatch(after, /basescan/);
   assert.match(after, /Paid in this run: 0\.05 USDC\. Left: 2\.95 USDC of the 3 USDC total\./);
 });
+

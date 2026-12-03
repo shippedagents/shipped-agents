@@ -142,9 +142,10 @@ const TRANSFER_WITH_AUTHORIZATION = [
   { name: "nonce", type: "bytes32" },
 ];
 
+// viem lets an EIP712Domain entry in `types` change how the domain is encoded, so one there is refused too.
 const shapeOf = (types: Record<string, unknown> | undefined) => {
   if (!types) return false;
-  const named = Object.keys(types).filter((name) => name !== "EIP712Domain");
+  const named = Object.keys(types);
   const fields = types.TransferWithAuthorization;
   return named.length === 1 && Array.isArray(fields) && JSON.stringify(fields.map((f: { name?: unknown; type?: unknown }) => ({ name: f.name, type: f.type }))) === JSON.stringify(TRANSFER_WITH_AUTHORIZATION);
 };
