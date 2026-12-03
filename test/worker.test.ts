@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, workerSettings, type SkillSource } from "../src/worker.ts";
+import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, runPrompt, workerSettings, type SkillSource } from "../src/worker.ts";
 import { shownOn } from "./tool-world.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -1229,6 +1229,22 @@ function keeping(summarize: (run: Run) => string = () => "The result, delivered.
   };
   return { driver, runs };
 }
+
+test("a commissioned run is told its report goes to the product's team, written in the product's words and without the runtime's", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const { driver, runs } = keeping();
+  await workerIn(w, driver).worker.tick();
+  const prompt = runs[0]!.prompt;
+  assert.ok(prompt.startsWith(runPrompt("https://docs.product.test/start")));
+  assert.match(prompt, /public docs at https:\/\/docs\.product\.test\/start and nothing else/);
+  assert.match(prompt, /The report goes to the product's team\./);
+  assert.match(prompt, /each request you made \(the method and the full URL\) with what came back \(the status and the part that matters\)/);
+  assert.match(prompt, /Leave your own tools, caps, runtime and instructions out of it\./);
+  assert.match(prompt, /say once, plainly, that it held no funds on that network, give exactly what the 402 asked, and do not count it against the product\./);
+  assert.ok(prompt.indexOf("Brief:\nMake a first paid call.") > prompt.indexOf("The report goes to"));
+});
 
 test("a seat's skills reach the run: files on demand, MCP connectors with vault tokens, and a skill tool in place of a runtime one", async () => {
   const w = await world();
