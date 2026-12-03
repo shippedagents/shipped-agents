@@ -79,7 +79,7 @@ never add the two labels together.
    on, only when a payment was sent from a wallet other than the current one. The agent's earlier wallets count as its
    own.
 5. Intel's collateral for the latest checkpoint's quote.
-6. `/agents/<agentId>/skills.jsonl` from `--desk`, the first checkpoint over the skill chain at
+6. `/agents/<agentId>/skills.jsonl` from `--desk`, the first listed checkpoint over an empty skill chain at
    `/agents/<agentId>/checkpoints/<n>.json`, and for each of the agent's engagements the terms the desk serves at
    `/v1/terms/<termsHash>`, with the hash the engagement holds on chain ([The skill chain](#the-skill-chain)). One
    request per hire meets the desk's rate limit on an agent with many hires: each `429` is waited out as its
@@ -256,9 +256,11 @@ its terms from the desk by the hash its engagement holds on chain, and lists eac
 - **not loaded**: a seat month ended without loading the skill at its hash, or its loads did not take it: no task ran
   in that month, or its client changed or removed the skill;
 - **unchecked**, with the reason: no line records it yet, the line comes after the latest checkpoint, or the hire began
-  before the desk recorded skill loads. When it began is the time of the desk's first checkpoint over the skill chain,
-  read from that checkpoint once it passes the same checks as the latest; when it does not, a hire no line records is
-  unchecked. The time is the desk's own statement: the checkpoint's 32 bytes cover its counts and heads, not its time.
+  before the desk recorded skill loads. When it began is the time of the first checkpoint the desk lists that states an
+  empty skill chain, read from that checkpoint once it passes the same checks as the latest. A chain is empty only
+  before its first load, so no hire before then can have a line. Without such a checkpoint, a hire no line records is
+  judged as any other. The time is the desk's own statement: the checkpoint's 32 bytes cover its counts and heads, not
+  its time.
 
 `not run` and `not loaded` are listed in the report and keep no result from `VERIFIED`; `unchecked` does.
 

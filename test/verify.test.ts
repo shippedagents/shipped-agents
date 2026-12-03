@@ -725,20 +725,37 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   assert.match(ended.unchecked.find((c) => c.name === "skills_unchecked")!.detail, /^1 skill the hires' terms name is not checked/, "only the job still waiting counts as unchecked");
   assert.match(ended.report, new RegExp(`^  not run +#${idleJob} +catalog +ledger-notes`, "m"));
 
-  // When the desk began recording skill loads is read from its first checkpoint over the chain, once that verifies.
+  // When the desk began recording skill loads is read from a checkpoint over an empty chain, once that verifies.
   const later = 10_000_000;
-  const zeta = async () => (await run()).skills.find((s) => s.name === "zeta")!.detail;
+  // The desk's first checkpoint over the empty chain was made before any test switched TDX on, so it is a development one.
+  const zeta = async () => (await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote })).skills.find((s) => s.name === "zeta")!.detail;
   store.db.prepare("update record_checkpoints set at = at + ? where agent_id = ? and skill_head is not null").run(later, agentId);
   assert.equal(await zeta(), "No line records it yet: the job has not started its work.", "the desk's list of checkpoints dates nothing");
   store.db.prepare("update record_checkpoints set at = at - ? where agent_id = ? and skill_head is not null").run(later, agentId);
-  const first = store.db.prepare("select n, doc from record_checkpoints where agent_id = ? and skill_head is not null order by n limit 1").get(agentId) as { n: number; doc: string };
-  const serve = (doc: Record<string, unknown>) => store.db.prepare("update record_checkpoints set doc = ? where agent_id = ? and n = ?").run(canonical(doc), agentId, first.n);
-  const doc = JSON.parse(first.doc) as { at: number; data: string };
-  serve({ ...doc, at: doc.at + later });
-  assert.match(await zeta(), /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/, "a hire before the first checkpoint over the chain is not judged");
-  serve({ ...doc, at: doc.at + later, data: zeroHash });
-  assert.equal(await zeta(), "No line records it, and the checkpoint that dates when this desk began recording skill loads did not verify, so whether the hire began before then is not known.");
-  store.db.prepare("update record_checkpoints set doc = ? where agent_id = ? and n = ?").run(first.doc, agentId, first.n);
+  const docOf = (n: number) => (store.db.prepare("select doc from record_checkpoints where agent_id = ? and n = ?").get(agentId, n) as { doc: string }).doc;
+  const serve = (n: number, doc: Record<string, unknown>) => store.db.prepare("update record_checkpoints set doc = ? where agent_id = ? and n = ?").run(canonical(doc), agentId, n);
+  const empty = (store.db.prepare("select n from record_checkpoints where agent_id = ? and skill_count = 0 order by n limit 1").get(agentId) as { n: number }).n;
+  const emptyDoc = docOf(empty);
+  const doc = JSON.parse(emptyDoc) as { at: number; data: string };
+  serve(empty, { ...doc, at: doc.at + later });
+  assert.match(await zeta(), /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/, "a hire before a checkpoint over the empty chain is not judged");
+  serve(empty, { ...doc, at: doc.at + later, data: zeroHash });
+  assert.equal(await zeta(), "No line records it yet: the job has not started its work.", "one that does not verify excuses nothing");
+  serve(empty, JSON.parse(emptyDoc));
+
+  // A desk that leaves its checkpoints over the empty chain out of its list cannot date the start from a later one.
+  const last = (store.db.prepare("select n from record_checkpoints where agent_id = ? order by n desc limit 1").get(agentId) as { n: number }).n;
+  const lastDoc = docOf(last);
+  serve(last, { ...JSON.parse(lastDoc), at: JSON.parse(lastDoc).at + later });
+  const hiding = (async (url: string | URL | Request, init?: RequestInit) => {
+    const response = await deskFetch(url, init);
+    if (!new URL(String(url)).pathname.endsWith("/checkpoints.json")) return response;
+    const list = (await response.json()) as { checkpoints: { skills?: { count: number } | null }[] };
+    return Response.json({ ...list, checkpoints: list.checkpoints.filter((c) => c.skills?.count !== 0) });
+  }) as typeof fetch;
+  const hidden = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, allowUnattested: true, fetch: hiding, fetchEvidence: plainFetch, verifyQuote });
+  assert.deepEqual(hidden.skills.filter((k) => k.engagement === idleJob.toString()).map((k) => k.status), ["not run"], "a job that never loaded is judged, not excused");
+  serve(last, JSON.parse(lastDoc));
 
   // A line after the latest checkpoint is not covered by it yet.
   append({ engagement: waiting, kind: "catalog", name: "zeta", skillHash: hash(3), catalogVersion: 1, version: "1.0.0" });
