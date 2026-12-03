@@ -71,7 +71,7 @@ never add the two labels together.
 1. The agent's runtime evidence, through the same checks as [verify agent](agent.md), with the same `--registry`,
    `--rpc`, `--pins`, `--max-age` and `--allow-unattested`.
 2. `/agents/<agentId>/ledger.jsonl` and `/agents/<agentId>/checkpoints.json` from `--desk`, each with a 30-second
-   limit.
+   limit and at most 4,000,000 bytes, as every file it reads from the desk.
 3. The receipt of every settled entry's transaction, on the chain the entry names: Robinhood Chain through `--rpc`, any
    other chain through `--chain-rpc <chainId>=<url>`, then `SA_RPC_URL_<chainId>` or `SA_CHAINS` from your
    environment, then the public endpoints built in for Base.
@@ -79,7 +79,8 @@ never add the two labels together.
    on, only when a payment was sent from a wallet other than the current one. The agent's earlier wallets count as its
    own.
 5. Intel's collateral for the latest checkpoint's quote.
-6. `/agents/<agentId>/skills.jsonl` from `--desk`, and for each of the agent's engagements the terms the desk serves at
+6. `/agents/<agentId>/skills.jsonl` from `--desk`, the first checkpoint over the skill chain at
+   `/agents/<agentId>/checkpoints/<n>.json`, and for each of the agent's engagements the terms the desk serves at
    `/v1/terms/<termsHash>`, with the hash the engagement holds on chain ([The skill chain](#the-skill-chain)). One
    request per hire meets the desk's rate limit on an agent with many hires: each `429` is waited out as its
    `Retry-After` says, up to 120 seconds in all.
@@ -255,7 +256,9 @@ its terms from the desk by the hash its engagement holds on chain, and lists eac
 - **not loaded**: a seat month ended without loading the skill at its hash, or its loads did not take it: no task ran
   in that month, or its client changed or removed the skill;
 - **unchecked**, with the reason: no line records it yet, the line comes after the latest checkpoint, or the hire began
-  before the desk recorded skill loads.
+  before the desk recorded skill loads. When it began is the time of the desk's first checkpoint over the skill chain,
+  read from that checkpoint once it passes the same checks as the latest; when it does not, a hire no line records is
+  unchecked. The time is the desk's own statement: the checkpoint's 32 bytes cover its counts and heads, not its time.
 
 `not run` and `not loaded` are listed in the report and keep no result from `VERIFIED`; `unchecked` does.
 

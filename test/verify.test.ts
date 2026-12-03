@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, keccak256, stringToBytes, type Address, type Hash, type PrivateKeyAccount } from "viem";
+import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, keccak256, stringToBytes, zeroHash, type Address, type Hash, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -672,6 +672,16 @@ test("verify names a command it does not have, and an agent id that is not a num
 });
 
 // Last: its hires and its checkpoint over a skill chain would change what the tests above count.
+test("verify ledger reads no more of a desk's answer than of a document", async () => {
+  const oversized = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (!new URL(String(url)).pathname.endsWith("/ledger.jsonl")) return deskFetch(url, init);
+    let sent = 0;
+    return new Response(new ReadableStream({ pull: (c) => (sent++ < 5 ? c.enqueue(new Uint8Array(1_000_000).fill(97)) : c.close()) }));
+  }) as typeof fetch;
+  const v = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: oversized, fetchEvidence: plainFetch, verifyQuote, allowUnattested: true });
+  assert.match(v.checks.find((c) => c.name === "export")!.detail, /^The ledger or its checkpoints could not be downloaded: The ledger export at \S+ is larger than 4,000,000 bytes\.$/);
+});
+
 test("verify ledger compares each hire's skills with the skill chain: checked, mismatched, or unchecked with the reason", async () => {
   const { clientA, clientB } = w.accounts;
   const agentId = ids.tdx.toString();
@@ -715,12 +725,20 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   assert.match(ended.unchecked.find((c) => c.name === "skills_unchecked")!.detail, /^1 skill the hires' terms name is not checked/, "only the job still waiting counts as unchecked");
   assert.match(ended.report, new RegExp(`^  not run +#${idleJob} +catalog +ledger-notes`, "m"));
 
-  // A hire that began before the desk recorded skill loads, as on a desk upgraded while it ran, says so.
+  // When the desk began recording skill loads is read from its first checkpoint over the chain, once that verifies.
   const later = 10_000_000;
+  const zeta = async () => (await run()).skills.find((s) => s.name === "zeta")!.detail;
   store.db.prepare("update record_checkpoints set at = at + ? where agent_id = ? and skill_head is not null").run(later, agentId);
-  const upgraded = await run();
-  assert.match(upgraded.skills.find((s) => s.name === "zeta")!.detail, /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/);
+  assert.equal(await zeta(), "No line records it yet: the job has not started its work.", "the desk's list of checkpoints dates nothing");
   store.db.prepare("update record_checkpoints set at = at - ? where agent_id = ? and skill_head is not null").run(later, agentId);
+  const first = store.db.prepare("select n, doc from record_checkpoints where agent_id = ? and skill_head is not null order by n limit 1").get(agentId) as { n: number; doc: string };
+  const serve = (doc: Record<string, unknown>) => store.db.prepare("update record_checkpoints set doc = ? where agent_id = ? and n = ?").run(canonical(doc), agentId, first.n);
+  const doc = JSON.parse(first.doc) as { at: number; data: string };
+  serve({ ...doc, at: doc.at + later });
+  assert.match(await zeta(), /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/, "a hire before the first checkpoint over the chain is not judged");
+  serve({ ...doc, at: doc.at + later, data: zeroHash });
+  assert.equal(await zeta(), "No line records it, and the checkpoint that dates when this desk began recording skill loads did not verify, so whether the hire began before then is not known.");
+  store.db.prepare("update record_checkpoints set doc = ? where agent_id = ? and n = ?").run(first.doc, agentId, first.n);
 
   // A line after the latest checkpoint is not covered by it yet.
   append({ engagement: waiting, kind: "catalog", name: "zeta", skillHash: hash(3), catalogVersion: 1, version: "1.0.0" });

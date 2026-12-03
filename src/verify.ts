@@ -357,7 +357,22 @@ async function fetchText(get: Fetch, url: string, what: string): Promise<string>
     const after = Number(response.headers.get("retry-after"));
     throw Object.assign(new Answered(`${what} at ${url} answered ${response.status}.`), { status: response.status, retryAfter: Number.isFinite(after) && after >= 0 && response.headers.has("retry-after") ? after : null });
   }
-  return response.text();
+  // The whole answer is read before it is checked, so it is bounded as a document is: a desk cannot fill the memory.
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > DOCUMENT_LIMITS.maxBytes) {
+      await reader.cancel();
+      throw new Error(`${what} at ${url} is larger than ${DOCUMENT_LIMITS.maxBytes.toLocaleString("en")} bytes.`);
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 export interface PaymentCheck {
@@ -546,7 +561,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
 
   if (withSkills) {
     const latest = list.latest as Checkpoint | null;
-    const since = list.checkpoints.filter((c) => c.skills).reduce<number | null>((first, c) => (first === null || c.at < first ? c.at : first), null);
+    const since = await recordedSince({ get, base, agentId, list, allowUnattested, expected: { chainId: agent.chainId, identityRegistry: agent.identity, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null } });
     skills = await checkSkills({ get, base, agentId, engagements: agent.engagements, attested: latest?.format === CHECKPOINT_FORMAT ? (latest.skills ?? null) : null, covered: skillsCovered, since, add, unchecked });
   }
 
@@ -617,6 +632,24 @@ const termsSchema = z.object({
  * latest checkpoint records it at the hash its terms name, mismatched when a line records it at another hash or records
  * a skill its terms do not name, and unchecked, with the reason, otherwise. A run's terms name no skills.
  */
+/**
+ * When the desk began recording skill loads: the time of its first checkpoint over the skill chain, read from that
+ * checkpoint once it verifies, never from the desk's list of them. Null when there is none, and "unverified" when it
+ * does not verify, so no hire is judged on a time the desk only states.
+ */
+async function recordedSince({ get, base, agentId, list, allowUnattested, expected }: { get: Fetch; base: string; agentId: string; list: z.infer<typeof checkpointsSchema>; allowUnattested: boolean; expected: Parameters<typeof checkCheckpoint>[1] }): Promise<number | null | "unverified"> {
+  const first = list.checkpoints.filter((c) => c.skills).sort((a, b) => a.n - b.n)[0];
+  if (!first) return null;
+  try {
+    const { checkpoint, checks } = checkCheckpoint(await fetchText(get, `${base}/agents/${agentId}/checkpoints/${first.n}.json`, "The checkpoint"), expected);
+    const failed = checks.filter((c) => !c.ok && !(c.name === "checkpoint_attested" && allowUnattested));
+    return checkpoint?.skills && checkpoint.count === first.count && checkpoint.head === first.head && failed.length === 0 ? checkpoint.at : "unverified";
+  } catch (error) {
+    if (error instanceof Unreached) throw error;
+    return "unverified";
+  }
+}
+
 async function checkSkills({ get, base, agentId, engagements, attested, covered, since, add, unchecked }: {
   get: Fetch;
   base: string;
@@ -625,8 +658,8 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
   /** The skill chain's length and head the latest checkpoint attests; null when it is a v1 checkpoint, or there is none. */
   attested: { count: number; head: Hash } | null;
   covered: number;
-  /** When the earliest checkpoint over a skill chain was made: loads before then are not on the chain. */
-  since: number | null;
+  /** When the earliest checkpoint over a skill chain was made, from that checkpoint: loads before then are not on the chain. */
+  since: number | null | "unverified";
   add: (name: string, ok: boolean, detail: string) => void;
   unchecked: Check[];
 }): Promise<SkillCheck[]> {
@@ -710,6 +743,7 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
       const hire = { engagement: e.id, ...want };
       if (exact) result(hire, exact.n < covered ? "checked" : "unchecked", exact.n < covered ? `Line ${exact.n} records it loaded at the hash its terms name, and the latest checkpoint covers it.` : `Line ${exact.n} records it at the hash its terms name, after the latest checkpoint, so no checkpoint covers it yet.`);
       else if (same.length) result(hire, "mismatched", `Line ${same[0]!.n} records it at ${same[0]!.skillHash}, and the terms name ${want.skillHash}.`);
+      else if (since === "unverified") result(hire, "unchecked", "No line records it, and the checkpoint that dates when this desk began recording skill loads did not verify, so whether the hire began before then is not known.");
       else if (since !== null && e.openedAt < since) result(hire, "unchecked", `The hire began before this desk recorded skill loads, from ${time(since)}, so a load before then is not on the chain.`);
       else if (terms.product === "job" && mine.length) result(hire, "mismatched", "The job loaded other skills its terms name without this one, and a job works only with every one of them.");
       else if (terms.product === "job" && e.ended) result(hire, "not run", "The job ended without loading the skills its terms name, so it did no work: a job works only with every skill its terms name.");
