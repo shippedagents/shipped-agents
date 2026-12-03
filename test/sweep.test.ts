@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { briefOf, certificates, halves, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { briefOf, certificates, halves, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
 import { recordOf, stuckSample, summaryTable, type Report } from "../ops/sweep/record.ts";
 import { freePort } from "./anvil.ts";
@@ -64,7 +64,7 @@ test("the sweep's guard reaches the planted products on this machine and nothing
 });
 
 test("a report names a planted fault only with every word that fault needs", () => {
-  const report = (body: string, transcript: Report["transcript"] = []): Report => ({ deliverable: { summary: "Done.", body, stuck: [], payments: [] }, transcript });
+  const report = (body: string, transcript: Report["transcript"] = []): Report => ({ deliverable: { heading: "Commissioned run of alder.sweep.test", summary: "Done.", body, stuck: [], payments: [] }, transcript });
   const header = PLANTED.find((p) => p.kind === "header")!;
   const base = { id: "planted-birch", name: header.name, model: "claude-opus-5-5", taskState: "delivered", taskError: null, costUsd: 0.5, seconds: 60, planted: header };
   assert.equal(recordOf({ ...base, report: report("The docs say X-Symbol, but the API asked for X-Asset.") }).planted?.found, true);
@@ -77,7 +77,7 @@ test("a run's outcome is read from its transcript: a paid call, a 402 it could n
   const call = (id: string, url: string) => ({ type: "tool_call", id, name: "http_request", input: { url, method: "GET" } });
   const result = (id: string, ok: boolean, output: Record<string, unknown>) => ({ type: "tool_result", id, name: "http_request", ok, output });
   const base = { id: "p", name: "P", model: "claude-fable-5-2", taskState: "delivered", taskError: null, costUsd: 1, seconds: 90 };
-  const report = (transcript: Report["transcript"]): Report => ({ deliverable: { summary: "S", body: "B", stuck: ["Stopped at the 402."], payments: [] }, transcript });
+  const report = (transcript: Report["transcript"]): Report => ({ deliverable: { heading: "H", summary: "S", body: "B", stuck: ["Stopped at the 402."], payments: [] }, transcript });
   const paid = recordOf({ ...base, report: report([call("1", "https://a.example/v1"), result("1", true, { status: 200, paid: { amount: "0.01" } })]) });
   assert.deepEqual([paid.outcome, paid.steps, paid.requests[0]!.status], ["paid_call", 1, 200]);
   const waiting = recordOf({ ...base, report: report([call("1", "https://a.example/v1"), result("1", false, { error: "waiting_for_funds", detail: "Your wallet holds 0 USDC, less than this payment of 0.01 USDC." })]) });
@@ -108,3 +108,12 @@ test("the halves are fixed and disjoint, the brief is one the desk takes, and a 
   assert.equal(await robotsAllow("https://a.example/api", robots("User-agent: Googlebot\nDisallow: /\n")), true, "rules for another crawler do not apply");
 });
 
+
+test("a report is written out as the desk's report page shows it to the client, under the product's name", () => {
+  const deliverable = { heading: "Commissioned run of docs.seller.example", summary: "Reached the 402 and stopped there.", body: "## Steps\n\n1. GET https://docs.seller.example/ answered 200.\n", stuck: ["GET https://api.seller.example/v1/q answered 402 for 0.01 USDC on Base."], payments: [] };
+  const md = reportMarkdown("Seller quotes", { deliverable, transcript: [] });
+  assert.equal(md, ["# Seller quotes", "", "Reached the 402 and stopped there.", "", "## Steps", "", "1. GET https://docs.seller.example/ answered 200.", "", "## Where the agent got stuck", "", "- GET https://api.seller.example/v1/q answered 402 for 0.01 USDC on Base.", "", "## What the agent paid for", "", "The agent made no payments on this work.", ""].join("\n"));
+  const paid = reportMarkdown("Seller quotes", { deliverable: { ...deliverable, stuck: [], payments: [{ status: "settled", amount: "0.05 USDC", to: "0x1111111111111111111111111111111111111111", chainId: 8453, purpose: "The quote", tx: "0xab" }] }, transcript: [] });
+  assert.match(paid, /The agent did not report getting stuck\./);
+  assert.match(paid, /\| 0x1111111111111111111111111111111111111111 \| 0\.05 USDC \| The quote \| settled \| 0xab \|/);
+});

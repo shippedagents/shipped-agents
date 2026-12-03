@@ -12,7 +12,7 @@ interface Line {
 }
 
 export interface Report {
-  deliverable: { summary: string; body: string; stuck: string[]; payments: { status: string; amount: string; to: string; chainId: number }[] };
+  deliverable: { heading: string; summary: string; body: string; stuck: string[]; payments: { status: string; amount: string; to: string; chainId: number; purpose?: string; tx?: string | null }[] };
   transcript: Line[];
 }
 

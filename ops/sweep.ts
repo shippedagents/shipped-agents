@@ -242,7 +242,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     clearInterval(mining);
     if (reportText) writeFileSync(join(out, `${product.id}.report.json`), reportText);
     const report = reportText ? (JSON.parse(reportText) as Report) : null;
-    if (report) writeFileSync(join(out, `${product.id}.md`), reportMarkdown({ ...product, docsUrl }, report));
+    if (report) writeFileSync(join(out, `${product.id}.md`), reportMarkdown(product.name, report));
     const record = recordOf({ id: product.id, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
     writeFileSync(join(out, `${product.id}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
     return { record, nanos };
@@ -254,8 +254,18 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
   }
 }
 
-const reportMarkdown = (product: Product, report: Report) =>
-  [`# ${product.name}`, "", `Docs: ${product.docsUrl}`, "", "## Summary", "", report.deliverable.summary, "", "## Report", "", report.deliverable.body, "", "## Stuck", "", ...(report.deliverable.stuck.length ? report.deliverable.stuck.map((s) => `- ${s}`) : ["Nothing."]), "", "## Payments", "", ...(report.deliverable.payments.length ? report.deliverable.payments.map((p) => `- ${p.amount} to ${p.to} on chain ${p.chainId}: ${p.status}`) : ["None."]), ""].join("\n");
+/**
+ * The report as the desk's report page shows it to the client: summary, body, where it got stuck, what it paid. It is
+ * titled with the product's name, where the page names the wallet that commissioned it.
+ */
+export const reportMarkdown = (title: string, report: Report) => {
+  const d = report.deliverable;
+  const paid = d.payments.length
+    ? ["| Paid to | Amount | For | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...d.payments.map((p) => `| ${p.to} | ${p.amount} | ${p.purpose ?? ""} | ${p.status} | ${p.tx ?? ""} |`)]
+    : ["The agent made no payments on this work."];
+  const stuck = d.stuck.length ? d.stuck.map((s) => `- ${s}`) : ["The agent did not report getting stuck."];
+  return [`# ${title}`, "", d.summary, "", d.body.trim(), "", "## Where the agent got stuck", "", ...stuck, "", "## What the agent paid for", "", ...paid, ""].join("\n");
+};
 
 async function main() {
   const { values } = parseArgs({ options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "boolean", default: false }, again: { type: "string", multiple: true } } });
