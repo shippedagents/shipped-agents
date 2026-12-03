@@ -63,7 +63,8 @@ jobs:
   browsers:
     name: Web app in ${{ matrix.engine }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # WebKit's system packages come from apt, and on a slow mirror that install alone has run past ten minutes.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
