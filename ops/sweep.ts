@@ -37,7 +37,7 @@ import { guard, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
-import { PAY_CAPS, payingAccount, payLedger, settle, termsSeen, withWallet, type Paid, type PayLedger } from "./sweep/pay.ts";
+import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, withWallet, type Paid, type PayLedger } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
 
@@ -469,102 +469,108 @@ export async function main(args: string[] = process.argv.slice(2)) {
     say(`No sweep wallet exists yet (${walletFile().replace(homedir(), "~")}): the real run makes one, and it holds nothing until it is funded.`);
     return;
   }
-  if (mode === "base" && wallet) {
-    const held = await heldOnBase(wallet.address);
-    start = held;
-    const plan = planOf(real, (id) => lastAsked(sweepDir, MODELS, id), { ledger: paying!.ledger.entries(), held: held.usdc });
-    const costs = plan.call.map((c) => {
-      const file = join(sweepDir, model, `${c.id}.record.json`);
-      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as SweepRecord).costUsd : 0.5;
-    });
-    say(preflightText({ wallet: wallet.address, usdcHeld: held.usdc, eth: held.eth, plan, model, modelUsd: costs.reduce((a, b) => a + b, 0) }));
-    if (values["dry-run"]) {
-      say("\nDry run: nothing was signed and nothing was sent.");
-      return;
-    }
-    if (held.usdc === 0n) {
-      say("\nThe wallet holds no USDC on Base, so nothing was run.");
-      process.exitCode = 1;
-      return;
-    }
-    paying!.limits = new Map(plan.call.map((c) => [c.id, c.asked.amount]));
-    chosen = plan.call.map((c) => real.find((p) => p.id === c.id)!);
-    say("");
-  } else {
-    chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
-    if (paying) say(`Rehearsing on a fork of Base, paying from a wallet made for this rehearsal: ${paying.wallet.address}.`);
-  }
-  if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
-  const key = modelKey();
-  if (!key) throw new Error("No model key: set SA_ANTHROPIC_API_KEY for the command, or keep SHIPPED_ANTHROPIC_API_KEY in ~/.config/shipped/keys.env.");
-  mkdirSync(join(out, model), { recursive: true });
-  const certDir = mkdtempSync(join(tmpdir(), "sweep-tls-"));
-  const tls = certificates(certDir);
-  const records: SweepRecord[] = [];
+  // One paid run at a time holds the ledger, from before it reads the totals until it ends; a dry run only reads.
+  const release = paying && !values["dry-run"] ? lockLedger(paying.ledger.file) : () => {};
   try {
-    for (const product of chosen) {
-      const worst = worstCaseNanos(model);
-      if (spend.totalNanos + worst > budgetNanos) {
-        say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
-        break;
+    if (mode === "base" && wallet) {
+      const held = await heldOnBase(wallet.address);
+      start = held;
+      const plan = planOf(real, (id) => lastAsked(sweepDir, MODELS, id), { ledger: paying!.ledger.entries(), held: held.usdc });
+      const costs = plan.call.map((c) => {
+        const file = join(sweepDir, model, `${c.id}.record.json`);
+        return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as SweepRecord).costUsd : 0.5;
+      });
+      say(preflightText({ wallet: wallet.address, usdcHeld: held.usdc, eth: held.eth, plan, model, modelUsd: costs.reduce((a, b) => a + b, 0) }));
+      if (values["dry-run"]) {
+        say("\nDry run: nothing was signed and nothing was sent.");
+        return;
       }
-      // A product runs once per model and build: a record already there is kept, and a re-run after a harness fault
-      // is asked for by name and kept beside the first.
-      const recordFile = join(out, model, `${product.id}.record.json`);
-      if (existsSync(recordFile) && !again.has(product.id)) continue;
-      if (existsSync(recordFile)) {
-        const kept = keptAs(join(out, model), product.id);
-        for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.${kept}${ext}`));
+      if (held.usdc === 0n) {
+        say("\nThe wallet holds no USDC on Base, so nothing was run.");
+        process.exitCode = 1;
+        return;
       }
-      if (mode === "base") {
-        const now = (await heldOnBase(paying!.wallet.address)).usdc;
-        const price = paying!.limits!.get(product.id)!;
-        if (now < price) {
-          say(`Stopped before ${product.id}: the wallet holds ${usdc(now)}, less than the ${usdc(price)} it asks.`);
+      paying!.limits = new Map(plan.call.map((c) => [c.id, c.asked.amount]));
+      chosen = plan.call.map((c) => real.find((p) => p.id === c.id)!);
+      say("");
+    } else {
+      chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
+      if (paying) say(`Rehearsing on a fork of Base, paying from a wallet made for this rehearsal: ${paying.wallet.address}.`);
+    }
+    if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
+    const key = modelKey();
+    if (!key) throw new Error("No model key: set SA_ANTHROPIC_API_KEY for the command, or keep SHIPPED_ANTHROPIC_API_KEY in ~/.config/shipped/keys.env.");
+    mkdirSync(join(out, model), { recursive: true });
+    const certDir = mkdtempSync(join(tmpdir(), "sweep-tls-"));
+    const tls = certificates(certDir);
+    const records: SweepRecord[] = [];
+    try {
+      for (const product of chosen) {
+        const worst = worstCaseNanos(model);
+        if (spend.totalNanos + worst > budgetNanos) {
+          say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
           break;
         }
-      }
-      if (!product.planted && !((await robotsAllow(product.docsUrl)) && (await robotsAllow(product.firstCall.url)))) {
-        say(`Skipped ${product.id}: its robots.txt asks general clients to stay off the docs or the call.`);
-        continue;
-      }
-      say(`Running ${product.id} on ${model}...`);
-      let result: Awaited<ReturnType<typeof runOne>>;
-      try {
-        result = await runOne(product, { model, port: Number(values.port), out: join(out, model), ca: tls.ca, tls: { key: tls.key, cert: tls.cert }, key, paying });
-      } catch (error) {
-        const spent = (error as { nanos?: number }).nanos ?? 0;
-        if (spent > 0) {
-          spend.totalNanos += spent;
-          spend.runs.push({ id: product.id, model, nanos: spent, at: new Date().toISOString() });
-          writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
+        // A product runs once per model and build: a record already there is kept, and a re-run after a harness fault
+        // is asked for by name and kept beside the first.
+        const recordFile = join(out, model, `${product.id}.record.json`);
+        if (existsSync(recordFile) && !again.has(product.id)) continue;
+        if (existsSync(recordFile)) {
+          const kept = keptAs(join(out, model), product.id);
+          for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.${kept}${ext}`));
         }
-        say(`  ${product.id} could not run: ${(error as Error).message.split("\n")[0]}${spent > 0 ? ` (${dollars(spent)} USD of model use counted)` : ""}`);
-        continue;
+        if (mode === "base") {
+          const now = (await heldOnBase(paying!.wallet.address)).usdc;
+          const price = paying!.limits!.get(product.id)!;
+          if (now < price) {
+            say(`Stopped before ${product.id}: the wallet holds ${usdc(now)}, less than the ${usdc(price)} it asks.`);
+            break;
+          }
+        }
+        if (!product.planted && !((await robotsAllow(product.docsUrl)) && (await robotsAllow(product.firstCall.url)))) {
+          say(`Skipped ${product.id}: its robots.txt asks general clients to stay off the docs or the call.`);
+          continue;
+        }
+        say(`Running ${product.id} on ${model}...`);
+        let result: Awaited<ReturnType<typeof runOne>>;
+        try {
+          result = await runOne(product, { model, port: Number(values.port), out: join(out, model), ca: tls.ca, tls: { key: tls.key, cert: tls.cert }, key, paying });
+        } catch (error) {
+          const spent = (error as { nanos?: number }).nanos ?? 0;
+          if (spent > 0) {
+            spend.totalNanos += spent;
+            spend.runs.push({ id: product.id, model, nanos: spent, at: new Date().toISOString() });
+            writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
+          }
+          say(`  ${product.id} could not run: ${(error as Error).message.split("\n")[0]}${spent > 0 ? ` (${dollars(spent)} USD of model use counted)` : ""}`);
+          continue;
+        }
+        records.push(result.record);
+        if (paying?.mode === "base" && existsSync(ledgerFile())) copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
+        spend.totalNanos += result.nanos;
+        spend.runs.push({ id: product.id, model, nanos: result.nanos, at: new Date().toISOString() });
+        writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
+        say(`  ${result.record.outcome}${result.record.planted?.fault ? (result.record.planted.found ? ", fault found" : ", fault missed") : ""}; ${result.record.steps} steps, ${(result.record.seconds / 60).toFixed(1)} min, ${dollars(result.nanos)} USD; ${dollars(spend.totalNanos)} of ${values.budget} spent.`);
       }
-      records.push(result.record);
-      if (paying?.mode === "base" && existsSync(ledgerFile())) copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
-      spend.totalNanos += result.nanos;
-      spend.runs.push({ id: product.id, model, nanos: result.nanos, at: new Date().toISOString() });
-      writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
-      say(`  ${result.record.outcome}${result.record.planted?.fault ? (result.record.planted.found ? ", fault found" : ", fault missed") : ""}; ${result.record.steps} steps, ${(result.record.seconds / 60).toFixed(1)} min, ${dollars(result.nanos)} USD; ${dollars(spend.totalNanos)} of ${values.budget} spent.`);
+    } finally {
+      rmSync(certDir, { recursive: true, force: true });
     }
+    const table = summaryTable(records);
+    writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
+    writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
+    say(`\n${table}`);
+    if (mode !== "base" || !start) return;
+    const held = await heldOnBase(paying!.wallet.address);
+    await settle(paying!.ledger, held.reads, paying!.wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
+    // The ledger keeps whole seconds, so a payment signed in the run's first second still counts as this run's.
+    const mine = paying!.ledger.entries().filter((e) => Date.parse(e.at) >= Date.parse(startedAt) - 1_000);
+    const paid = paidText(mine, held.usdc, PAY_CAPS.total > paying!.ledger.committed() ? PAY_CAPS.total - paying!.ledger.committed() : 0n);
+    copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
+    writeFileSync(join(out, "paid.md"), `${paid}\n`);
+    say(`\n${paid}`);
   } finally {
-    rmSync(certDir, { recursive: true, force: true });
+    release();
   }
-  const table = summaryTable(records);
-  writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
-  writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
-  say(`\n${table}`);
-  if (mode !== "base" || !start) return;
-  const held = await heldOnBase(paying!.wallet.address);
-  await settle(paying!.ledger, held.reads, paying!.wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
-  // The ledger keeps whole seconds, so a payment signed in the run's first second still counts as this run's.
-  const mine = paying!.ledger.entries().filter((e) => Date.parse(e.at) >= Date.parse(startedAt) - 1_000);
-  const paid = paidText(mine, held.usdc, PAY_CAPS.total > paying!.ledger.committed() ? PAY_CAPS.total - paying!.ledger.committed() : 0n);
-  copyFileSync(ledgerFile(), join(out, "pay-ledger.jsonl"));
-  writeFileSync(join(out, "paid.md"), `${paid}\n`);
-  say(`\n${paid}`);
 }
 
 if (import.meta.main) {

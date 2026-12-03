@@ -15,7 +15,7 @@ import { certificates, main, paidText, payCaps, payModeOf, preflightText, sweepN
 import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
-import { payingAccount, payLedger, settle, termsSeen, withWallet, type Paid } from "../ops/sweep/pay.ts";
+import { lockLedger, payingAccount, payLedger, settle, termsSeen, withWallet, type Paid } from "../ops/sweep/pay.ts";
 
 const dirs: string[] = [];
 after(() => {
@@ -327,5 +327,23 @@ test("a rehearsal on a fork of Base runs only the planted products and never loa
     const products = join(home, "products.json");
     writeFileSync(products, JSON.stringify({ products: [] }));
     for (const set of ["tune", "score"]) await assert.rejects(main(["--pay", "fork", "--set", set, "--products", products, "--out", join(home, "out")]), /--pay fork rehearses on the planted products only/);
+  });
+});
+
+test("one paid run at a time holds the ledger, so two at once cannot pay twice", async () => {
+  // A rehearsal's ledger sits in an output folder that may not exist yet.
+  const file = join(scratch(), "not-yet", "ledger.jsonl");
+  const release = lockLedger(file);
+  assert.throws(() => lockLedger(file), /Another paid run holds the ledger \(\d+ .*\)\. If none is running, remove .*ledger\.jsonl\.lock and run again\./);
+  release();
+  lockLedger(file)();
+  // A real run on Base refuses before it reads a balance or a price while another holds the wallet's ledger.
+  await withHome(async (home) => {
+    const shipped = join(home, ".config", "shipped");
+    mkdirSync(shipped, { recursive: true });
+    writeFileSync(join(shipped, "sweep-wallet.ledger.jsonl.lock"), "4242 2026-12-03T20:00:00.000Z\n");
+    const products = join(home, "products.json");
+    writeFileSync(products, JSON.stringify({ products: [] }));
+    await assert.rejects(main(["--pay", "base", "--products", products, "--out", join(home, "out")]), /Another paid run holds the ledger \(4242 /);
   });
 });

@@ -3,7 +3,8 @@
 // the exact scheme's transfer authorization only, at most 0.10 a call and 3 in total across the sweep, and only to a
 // payee and amount a 402 from the product's own site named. Every signature goes into a ledger before it exists, and
 // the ledger takes each payment's transaction from the chain.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { getDomain } from "tldts";
 import { formatUnits, getAddress, isAddress, parseAbi, parseAbiItem, type Address, type Hash, type PublicClient } from "viem";
@@ -63,6 +64,22 @@ export function payLedger(file: string) {
   };
 }
 export type PayLedger = ReturnType<typeof payLedger>;
+
+/**
+ * Holds the ledger for one paid run: a second run at the same time would read the same totals and pay twice. The lock
+ * is a file made with the exclusive flag beside the ledger; the release removes it.
+ */
+export function lockLedger(file: string, now = () => new Date().toISOString()): () => void {
+  const lock = `${file}.lock`;
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    writeFileSync(lock, `${process.pid} ${now()}\n`, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new PayRefused(`Another paid run holds the ledger (${readFileSync(lock, "utf8").trim()}: process and start). If none is running, remove ${lock} and run again.`);
+  }
+  return () => rmSync(lock, { force: true });
+}
 
 export interface Named {
   url: string;
