@@ -105,6 +105,7 @@ test("the halves are fixed and disjoint, the brief is one the desk takes, and a 
   assert.equal(tune.filter((p) => score.includes(p)).length, 0);
   const brief = briefOf("the latest USD price of ETH.");
   assert.ok(brief.length >= 20 && brief.length <= 1_500, `${brief.length} characters`);
+  assert.match(brief, /do not refer back to this brief\.$/, "the team reads the report, not the sweep's instructions");
   assert.equal(worstCaseNanos("claude-opus-5-5"), (1_500_000 * 4 + 60_000 * 20) * 1000 + 600 * 10_000_000);
   assert.throws(() => worstCaseNanos("claude-unknown"), /No price/);
   const robots = (body: string) => (async () => new Response(body)) as unknown as typeof fetch;

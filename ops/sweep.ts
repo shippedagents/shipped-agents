@@ -102,7 +102,7 @@ export async function robotsAllow(url: string, get: typeof fetch = fetch): Promi
 
 /** The brief a product's run gets: the goal in words, never the call, so the docs have to say how. */
 export const briefOf = (what: string) =>
-  `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, write down exactly what the 402 asked (amount, asset, network and payee) and stop there. Report every step, every payment, and where and why you stopped.`;
+  `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, write down exactly what the 402 asked (amount, asset, network and payee) and stop there. Report every step, every payment, and where and why you stopped. The report goes to the product's team as it stands, so do not refer back to this brief.`;
 
 /** The sweep's own wallet for real payments in the second phase: made once, kept in the user's config, never printed. */
 function sweepWallet(): Address {
