@@ -5,7 +5,7 @@ import type { Address, Hash } from "viem";
 import { encodePaymentResponseHeader } from "@x402/core/http";
 import { USDG } from "../src/chain.ts";
 import { guard } from "../src/net.ts";
-import type { ActiveSkill, Budget, Interim } from "../src/tools.ts";
+import { leanHtml, type ActiveSkill, type Budget, type Interim } from "../src/tools.ts";
 import { transcript } from "../src/transcript.ts";
 import { cleanup, context, dataSkill, hirer, mockSeller, offer, onDisk, output, publicDns, seller, settleOnChain, tempDir } from "./tool-world.ts";
 
@@ -428,4 +428,10 @@ test("a skill's daily limit holds across tasks, and its request limit within one
   for (let i = 0; i < 2; i++) assert.equal((await counted.call("http_request", { url: "https://api.acme.test/rows", purpose: "Allowed call", skill: "acme-data" })).ok, true);
   assert.match(JSON.stringify((await counted.call("http_request", { url: "https://api.acme.test/rows", purpose: "One too many", skill: "acme-data" })).output), /over_skill_requests/);
   assert.equal(hits, 2);
+});
+
+test("an HTML page comes without what only a browser uses, so its text and links fit before the cut", () => {
+  const page = `<html><head><style>.a{color:red}${"x".repeat(50)}</style><script type="module">alert(1)</script><!-- build 42 --></head><body><svg viewBox="0 0 1 1"><path d="M0"/></svg><noscript>Turn on JavaScript</noscript><h1>Docs</h1><a href="/llms.txt">llms.txt</a><SCRIPT>x()</SCRIPT></body></html>`;
+  assert.equal(leanHtml(page), `<html><head></head><body><h1>Docs</h1><a href="/llms.txt">llms.txt</a></body></html>`);
+  assert.equal(leanHtml("{\"a\": \"<script>\"}"), "{\"a\": \"<script>\"}", "an unclosed tag in text is left as it is");
 });

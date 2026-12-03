@@ -159,6 +159,12 @@ function siteOf(host: string) {
 
 const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
 
+/**
+ * An HTML page without what only a browser uses: scripts, styles, inline SVG and comments. On many sites those are
+ * most of the page, and the text and links a reader needs come after them, past the cut.
+ */
+export const leanHtml = (html: string) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style|svg|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+
 const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|ld\+json|problem\+json|.*\+json|.*\+xml))/i;
 
 /** An error with the same code whose message went through `redact`, so nothing filled in on the way out comes back. */
@@ -369,13 +375,14 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const type = res.headers.get("content-type");
     const bytes = new Uint8Array(await res.arrayBuffer());
     const textual = !type || TEXTUAL.test(type);
-    const text = textual ? new TextDecoder().decode(bytes) : null;
+    const decoded = textual ? new TextDecoder().decode(bytes) : null;
+    const text = decoded !== null && type && /html/i.test(type) ? leanHtml(decoded) : decoded;
     return {
       status: res.status,
       location: res.headers.get("location"),
       contentType: type,
       body: text === null ? null : text.slice(0, MAX_TEXT),
-      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : {}),
+      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
       truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
       paid,
       refused: bought.refused,
