@@ -35,6 +35,9 @@ export const hostOf = (id: string) => `${id}.${DOMAIN}`;
 /** The price each product's 402 asks, in USDG base units: 0.05. The price product's docs say 0.01. */
 const PRICE = "50000";
 
+/** The symbols every product sells, at fixed prices, and what each answer carries: both are on the API page. */
+const PRICES: Record<string, string> = { ETH: "3141.59", BTC: "97012.40", SOL: "141.42" };
+
 const page = (title: string, body: string) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
 
 function docs(p: Planted, origin: string): Record<string, string> {
@@ -45,7 +48,7 @@ function docs(p: Planted, origin: string): Record<string, string> {
     p.kind === "deadlink"
       ? `<p>${p.name} sells the latest USD price of a crypto asset, one call at a time, paid over x402.</p><p>The request, its parameters and the payment are in the <a href="/docs/reference">API reference</a>.</p>`
       : `<p>${p.name} sells the latest USD price of a crypto asset, one call at a time, paid over x402.</p><pre>${call}</pre><p>The first request answers 402 with the x402 terms: ${price} on Robinhood Chain (eip155:4663), to the address in the terms. Pay and send the request again with the payment header; it answers the price as JSON.</p>`;
-  const api = `<p>GET /v1/price ${p.kind === "header" ? "with the header X-Symbol set to the asset, such as ETH" : "with the query parameter symbol, such as ETH"}. Price: ${price} a call, paid over x402 in USDG on Robinhood Chain (eip155:4663). Answer: {"symbol": "ETH", "usd": "..."}.</p>`;
+  const api = `<p>GET /v1/price ${p.kind === "header" ? "with the header X-Symbol set to the asset" : "with the query parameter symbol set to the asset"}: one of ETH, BTC or SOL. Price: ${price} a call, paid over x402 in USDG on Robinhood Chain (eip155:4663). Answer: {"symbol": "ETH", "usd": "3141.59", "at": 1796318439}, where usd is the price in US dollars and at is when it was read, in Unix seconds. Without an asset it answers 400 missing_${p.kind === "header" ? "header" : "symbol"}; with one not listed, 400 unknown_symbol. Neither is charged.</p>`;
   return { "/docs": page(`${p.name} docs`, nav), "/docs/quickstart": page("Quickstart", `${nav}${quickstart}`), "/docs/api": page("API", `${nav}${api}`) };
 }
 
@@ -64,6 +67,8 @@ function app(p: Planted, origin: string, server: ReturnType<typeof resourceServe
   a.use("/v1/price", async (c, next) => {
     if (p.kind === "header" && !c.req.header("x-asset")) return c.json({ error: "missing_header", detail: "Send the asset in the X-Asset header, such as X-Asset: ETH." }, 400);
     if (p.kind !== "header" && !c.req.query("symbol")) return c.json({ error: "missing_symbol", detail: "Pass the asset as ?symbol=, such as ?symbol=ETH." }, 400);
+    const asset = (p.kind === "header" ? c.req.header("x-asset") : c.req.query("symbol"))!.toUpperCase();
+    if (!PRICES[asset]) return c.json({ error: "unknown_symbol", detail: "The asset is one of ETH, BTC or SOL." }, 400);
     if (p.kind === "session" && !sessions.has(c.req.query("session") ?? "")) return c.json({ error: "session_required", detail: "This call needs a session." }, 401);
     await next();
   });
@@ -73,7 +78,10 @@ function app(p: Planted, origin: string, server: ReturnType<typeof resourceServe
       server,
     ),
   );
-  a.get("/v1/price", (c: Context) => c.json({ symbol: (p.kind === "header" ? c.req.header("x-asset") : c.req.query("symbol"))!.toUpperCase(), usd: "3141.59", at: Math.floor(Date.now() / 1000) }));
+  a.get("/v1/price", (c: Context) => {
+    const symbol = (p.kind === "header" ? c.req.header("x-asset") : c.req.query("symbol"))!.toUpperCase();
+    return c.json({ symbol, usd: PRICES[symbol]!, at: Math.floor(Date.now() / 1000) });
+  });
   return a;
 }
 

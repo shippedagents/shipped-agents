@@ -37,6 +37,11 @@ test("each planted product's fault is there to find through the desk's own guard
   assert.equal(control.status, 402);
   const terms = decodePaymentRequiredHeader(control.headers.get("payment-required")!) as { accepts: { amount: string; network: string }[] };
   assert.deepEqual([terms.accepts[0]!.amount, terms.accepts[0]!.network], ["50000", "eip155:4663"]);
+  // The control's API page lists the assets, every field of the answer and the errors, so it has nothing to find.
+  const api = await text(at("alder", "/docs/api"));
+  for (const said of [/one of ETH, BTC or SOL/, /"at": 1796318439/, /at is when it was read, in Unix seconds/, /400 missing_symbol/, /400 unknown_symbol/]) assert.match(api, said);
+  const unknown = await get(at("alder", "/v1/price?symbol=DOGE"));
+  assert.deepEqual([unknown.status, ((await unknown.json()) as { error: string }).error], [400, "unknown_symbol"]);
   // The header product: the docs name X-Symbol, and the API asks for X-Asset before any payment.
   assert.match(await text(at("birch", "/docs/quickstart")), /X-Symbol: ETH/);
   const header = await get(at("birch", "/v1/price"), { headers: { "X-Symbol": "ETH" } });
