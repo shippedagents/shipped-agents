@@ -1481,3 +1481,27 @@ it("a field taken on a page the app has just opened keeps its focus: the page's 
   assert.deepEqual(problems, []);
   await context.close();
 });
+
+it("a seat whose own skill did not reach the desk is sent back to the Skills step to add it again, by the refusal's code whatever its words", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await openStep(page, "skills");
+  const folder = skillFolder(client.account.address, "price-notes");
+  await page.locator("#c-skill-folder").setInputFiles(folder.dir);
+  await page.getByText("price-notes passes the check").waitFor();
+  await getQuote(page);
+  // The desk's refusal, in words the page does not read.
+  await page.route("http://desk.test/v1/quotes/*/pay", (route) => route.fulfill({ status: 409, json: { error: "skills_not_staged", detail: "Refused for a reason the page keys on by its code." } }));
+  await reviewAndSign(page);
+  const hint = page.locator("#step-skills-body").getByRole("alert").filter({ hasText: "Your skill's files did not reach the desk" });
+  await hint.getByText("Add it again here, then ask for the quote again.").waitFor({ timeout: 20_000 });
+  assert.equal(await page.locator("#step-skills").getAttribute("aria-expanded"), "true", "the Skills step is open");
+  // Added again, the hint goes.
+  await page.locator("#c-skill-folder").setInputFiles(skillFolder(client.account.address, "price-notes").dir);
+  await page.getByText("price-notes passes the check").waitFor();
+  assert.equal(await hint.count(), 0);
+  assert.deepEqual(problems.filter((p) => !p.includes("409")), []);
+  await context.close();
+});

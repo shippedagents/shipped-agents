@@ -126,6 +126,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   };
   const conflicts = useMemo(() => (build.product === "job" ? conflictsOf(build.skills, reach, SKILL_LIMIT, "job") : [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)]), [build.product, build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
+  // The desk refused the payment because a skill of the client's own did not reach it: the Skills step says what to do.
+  const [unsent, setUnsent] = useState(false);
   const [seatActive, setSeatActive] = useState(false);
   // The draft the desk is reading now, as its JSON, and why the last check could not be made.
   const [checking, setChecking] = useState<string | null>(null);
@@ -299,6 +301,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     book().drop(build);
     if (hire && !hire.signature) saved.forget(hire.quote.quoteId);
     setBuild(withFigure(emptyBuild()));
+    setUnsent(false);
     setHire(null);
     setPhase("terms");
     setOffer(null);
@@ -328,6 +331,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   const onChecked = (report: Report) => {
     setChecked(report);
+    setUnsent(false);
     const staged = stageOf(report);
     if (!staged) return;
     keepFiles(staged.hash, bundleOf(report.entries));
@@ -450,7 +454,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           <ol class="build-sheet" aria-label="Build sheet">
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
-            {step("skills", <SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} />)}
+            {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
             {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
             {step("wallet", <WalletStep build={build} />)}
             {step(
@@ -466,6 +470,10 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                     focusStep("review");
                   }} onGoTo={goTo} onChange={(h, p, e) => {
                     if (e instanceof DeskRefusal && e.code === "declined") return declined(h, e.message);
+                    if (e instanceof DeskRefusal && e.code === "skills_not_staged") {
+                      setUnsent(true);
+                      goTo("skills");
+                    }
                     setHire(h);
                     setPhase(p);
                   }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
