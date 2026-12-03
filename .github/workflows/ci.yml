@@ -59,6 +59,34 @@ jobs:
       # building one compiles dstack's Rust workspace from source, minutes on a cold cache for a test of seconds.
       - run: npm test
 
+  # The web app's flows in the two engines besides Chromium, which the unit job runs them in.
+  browsers:
+    name: Web app in ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, firefox]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/foundry
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+          sha256: ${{ env.FOUNDRY_SHA256 }}
+      - run: npm ci --ignore-scripts
+      - name: Install the ${{ matrix.engine }} that playwright-core expects
+        run: npx playwright-core install --with-deps ${{ matrix.engine }}
+      - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/web-browser.test.ts test/web-boundary.test.ts test/web-mail.test.ts test/web-phone.test.ts test/web-a11y.test.ts
+        env:
+          WEB_BROWSER: ${{ matrix.engine }}
+
   web:
     name: Web build
     runs-on: ubuntu-24.04

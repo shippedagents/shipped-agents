@@ -8,12 +8,12 @@ import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { KIT, until } from "./desk-world.ts";
-import { launch, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
+import { launch, MISSING, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
- * Real flows in Chromium against the desk on anvil: the page signs with an injected EIP-1193 wallet backed by a
- * local account, pays over x402 into the desk's till, and checks reports in the page. Skipped when Playwright's
- * Chromium is not in the local cache.
+ * Real flows against the desk on anvil, in Chromium, or in WebKit or Firefox with WEB_BROWSER: the page signs with an
+ * injected EIP-1193 wallet backed by a local account, pays over x402 into the desk's till, and checks reports in the
+ * page. Skipped when Playwright's browser is not in the local cache.
  */
 const browser = await launch();
 let world: WebWorld;
@@ -29,7 +29,7 @@ after(async () => {
 
 /** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
 const it = (name: string, run: () => Promise<void>) =>
-  test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache (npx playwright-core install chromium)", timeout: 120_000 }, async () => {
+  test(name, { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
     try {
       await run();
     } catch (error) {
@@ -1005,7 +1005,9 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await page.getByRole("button", { name: "In a week" }).click();
   await page.getByText("A second wallet of yours").click();
   await page.getByLabel("Reviewer wallet").fill(reviewer);
-  await news.getByText("Terms set", { exact: true }).waitFor();
+  // The terms were typed in the open step, where they are read: the line says nothing of them.
+  await page.waitForTimeout(1_000);
+  assert.equal(await news.textContent(), "");
   assert.equal(await news.getAttribute("role"), "status");
   await page.waitForURL(new RegExp(`amount=7.*reviewer=${reviewer}`));
   const link = page.url();
@@ -1057,7 +1059,10 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await page.getByRole("button", { name: "Check the brief" }).click();
   await page.getByText("The desk takes this brief.").waitFor();
   await page.getByText("What the agent would deliver: A list of five sellers, each with its price, what it sells and a source.").waitFor();
-  await news.getByText("Brief accepted by the desk", { exact: true }).waitFor();
+  // The answer is announced where it shows, under the open brief; the line does not say it again.
+  assert.equal(await page.locator(".brief-answer").getAttribute("role"), "status");
+  await page.waitForTimeout(1_000);
+  assert.doesNotMatch((await news.textContent()) ?? "", /accepted/);
   await until(async () => /· accepted by the desk$/.test((await page.locator("#step-brief .build-step-summary").textContent()) ?? ""), "the closed line to say the desk accepted");
 
   await brief.fill("Rank every x402 seller on every chain by price and uptime, with a source for each one.");
@@ -1079,7 +1084,9 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await reviewAndSign(page);
   await fieldError.getByText("No reviewer could check this result against the price. Say what the agent hands over and how a reviewer can check it.").waitFor({ timeout: 20_000 });
   await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-brief", "focus on the brief");
-  await news.getByText(/^Brief declined by the desk: No reviewer could check this result against the price\./).waitFor();
+  // The decline is the brief's own error, read with the field that has focus; the line does not repeat it.
+  await page.waitForTimeout(1_000);
+  assert.doesNotMatch((await news.textContent()) ?? "", /No reviewer could check/);
   const kept = JSON.parse(String(await page.evaluate("localStorage.getItem('sa:build:console')"))) as { quoteId: string | null };
   assert.equal(kept.quoteId, null, "the declined quote is dropped, so the build can change");
   assert.equal(await brief.isDisabled(), false);

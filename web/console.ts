@@ -380,16 +380,18 @@ const HIRE: Record<Progress["hire"], string | null> = { unsigned: null, signed: 
 
 /**
  * What changed between two states of the order, in the build sheet's words, or null when nothing a client did not just
- * type changed. A new engagement is the one line for everything it changes.
+ * type changed. A new engagement is the one line for everything it changes. The open step speaks for itself, where it
+ * changes: its fields, its errors and the desk's answer on the brief are announced there, and a hire's signing and
+ * payment in its own progress, so the line leaves those out and nothing is said twice.
  */
-export function progressLine(before: Progress, after: Progress): string | null {
-  if (before.engagement !== after.engagement) return after.engagement ? `Engagement: ${after.engagement}` : "Engagement cleared";
+export function progressLine(before: Progress, after: Progress, open: StepKey | null = null): string | null {
+  if (before.engagement !== after.engagement) return open === "engagement" ? null : after.engagement ? `Engagement: ${after.engagement}` : "Engagement cleared";
   const said: string[] = [];
-  if (before.brief !== after.brief && after.brief !== "open") said.push(after.brief === "accepted" ? "Brief accepted by the desk" : `Brief declined by the desk: ${after.declined}`);
-  if (after.skills !== null && before.skills !== after.skills) said.push(after.skills ? `${plural(after.skills, "skill")} chosen` : "No skills chosen");
+  if (before.brief !== after.brief && after.brief !== "open" && open !== "brief") said.push(after.brief === "accepted" ? "Brief accepted by the desk" : `Brief declined by the desk: ${after.declined}`);
+  if (after.skills !== null && before.skills !== after.skills && open !== "skills") said.push(after.skills ? `${plural(after.skills, "skill")} chosen` : "No skills chosen");
   for (const name of after.loaded) if (!before.loaded.includes(name)) said.push(`Skill loaded: ${name}`);
-  if (before.terms !== after.terms) said.push(after.terms ? "Terms set" : "Terms need a fix");
-  if (before.hire !== after.hire && HIRE[after.hire]) said.push(HIRE[after.hire]!);
+  if (before.terms !== after.terms && open !== "terms") said.push(after.terms ? "Terms set" : "Terms need a fix");
+  if (before.hire !== after.hire && HIRE[after.hire] && (after.hire === "active" || open !== "review")) said.push(HIRE[after.hire]!);
   return said.length ? said.join(". ") : null;
 }
 

@@ -7,7 +7,7 @@ import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreacha
 import { headerHtml, footerHtml } from "../web/chrome.ts";
 import { loadDesk } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
-import { dateTime, span, usdg } from "../web/format.ts";
+import { date, dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
 import { foreign, inline, parse, safeHref, type Block } from "../web/markdown.ts";
 import { APP_PATHS, href, match } from "../web/routes.ts";
@@ -56,6 +56,28 @@ test("format: amounts in USDG, spans in two units, times in UTC", () => {
   assert.equal(span(3 * 86_400 + 4 * 3_600 + 5 * 60), "3 days 4 hours");
   assert.equal(span(3_600), "1 hour");
   assert.equal(dateTime(1_800_000_000), "15 Jan 2027, 08:00 UTC");
+});
+
+test("format: a time reads the same in every engine, whatever its Intl says", async () => {
+  // Safari's Intl, as WebKit words an en-GB date and time.
+  const native = Intl.DateTimeFormat;
+  class Safari extends native {
+    override format(d?: Date | number) {
+      return super.format(d).replace("Sept", "Sep").replace(/, (\d\d:\d\d)$/, " at $1");
+    }
+  }
+  Intl.DateTimeFormat = Safari as typeof Intl.DateTimeFormat;
+  try {
+    const safari = (await import(new URL("../web/format.ts?safari", import.meta.url).href)) as typeof import("../web/format.ts");
+    const september = Date.UTC(2026, 8, 3, 7, 5) / 1000;
+    for (const f of [{ date, dateTime }, safari]) {
+      assert.equal(f.dateTime(september), "3 Sept 2026, 07:05 UTC");
+      assert.equal(f.date(september), "3 Sept 2026");
+      assert.equal(f.dateTime(1e20), "a date out of range");
+    }
+  } finally {
+    Intl.DateTimeFormat = native;
+  }
 });
 
 test("job form: price within the desk's range, a future deadline, and a reviewer that is not the paying wallet", () => {

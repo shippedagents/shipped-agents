@@ -107,7 +107,14 @@ brief is explained under the field. For a screen reader, one polite line says ea
 for a moment, in the build sheet's words: "Engagement: a job", "Brief accepted by the desk", "Brief declined by the
 desk" with the reason, "2 skills chosen", "Skill loaded" with its name, "Terms set", "Terms need a fix", "Signed,
 pending until the hire is recorded", "Payment in" and "Seat active". What the client types is not read back: a field
-cleared and filled again says nothing. The line is `progressOf` and `progressLine` in `web/console.ts`.
+cleared and filled again says nothing. The open step speaks for itself where it changes, its fields, its errors and the
+desk's answer on the brief, and a hire's signing and payment are read in its own progress, so the line leaves those out
+and nothing is said twice. The line is `progressOf` and `progressLine` in `web/console.ts`.
+
+Every step works from the keyboard alone, in the order the page reads, with a visible focus ring that the sticky header
+and the order line never cover (the page scrolls a focused field clear of both). Each field's error is read with the
+field (`aria-describedby`, `aria-invalid`). The wallet prompt is a modal dialog that holds focus until it closes, and
+Escape closes it. With reduced motion the page moves nothing for longer than a frame.
 
 The picture's seed is the draft's id, a random UUID the build takes on its first visit, kept with the build in the
 browser and pinned to the parts kit version of that moment (`figure` in `sa:build:console`). The quote request carries
@@ -188,9 +195,13 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The script is about 1.26 MB minified and 290 KB with brotli; zod (pulled in by `@x402/core`) and viem are the largest
-parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. The agent's drawing adds about 27 KB of
-it (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
+The first load is the script and the stylesheet: 1,070,272 and 41,044 bytes, 263,960 and 7,794 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,112,064 bytes, 272,384 with brotli, and fails the build past it. zod
+(pulled in by `@x402/core`) and viem are the script's largest parts, and `node ops/build-web.ts --audit` lists the
+bytes each package adds. zod re-exports its error messages in some fifty languages; the build answers that re-export
+with English alone, the language the app speaks, which keeps about 190 KB out of the script. The pages are not split
+out of the script: the browser checks the script the page names against its hash, and a page split off into a file of
+its own would load unchecked. The agent's drawing adds about 27 KB of the script (10 KB brotli). The styles are 41 KB (7.7 KB brotli) and the fonts 450 KB (190 KB brotli). The parts kit is 80
 images, 2 MB in all, of which one agent loads about 180 KB (225 KB at most) after `kit/kit.json` (57 KB, 13 KB brotli).
 
 The parts kit lives in `web/kit/`: `kit.json` lists every part with its file, slot, build, sockets, side, silhouette and
@@ -286,11 +297,14 @@ seconds of its five. Background refreshes never open the wallet: they wait for a
 
 The quickest full setup is the test world: anvil, the desk with the till and x402, a wallet injected into the page.
 The flows drive Playwright's Chromium, so install it once with `npx playwright-core install chromium` (add
-`--with-deps` on Linux). Without it every flow is skipped and the command still passes.
+`--with-deps` on Linux). Without it every flow is skipped and the command still passes. `WEB_BROWSER=webkit` or
+`WEB_BROWSER=firefox` runs the same flows in that engine, installed the same way (`npx playwright-core install webkit`);
+CI runs all three.
 
 ```sh
 node ops/build-web.ts
 node --test test/web-browser.test.ts            # the flows, headless
+WEB_BROWSER=webkit node --test test/web-browser.test.ts
 node test/web-screens.ts ../web-screens         # every screen at 1440 and 390 px, with its words
 ```
 
@@ -350,5 +364,13 @@ of the build it serves.
   `index.html` has no inline code and pins its files, the policy forbids inline script, eval and foreign origins, the
   mount serves the right paths with the right headers and leaves the desk's own alone.
 - `test/web-types.test.ts`: `tsc -p web` passes for every file in `web/`.
-- `test/web-browser.test.ts`: the flows in Chromium against the desk on anvil, each hire started from the build sheet.
+- `test/web-browser.test.ts`: the flows in Chromium, WebKit and Firefox against the desk on anvil, each hire started
+  from the build sheet.
+- `test/web-a11y.test.ts`: axe's WCAG 2.2 A and AA rules over the start page, every step of the build sheet for each
+  engagement, each with its problems shown, the wallet prompt, the quote, the task page and Your work, at 1440 and
+  390 px; a job hired with the keyboard alone, each stop with a ring nothing covers, and Tab and Shift+Tab running out
+  of the page; every invalid field described by its error; the build sheet's accessibility tree; and reduced motion.
+- `test/web-phone.test.ts`: every step of the build sheet for each engagement, the wallet prompt, the quote and the task
+  page at 390 by 844 and 360 by 800 px, measured: nothing wider than the screen, every tap target at least 44 by 44 px
+  (a link in running text excepted), the first field above the order line, and the wallet's button on the screen.
   Skipped when Playwright's Chromium is not in the local cache; `playwright-core` 1.65.1 uses Chromium 1255.

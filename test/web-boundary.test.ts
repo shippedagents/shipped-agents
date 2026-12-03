@@ -1,11 +1,11 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { launch } from "./web-world.ts";
+import { launch, MISSING } from "./web-world.ts";
 
 type Browser = NonNullable<Awaited<ReturnType<typeof launch>>>;
 
-/** The error boundary in Chromium around a child that throws while it renders, as a page meets a value it cannot draw. */
+/** The error boundary in the browser around a child that throws while it renders, as a page meets a value it cannot draw. */
 let browser: Browser | null = null;
 let script = "";
 
@@ -34,7 +34,7 @@ after(async () => {
 });
 
 test("a page that throws while it renders shows a plain page with two ways on, and starting again clears only the kept builds", async (t) => {
-  if (!browser) return t.skip("Playwright's Chromium is not in the local cache (npx playwright-core install chromium)");
+  if (!browser) return t.skip(MISSING);
   const context = await browser.newContext();
   try {
     const page = await context.newPage();

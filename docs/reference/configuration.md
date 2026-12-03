@@ -246,6 +246,7 @@ dollars.
 | `SA_FORK_TEST` | Tooling | none | 1 runs the tests on a fork of Robinhood Chain. | tests |
 | `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |
 | `WEB_FAIL_SHOTS` | Tooling | none | A folder where a failing browser test leaves a screenshot of every open page. | tests |
+| `WEB_BROWSER` | Tooling | none | The engine the browser tests run in: chromium, webkit or firefox (npx playwright-core install <engine>). Chromium when unset. | tests |
 | `KIT_LAB` | Tooling | none | The parts kit's own folder (its manifest.json, assemble.js and parts/), which ops/figure-kit.ts rebuilds web/kit/ from and test/figure-kit.test.ts compares the assembler's port with. Without it that test is skipped. | `ops/figure-kit.ts` |
 | `DEPLOY_RPC_URL` | Tooling | none | The RPC ops/deploy-registry.ts deploys the Engagement Registry through. SHIPPED_MAINNET_GO=yes is required on every chain but an anvil node. | `ops/deploy-registry.ts` |
 | `DEPLOYER_KEY` | Tooling, secret | none | The key ops/deploy-registry.ts deploys the Engagement Registry with. | `ops/deploy-registry.ts` |

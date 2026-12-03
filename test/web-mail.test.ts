@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import type { MailProvider } from "../src/email.ts";
 import { openSeat, seatTab } from "./web-flows.ts";
-import { launch, webWorld, type WebWorld } from "./web-world.ts";
+import { launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
 
 /**
  * The seat console on a desk with mail switched on. Mail is on or off for a whole desk, and the browser flows in
@@ -20,7 +20,7 @@ after(async () => {
   world?.stop();
 });
 
-test("seat mail contacts on a desk with mail show the seat's inbox, and one signature allows the addresses typed", { skip: browser ? false : "Playwright's Chromium is not in the local cache (npx playwright-core install chromium)", timeout: 120_000 }, async () => {
+test("seat mail contacts on a desk with mail show the seat's inbox, and one signature allows the addresses typed", { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
   const { seatId } = await openSeat(world, page);
