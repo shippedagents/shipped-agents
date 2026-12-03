@@ -1,5 +1,6 @@
 import { after, before, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -557,3 +558,16 @@ function keystore(key: Hex, passphrase: string) {
   const mac = keccak256(concat([derived.subarray(16, 32), ciphertext])).slice(2);
   return JSON.stringify({ version: 3, id: crypto.randomUUID(), crypto: { cipher: "aes-128-ctr", ciphertext: ciphertext.toString("hex"), cipherparams: { iv: iv.toString("hex") }, kdf: "scrypt", kdfparams: { dklen: 32, salt: salt.toString("hex"), n: 1024, r: 8, p: 1 }, mac } });
 }
+
+test("npm run cli before npm ci says to install, in one line", () => {
+  const empty = mkdtempSync(join(tmpdir(), "sa-no-install-"));
+  try {
+    const run = spawnSync(process.execPath, [join(import.meta.dirname, "..", "ops", "installed.mjs"), empty], { encoding: "utf8" });
+    assert.deepEqual([run.status, run.stderr.trim()], [1, "The checkout's dependencies are not installed. Run npm ci in the checkout first."]);
+    assert.equal(spawnSync(process.execPath, [join(import.meta.dirname, "..", "ops", "installed.mjs")]).status, 0, "a checkout with them installed goes on");
+    const scripts = (JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
+    assert.match(scripts.cli!, /^node ops\/installed\.mjs && /, "the cli script runs the check first");
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});

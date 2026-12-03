@@ -577,7 +577,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     return finish();
   }
   const broken = brokenAt(entries, agentId);
-  add("chain", broken === null, broken ? broken.reason : entries.length ? `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.` : "The ledger has no entries yet.");
+  add("chain", broken === null, broken ? broken.reason : entries.length === 1 ? "The ledger's one entry recomputes to the hash it states." : entries.length ? `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.` : "The ledger has no entries yet.");
   if (broken) return finish();
 
   const headAt = (count: number) => (count === 0 ? zeroHash : entries[count - 1]?.hash);
@@ -727,7 +727,7 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
     return [];
   }
   const broken = skillsBrokenAt(lines, agentId);
-  add("skills_chain", broken === null, broken ? broken.reason : lines.length ? `Every skill line follows from the one before it, from line 0 to line ${lines.length - 1}.` : "No hire has loaded a skill its terms name yet.");
+  add("skills_chain", broken === null, broken ? broken.reason : lines.length === 1 ? "The chain's one skill line recomputes to the hash it states." : lines.length ? `Every skill line follows from the one before it, from line 0 to line ${lines.length - 1}.` : "No hire has loaded a skill its terms name yet.");
   if (broken) return [];
   if (attested) {
     const head = attested.count === 0 ? zeroHash : lines[attested.count - 1]?.hash;

@@ -97,14 +97,15 @@ npm run build:web
 ```
 
 ```text
-web: 27 files in web/dist
-  app.FJC3QPFK.js 1139315 bytes, 257100 brotli
-  styles.G5S4KBOD.css 34941 bytes, 6761 brotli
-  tree sha256 18c07484c0fd91d5c3b10f1b32f1f943d4fe37a50b1943b79974817335b0d2d1
+web: 126 files in web/dist
+  app.IRUMINYT.js 1071611 bytes, 264532 brotli
+  styles.ZUICZRVV.css 41044 bytes, 7794 brotli
+  tree sha256 6d10801ca93a720eadf9b5819bf672ad2961379d96f6aabb723bcec9cf3cf9d0
 ```
 
 The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine, so yours
-differs from the one shown whenever the web app has changed since this page was written.
+differs from the one shown whenever the web app has changed since this page was written, and so do the file count,
+the file names and their sizes.
 
 ## Start the desk
 

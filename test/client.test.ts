@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
+import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
@@ -331,6 +332,18 @@ test("a job already funded on chain is not funded again", async () => {
   await second.client.hireJob(jobOf(second.signer.address), { onProgress: (p) => said.push(p.detail) });
   assert.deepEqual(paid.calls, [], "a job that holds the client's payment and not yet the bond is not funded again");
   assert.equal(said.at(-1), "Job 77 holds your payment. The agent posts its bond next.");
+});
+
+test("a payment the desk refuses for the wallet's balance says so in words, and that the authorization was not used", async () => {
+  const desk = fakeDesk();
+  const refused = { x402Version: 2, error: "invalid_exact_evm_insufficient_balance", resource: { url: "https://desk.test/v1/quotes/x/pay", description: "Shipped Agents", mimeType: "application/json" }, accepts: [] };
+  desk.tamper.intercept = (r) => (r.headers.get("payment-signature") ? Promise.resolve(new Response("{}", { status: 402, headers: { "payment-required": encodePaymentRequiredHeader(refused as never) } })) : null);
+  const { client, signer } = setup({}, desk);
+  await assert.rejects(client.commissionRun(runOf(signer.address), { maxPrice: "5" }), (e: unknown) => {
+    assert.ok(e instanceof DeskRefusal && e.code === "payment_refused", String(e));
+    assert.match(e.message, /^The desk refused the payment: the wallet holds less USDG than the price\. The authorization was not used\. Check the wallet holds [\d.]+ USDG on chain 4663, then pay again\.$/);
+    return true;
+  });
 });
 
 test("commissions a run over x402: the wallet signs only the checked authorization to the till", async () => {

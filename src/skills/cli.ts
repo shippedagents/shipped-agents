@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, writeFileSync, writeSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { hashJson } from "@shippedcalls/sdk";
 import { CLI } from "../cli-name.ts";
 import { plural } from "../plural.ts";
@@ -150,8 +150,14 @@ export async function skillsMain(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const bundle = toBundle(readDir(path));
   const target = out ?? `${result.manifest!.name}-${result.manifest!.version}.skill.json`;
+  // A bundle written into the skill's folder becomes one of its files, and the next check and pack take it in.
+  const within = relative(path, resolve(target));
+  if (within && !within.startsWith("..") && !isAbsolute(within)) {
+    console.error(`${target} is inside the skill's own folder, so the skill would take the bundle in as one of its files. Write it outside, such as with --out ../${basename(target)}.`);
+    return 2;
+  }
+  const bundle = toBundle(readDir(path));
   // Opened without following a link, so nothing put in its place can redirect the write.
   const fd = openFile(target);
   if (fd === null) {

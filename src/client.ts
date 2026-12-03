@@ -149,6 +149,14 @@ export interface ReportResult {
   task: TaskView;
 }
 
+/** The x402 library's refusals a payer can act on, as sentences; any other is named by its code in brackets. */
+const X402_REASONS: Record<string, string> = {
+  invalid_exact_evm_insufficient_balance: "the wallet holds less USDG than the price",
+  invalid_exact_evm_nonce_already_used: "this authorization was used before",
+  invalid_exact_evm_payload_authorization_valid_before: "the authorization expired before it was used",
+  invalid_exact_evm_payload_authorization_valid_after: "the authorization is not valid yet",
+};
+
 const TERMINAL = new Set(["delivered", "paid", "refunded", "ended", "failed"]);
 const STATES: Record<string, string> = {
   paying: "The payment is being settled.",
@@ -558,8 +566,9 @@ export function createClient(options: ClientOptions = {}) {
     if (answer.status === 402) {
       release();
       const why = answer.headers.get("payment-required");
-      const reason = why ? (decodePaymentRequiredHeader(why).error ?? "the payment was refused") : "the payment was refused";
-      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. Check the wallet holds ${formatUsdg(amount)} USDG on chain ${f.chainId}; the authorization was not used.`);
+      const code = why ? decodePaymentRequiredHeader(why).error : undefined;
+      const reason = (code && X402_REASONS[code]) ?? (code ? `the payment was refused (${code})` : "the payment was refused");
+      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. The authorization was not used. Check the wallet holds ${formatUsdg(amount)} USDG on chain ${f.chainId}, then pay again.`);
     }
     const settlement = answer.headers.get("payment-response");
     if (settlement) {
