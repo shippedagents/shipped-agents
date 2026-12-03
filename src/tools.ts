@@ -350,8 +350,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       describe,
       now,
     });
-    if (waiting) throw waiting;
-    if (!bought.res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused };
+    // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
+    const asked = bought.offers.map((o) => `${describe(o)} to ${o.payTo} (scheme ${o.scheme}, network ${o.network}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    if (waiting) throw new ToolError(waiting.code, `${waiting.message} The 402 asked: ${asked.join("; ")}.`);
+    if (!bought.res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
     const res = bought.res;
     let paid: Record<string, unknown> | null = null;
     if (bought.entry) {
@@ -372,6 +374,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
       paid,
       refused: bought.refused,
+      ...(asked.length ? { asked } : {}),
     };
   }
 

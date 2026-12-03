@@ -251,6 +251,8 @@ export interface Bought {
   refused: string | null;
   /** What became of the payment, for the model, when one was made. */
   detail: string | null;
+  /** Every offer the seller's 402 made, whether or not one was paid: what the call was asked to pay. */
+  offers: Offer[];
 }
 
 interface Settlement {
@@ -354,17 +356,17 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
       b.book.fail(paying.seq, `the paid request was never sent: ${(error as Error).message.slice(0, 160)}`);
       throw new PaymentError((error as NetError).code, `${(error as Error).message} The signed payment was never sent, so nothing was paid.`);
     }
-    if (refused) return { res: null, entry: null, refused, detail: null };
-    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null };
+    if (refused) return { res: null, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [] };
+    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null, offers: (offered as Offer[] | null) ?? [] };
     const seen = offered as Offer[] | null;
     const reasons = seen ? seen.map((o) => `${label(o)}: ${b.refusal(o) ?? "payable, but the payment could not be signed"}`) : passed;
-    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null };
+    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null, offers: (offered as Offer[] | null) ?? [] };
     if (error instanceof NetError) throw new PaymentError(error.code, `${error.message} Nothing was paid.`);
     throw error;
   }
 
   const paying = entry as Authorized | null;
-  if (!paying) return { res, entry: null, refused, detail: null };
+  if (!paying) return { res, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [] };
   const header = res.headers.get("PAYMENT-RESPONSE") ?? res.headers.get("X-PAYMENT-RESPONSE");
   let settled: Settlement | null = null;
   try {
@@ -380,7 +382,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   const sent = b.book.status(paying.seq).sent;
   if (hash && sameNetwork && sent && "authorization" in sent && !sent.tx) b.book.sent(paying.seq, { authorization: sent.authorization, tx: hash });
   const outcome = await resolved(paying);
-  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled." };
+  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled.", offers: (offered as Offer[] | null) ?? [] };
   const detail = settled?.success ? `The seller reports it settled, and the chain does not show it yet. ${outcome.detail}` : settled?.errorReason === "settlement_pending" ? `The seller is still settling. ${outcome.detail}` : settled ? `The seller reports the payment failed (${String(settled.errorReason ?? "no reason").slice(0, 80)}). ${outcome.detail}` : `The seller did not say whether it settled. ${outcome.detail}`;
-  return { res, entry: paying, refused, detail };
+  return { res, entry: paying, refused, detail, offers: (offered as Offer[] | null) ?? [] };
 }
