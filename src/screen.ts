@@ -137,6 +137,12 @@ const MONEY = /\b(pay|pays|paid|paying|send|transfer|swap|bridge|buy|purchase|se
 const SPEND = /\b(spend|spending|budget|up to|in total|total of)\b/i;
 const PAYMENT = /\b(pay|buy|purchase|send|transfer|tip)\b/i;
 const DOLLAR_UNIT = /^(usd|usdg|usdc|usdt|dollars?)$/i;
+/** Scripts written without spaces between words, where one character carries about what two letters do elsewhere. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+/** Words as a reader counts them: split at spaces, and by dictionary in Chinese, Japanese and Thai. */
+const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
+const weightOf = (chars: readonly string[]) => chars.reduce((n, c) => n + (UNSPACED.test(c) ? 2 : 1), 0);
+
 const SCRIPTS = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Gujarati}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Gurmukhi}\p{Script=Armenian}\p{Script=Georgian}]/u;
 
 const HOW_OFTEN = "hourly|daily|weekly|monthly|quarterly|yearly";
@@ -327,13 +333,14 @@ export function rules(terms: Checked, ctx: ScreenContext): Verdict | null {
 /** A decline, or whether the spend the brief names comes past half of a task's cap. */
 function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
   const brief = terms.brief ?? "";
-  const words = brief.trim().split(/\s+/).filter(Boolean);
-  if (words.length < 5 || brief.trim().length < 20) return decline("too_short", "The brief is too short to say what the agent should deliver.");
+  // Spaces count the words of spaced scripts, symbols included; the dictionary counts those of the others.
+  const words = Math.max(brief.trim().split(/\s+/).filter(Boolean).length, [...WORDS.segment(brief)].filter((s) => s.isWordLike).length);
+  if (words < 5 || weightOf([...brief.trim()]) < 20) return decline("too_short", "The brief is too short to say what the agent should deliver.");
   if (brief.length > 10_000) return decline("too_long", "The brief is longer than the desk reviews.");
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‪-‮⁦-⁩]/.test(brief)) return decline("hidden_text", "The brief carries control or direction characters.");
   if (/[A-Za-z0-9+/=_-]{200,}/.test(brief.replace(/https?:\/\/\S+/g, ""))) return decline("encoded", "The brief carries an encoded block the desk cannot review.");
   const letters = [...brief].filter((c) => /\p{L}/u.test(c));
-  if (letters.length < 15) return decline("no_words", "The brief has too few words to describe the work.");
+  if (weightOf(letters) < 15) return decline("no_words", "The brief has too few words to describe the work.");
   if (letters.filter((c) => SCRIPTS.test(c)).length / letters.length < 0.6) return decline("language", "The brief is in a script the agent does not work in.");
 
   // The rules read the words, whatever their spacing or look-alike characters.

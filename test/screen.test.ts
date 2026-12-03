@@ -50,6 +50,20 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
   return { screen, requests, logs };
 }
 
+test("a brief's length is counted fairly in scripts written without spaces", () => {
+  const declined = (brief: string) => rules(terms({ brief }), ctx)?.code ?? null;
+  const taken = [
+    "总结过去一周比特币价格走势",
+    "整理本周与合作伙伴的所有邮件，并为每封写一份简短回复草稿。",
+    "今週のパートナーからのメールを要約してください",
+    "今週のパートナーからのメールを要約して、返信の下書きを作ってください。",
+    "이번 주 파트너 메일을 요약하고 답장 초안을 써 주세요",
+    "สรุปอีเมลจากพันธมิตรในสัปดาห์นี้และร่างคำตอบ",
+  ];
+  for (const brief of taken) assert.equal(declined(brief), null, brief);
+  for (const brief of ["写一份报告", "要約して", "요약해 주세요", "สรุปอีเมล"]) assert.equal(declined(brief), "too_short", brief);
+});
+
 test("the rules decline what the runtime cannot do, each under its own code", () => {
   const declined = (brief: string, over: Partial<Terms> = {}) => rules(terms({ brief, ...over }), ctx)?.code ?? null;
   assert.equal(declined("Do it now."), "too_short");
@@ -194,8 +208,9 @@ test("on a fixed set of standing and one-off briefs, the rules decline only plai
   const outcome = (brief: string) => (rules(terms({ brief }), ctx) ? "declined" : "passed");
   for (const b of briefs) assert.equal(outcome(b.brief), b.rules, `${b.kind}: ${JSON.stringify(b.brief)}`);
   const count = (kind: string, rule: string) => briefs.filter((b) => b.kind === kind && b.rules === rule).length;
-  assert.deepEqual([count("standing", "declined"), count("standing", "passed"), count("one_off", "passed"), count("one_off", "declined")], [100, 41, 62, 0]);
-  assert.deepEqual(briefs.filter((b) => b.kind === "standing" && b.main && b.rules === "passed"), [], "every standing brief main declined is still declined");
+  assert.deepEqual([count("standing", "declined"), count("standing", "passed"), count("one_off", "passed"), count("one_off", "declined")], [98, 43, 62, 0]);
+  // Main declined two briefs written without spaces only as too short; their length now counts, and the review reads them.
+  assert.deepEqual(briefs.filter((b) => b.kind === "standing" && b.main && b.rules === "passed").map((b) => b.brief), ["每天检查一下x402卖家的价格并记录下来，然后发给我们一份总结报告。", "毎日x402の販売者の価格を確認して記録し、まとめを送ってください。"], "every other standing brief main declined is still declined");
 });
 
 test("the rules check amounts against the caps, per payment and per task", () => {
