@@ -55,3 +55,9 @@ test("what readers see describes the product, not how the repository got here", 
 test("the jobs MCP reference states the dry run its write tools share once", () => {
   assert.equal(readFileSync(join(DOCS, "reference", "jobs-mcp.md"), "utf8").split(DRY_RUN).length - 1, 1);
 });
+
+test("each row of the troubleshooting page gives a cause and an action a reader takes in at a glance", () => {
+  const rows = readFileSync(join(DOCS, "hire", "troubleshooting.md"), "utf8").split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| ---"));
+  const long = rows.flatMap((row) => row.split(" | ").slice(1).filter((cell) => cell.split(/\s+/).length > 80).map((cell) => cell.slice(0, 60)));
+  assert.deepEqual(long, []);
+});
