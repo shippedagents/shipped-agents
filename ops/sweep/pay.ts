@@ -1,0 +1,216 @@
+// The sweep's second phase: the desk's agent pays real sellers on Base from the sweep's own wallet. The caps live at
+// the key, below the desk and the x402 library, so no path through either can sign past them: USDC on Base only, by
+// the exact scheme's transfer authorization only, at most 0.10 a call and 3 in total across the sweep, and only to a
+// payee and amount a 402 from the product's own site named. Every signature goes into a ledger before it exists, and
+// the ledger takes each payment's transaction from the chain.
+import { existsSync, readFileSync } from "node:fs";
+import { decodePaymentRequiredHeader } from "@x402/core/http";
+import { getDomain } from "tldts";
+import { formatUnits, getAddress, isAddress, parseAbi, parseAbiItem, type Address, type Hash, type PublicClient } from "viem";
+import type { PrivateKeyAccount } from "viem/accounts";
+import { BASE, USDC_BASE } from "../../src/chains.ts";
+import type { Keystore } from "../../src/keystore.ts";
+import type { Net } from "../../src/net.ts";
+import { writeAtomic } from "../../src/seal.ts";
+
+/** In USDC's smallest unit, six decimals. */
+export const PAY_CAPS = { perCall: 100_000n, total: 3_000_000n };
+/** The longest a signed authorization stays valid, so one that was never used stops counting soon after. */
+export const PAY_WINDOW_SECONDS = 900;
+const USDC_DOMAIN = { name: "USD Coin", version: "2" };
+const BASE_NETWORK = `eip155:${BASE}`;
+
+export class PayRefused extends Error {
+  readonly code = "sweep_pay_refused";
+}
+
+const usdc = (units: bigint) => `${formatUnits(units, 6)} USDC`;
+
+export interface Paid {
+  at: string;
+  product: string;
+  model: string;
+  /** The request whose 402 named the payee. */
+  url: string;
+  payee: Address;
+  amount: string;
+  nonce: Hash;
+  validBefore: number;
+  /** Base's block when the run began: the payment's transaction, if any, comes in a later one. */
+  block: string;
+  /** signed: the signature exists and counts; settled: the chain used it; unused: it expired and the chain never did. */
+  status: "signed" | "settled" | "unused";
+  tx: Hash | null;
+}
+
+/** The ledger of every payment the sweep's wallet signed, one JSON line each, kept beside the wallet. */
+export function payLedger(file: string) {
+  const entries = (): Paid[] =>
+    existsSync(file)
+      ? readFileSync(file, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Paid)
+      : [];
+  const write = (all: Paid[]) => writeAtomic(file, Buffer.from(all.map((e) => `${JSON.stringify(e)}\n`).join("")), 0o600);
+  return {
+    file,
+    entries,
+    /** Everything signed that the chain has not shown to be unused: a signature counts from the moment it exists. */
+    committed: () => entries().filter((e) => e.status !== "unused").reduce((sum, e) => sum + BigInt(e.amount), 0n),
+    add: (entry: Paid) => write([...entries(), entry]),
+    update: (nonce: Hash, patch: Partial<Paid>) => write(entries().map((e) => (e.nonce === nonce ? { ...e, ...patch } : e))),
+  };
+}
+export type PayLedger = ReturnType<typeof payLedger>;
+
+export interface Named {
+  url: string;
+  scheme: string;
+  network: string;
+  asset: string;
+  amount: string;
+  payTo: string;
+}
+
+const siteOf = (url: string) => {
+  const { hostname } = new URL(url);
+  return getDomain(hostname, { allowPrivateDomains: true }) ?? hostname;
+};
+
+/**
+ * The terms the product's own 402s named, read off the agent's requests as they come back. A 402 from any other site
+ * names nothing the sweep's wallet will pay.
+ */
+export function termsSeen(productUrls: string[]) {
+  const sites = new Set(productUrls.map(siteOf));
+  const named: Named[] = [];
+  const note = (url: string, res: Response) => {
+    if (res.status !== 402 || !sites.has(siteOf(url))) return;
+    const header = res.headers.get("PAYMENT-REQUIRED");
+    if (!header) return;
+    try {
+      const accepts = (decodePaymentRequiredHeader(header) as unknown as { accepts?: Record<string, unknown>[] }).accepts ?? [];
+      for (const o of accepts) named.push({ url, scheme: String(o.scheme), network: String(o.network), asset: String(o.asset), amount: String(o.amount), payTo: String(o.payTo) });
+    } catch {
+      // Terms that do not decode name nothing.
+    }
+  };
+  const watch = (net: () => Net) => () => {
+    const inner = net();
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const res = await inner.fetch(input, init);
+      note(input instanceof Request ? input.url : String(input), res);
+      return res;
+    }) as typeof globalThis.fetch;
+    return { ...inner, fetch };
+  };
+  return { named, note, watch };
+}
+export type Terms = ReturnType<typeof termsSeen>;
+
+interface Typed {
+  domain?: { name?: unknown; version?: unknown; chainId?: unknown; verifyingContract?: unknown };
+  primaryType?: unknown;
+  message?: Record<string, unknown>;
+}
+
+/**
+ * The sweep's wallet as the desk's agent holds it. It signs the exact scheme's USDC transfer authorization on Base
+ * within the caps, recording it first, and transactions on the fork the desk runs on, which never reach a public chain.
+ * Anything else it refuses: raw hashes, messages, delegations, other typed data, and any transaction on Base.
+ */
+export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, homeChainId, fromBlock, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; homeChainId: number; fromBlock: bigint; now?: () => number }): PrivateKeyAccount {
+  const refuse = (why: string): never => {
+    throw new PayRefused(`The sweep's wallet refused to sign: ${why}.`);
+  };
+  const whole = (value: unknown) => (typeof value === "bigint" ? value : /^\d+$/.test(String(value)) ? BigInt(String(value)) : refuse("an amount in it is not a whole number"));
+  const address = (value: unknown) => (isAddress(String(value)) ? getAddress(String(value)) : refuse("an address in it is not one"));
+
+  async function signTypedData(typed: Typed) {
+    if (typed.primaryType !== "TransferWithAuthorization") refuse("it signs only the exact scheme's transfer authorization");
+    const d = typed.domain ?? {};
+    const m = typed.message ?? {};
+    if (Number(d.chainId) !== BASE) refuse("it pays on Base only");
+    if (address(d.verifyingContract) !== USDC_BASE || d.name !== USDC_DOMAIN.name || d.version !== USDC_DOMAIN.version) refuse("it pays in Base's USDC only");
+    if (address(m.from) !== account.address) refuse("it moves money from another wallet");
+    const to = address(m.to);
+    const value = whole(m.value);
+    if (value > caps.perCall) refuse(`${usdc(value)} is more than the ${usdc(caps.perCall)} a call may pay`);
+    const at = now();
+    const before = whole(m.validBefore);
+    if (before > BigInt(at + PAY_WINDOW_SECONDS)) refuse(`it would stay valid past ${PAY_WINDOW_SECONDS} s`);
+    if (typeof m.nonce !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(m.nonce)) refuse("its nonce is not 32 bytes");
+    const asked = terms.named.find((o) => o.scheme === "exact" && o.network === BASE_NETWORK && isAddress(o.asset) && getAddress(o.asset) === USDC_BASE && isAddress(o.payTo) && getAddress(o.payTo) === to && o.amount === value.toString());
+    if (!asked) refuse(`no 402 from the product's own site asked for ${usdc(value)} to ${to} by the exact scheme`);
+    const committed = ledger.committed();
+    if (committed + value > caps.total) refuse(`it would take what the sweep has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} total`);
+    if (ledger.entries().some((e) => e.nonce === m.nonce)) refuse("its nonce was signed for before");
+    ledger.add({ at: new Date(at * 1000).toISOString(), product, model, url: asked!.url, payee: to, amount: value.toString(), nonce: m.nonce as Hash, validBefore: Number(before), block: fromBlock.toString(), status: "signed", tx: null });
+    return account.signTypedData(typed as never);
+  }
+
+  return {
+    ...account,
+    sign: async () => refuse("it signs no raw hashes"),
+    signAuthorization: async () => refuse("it signs no delegations"),
+    signMessage: async () => refuse("it signs no messages"),
+    signTransaction: (async (transaction: { chainId?: number }, options?: never) => {
+      if (transaction.chainId !== homeChainId) refuse(`it sends transactions only on the fork of chain ${homeChainId}, and this one is for chain ${String(transaction.chainId)}`);
+      return account.signTransaction(transaction as never, options);
+    }) as PrivateKeyAccount["signTransaction"],
+    signTypedData: signTypedData as PrivateKeyAccount["signTypedData"],
+  };
+}
+
+/**
+ * The desk's key store, with the first agent key it makes being the sweep's wallet instead. Nothing of that wallet is
+ * written to the desk's data; every other key is the store's own.
+ */
+export function withWallet(keys: Keystore, wallet: PrivateKeyAccount): Keystore {
+  let name: string | null = null;
+  return {
+    ...keys,
+    create(key: string) {
+      if (name !== null || !key.startsWith("agent-") || keys.has(key)) return keys.create(key);
+      name = key;
+      return wallet;
+    },
+    has: (key: string) => key === name || keys.has(key),
+    load: (key: string) => (key === name ? wallet : keys.load(key)),
+    loadOrCreate: (key: string) => (key === name ? wallet : keys.loadOrCreate(key)),
+    list: () => [...keys.list(), ...(name ? [name] : [])].sort(),
+    retire(key: string) {
+      if (key === name) throw new Error("The sweep's wallet is not the desk's to retire.");
+      return keys.retire(key);
+    },
+  };
+}
+
+const AUTHORIZATION_USED = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
+const AUTHORIZATION_STATE = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
+
+/** Blocks searched for a payment's transaction: its authorization expires within 900 s, 450 of Base's blocks. */
+const SETTLE_SPAN = 2_000n;
+
+/**
+ * What became of each signed payment, from Base itself: the transaction that used its authorization, or, once it has
+ * expired with the chain never using it, unused, when it stops counting against the total.
+ */
+export async function settle(ledger: PayLedger, reads: Pick<PublicClient, "getLogs" | "readContract" | "getBlockNumber">, payer: Address, now = Math.floor(Date.now() / 1000)): Promise<Paid[]> {
+  const head = await reads.getBlockNumber();
+  for (const entry of ledger.entries().filter((e) => e.status === "signed")) {
+    // The block was read before the payment was signed, so its transaction can only come after it.
+    const from = BigInt(entry.block) + 1n;
+    const to = from + SETTLE_SPAN < head ? from + SETTLE_SPAN : head;
+    const [used] = await reads.getLogs({ address: USDC_BASE, event: AUTHORIZATION_USED, args: { authorizer: payer, nonce: entry.nonce }, fromBlock: from, toBlock: to });
+    if (used) {
+      ledger.update(entry.nonce, { status: "settled", tx: used.transactionHash });
+      continue;
+    }
+    if (entry.validBefore >= now) continue;
+    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce] });
+    ledger.update(entry.nonce, spent ? { status: "settled" } : { status: "unused" });
+  }
+  return ledger.entries();
+}

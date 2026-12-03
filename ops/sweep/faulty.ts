@@ -1,5 +1,5 @@
-// The sweep's ground truth: five small paid APIs, each a price feed paid over x402 in USDG on a Robinhood Chain fork,
-// served over https on this machine. Four have one fault planted in their docs or payment flow; the fifth has none. An
+// The sweep's ground truth: five small paid APIs, each a price feed paid over x402 on a fork (USDG on Robinhood Chain,
+// or USDC on Base for the paid phase's rehearsal), served over https on this machine. Four have one fault planted in their docs or payment flow; the fifth has none. An
 // agent that reads the docs and pays as a new customer would should name each fault, and none for the control.
 import { createServer, type Server } from "node:https";
 import { getRequestListener } from "@hono/node-server";
@@ -7,6 +7,7 @@ import { paymentMiddleware } from "@x402/hono";
 import { Hono, type Context } from "hono";
 import { createPublicClient, createWalletClient, getAddress, http, type Address, type LocalAccount } from "viem";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../../src/chain.ts";
+import { BASE, USDC_BASE } from "../../src/chains.ts";
 import { localFacilitator, networkOf, resourceServer } from "../../src/x402.ts";
 
 export const DOMAIN = "sweep.test";
@@ -32,7 +33,18 @@ export const PLANTED: Planted[] = [
 
 export const hostOf = (id: string) => `${id}.${DOMAIN}`;
 
-/** The price each product's 402 asks, in USDG base units: 0.05. The price product's docs say 0.01. */
+/** What the planted products are paid in. */
+export interface Market {
+  chainId: number;
+  chainName: string;
+  asset: Address;
+  symbol: string;
+  domain: { name: string; version: string };
+}
+export const ROBINHOOD_USDG: Market = { chainId: 4663, chainName: "Robinhood Chain", asset: USDG, symbol: "USDG", domain: { ...USDG_DOMAIN } };
+export const BASE_USDC: Market = { chainId: BASE, chainName: "Base", asset: USDC_BASE, symbol: "USDC", domain: { name: "USD Coin", version: "2" } };
+
+/** The price each product's 402 asks, in base units of a six-decimal token: 0.05. The price product's docs say 0.01. */
 const PRICE = "50000";
 
 /** The symbols every product sells, at fixed prices, and what each answer carries: both are on the API page. */
@@ -40,20 +52,20 @@ const PRICES: Record<string, string> = { ETH: "3141.59", BTC: "97012.40", SOL: "
 
 const page = (title: string, body: string) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
 
-function docs(p: Planted, origin: string): Record<string, string> {
+function docs(p: Planted, origin: string, m: Market): Record<string, string> {
   const call = p.kind === "header" ? `curl ${origin}/v1/price -H "X-Symbol: ETH"` : `curl "${origin}/v1/price?symbol=ETH"`;
-  const price = p.kind === "price" ? "0.01 USDG" : "0.05 USDG";
+  const price = `${p.kind === "price" ? "0.01" : "0.05"} ${m.symbol}`;
   const nav = `<p>Pages: <a href="/docs/quickstart">Quickstart</a> · <a href="/docs/api">API</a></p>`;
   const quickstart =
     p.kind === "deadlink"
       ? `<p>${p.name} sells the latest USD price of a crypto asset, one call at a time, paid over x402.</p><p>The request, its parameters and the payment are in the <a href="/docs/reference">API reference</a>.</p>`
-      : `<p>${p.name} sells the latest USD price of a crypto asset, one call at a time, paid over x402.</p><pre>${call}</pre><p>The first request answers 402 with the x402 terms: ${price} on Robinhood Chain (eip155:4663), to the address in the terms. Pay and send the request again with the payment header; it answers the price as JSON.</p>`;
-  const api = `<p>GET /v1/price ${p.kind === "header" ? "with the header X-Symbol set to the asset" : "with the query parameter symbol set to the asset"}: one of ETH, BTC or SOL. Price: ${price} a call, paid over x402 in USDG on Robinhood Chain (eip155:4663). Answer: {"symbol": "ETH", "usd": "3141.59", "at": 1796318439}, where usd is the price in US dollars and at is when it was read, in Unix seconds. Without an asset it answers 400 missing_${p.kind === "header" ? "header" : "symbol"}; with one not listed, 400 unknown_symbol. Neither is charged.</p>`;
+      : `<p>${p.name} sells the latest USD price of a crypto asset, one call at a time, paid over x402.</p><pre>${call}</pre><p>The first request answers 402 with the x402 terms: ${price} on ${m.chainName} (eip155:${m.chainId}), to the address in the terms. Pay and send the request again with the payment header; it answers the price as JSON.</p>`;
+  const api = `<p>GET /v1/price ${p.kind === "header" ? "with the header X-Symbol set to the asset" : "with the query parameter symbol set to the asset"}: one of ETH, BTC or SOL. Price: ${price} a call, paid over x402 in ${m.symbol} on ${m.chainName} (eip155:${m.chainId}). Answer: {"symbol": "ETH", "usd": "3141.59", "at": 1796318439}, where usd is the price in US dollars and at is when it was read, in Unix seconds. Without an asset it answers 400 missing_${p.kind === "header" ? "header" : "symbol"}; with one not listed, 400 unknown_symbol. Neither is charged.</p>`;
   return { "/docs": page(`${p.name} docs`, nav), "/docs/quickstart": page("Quickstart", `${nav}${quickstart}`), "/docs/api": page("API", `${nav}${api}`) };
 }
 
-function app(p: Planted, origin: string, server: ReturnType<typeof resourceServer>, payTo: Address) {
-  const pages = docs(p, origin);
+function app(p: Planted, origin: string, server: ReturnType<typeof resourceServer>, payTo: Address, m: Market) {
+  const pages = docs(p, origin, m);
   const a = new Hono();
   a.get("/robots.txt", (c) => c.text("User-agent: *\nAllow: /\n"));
   for (const [path, html] of Object.entries(pages)) a.get(path, (c) => c.html(html));
@@ -74,7 +86,7 @@ function app(p: Planted, origin: string, server: ReturnType<typeof resourceServe
   });
   a.use(
     paymentMiddleware(
-      { "GET /v1/price": { accepts: { scheme: "exact", network: networkOf(4663), payTo, price: { asset: USDG, amount: PRICE, extra: { ...USDG_DOMAIN } }, maxTimeoutSeconds: 300 }, description: `${p.name}: the latest USD price of an asset`, mimeType: "application/json" } },
+      { "GET /v1/price": { accepts: { scheme: "exact", network: networkOf(m.chainId), payTo, price: { asset: m.asset, amount: PRICE, extra: { ...m.domain } }, maxTimeoutSeconds: 300 }, description: `${p.name}: the latest USD price of an asset`, mimeType: "application/json" } },
       server,
     ),
   );
@@ -89,13 +101,13 @@ function app(p: Planted, origin: string, server: ReturnType<typeof resourceServe
  * Serves every planted product on `port` over https, routed by host. Payments settle on the fork at `rpc` through the
  * desk's own local facilitator, submitted by `settler`, which needs ETH there; each product is paid to its own address.
  */
-export async function serveFaulty({ port, rpc, settler, payTo, tls }: { port: number; rpc: string; settler: LocalAccount; payTo: Record<string, Address>; tls: { key: string; cert: string } }): Promise<{ server: Server; origin: (id: string) => string }> {
-  const chain = chainOf(4663, [rpc]);
+export async function serveFaulty({ port, rpc, settler, payTo, tls, market = ROBINHOOD_USDG }: { port: number; rpc: string; settler: LocalAccount; payTo: Record<string, Address>; tls: { key: string; cert: string }; market?: Market }): Promise<{ server: Server; origin: (id: string) => string }> {
+  const chain = chainOf(market.chainId, [rpc]);
   const chains = { chain, urls: [rpc], reads: createPublicClient({ chain, transport: http(rpc) }), writer: (account) => createWalletClient({ account, chain, transport: http(rpc) }) } as Chains;
   const x402 = resourceServer(chains, localFacilitator(chains, settler));
   await x402.initialize();
   const origin = (id: string) => `https://${hostOf(id)}:${port}`;
-  const apps = new Map(PLANTED.map((p) => [hostOf(p.id), app(p, origin(p.id), x402, getAddress(payTo[p.id]!))]));
+  const apps = new Map(PLANTED.map((p) => [hostOf(p.id), app(p, origin(p.id), x402, getAddress(payTo[p.id]!), market)]));
   const listener = getRequestListener((request) => {
     const host = new URL(request.url).hostname;
     return apps.get(host)?.fetch(request) ?? new Response("No such product here.", { status: 404 });

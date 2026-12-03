@@ -1,0 +1,220 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { decodePaymentRequiredHeader, encodePaymentRequiredHeader } from "@x402/core/http";
+import { getAddress, verifyTypedData, type Address, type Hash } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { USDG } from "../src/chain.ts";
+import { USDC_BASE } from "../src/chains.ts";
+import { keystore } from "../src/keystore.ts";
+import { sealer } from "../src/seal.ts";
+import { certificates, payCaps, payModeOf, sweepNet } from "../ops/sweep.ts";
+import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
+import { freePort } from "./anvil.ts";
+import { payingAccount, payLedger, settle, termsSeen, withWallet, type Paid } from "../ops/sweep/pay.ts";
+
+const dirs: string[] = [];
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+const scratch = () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-sweep-pay-"));
+  dirs.push(dir);
+  return dir;
+};
+
+const NOW = 1_800_000_000;
+const PAYEE = getAddress("0x1111111111111111111111111111111111111111");
+const API = "https://api.seller.example/v1/quote";
+
+const nonce = () => `0x${randomBytes(32).toString("hex")}` as Hash;
+
+/** A 402 as a seller answers it, with the terms in the header. */
+function answer402(accepts: Record<string, unknown>[]) {
+  const header = encodePaymentRequiredHeader({ x402Version: 2, resource: { url: API, description: "", mimeType: "application/json" }, accepts } as never);
+  return new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": header } });
+}
+const offer = (amount: string, over: Record<string, unknown> = {}) => ({ scheme: "exact", network: "eip155:8453", asset: USDC_BASE, amount, payTo: PAYEE, maxTimeoutSeconds: 300, extra: { name: "USD Coin", version: "2" }, ...over });
+
+const TYPES = {
+  TransferWithAuthorization: [
+    { name: "from", type: "address" },
+    { name: "to", type: "address" },
+    { name: "value", type: "uint256" },
+    { name: "validAfter", type: "uint256" },
+    { name: "validBefore", type: "uint256" },
+    { name: "nonce", type: "bytes32" },
+  ],
+};
+const transfer = (from: Address, value: bigint, over: { to?: Address; chainId?: number; token?: Address; validBefore?: number; nonce?: Hash; primaryType?: string } = {}) => ({
+  domain: { name: "USD Coin", version: "2", chainId: over.chainId ?? 8453, verifyingContract: over.token ?? USDC_BASE },
+  types: TYPES,
+  primaryType: over.primaryType ?? "TransferWithAuthorization",
+  message: { from, to: over.to ?? PAYEE, value, validAfter: 0n, validBefore: BigInt(over.validBefore ?? NOW + 600), nonce: over.nonce ?? nonce() },
+});
+
+function setup(seen: Record<string, unknown>[] = [offer("100000")], earlier: Partial<Paid>[] = []) {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const ledger = payLedger(join(scratch(), "ledger.jsonl"));
+  for (const e of earlier) ledger.add({ at: "2026-12-03T00:00:00.000Z", product: "earlier", model: "m", url: API, payee: PAYEE, amount: "100000", nonce: nonce(), validBefore: NOW - 1000, block: "1", status: "settled", tx: null, ...e });
+  const terms = termsSeen(["https://docs.seller.example/start"]);
+  terms.note(API, answer402(seen));
+  const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 42n, now: () => NOW });
+  const sign = (value: bigint, over: Parameters<typeof transfer>[2] = {}) => account.signTypedData(transfer(wallet.address, value, over) as never);
+  return { wallet, ledger, terms, account, sign };
+}
+
+test("the sweep's wallet pays what the product's own 402 asked, records it before signing, and never more than 0.10 a call", async () => {
+  const { wallet, ledger, sign } = setup([offer("100000"), offer("100001")]);
+  const typed = transfer(wallet.address, 100_000n);
+  const signature = await sign(100_000n, { nonce: typed.message.nonce });
+  assert.ok(await verifyTypedData({ ...typed, address: wallet.address, signature } as never));
+  const [entry] = ledger.entries();
+  assert.deepEqual([entry!.product, entry!.url, entry!.payee, entry!.amount, entry!.nonce, entry!.block, entry!.status, entry!.tx], ["seller", API, PAYEE, "100000", typed.message.nonce, "42", "signed", null]);
+  // The 402 asked 0.100001 too: the seller asking is not enough past the call's cap.
+  await assert.rejects(sign(100_001n), /0\.100001 USDC is more than the 0\.1 USDC a call may pay/);
+  assert.equal(ledger.entries().length, 1);
+});
+
+test("the sweep's wallet stops at 3 USDC in total, counting every signature until the chain shows it unused", async () => {
+  const { ledger, sign } = setup([offer("100000"), offer("10000")], [...Array.from({ length: 29 }, () => ({})), { status: "unused" as const }]);
+  assert.equal(ledger.committed(), 2_900_000n);
+  await sign(100_000n);
+  assert.equal(ledger.committed(), 3_000_000n);
+  await assert.rejects(sign(10_000n), /past the 3 USDC total/);
+  ledger.update(ledger.entries()[0]!.nonce, { status: "unused" });
+  await sign(10_000n);
+  assert.equal(ledger.committed(), 2_910_000n);
+});
+
+test("the sweep's wallet signs only the exact scheme's transfer authorization", async () => {
+  const upto = setup([offer("50000", { scheme: "upto" })]);
+  await assert.rejects(upto.sign(50_000n), /no 402 from the product's own site asked for 0\.05 USDC to 0x1111111111111111111111111111111111111111 by the exact scheme/);
+  const { sign } = setup();
+  await assert.rejects(sign(100_000n, { primaryType: "PermitWitnessTransferFrom" }), /signs only the exact scheme's transfer authorization/);
+  await assert.rejects(sign(100_000n, { primaryType: "ReceiveWithAuthorization" }), /signs only the exact scheme's transfer authorization/);
+  assert.equal(upto.ledger.entries().length, 0);
+});
+
+test("the sweep's wallet pays only the payee and amount a 402 from the product's own site named", async () => {
+  const { sign, terms, ledger } = setup([offer("50000")]);
+  await assert.rejects(sign(50_000n, { to: getAddress("0x2222222222222222222222222222222222222222") }), /no 402 from the product's own site asked for 0\.05 USDC to 0x2222/);
+  await assert.rejects(sign(40_000n), /no 402 from the product's own site asked for 0\.04 USDC/);
+  // Another site's 402 names nothing, even when it is the one the agent is asked to pay.
+  const other = getAddress("0x3333333333333333333333333333333333333333");
+  terms.note("https://elsewhere.example/v1/pay", answer402([offer("50000", { payTo: other })]));
+  await assert.rejects(sign(50_000n, { to: other }), /no 402 from the product's own site/);
+  // A 402 on another network or token names nothing on Base's USDC.
+  terms.note(API, answer402([offer("50000", { payTo: other, network: "eip155:4663" }), offer("50000", { payTo: other, asset: USDG })]));
+  await assert.rejects(sign(50_000n, { to: other }), /no 402 from the product's own site/);
+  assert.equal(ledger.entries().length, 0);
+  await sign(50_000n);
+  assert.equal(ledger.entries().length, 1);
+});
+
+test("the sweep's wallet pays in Base's USDC from itself only, briefly valid, each nonce once", async () => {
+  const { sign } = setup();
+  await assert.rejects(sign(100_000n, { chainId: 4663 }), /it pays on Base only/);
+  await assert.rejects(sign(100_000n, { token: USDG }), /it pays in Base's USDC only/);
+  await assert.rejects(setup().account.signTypedData(transfer(privateKeyToAccount(generatePrivateKey()).address, 100_000n) as never), /it moves money from another wallet/);
+  await assert.rejects(sign(100_000n, { validBefore: NOW + 3_600 }), /it would stay valid past 900 s/);
+  const once = nonce();
+  await sign(100_000n, { nonce: once });
+  await assert.rejects(sign(100_000n, { nonce: once }), /its nonce was signed for before/);
+});
+
+test("the sweep's wallet sends no transaction on Base and signs no message, hash or delegation; the fork's own chain it signs on", async () => {
+  const { account } = setup();
+  const tx = { to: PAYEE, value: 1n, gas: 21_000n, maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, nonce: 0, type: "eip1559" as const };
+  await assert.rejects(account.signTransaction({ ...tx, chainId: 8453 }), /sends transactions only on the fork of chain 4663, and this one is for chain 8453/);
+  assert.match(await account.signTransaction({ ...tx, chainId: 4663 }), /^0x02/);
+  await assert.rejects(account.signMessage({ message: "hello" }), /signs no messages/);
+  await assert.rejects(account.sign!({ hash: nonce() }), /signs no raw hashes/);
+  await assert.rejects(account.signAuthorization!({ address: PAYEE, chainId: 8453, nonce: 0 }), /signs no delegations/);
+});
+
+test("only a 402 from the product's own site names terms, read through the desk's guard as the agent's requests come back", async () => {
+  const terms = termsSeen(["https://docs.seller.example/start", "https://seller.example/v1/quote"]);
+  terms.note("https://api.seller.example/v1/quote", answer402([offer("1000")]));
+  terms.note("https://seller.example.evil.example/v1/quote", answer402([offer("2000")]));
+  terms.note("https://api.seller.example/v1/free", new Response("{}", { status: 200 }));
+  terms.note("https://api.seller.example/v1/odd", new Response("{}", { status: 402 }));
+  terms.note("https://api.seller.example/v1/broken", new Response("{}", { status: 402, headers: { "PAYMENT-REQUIRED": "not terms" } }));
+  assert.deepEqual(terms.named.map((n) => n.amount), ["1000"]);
+  const net = terms.watch(() => ({ fetch: (async () => answer402([offer("3000")])) as typeof fetch }) as never)();
+  await net.fetch(new Request("https://seller.example/v1/other"));
+  assert.deepEqual(terms.named.map((n) => [n.url, n.amount]), [["https://api.seller.example/v1/quote", "1000"], ["https://seller.example/v1/other", "3000"]]);
+});
+
+test("the desk's first agent key is the sweep's wallet, none of it is written to the desk's data, and every other key is the store's", () => {
+  const dir = scratch();
+  const store = keystore(dir, sealer(randomBytes(32)));
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const keys = withWallet(store, wallet);
+  assert.equal(keys.create("desk-x").address === wallet.address, false);
+  const agent = keys.create("agent-1");
+  assert.equal(agent, wallet);
+  assert.equal(keys.load("agent-1"), wallet);
+  assert.equal(keys.has("agent-1"), true);
+  assert.deepEqual(readdirSync(join(dir, "keys")).filter((f) => f.startsWith("agent-1")), []);
+  const second = keys.create("agent-2");
+  assert.notEqual(second.address, wallet.address);
+  assert.ok(existsSync(join(dir, "keys", "agent-2.sealed")));
+  assert.deepEqual(keys.list(), ["agent-1", "agent-2", "desk-x"]);
+  assert.throws(() => keys.retire("agent-1"), /not the desk's to retire/);
+});
+
+test("each payment takes its transaction from Base, and an authorization that expired unused stops counting", async () => {
+  const { ledger } = setup();
+  const payer = privateKeyToAccount(generatePrivateKey()).address;
+  const base = { at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", block: "100", status: "signed" as const, tx: null };
+  const [used, expired, open] = [nonce(), nonce(), nonce()];
+  ledger.add({ ...base, nonce: used, validBefore: NOW - 10 });
+  ledger.add({ ...base, nonce: expired, validBefore: NOW - 10 });
+  ledger.add({ ...base, nonce: open, validBefore: NOW + 300 });
+  const asked: { from: bigint; to: bigint }[] = [];
+  const reads = {
+    getBlockNumber: async () => 5_000n,
+    getLogs: async ({ args, fromBlock, toBlock }: { args: { nonce: Hash }; fromBlock: bigint; toBlock: bigint }) => {
+      asked.push({ from: fromBlock, to: toBlock });
+      return args.nonce === used ? [{ transactionHash: `0x${"ab".repeat(32)}` }] : [];
+    },
+    readContract: async () => false,
+  };
+  const after = await settle(ledger, reads as never, payer, NOW);
+  assert.deepEqual(after.map((e) => [e.status, e.tx]), [["settled", `0x${"ab".repeat(32)}`], ["unused", null], ["signed", null]]);
+  assert.deepEqual(asked[0], { from: 101n, to: 2_101n });
+  assert.equal(ledger.committed(), 200_000n);
+});
+
+test("paying is off unless --pay names fork or base, and the desk's own caps on Base follow what is left", () => {
+  assert.equal(payModeOf(undefined), null);
+  assert.equal(payModeOf("fork"), "fork");
+  assert.equal(payModeOf("base"), "base");
+  assert.throws(() => payModeOf("yes"), /--pay is fork .* or base .*, not "yes"/);
+  const base = (committed: bigint) => payCaps(committed).find((r) => r.chainId === 8453)!;
+  assert.deepEqual([base(0n).perPayment, base(0n).perJob], ["100000", "3000000"]);
+  assert.deepEqual([base(2_950_000n).perPayment, base(2_950_000n).perJob], ["50000", "50000"]);
+  assert.deepEqual([base(3_000_000n).perPayment, base(3_100_000n).perDay], ["0", "0"]);
+});
+
+test("the rehearsal's planted products sell in USDC on Base, docs and 402 alike", async () => {
+  const dir = scratch();
+  const tls = certificates(dir);
+  const payTo = { alder: PAYEE, birch: PAYEE, cedar: PAYEE, dogwood: PAYEE, elm: PAYEE };
+  // Nothing here pays, so the fork the payments would settle on is never reached.
+  const served = await serveFaulty({ port: await freePort(), rpc: "http://127.0.0.1:9", settler: privateKeyToAccount(generatePrivateKey()), payTo, tls, market: BASE_USDC });
+  try {
+    const get = sweepNet(tls.ca)().fetch;
+    assert.match(await (await get(`${served.origin("alder")}/docs/quickstart`)).text(), /0\.05 USDC on Base \(eip155:8453\)/);
+    const res = await get(`${served.origin("alder")}/v1/price?symbol=ETH`);
+    assert.equal(res.status, 402);
+    const [terms] = (decodePaymentRequiredHeader(res.headers.get("payment-required")!) as unknown as { accepts: { network: string; asset: string; amount: string; payTo: string; extra: unknown }[] }).accepts;
+    assert.deepEqual([terms!.network, getAddress(terms!.asset), terms!.amount, getAddress(terms!.payTo), terms!.extra], ["eip155:8453", USDC_BASE, "50000", PAYEE, { name: "USD Coin", version: "2" }]);
+  } finally {
+    served.server.close();
+  }
+});
