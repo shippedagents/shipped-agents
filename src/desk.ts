@@ -792,8 +792,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
           continue;
         }
         const deed = await reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(jobId)] });
-        const outcome = task.report === null && task.state === "refunded" ? "unfunded" : outcomeOf(deed);
-        store.tasks.update(task.id, { outcome });
+        store.tasks.update(task.id, { outcome: outcomeOf(deed) });
       } catch (error) {
         log.warn("desk: job outcome not read", { task: task.id, error });
       }

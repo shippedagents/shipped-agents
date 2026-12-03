@@ -1396,7 +1396,7 @@ it("a reload mid-flow resumes from the quote and then from the task", async () =
   assert.equal(client.calls.filter((c) => c === "eth_signTypedData_v4").length, 1, "the engagement was signed once");
 
   world.store.tasks.update(id, { state: "delivered" });
-  world.store.tasks.update(id, { state: "refunded" });
+  world.store.tasks.update(id, { state: "refunded", outcome: "rejected" });
   world.owed.set(client.account.address, 11_000_000n);
   await page.reload();
   await page.getByText("Shipped's job registry holds 11 USDG for this wallet.").waitFor({ timeout: 20_000 });

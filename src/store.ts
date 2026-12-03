@@ -313,6 +313,8 @@ export function openStore(dataDir: string) {
     const to = patch.state;
     const moving = to !== undefined && to !== task.state;
     if (moving && !canMove(task.state, to)) throw new IllegalMove(task.id, task.state, to);
+    // Only a job ends refunded, and the move that refunds it is the one that knows how it ended.
+    if (moving && to === "refunded" && (patch.outcome ?? task.outcome) == null) throw new Error(`Task ${task.id} ends refunded only with its outcome.`);
     const fields: [string, Value][] = Object.entries(patch).map(([k, v]) => [k, v ?? null]);
     if (moving) {
       fields.push(["failed_from", to === "failed" ? task.state : null]);
@@ -401,7 +403,7 @@ export function openStore(dataDir: string) {
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */
-      openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid', 'refunded') order by created_at"),
+      openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid') order by created_at"),
       /** Failed tasks whose engagement is on chain and not ended yet. */
       unended: () => all<TaskRow>("select * from tasks where state = 'failed' and parent is null and engagement_id is not null and engagement_ended_at is null order by created_at"),
       counts: () => all<{ product: Product; state: TaskState; n: number }>("select product, state, count(*) as n from tasks group by product, state"),

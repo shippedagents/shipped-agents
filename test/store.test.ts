@@ -37,6 +37,17 @@ test("a task moves only along the lifecycle, and each move is recorded", () => {
   assert.ok(TASK_STATES.every((s) => MOVES[s].every((next) => TASK_STATES.includes(next))));
 });
 
+test("a job ends refunded only with its outcome, written by the move that refunds it", () => {
+  const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
+  const t = task({ product: "job", job_id: "7", state: "awaiting_funds" });
+  store.tasks.add(t);
+  assert.throws(() => store.tasks.move(t.id, "awaiting_funds", "refunded"), new RegExp(`^Error: Task ${t.id} ends refunded only with its outcome\\.$`));
+  assert.equal(store.tasks.get(t.id)!.state, "awaiting_funds");
+  store.tasks.move(t.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+  assert.deepEqual([store.tasks.get(t.id)!.state, store.tasks.get(t.id)!.outcome], ["refunded", "conceded"]);
+  assert.deepEqual(store.tasks.openOutcomes(), [], "so no refunded job waits for one");
+});
+
 test("a move only happens from the state the caller saw, so two callers never both make it", () => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
   const t = task();
