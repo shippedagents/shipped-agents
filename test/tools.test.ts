@@ -30,6 +30,9 @@ test("a Permit2 offer gets nothing signed, and an EIP-3009 offer beside it is th
   const refused = await only.call("http_request", { url: "https://api.acme.test/rows", purpose: "Permit2 seller", skill: "acme-data" });
   assert.equal(refused.ok, true);
   assert.match(String(output(refused).refused), /permit2 transfer, which can grant an allowance/);
+  // The seller's 402 is read as it came: what it said is there to report, beside why nothing was paid.
+  const said = output(refused) as { status: number; contentType: string; body: string };
+  assert.deepEqual([said.status, said.contentType, JSON.parse(said.body).error], [402, "application/json", "payment_required"]);
   assert.equal(permit2.seen.length, 0);
   assert.equal(only.book.payments().length, 0);
 

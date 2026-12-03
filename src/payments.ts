@@ -253,6 +253,8 @@ export interface Bought {
   detail: string | null;
   /** Every offer the seller's 402 made, whether or not one was paid: what the call was asked to pay. */
   offers: Offer[];
+  /** The seller's 402 itself when nothing was paid, so what it said beside its terms can be read. */
+  answer?: Response | null;
 }
 
 interface Settlement {
@@ -276,11 +278,13 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   let offered: Offer[] | null = null;
   let order: string[] = [];
   let unsigned: string | null = null;
+  let answer: Response | null = null;
   const passed: string[] = [];
   // @x402/core drops offers on networks and schemes nothing is registered for before any policy sees them, so the
   // seller's full list is read here to explain a refusal, and ranked here, where reading a balance can wait.
   const watched = (async (input: string | URL | Request, request?: RequestInit) => {
     const res = await b.net.fetch(input, request);
+    if (res.status === 402 && !answer) answer = res.clone();
     const header = res.status === 402 && !offered ? res.headers.get("PAYMENT-REQUIRED") : null;
     if (header) {
       try {
@@ -364,11 +368,11 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
       b.book.fail(paying.seq, `the paid request was never sent: ${(error as Error).message.slice(0, 160)}`);
       throw new PaymentError((error as NetError).code, `${(error as Error).message} The signed payment was never sent, so nothing was paid.`);
     }
-    if (refused) return { res: null, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [] };
-    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null, offers: (offered as Offer[] | null) ?? [] };
+    if (refused) return { res: null, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
+    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
     const seen = offered as Offer[] | null;
     const reasons = seen ? seen.map((o) => `${label(o)}: ${b.refusal(o) ?? "payable, but the payment could not be signed"}`) : passed;
-    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null, offers: (offered as Offer[] | null) ?? [] };
+    if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
     if (error instanceof NetError) throw new PaymentError(error.code, `${error.message} Nothing was paid.`);
     throw error;
   }

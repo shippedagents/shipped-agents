@@ -353,8 +353,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
     const asked = bought.offers.map((o) => `${describe(o)} to ${o.payTo} (scheme ${o.scheme}, network ${o.network}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
     if (waiting) throw new ToolError(waiting.code, `${waiting.message} The 402 asked: ${asked.join("; ")}.`);
-    if (!bought.res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
-    const res = bought.res;
+    // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
+    const res = bought.res ?? bought.answer ?? null;
+    if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
     let paid: Record<string, unknown> | null = null;
     if (bought.entry) {
       const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
