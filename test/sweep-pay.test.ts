@@ -1,4 +1,5 @@
 import { after, test } from "node:test";
+import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -478,3 +479,20 @@ test("a rehearsal on the fork prints the real run's plan and closing table, sayi
   assert.match(after, /Paid in this run: 0\.05 USDC\. Left: 2\.95 USDC of the 3 USDC total\./);
 });
 
+test("the ledger's lock goes with the run on Ctrl-C and on an uncaught error", async () => {
+  const pay = new URL("../ops/sweep/pay.ts", import.meta.url).href;
+  const held = async (end: string) => {
+    const file = join(scratch(), "ledger.jsonl");
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", `import { lockLedger } from ${JSON.stringify(pay)}; lockLedger(${JSON.stringify(file)}); console.log("locked"); ${end}`], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise<void>((resolve) => child.stdout!.on("data", (chunk: Buffer) => chunk.toString().includes("locked") && resolve()));
+    assert.ok(existsSync(`${file}.lock`), "the lock is held while the run goes");
+    return { file, child, code: new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code))) };
+  };
+  const interrupted = await held("setInterval(() => {}, 1000);");
+  interrupted.child.kill("SIGINT");
+  assert.equal(await interrupted.code, 130);
+  assert.equal(existsSync(`${interrupted.file}.lock`), false, "Ctrl-C took the lock with it");
+  const crashed = await held("setTimeout(() => { throw new Error('boom'); }, 10);");
+  assert.equal(await crashed.code, 1);
+  assert.equal(existsSync(`${crashed.file}.lock`), false, "an uncaught error took the lock with it");
+});
