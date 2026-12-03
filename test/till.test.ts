@@ -235,7 +235,7 @@ test("a payment addressed to any wallet but the till is refused as a bad payment
   const block = await d.w.reads.getBlock();
   const authorization = { from: payer.address, to: payer.address, value: "250000", validAfter: "0", validBefore: (block.timestamp + 300n).toString(), nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) };
   const taskId = randomUUID();
-  assert.throws(() => d.till.hold({ taskId, quoteId: randomUUID(), payload: { signature: "0x00", authorization }, block: block.number }), (e: unknown) => e instanceof DeskError && e.status === 400 && e.code === "bad_payment" && e.message === "The payment is not addressed to the till /v1/config names. Nothing was charged.");
+  assert.throws(() => d.till.hold({ taskId, quoteId: randomUUID(), payload: { signature: "0x00", authorization }, block: block.number }), (e: unknown) => e instanceof DeskError && e.status === 400 && e.code === "bad_payment" && e.message === "The payment is not addressed to the till /v1/config names. Nothing was charged. Sign a new payment to that till.");
   assert.deepEqual(d.till.forTask(taskId), []);
 });
 

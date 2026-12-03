@@ -410,7 +410,7 @@ test("a job whose agent stays short of what opening it takes fails and says the 
   }
   const task = d.store.tasks.get(id)!;
   assert.equal(task.state, "failed");
-  assert.equal(task.error, "The agent did not hold enough to open the job in time. Ask for a new quote.");
+  assert.equal(task.error, "The agent did not hold enough to open the job in time. Nothing was funded. Ask for a new quote.");
 });
 
 test("an address over its limit is answered in the protocol it speaks, and its operator still gets in", async () => {
@@ -554,7 +554,7 @@ test("a paid run still opening ten minutes after its payment is failed while a f
     await d.desk.tick();
     const failed = d.store.tasks.get(runTask)!;
     assert.equal(failed.state, "failed");
-    assert.match(failed.error!, /^The engagement could not be recorded on Robinhood Chain within 10 minutes of your payment, and the agent has other paid work waiting\. Ask for a new quote\./);
+    assert.match(failed.error!, /^The engagement could not be recorded on Robinhood Chain within 10 minutes of your payment\./);
   } finally {
     d.store.tasks.move(jobTask, "awaiting_funds", "refunded", { outcome: "conceded" });
   }

@@ -412,7 +412,7 @@ detail names a transaction.
 | `bond_pending` | This server | This wallet has a transaction still pending, so the bond was not posted. Try again once it lands, and read the job first: it may already hold the bond. |
 | `chain_unavailable` | This server | Robinhood Chain did not answer. Try again shortly, or set SHIPPED_AGENTS_RPC to another endpoint. |
 | `fund_pending` | This server | This wallet has a transaction still pending, so the job was not funded. Try again once it lands, and read the job first: it may already hold the price. |
-| `insufficient_usdg` | This server | This wallet holds … USDG, and … needs … USDG. The spend limit would stop it too: …. The user sets it in the server's settings. Or: This wallet holds … USDG, and … needs … USDG. |
+| `insufficient_usdg` | This server | This wallet holds … USDG, and … needs … USDG. The spend limit would stop it too: …. Nothing was sent. Add USDG to the wallet, and ask the user to raise the spend limit in the server's settings. Or: This wallet holds … USDG, and … needs … USDG. Nothing was sent. Add USDG to the wallet, then call again. |
 | `job_mismatch` | This server | The job no longer matches the terms given: … Or: Job … does not match the terms given: … Or: Job … would take … USDG to fund, and its price is … USDG. |
 | `no_bond` | This server | Job … names no bond. |
 | `no_gas` | This server | This wallet holds too little ETH for gas on Robinhood Chain, so nothing was sent. Or: This wallet holds … ETH, and this needs about … ETH for gas on Robinhood Chain. |

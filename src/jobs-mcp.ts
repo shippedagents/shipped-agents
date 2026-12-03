@@ -854,8 +854,8 @@ export function createJobsServer({ chain, jobs = null, wallet = null, limits = {
       if (balance < amount) {
         // Named together, so a wallet topped up for the balance does not meet the limit's refusal next.
         const left = limits.usdg === null ? 0n : limits.usdg - (await ledger.read()).usdg;
-        if (amount > left) throw new ShippedError("insufficient_usdg", `This wallet holds ${usdg(balance)} USDG, and ${what} needs ${usdg(amount)} USDG. The spend limit would stop it too: ${limits.usdg === null ? "it is not set" : limits.usdg === 0n ? "it is 0 USDG" : `${usdg(left)} of its ${usdg(limits.usdg)} USDG is left`}. The user sets it in the server's settings.`);
-        throw new ShippedError("insufficient_usdg", `This wallet holds ${usdg(balance)} USDG, and ${what} needs ${usdg(amount)} USDG.`);
+        if (amount > left) throw new ShippedError("insufficient_usdg", `This wallet holds ${usdg(balance)} USDG, and ${what} needs ${usdg(amount)} USDG. The spend limit would stop it too: ${limits.usdg === null ? "it is not set" : limits.usdg === 0n ? "it is 0 USDG" : `${usdg(left)} of its ${usdg(limits.usdg)} USDG is left`}. Nothing was sent. Add USDG to the wallet, and ask the user to raise the spend limit in the server's settings.`);
+        throw new ShippedError("insufficient_usdg", `This wallet holds ${usdg(balance)} USDG, and ${what} needs ${usdg(amount)} USDG. Nothing was sent. Add USDG to the wallet, then call again.`);
       }
       return allowance < amount ? amount : 0n;
     }

@@ -762,7 +762,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         await drive(second.taskId, "refunded", "the agent to give up the job it could not start in time");
         const given = app.store.tasks.get(second.taskId)!;
         assert.equal(given.outcome, "conceded");
-        assert.match(given.error!, /^The agent was still finishing other work by the time it takes the job, so it posted no bond and gave the job up\./);
+        assert.match(given.error!, /^The agent was still finishing other work when this job had to start, so it posted no bond and gave the job up\./);
         assert.deepEqual([(await deed(second.jobId)).ruling, (await deed(second.jobId)).balance], [RULING.conceded, 10_000_000n], "conceded with the price alone in it");
         holding.letGo();
         await until(async () => {

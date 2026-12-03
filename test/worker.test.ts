@@ -678,7 +678,7 @@ test("of two funded jobs, the agent bonds one and the other waits; one still wai
   assert.deepEqual(conceded, ["83: The agent could not start the work in time."]);
   const given = w.store.tasks.get(second)!;
   assert.deepEqual([given.state, given.outcome, given.notice], ["refunded", "conceded", null]);
-  assert.equal(given.error, "The agent was still finishing other work by the time it takes the job, so it posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.");
+  assert.equal(given.error, "The agent was still finishing other work when this job had to start, so it posted no bond and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there.");
   assert.deepEqual(w.books(agent.id).payments((e) => e.scope === `task:${second}`), [], "nothing was locked in the job given up");
   assert.notEqual(w.store.tasks.get(first)!.state, "awaiting_funds");
 });

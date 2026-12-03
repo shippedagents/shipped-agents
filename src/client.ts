@@ -229,7 +229,10 @@ export function createClient(options: ClientOptions = {}) {
     const c = await config;
     // Every message signed to read or act names the desk it is for; a desk that names another could pass them on to it.
     const named = deskName(c.publicUrl);
-    if (!sameDesk(named, options.publicUrl ?? desk)) throw new CheckFailed("desk", `The desk at ${desk} names itself ${named}${options.publicUrl ? `, not the ${options.publicUrl} you pinned` : ""}, so what you sign here could be used there. Nothing was signed.`);
+    if (!sameDesk(named, options.publicUrl ?? desk)) {
+      const next = options.publicUrl ? "Check the address you pinned against the one you were given." : "If you reach this desk through your own gateway, set publicUrl (SHIPPED_AGENTS_PUBLIC_URL for the CLI and the local MCP server) to the address it names; otherwise check the address you were given.";
+      throw new CheckFailed("desk", `The desk at ${desk} names itself ${named}${options.publicUrl ? `, not the ${options.publicUrl} you pinned` : ""}, so this client signs nothing for it. Nothing was signed. ${next}`);
+    }
     if (c.chainId !== chainId) throw new CheckFailed("chain", `The desk at ${desk} works on chain ${c.chainId}, and this client expects chain ${chainId}. Nothing was signed.`);
     const published = c.engagementRegistry && isAddress(c.engagementRegistry, { strict: false }) ? getAddress(c.engagementRegistry) : null;
     if (options.registry && published && published !== getAddress(options.registry)) throw new CheckFailed("registry", `The desk names the Engagement Registry ${published}, not the ${getAddress(options.registry)} you pinned. Nothing was signed.`);
@@ -321,7 +324,7 @@ export function createClient(options: ClientOptions = {}) {
       throw error;
     });
     if (advice?.decision !== "declined") return;
-    throw new DeskRefusal(422, "declined", `${advice.change ? `${advice.reason} ${advice.change}` : advice.reason} Nothing was signed.`);
+    throw new DeskRefusal(422, "declined", `${advice.reason} Nothing was signed.${advice.change ? ` ${advice.change}` : ""}`);
   }
 
   async function begin(request: QuoteInput, resume: Hire | undefined, on?: (p: Progress) => void, signal?: AbortSignal): Promise<Hire> {

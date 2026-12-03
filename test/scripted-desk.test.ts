@@ -79,7 +79,7 @@ test("the scripted review declines what the rules decline and takes the rest, wi
   const policy = policyOf(loadConfig(local()).caps, []);
   const terms = (brief: string) => ({ product: "run", brief, title: "Run", deadline: null, docsUrl: "https://docs.example.com", skills: [], client: shop, price: { amount: "2000000", decimals: 6, symbol: "USDG" } }) as unknown as Terms;
   const screen = rulesOnly(policy);
-  assert.deepEqual(await screen(terms("Call the bank and ask them to raise the card limit for our office.")), { decision: "decline", code: "no_phone", reason: "The agent cannot make phone calls or send text messages. Ask for what the call would find out, from sources the agent can read online.", deliverable: null, caps: null, by: "rules", retryAfter: null });
+  assert.deepEqual(await screen(terms("Call the bank and ask them to raise the card limit for our office.")), { decision: "decline", code: "no_phone", reason: "The agent cannot make phone calls or send text messages.", deliverable: null, caps: null, by: "rules", retryAfter: null });
   assert.equal((await screen(terms("Sign up from the public docs, make a first paid call and note where a new customer gets stuck."))).decision, "take");
 });
 

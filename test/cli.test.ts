@@ -179,7 +179,7 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
 });
 
 test("hire checks the brief before the wallet signs, and a decline signs nothing and says what to change", async () => {
-  const decline = "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for. Nothing was signed.";
+  const decline = "A job or a commissioned run is one piece of work, done once. Nothing was signed. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for.";
   const brief = "Check the price of USDG on every exchange daily and log it.";
   const seen: Request[] = [];
   const job = terminal(generatePrivateKey(), { fetch: h.fetcher(undefined, seen) });

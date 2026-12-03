@@ -729,7 +729,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   function waitingForFunds(amount: string, held: string | null): ToolError {
     const short = held === null ? "holds too little ETH for its gas" : `holds ${held}`;
     ctx.notice?.(`The ${ctx.seat ? "seat" : "agent"} is waiting for funds from the desk: a payment of ${amount} could not be made, because its wallet ${short}. Nothing was paid, and nothing was charged to you.`);
-    return new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} The desk tops it up from its treasury; until then the payment cannot be made. Nothing was paid and nothing was charged. Tell the client under stuck that the payment waited for funds, then go on without it or deliver what you have.`);
+    return new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} Nothing was paid. The desk tops the wallet up from its treasury; until then this payment cannot be made. Note under stuck that it waited for funds, then carry on without it or deliver what you have.`);
   }
 
   return tools;

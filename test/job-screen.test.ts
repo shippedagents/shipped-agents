@@ -5,8 +5,14 @@ import type { Address, Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { policyOf } from "../src/policy.ts";
-import { createScreen, screenSettings, type Screen, type ScreenApi } from "../src/screen.ts";
+import { changeFor, createScreen, screenSettings, type Screen, type ScreenApi } from "../src/screen.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
+
+/** A refusal as the desk words it: what happened, that nothing was charged, then what to change. `worded` ends with the change. */
+const charged = (code: string, worded: string) => {
+  const change = changeFor(code);
+  return change && worded.endsWith(` ${change}`) ? `${worded.slice(0, -change.length - 1)} Nothing was charged. ${change}` : `${worded} Nothing was charged.`;
+};
 
 /**
  * The review a job's brief passes when the client accepts its quote: what it declines, the limits on model reviews per
@@ -61,7 +67,7 @@ async function accept(brief: string, { client, deadline }: { client?: Client; de
   assert.equal(await d.balance(agentWallet), before.agent, "no bond is locked");
   assert.equal(await d.balance(who.address), before.client, "nothing is charged");
   assert.equal(await d.w.reader.isEngaged(BigInt(poolId), who.address, BigInt(Math.floor(Date.now() / 1000) + 60)), false, "no engagement is recorded");
-  assert.match(body.detail, /Nothing was charged\.$/);
+  assert.match(body.detail, / Nothing was charged\.( |$)/);
   return { status: res.status, body, retryAfter: res.headers.get("retry-after") };
 }
 
@@ -91,11 +97,11 @@ test("the rules decline each kind of brief the runtime cannot take, before any r
     const { status, body } = await accept(brief);
     assert.equal(status, 422, `${code}: ${brief}`);
     assert.equal(body.error, "declined");
-    if (reason) assert.equal(body.detail, `${reason} Nothing was charged.`, code);
+    if (reason) assert.equal(body.detail, charged(code, reason), code);
   }
   const soon = await accept("Collect the dataset and summarize it in one page.", { deadline: Math.floor(Date.now() / 1000) + 3_660 });
   assert.equal(soon.status, 422);
-  assert.equal(soon.body.detail, "The deadline leaves less than 60 minutes for the work once the report is posted. Ask for a later deadline. Nothing was charged.");
+  assert.equal(soon.body.detail, "The deadline leaves less than 60 minutes for the work once the report is posted. Nothing was charged. Ask for a later deadline.");
   assert.deepEqual(reviewed, [], "no brief the rules decline reaches the review");
 });
 
@@ -114,7 +120,7 @@ test("the review's declines, its refusal and a take whose caps fall short are re
     answer = () => message;
     const { status, body } = await accept(`Find the five largest x402 sellers on Base and list each with a source (${kind}).`);
     assert.equal(status, 422, kind);
-    assert.deepEqual([body.error, body.detail], ["declined", `${reason} Nothing was charged.`], kind);
+    assert.deepEqual([body.error, body.detail], ["declined", charged(kind, reason)], kind);
   }
   assert.equal(reviewed.length - reviews, cases.length, "one review each");
 });
@@ -125,7 +131,7 @@ test("a review that fails, cannot be read or has no model key is a retry, and no
   };
   const down = await accept("Find the five largest x402 sellers on Base and list each with a source (down).");
   assert.deepEqual([down.status, down.body.error, down.retryAfter], [503, "screening_unavailable", "60"]);
-  assert.equal(down.body.detail, "The desk could not review this brief just now. Try again in a minute. Nothing was charged.");
+  assert.equal(down.body.detail, "The desk could not review this brief just now. Nothing was charged. Try again in a minute.");
 
   answer = () => ({ content: [{ type: "text", text: "not json" }], stop_reason: "end_turn" }) as unknown as BetaMessage;
   const unread = reviewed.length;
@@ -153,7 +159,7 @@ test("model reviews are limited per wallet by the hour and the day; a reused ver
   const reviews = reviewed.length;
   const hour = await accept(brief(4), { client });
   assert.deepEqual([hour.status, hour.body.error, hour.retryAfter], [503, "screening_unavailable", "3600"]);
-  assert.equal(hour.body.detail, "This wallet has sent many briefs for review in the last hour. Try again in an hour. Nothing was charged.");
+  assert.equal(hour.body.detail, "This wallet has sent many briefs for review in the last hour. Nothing was charged. Try again in an hour.");
   assert.equal(reviewed.length, reviews, "the limit is applied before the model is asked");
   const cached = await accept(brief(1), { client });
   assert.equal(cached.status, 422, "a brief already reviewed is answered from its verdict, past the limit");
@@ -164,7 +170,7 @@ test("model reviews are limited per wallet by the hour and the day; a reused ver
   assert.equal((await accept(brief(6), { client })).status, 422, "a new hour admits one more, the day's fourth");
   const day = await accept(brief(7), { client });
   assert.deepEqual([day.status, day.retryAfter], [503, "86400"]);
-  assert.equal(day.body.detail, "This wallet has sent many briefs for review today. Try again tomorrow. Nothing was charged.");
+  assert.equal(day.body.detail, "This wallet has sent many briefs for review today. Nothing was charged. Try again tomorrow.");
 });
 
 test("the check before signing declines in the words the decline at signing uses, and the review at signing still binds", async () => {
@@ -173,13 +179,13 @@ test("the check before signing declines in the words the decline at signing uses
   const phone = "Call the support line of each seller and ask for its prices, then list them.";
   const ruled = await check(phone);
   assert.deepEqual([ruled.decision, ruled.code, ruled.by], ["declined", "no_phone", "rules"]);
-  assert.equal((await accept(phone)).body.detail, `${ruled.reason} ${ruled.change} Nothing was charged.`);
+  assert.equal((await accept(phone)).body.detail, `${ruled.reason} Nothing was charged. ${ruled.change}`);
 
   answer = () => verdict({ decision: "decline", category: "too_broad", reason: "Ranking every seller on every chain is too broad for one run.", caps: "cover" });
   const broad = "Rank every x402 seller on every chain by price and uptime, with sources.";
   const reviewedBroad = await check(broad);
   assert.deepEqual([reviewedBroad.decision, reviewedBroad.code, reviewedBroad.by], ["declined", "too_broad", "model"]);
-  assert.equal((await accept(broad)).body.detail, `${reviewedBroad.reason} ${reviewedBroad.change} Nothing was charged.`);
+  assert.equal((await accept(broad)).body.detail, `${reviewedBroad.reason} Nothing was charged. ${reviewedBroad.change}`);
 
   answer = () => verdict({ decision: "take", category: "fits", reason: "The work is narrow and checkable.", caps: "cover" });
   const narrow = "Find the three largest x402 sellers on Base and list each with a source (advised).";
