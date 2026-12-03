@@ -5,6 +5,7 @@ import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { AssetRule, Policy } from "./policy.ts";
+import { usageOf } from "./prices.ts";
 import type { Terms } from "./quote.ts";
 import type { Product } from "./store.ts";
 
@@ -430,6 +431,7 @@ create table if not exists screen_verdicts (key text primary key, verdict text n
 create table if not exists screen_calls (client text not null, at integer not null);
 create index if not exists screen_calls_client on screen_calls(client, at);
 create index if not exists screen_calls_at on screen_calls(at);
+create table if not exists screen_usage (at integer not null, model text not null, input integer not null, output integer not null, cost_nanos integer not null);
 `;
 
 const UNAVAILABLE = "The desk could not review this brief just now.";
@@ -515,6 +517,11 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
       let message: BetaMessage;
       try {
         message = await api.create(params, { signal: AbortSignal.timeout(settings.timeoutMs), timeout: settings.timeoutMs, maxRetries: 1 });
+        // What a review costs is the desk's spend as much as a run's, so it is metered as a run's turns are.
+        if (message.usage) {
+          const used = usageOf(message, settings.model);
+          db.prepare("insert into screen_usage (at, model, input, output, cost_nanos) values (?, ?, ?, ?, ?)").run(now(), used.model, used.input + used.cacheRead + used.write5m + used.write1h, used.output, used.costNanos);
+        }
       } catch (error) {
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
         log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");

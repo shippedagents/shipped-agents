@@ -46,8 +46,9 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
     },
   };
   const logs: string[] = [];
-  const screen = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api, policy, settings: { ...screenSettings({}), ...over }, log: (m, level = "info") => logs.push(`${level} ${m}`), now: () => NOW });
-  return { screen, requests, logs };
+  const db = new DatabaseSync(join(dir, "s.sqlite"));
+  const screen = createScreen({ db, api, policy, settings: { ...screenSettings({}), ...over }, log: (m, level = "info") => logs.push(`${level} ${m}`), now: () => NOW });
+  return { screen, requests, logs, db };
 }
 
 test("a brief's length is counted fairly in scripts written without spaces", () => {
@@ -248,6 +249,14 @@ test("the review declines standing work on a job or a run that the rules let thr
   const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
   assert.match(system, /For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
   assert.match(JSON.stringify(run.requests[0]!.output_config), /"one_off"/);
+});
+
+test("each review's cost is metered at the run prices, a cached verdict's not at all", async () => {
+  const run = setup([answer()]);
+  await run.screen.screen(terms());
+  await run.screen.screen(terms());
+  const rows = run.db.prepare("select model, input, output, cost_nanos from screen_usage").all() as { model: string; input: number; output: number; cost_nanos: number }[];
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ model: "claude-opus-5-5", input: 10, output: 10, cost_nanos: 240_000 }], "10 tokens in at $4 and 10 out at $20 a million");
 });
 
 test("a verdict is reused for the same brief, also from a new quote, and never paid for twice", async () => {
