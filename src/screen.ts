@@ -157,7 +157,7 @@ const DELIVERABLE = "reports?|summary|summaries|updates?|digests?|briefings?|new
 const HANDED = "send|give|bring|provide|post|write|prepare|produce|compile|deliver|share|publish|keep|run|do|want|need|get";
 /** Work a client can ask to have done without end: the verbs of watching, keeping up and answering. */
 const STANDING = "monitor|watch|track|check|scan|poll|keep|run|post|update|refresh|log|report|answer|respond|reply|cover|follow|collect|send|compare";
-/** How steadily the work goes on. */
+/** Words that say the work never stops. */
 const ALWAYS = String.raw`continuously|24\/7|around the clock|until further notice|until told otherwise|indefinitely`;
 /** Words after which a frequency word says how the work runs: the end of the clause, or a joining word. */
 const RUNS = String.raw`(?=\s*(?:[.,;:!?()–—-]|$)|\s(?:and|or|then|so|to|until|till|at|in|on|for|with|during|over|through|throughout|from|starting|going|if|when|while|by|again|as)\b)`;

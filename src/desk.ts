@@ -220,7 +220,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const agent = agentFor(request);
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
-    // A renewal keeps its seat's picture.
     const own = seat ? seatFigure(agent.row.agent_id) : null;
     try {
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });

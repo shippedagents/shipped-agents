@@ -199,7 +199,7 @@ export function checkCheckpoint(raw: string, expected: { chainId: number; identi
     add("checkpoint_format", false, "The checkpoint is not a ledger checkpoint document.");
     return { checkpoint: null, checks, open };
   }
-  add("checkpoint_format", true, doc.format === CHECKPOINT_V1 ? `A v1 checkpoint over ${doc.count} entries, from before skill loads were attested.` : `Checkpoint over ${doc.count} entries and ${doc.skills!.count} skill lines.`);
+  add("checkpoint_format", true, doc.format === CHECKPOINT_V1 ? `A v1 checkpoint over ${doc.count} entries, from before skill loads were attested.` : `A v2 checkpoint over ${doc.count} entries and ${doc.skills!.count} skill ${doc.skills!.count === 1 ? "line" : "lines"}.`);
   add("checkpoint_subject", doc.chainId === expected.chainId && doc.agentId === expected.agentId && lower(doc.identityRegistry) === lower(expected.identityRegistry), `It is for agent ${doc.agentId} of the Identity Registry ${doc.identityRegistry} on chain ${doc.chainId}.`);
   const data = checkpointData(doc, doc.format);
   add("checkpoint_data", data === doc.data, "Its 32 bytes follow from the agent, the counts and the heads it states.");

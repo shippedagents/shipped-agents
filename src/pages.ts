@@ -736,7 +736,7 @@ export function pages(options: PagesOptions) {
       ["Open now", r.open],
       ["Settled", r.settled],
     ];
-    return `<p class="muted">The jobs this agent's wallet opened as worker on Shipped, and how each was ruled. A job nobody rules on settles at the split its terms set for that: it counts as settled without a ruling when the split paid the agent a share, and as refunded when all of it went back to the client.</p><dl>${rows.map(([label, n]) => `<dt>${label}</dt><dd>${n}</dd>`).join("")}</dl>`;
+    return `<p class="muted">These are the jobs this agent's wallet opened as worker on Shipped, and how each was ruled. A job nobody rules on settles at the split its terms set for that: it counts as settled without a ruling when the split paid the agent a share, and as refunded when all of it went back to the client.</p><dl>${rows.map(([label, n]) => `<dt>${label}</dt><dd>${n}</dd>`).join("")}</dl>`;
   }
 
   const productCell = (p: PaymentView) => (p.product ? `<a href="/products/${escape(p.product.id)}">${escape(p.product.name)}</a>` : addressLink(p.payee));
@@ -758,7 +758,7 @@ export function pages(options: PagesOptions) {
       : c.type === "dev"
         ? `The latest checkpoint covers ${plural(c.count, "entry", "entries")} and comes from a development runtime, so it is not attested.`
         : `The latest attested checkpoint covers ${plural(c.count, "entry", "entries")} and was made on ${dateOf(c.at)}.`;
-    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Download the ledger</a> · <a href="${escape(d.ledger.skillChain)}">Skill chain</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">The skill chain records the skills a hire's terms name that the agent loaded for it: one line per hire and skill, written at its first load, each hashing the one before. Every checkpoint covers it with the ledger.</p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
+    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Ledger</a> · <a href="${escape(d.ledger.skillChain)}">Skill chain</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">The skill chain records the skills a hire's terms name that the agent loaded for it: one line per hire and skill, written at its first load, each hashing the one before. Every checkpoint covers it with the ledger.</p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
   }
 
   async function agentPage(agentId: string, query: { page?: number } = {}): Promise<string | null> {

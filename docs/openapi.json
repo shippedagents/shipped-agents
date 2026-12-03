@@ -1540,7 +1540,7 @@
                     },
                     "complete": {
                       "type": "boolean",
-                      "description": "True when the brief went through every check a draft can take: the fixed rules and, on a desk with a model, its review. The deadline, the price and the skills are read with the terms at signing, and that review decides."
+                      "description": "True when the brief went through every check a draft can take: the fixed rules and, on a desk with a model, its review. The deadline, the price and the skills are reviewed with the terms at signing, and that review decides."
                     },
                     "unreviewed": {
                       "anyOf": [

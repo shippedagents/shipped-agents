@@ -241,9 +241,13 @@ Listed only with a key.
 
 <!-- generated:jobs-mcp-writes -->
 
+Each write's description, as a host shows it to the model, ends with this paragraph:
+
+> Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+
 ### `open_job`
 
-**Open a job.** As the worker, opens a job on Shipped's registry for a client to fund: the client locks the price in USDG, the named reviewer accepts or rejects the work, and the price goes to this wallet on acceptance or back to the client otherwise. worker_bond_usdg names a bond of this wallet's own, which goes to the client if the job fails: locked now, or posted with post_job_bond once the client has funded when bond_after_funding is set. Locking it now counts against the spend limit. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Open a job.** As the worker, opens a job on Shipped's registry for a client to fund: the client locks the price in USDG, the named reviewer accepts or rejects the work, and the price goes to this wallet on acceptance or back to the client otherwise. worker_bond_usdg names a bond of this wallet's own, which goes to the client if the job fails: locked now, or posted with post_job_bond once the client has funded when bond_after_funding is set. Locking it now counts against the spend limit.
 
 Hints: openWorld.
 
@@ -264,7 +268,7 @@ Hints: openWorld.
 
 ### `fund_job`
 
-**Fund a job.** As the client, locks a job's price from this wallet. It first checks the job on chain against the terms given, as check_job does, and sends nothing if any differ. Give the terms the user agreed with the worker, as the user gave them. Never copy them from the job being checked: a job always matches its own terms. It moves the price and nothing more, approving the registry for exactly that amount when it needs an approval, and refuses while this wallet has a transaction pending. The reviewer's acceptance pays the worker; a rejection or silence returns the money to this wallet, under the job's split for silence. Counts against the spend limit. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Fund a job.** As the client, locks a job's price from this wallet. It first checks the job on chain against the terms given, as check_job does, and sends nothing if any differ. Give the terms the user agreed with the worker, as the user gave them. Never copy them from the job being checked: a job always matches its own terms. It moves the price and nothing more, approving the registry for exactly that amount when it needs an approval, and refuses while this wallet has a transaction pending. The reviewer's acceptance pays the worker; a rejection or silence returns the money to this wallet, under the job's split for silence. Counts against the spend limit.
 
 Hints: openWorld.
 
@@ -283,7 +287,7 @@ Hints: openWorld.
 
 ### `post_job_bond`
 
-**Post the worker's bond.** As the worker who opened a job with bond_after_funding, locks the bond the job names, once the client has funded the price. The bond goes to the client if the job fails and comes back with the payment on acceptance, less Shipped's fee. Counts against the spend limit. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Post the worker's bond.** As the worker who opened a job with bond_after_funding, locks the bond the job names, once the client has funded the price. The bond goes to the client if the job fails and comes back with the payment on acceptance, less Shipped's fee. Counts against the spend limit.
 
 Hints: openWorld.
 
@@ -294,7 +298,7 @@ Hints: openWorld.
 
 ### `post_job_evidence`
 
-**Post evidence.** As the job's worker or reviewer, puts a link to what was delivered on chain for the reviewer, with an optional hash of its content. Public for good. Moves no USDG. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Post evidence.** As the job's worker or reviewer, puts a link to what was delivered on chain for the reviewer, with an optional hash of its content. Public for good. Moves no USDG.
 
 Hints: openWorld.
 
@@ -307,7 +311,7 @@ Hints: openWorld.
 
 ### `rule_on_job`
 
-**Accept or reject a job.** As the job's reviewer, accepts the work, which pays the worker at once, or rejects it, which returns the money to the client at once. Rejecting opens only after the deadline. The reason goes on chain for good, and the ruling cannot be undone. Moves no USDG of this wallet's own; the reviewer's fee is credited to it. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Accept or reject a job.** As the job's reviewer, accepts the work, which pays the worker at once, or rejects it, which returns the money to the client at once. Rejecting opens only after the deadline. The reason goes on chain for good, and the ruling cannot be undone. Moves no USDG of this wallet's own; the reviewer's fee is credited to it.
 
 Hints: destructive, openWorld.
 
@@ -320,7 +324,7 @@ Hints: destructive, openWorld.
 
 ### `give_up_job`
 
-**Give a job up.** As the worker who opened it, gives the job up: everything it holds, this wallet's bond included, goes to the client at once, and no reviewer's fee is paid. The reason goes on chain for good, and it cannot be undone. A bond this wallet put into the job counts against the spend limit, which it needs; a job without one gives up nothing of this wallet's. A bond posted through this server counts against the spend limit when it is posted, and again if the job is given up. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Give a job up.** As the worker who opened it, gives the job up: everything it holds, this wallet's bond included, goes to the client at once, and no reviewer's fee is paid. The reason goes on chain for good, and it cannot be undone. A bond this wallet put into the job counts against the spend limit, which it needs; a job without one gives up nothing of this wallet's. A bond posted through this server counts against the spend limit when it is posted, and again if the job is given up.
 
 Hints: destructive, openWorld.
 
@@ -332,7 +336,7 @@ Hints: destructive, openWorld.
 
 ### `settle_job`
 
-**Settle a job nobody ruled on.** Settles a job whose reviewer let its window close without a ruling, at the split the job fixed for silence. Anyone can. Moves no USDG of this wallet's own. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Settle a job nobody ruled on.** Settles a job whose reviewer let its window close without a ruling, at the split the job fixed for silence. Anyone can. Moves no USDG of this wallet's own.
 
 Hints: destructive, openWorld.
 
@@ -343,7 +347,7 @@ Hints: destructive, openWorld.
 
 ### `collect_job_money`
 
-**Collect from jobs.** Withdraws to this wallet all the USDG the registry holds for it from jobs and bonds that settled. The money only ever goes to this wallet. Without confirm it sends nothing: it simulates the transactions and answers what they would do, what they would cost and a confirm sentence ending in a digest of exactly what it would send. Called again with that sentence, it sends, and answers the transaction and the job as it then stands; if anything it would send has changed, it refuses with a fresh dry run. A refusal sends nothing unless its text says the outcome is unknown or names a transaction.
+**Collect from jobs.** Withdraws to this wallet all the USDG the registry holds for it from jobs and bonds that settled. The money only ever goes to this wallet.
 
 Hints: openWorld.
 

@@ -39,7 +39,7 @@ Passed (9)
   ok    export                 Downloaded 26 entries, each in canonical form.
   ok    chain                  Every entry follows from the one before it, from entry 0 to entry 25.
   ok    checkpoint_history     Every one of the 6 checkpoints names a head this export has.
-  ok    checkpoint_format      Checkpoint over 26 entries.
+  ok    checkpoint_format      A v2 checkpoint over 26 entries and 0 skill lines.
   ok    checkpoint_subject     It is for agent 26704 of the Identity Registry 0x8004A169FB4a3325136EB29fA0ceB6D2e539a432 on chain 4663.
   ok    checkpoint_data        Its 32 bytes follow from the agent, the entry count and the heads it states.
   ok    checkpoint_head        The latest checkpoint covers 26 entries and its head is the export's head after them.

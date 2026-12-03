@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { DRY_RUN } from "../src/jobs-mcp.ts";
 import { LAPSE_RULE } from "../src/store.ts";
 
 const DOCS = join(import.meta.dirname, "..", "docs");
@@ -49,4 +50,8 @@ test("what readers see describes the product, not how the repository got here", 
   const history = /\b(your change|code under test|before this change|built before this change)\b/i;
   const found = [...pages, join(DOCS, "..", "CHANGELOG.md"), join(DOCS, "..", "README.md")].filter((page) => history.test(readFileSync(page, "utf8"))).map((page) => relative(DOCS, page));
   assert.deepEqual(found, []);
+});
+
+test("the jobs MCP reference states the dry run its write tools share once", () => {
+  assert.equal(readFileSync(join(DOCS, "reference", "jobs-mcp.md"), "utf8").split(DRY_RUN).length - 1, 1);
 });

@@ -397,7 +397,7 @@ test("an unknown command or option exits as a usage error, and every command's h
   assert.match(reportHelp.text().replace(/\s+/g, " "), /Exits 3 when any check fails, unless the only failure is one --allow-unattested allows\./, "the exit code the report command really gives");
   const rejectHelp = terminal(null);
   await rejectHelp.run(["reject", "--help"]);
-  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force\. It takes --allow-unattested as accept does/m);
+  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force\. It takes --allow-unattested, as accept does, so on a development desk the same command works with either verb\./m);
   assert.doesNotMatch(rejectHelp.text(), /^  --force /m);
   assert.doesNotMatch(rejectHelp.text(), /Verifies the report/);
   const skillsList = terminal(null);
