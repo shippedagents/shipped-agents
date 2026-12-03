@@ -21,6 +21,7 @@ import type { Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
 import { usageOf } from "./prices.ts";
 import { openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
+import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
@@ -629,6 +630,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         vault,
         ...(cards ? { cards } : {}),
         ...(payer ? { payer } : {}),
+        // A commissioned run's report goes to the product's team, so what it states is checked against its record first.
+        ...(terms.product === "run" ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
     ];

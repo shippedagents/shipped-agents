@@ -1246,6 +1246,35 @@ test("a commissioned run reads only through its recorded tool, while a job keeps
   assert.equal(job.runs[0]?.research, true);
 });
 
+test("a commissioned run's report is checked against its record before it is taken, and a job's is not", async () => {
+  const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
+  const attempts = async (product: "run" | "job") => {
+    const w = await world();
+    agentIn(w, "1");
+    taskIn(w, "1", product === "run" ? { product, brief: "Make a first paid call." } : { product, brief: "Scan the sellers.", jobId: "90", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+    const errors: string[] = [];
+    const driver: Driver = {
+      async run(run) {
+        const deliver = run.tools.find((t) => t.name === "deliver")!;
+        for (const summary of [unbacked.summary, "The run stopped at the 402."]) {
+          try {
+            await deliver.run({ ...unbacked, summary } as never, { id: `toolu_${randomUUID()}` });
+            break;
+          } catch (error) {
+            errors.push((error as { code?: string }).code ?? "failed");
+          }
+        }
+        return { text: "", stop: "delivered", refusal: null };
+      },
+    };
+    await workerIn(w, driver).worker.tick();
+    return errors;
+  };
+  // The run never requested that page, so the first report goes back; the job's is taken as it is.
+  assert.deepEqual(await attempts("run"), ["report_not_backed"]);
+  assert.deepEqual(await attempts("job"), []);
+});
+
 test("a commissioned run is told its report goes to the product's team, written in the product's words and without the runtime's", async () => {
   const w = await world();
   agentIn(w, "1");

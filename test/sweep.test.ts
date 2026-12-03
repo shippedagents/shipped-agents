@@ -165,3 +165,15 @@ test("the sweep's guard keeps to each site's robots.txt on every request, readin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a record says whether the desk took the report at once, on its second try, or with what the record did not back", () => {
+  const deliver = (ok: boolean, output: Record<string, unknown>) => ({ type: "tool_result", id: "d", name: "deliver", ok, output });
+  const base = { id: "p", name: "P", model: "claude-opus-5-5", taskState: "delivered", taskError: null, costUsd: 1, seconds: 60 };
+  const report = (transcript: Report["transcript"]): Report => ({ deliverable: { heading: "H", summary: "S", body: "B", stuck: [], payments: [] }, transcript });
+  assert.deepEqual(pick(recordOf({ ...base, report: report([deliver(true, { delivered: true })]) })), ["passed", []]);
+  assert.deepEqual(pick(recordOf({ ...base, report: report([deliver(false, { error: "report_not_backed" }), deliver(true, { delivered: true })]) })), ["passed_second", []]);
+  const failed = recordOf({ ...base, report: report([deliver(false, { error: "report_not_backed" }), deliver(true, { delivered: true, unbacked: ["It names USDG."] })]) });
+  assert.deepEqual(pick(failed), ["failed", ["It names USDG."]]);
+  assert.match(summaryTable([failed]), /, report not backed \|/);
+});
+const pick = (r: { reportCheck: unknown; unbacked: unknown }) => [r.reportCheck, r.unbacked];
