@@ -217,15 +217,17 @@ and the client library make them only when the desk names the address they reach
 
 ## Two jobs left unfunded or unreviewed
 
-A desk takes no new work from a wallet once two of its jobs have ended either of these ways: the wallet did not fund
-the job by its fund-by time, or a reviewer wallet it named rejected the work after the agent started it, or left the
-delivered work without a ruling until the review window closed. From then on, every quote, accept and payment from
-that wallet answers `403 not_taking_work`, for jobs, runs and seats alike.
+A desk takes no new work from a wallet once two of its jobs count against it. From then on, every quote, accept and
+payment from that wallet answers `403 not_taking_work`, for jobs, runs and seats alike.
+
+A job counts when the wallet left it unfunded, or when a reviewer wallet it named rejected the work after the agent
+started or left the delivered work without a ruling. A job Shipped's council reviews counts only when it was left
+unfunded. Rulings that a job cannot be judged, rulings overturned on appeal, rejections of funded jobs the agent never
+started, and jobs the agent gave up never count.
 
 The count does not lift with time, and no request clears it. The desk's operator sets the number, the same for every
-wallet: two unless the desk sets `silences` in `SA_LIMITS` ([Configuration](reference/configuration.md)). Nothing
-Shipped's council does counts, and neither does a ruling that the job cannot be judged or a job the agent gave up. Fund
-each job you accept, and have your reviewer rule before the window closes.
+wallet: two unless the desk sets `silences` in `SA_LIMITS` ([Configuration](reference/configuration.md)). Fund each
+job you accept, and have your reviewer rule before the window closes.
 
 ## The picture of your order
 

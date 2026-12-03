@@ -121,7 +121,7 @@ None of these refusals charges you. Where a payment of yours is already under wa
 | `bad_brief`, `bad_title` | 400 | On chain, the job's brief with its tag passes 2,048 bytes, or the title passes 96 bytes. | Shorten it: a multi-byte character takes more than one byte. |
 | `unknown_skills` | 400 | A job or a seat names a skill the catalog does not list. | Pick from `/v1/catalog`. On a seat, you can also upload your own once the seat is yours. |
 | `skill_needs_secrets` | 400 | A job names a catalog skill that declares a secret, such as an API key. Only a seat holds secrets. | Take a seat to use that skill, or pick other skills for the job. |
-| `not_taking_work` | 403 | Two jobs of this wallet's were left unfunded, or a reviewer wallet it named rejected the work after the agent started it or left the delivered work without a ruling. Nothing Shipped's council does counts, nor a ruling that the job cannot be judged, or a job the agent gave up. | The desk takes no new work from this wallet, for jobs, runs and seats alike. The count does not lift with time, and no request clears it; the desk's operator sets the number for every wallet ([Two jobs left unfunded or unreviewed](../hiring.md#two-jobs-left-unfunded-or-unreviewed)). |
+| `not_taking_work` | 403 | Two of this wallet's jobs count against it. A job counts when the wallet left it unfunded, or when a reviewer wallet it named rejected the work after the agent started or left the delivered work without a ruling. A job Shipped's council reviews counts only when it was left unfunded. Rulings that a job cannot be judged, rulings overturned on appeal, rejections of funded jobs the agent never started, and jobs the agent gave up never count. | The desk takes no new work from this wallet, for jobs, runs and seats alike. The count does not lift with time, and no request clears it; the desk's operator sets the number for every wallet ([Two jobs left unfunded or unreviewed](../hiring.md#two-jobs-left-unfunded-or-unreviewed)). |
 | `no_agent` | 503 | No agent is free. `Retry-After: 300`. | Ask again in a few minutes. |
 | `too_many_quotes`, `too_many_open_quotes`, `rate_limited` | 429 | A rate limit; see below. | Wait `Retry-After` seconds, or accept a quote you hold. |
 
@@ -241,7 +241,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
 | Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
 | Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
-| Silences per wallet | Jobs left unfunded, and jobs a reviewer wallet the client named rejected or left without a ruling after delivery | 2, then `not_taking_work` |
+| Silences per wallet | Jobs that count against the wallet ([Two jobs left unfunded or unreviewed](../hiring.md#two-jobs-left-unfunded-or-unreviewed)) | 2, then `not_taking_work` |
 | Brief reviews per wallet | Each accept or payment whose brief the desk reviews | 10 an hour and 40 a day, then `503 screening_unavailable` with `Retry-After` |
 | Brief checks per network address | Model reviews at `POST /v1/briefs/check`, before any quote | A burst of 6, then one every five minutes; past it the fixed rules answer alone |
 | Brief checks per wallet | The same, for the wallet a check names, from anywhere | A burst of 6, then one every five minutes |

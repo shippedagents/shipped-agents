@@ -397,11 +397,12 @@ late: its work stops 15 minutes before the deadline, unless the desk sets anothe
 concedes the job in the same way. **If the job cannot be opened** (the engagement or the
 job is refused on chain), the task fails before you fund anything. **If you never fund it**, or fund less than its
 price, the agent closes the job once the fund-by time has passed: whatever it held is credited back to you, and the
-task ends `refunded` with outcome `unfunded`. Jobs a wallet leaves unfunded count toward the same limit as jobs whose
-work a reviewer wallet it named rejects or leaves unreviewed after delivery: after two, the desk takes no new work from
-it (`403 not_taking_work`), and the count does not lift with time. Nothing Shipped's council does counts (a
-rejection, or leaving the work unreviewed), nor does a ruling that the job cannot be judged, or a concession by the
-agent.
+task ends `refunded` with outcome `unfunded`.
+After two jobs that count against a wallet, the desk takes no new work from it (`403 not_taking_work`), and the count
+does not lift with time. A job counts when the wallet left it unfunded, or when a reviewer wallet it named rejected
+the work after the agent started or left the delivered work without a ruling. A job Shipped's council reviews counts
+only when it was left unfunded. Rulings that a job cannot be judged, rulings overturned on appeal, rejections of
+funded jobs the agent never started, and jobs the agent gave up never count.
 [Payments and refunds](payments.md) follows the money in each case.
 
 ## Next: review and accept

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { LAPSE_RULE } from "../src/store.ts";
 
 const DOCS = join(import.meta.dirname, "..", "docs");
 const pages = (readdirSync(DOCS, { recursive: true, encoding: "utf8" }) as string[]).filter((f) => f.endsWith(".md")).map((f) => join(DOCS, f));
@@ -25,4 +26,12 @@ test("a page says once that nothing was charged, and never that a confirm is not
     if (/not the user's approval/i.test(text)) repeated.push(`${name}: "not the user's approval"`);
   }
   assert.deepEqual(repeated, []);
+});
+
+test("every page that states the limit on a wallet's jobs says which jobs count in the code's words", () => {
+  const stating = ["hiring.md", "hire/job.md", "hire/review.md", "hire/troubleshooting.md", "concepts/bond-registry.md", "reference/errors.md"];
+  const missing = stating.filter((name) => !readFileSync(join(DOCS, name), "utf8").replace(/\s+/g, " ").includes(LAPSE_RULE));
+  assert.deepEqual(missing, []);
+  const naming = pages.filter((page) => /not_taking_work/.test(readFileSync(page, "utf8"))).map((page) => relative(DOCS, page));
+  assert.deepEqual(naming.filter((name) => !stating.includes(name) && !/^(api\.md|openapi\.json|reference\/(cli|library)\.md)$/.test(name)), [], "a page that names the refusal is one of them");
 });

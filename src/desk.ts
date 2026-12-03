@@ -20,7 +20,7 @@ import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, Quote
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
-import { LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
+import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { workerSettings } from "./worker.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -163,14 +163,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     throw new DeskError(422, "declined", detail);
   }
 
-  /**
-   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named left unreviewed after delivery, or
-   * rejected once the agent had started. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that
-   * the job cannot be judged, a concession by the agent, or a rejection of a funded job the agent never started.
-   */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with ${config.limits.silences}, and the count does not lift with time. Nothing was charged.`);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that count against it, and the desk takes no new work from a wallet with ${plural(config.limits.silences, "such job")}. ${LAPSE_RULE} The count does not lift with time. Nothing was charged.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
