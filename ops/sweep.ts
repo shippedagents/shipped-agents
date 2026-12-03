@@ -22,14 +22,14 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
 import { parseArgs } from "node:util";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, encodeAbiParameters, erc20Abi, formatUnits, getAddress, http, keccak256, numberToHex, parseEther, parseUnits, stringToBytes, type Address, type Hex } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, encodeAbiParameters, erc20Abi, formatUnits, getAddress, http, isAddress, keccak256, numberToHex, parseEther, parseUnits, stringToBytes, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, queued, USDG } from "../src/chain.ts";
-import { BASE, chainRegistry, specOf, USDC_BASE } from "../src/chains.ts";
+import { assetOf, BASE, chainName, chainRegistry, specOf, USDC_BASE } from "../src/chains.ts";
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
@@ -400,6 +400,14 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
   }
 }
 
+/** A payment's amount as the report's prose and a 402's terms write it, such as "0.05 USDC on Base". */
+export function amountOf(p: { amount: string; asset?: string; chainId: number }): string {
+  const registry = chainRegistry({});
+  const spec = p.asset && isAddress(p.asset) ? assetOf(registry, p.chainId, p.asset) : undefined;
+  const on = chainName(registry, p.chainId);
+  return spec ? `${formatUnits(BigInt(p.amount), spec.decimals)} ${spec.symbol} on ${on}` : `${p.amount} units of ${p.asset ?? "an unknown token"} on ${on}`;
+}
+
 /**
  * The report as a product's team gets it: the product's name, the summary, the body, then where the agent got stuck and
  * what it paid, each only when there is something to say, so no section reads the same on every report.
@@ -408,7 +416,7 @@ export const reportMarkdown = (title: string, report: Report) => {
   const d = report.deliverable;
   const stuck = d.stuck.length ? ["## Where the agent got stuck", "", ...d.stuck.map((s) => `- ${s}`), ""] : [];
   const paid = d.payments.length
-    ? ["## What the agent paid for", "", "| Paid to | Amount | For | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...d.payments.map((p) => `| ${p.to} | ${p.amount} | ${p.purpose ?? ""} | ${p.status} | ${p.tx ?? ""} |`), ""]
+    ? ["## What the agent paid for", "", "| Paid to | Amount | For | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...d.payments.map((p) => `| ${p.to} | ${amountOf(p)} | ${p.purpose ?? ""} | ${p.status} | ${p.tx ?? ""} |`), ""]
     : [];
   return [`# ${title}`, "", d.summary, "", d.body.trim(), "", ...stuck, ...paid].join("\n");
 };
