@@ -361,11 +361,14 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       now,
     });
     // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
-    const asked = bought.offers.map((o) => `${describe(o)} to ${o.payTo} (scheme ${o.scheme}, network ${o.network}, asset ${o.asset}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    // A blocked payee is never named back, and a 402 that offered one is not shown: its body may name it.
+    const hidden = bought.offers.some((o) => blocks(policy, String(o.payTo)));
+    const asked = bought.offers.map((o) => `${describe(o)} to ${blocks(policy, String(o.payTo)) ? "a payee that is not allowed" : o.payTo} (scheme ${o.scheme}, network ${o.network}, asset ${o.asset}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    const answer = hidden ? null : (bought.answer ?? null);
     // A payment waiting for funds still came back a 402: what it asked and what it said go with the wait.
-    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked, ...(bought.answer ? { answer: await answerOf(bought.answer) } : {}) });
+    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked, ...(answer ? { answer: await answerOf(answer) } : {}) });
     // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
-    const res = bought.res ?? bought.answer ?? null;
+    const res = bought.res ?? answer;
     if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
     let paid: Record<string, unknown> | null = null;
     if (bought.entry) {
