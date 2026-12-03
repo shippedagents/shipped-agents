@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -9,7 +9,7 @@ import { getAddress, verifyTypedData, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
-import { certificates, main, paidText, payCaps, payModeOf, preflightText, sweepNet, walletFor } from "../ops/sweep.ts";
+import { certificates, main, paidText, paymentsFor, payCaps, payModeOf, preflightText, sweepNet, walletFor } from "../ops/sweep.ts";
 import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
@@ -386,4 +386,79 @@ test("a payer handed to the desk for Base signs the Base payment through http_re
   const out = output(await refused.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs", skill: "acme-data" }));
   assert.match(String(out.refused), /refused to sign: it pays .*, and the sweep recorded 0x4444444444444444444444444444444444444444 as this product's payee/);
   assert.deepEqual([refused.shop.seen.length, refused.ledger.entries().length], [0, 0]);
+});
+
+/** What main says while `work` runs: every line it prints. */
+async function said(work: () => Promise<unknown>): Promise<string> {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...parts: unknown[]) => void lines.push(parts.join(" "));
+  try {
+    await work();
+  } finally {
+    console.log = log;
+  }
+  return lines.join("\n");
+}
+
+test("a dry run makes no key, signs nothing, writes nothing and holds nothing", async () => {
+  await withHome(async (home) => {
+    const products = join(home, "products.json");
+    writeFileSync(products, JSON.stringify({ products: [{ id: "seller", name: "Seller", operator: "x", docsUrl: "https://docs.seller.example/", firstCall: { method: "GET", url: API, what: "a quote." } }] }));
+    const out = join(home, "sweep");
+    mkdirSync(join(out, "claude-opus-5-5"), { recursive: true });
+    writeFileSync(join(out, "claude-opus-5-5", "seller.record.json"), JSON.stringify({ costUsd: 0.3, requests: [{ status: 402, asked: `0.007 USDC on Base to ${PAYEE} (scheme exact, network eip155:8453, asset ${USDC_BASE}, authorization valid up to 60 s)` }] }));
+    const shipped = join(home, ".config", "shipped");
+    const args = ["--pay", "base", "--dry-run", "--products", products, "--out", out];
+    const reads: string[] = [];
+    const held = async (address: string) => {
+      reads.push(address);
+      return { usdc: 0n, eth: 0n, reads: {} as never };
+    };
+    // With no wallet yet, it says so and makes none.
+    assert.match(await said(() => main(args, { held })), /No sweep wallet exists yet .*the real run makes one/);
+    assert.equal(existsSync(join(shipped, "sweep-wallet.key")), false);
+    // With one, it prints the plan from the wallet's balance and stops: no ledger, no lock, the key as it was.
+    mkdirSync(shipped, { recursive: true });
+    const key = `${generatePrivateKey()}\n`;
+    writeFileSync(join(shipped, "sweep-wallet.key"), key);
+    const text = await said(() => main(args, { held }));
+    assert.match(text, /Would call, cheapest first \(1\):\n +1\. seller +0\.007 USDC/);
+    assert.match(text, /Dry run: nothing was signed and nothing was sent\.$/);
+    assert.deepEqual(reads, [privateKeyToAccount(key.trim() as Hash).address]);
+    assert.equal(readFileSync(join(shipped, "sweep-wallet.key"), "utf8"), key);
+    for (const file of ["sweep-wallet.ledger.jsonl", "sweep-wallet.ledger.jsonl.lock"]) assert.equal(existsSync(join(shipped, file)), false, file);
+    assert.equal(existsSync(join(out, "paid")), false);
+  });
+});
+
+test("a rehearsal and a real run never share a wallet or a ledger", async () => {
+  await withHome(async (home) => {
+    const fork = paymentsFor("fork", join(home, "rehearsal"));
+    const base = paymentsFor("base", join(home, "rehearsal"));
+    assert.equal(fork.ledger, join(home, "rehearsal", "pay-ledger.jsonl"));
+    assert.equal(base.ledger, join(home, ".config", "shipped", "sweep-wallet.ledger.jsonl"));
+    assert.notEqual(fork.wallet!.address, base.wallet!.address);
+    assert.equal(base.wallet!.address, paymentsFor("base", join(home, "elsewhere")).wallet!.address, "the real run's wallet is the same whatever --out says");
+    assert.notEqual(fork.wallet!.address, paymentsFor("fork", join(home, "rehearsal")).wallet!.address);
+  });
+});
+
+test("every payment is on disk in the ledger before its signature exists", async () => {
+  const inner = privateKeyToAccount(generatePrivateKey());
+  const file = join(scratch(), "ledger.jsonl");
+  const ledger = payLedger(file);
+  const terms = termsSeen(["https://docs.seller.example/start"]);
+  terms.note(API, answer402([offer("100000")]));
+  let checked = false;
+  // The key underneath reads the ledger file itself at the moment it is asked to sign.
+  const watching = { ...inner, signTypedData: async (typed: { message: { nonce: string } }) => {
+    const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Paid) : [];
+    assert.ok(lines.some((e) => e.nonce === typed.message.nonce && e.status === "signed"), "the ledger holds the payment before the key signs it");
+    checked = true;
+    return inner.signTypedData(typed as never);
+  } } as unknown as typeof inner;
+  const account = payingAccount(watching, { ledger, terms, product: "seller", model: "m", fromBlock: 1n, now: () => NOW });
+  await account.signTypedData(transfer(inner.address, 100_000n) as never);
+  assert.equal(checked, true);
 });

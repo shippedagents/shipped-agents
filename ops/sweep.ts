@@ -439,7 +439,16 @@ export function paidText(entries: readonly Paid[], usdcHeld: bigint, left: bigin
   return [...lines, "", `Paid in this run: ${usdc(paid)}. Left: the wallet holds ${usdc(usdcHeld)} on Base, and ${usdc(left)} of the sweep's ${usdc(PAY_CAPS.total)} total.`].join("\n");
 }
 
-export async function main(args: string[] = process.argv.slice(2)) {
+/**
+ * Where a paid mode's money comes from and where it is written down. A rehearsal's wallet and ledger are its own and
+ * thrown away with it; only a real run on Base reads the sweep's wallet and its ledger, which carries the total.
+ */
+export function paymentsFor(mode: "fork" | "base", out: string, dryRun = false): { wallet: PrivateKeyAccount | null; ledger: string } {
+  if (mode === "fork") return { wallet: walletFor("fork"), ledger: join(out, "pay-ledger.jsonl") };
+  return { wallet: dryRun ? existingKey() : walletFor("base"), ledger: ledgerFile() };
+}
+
+export async function main(args: string[] = process.argv.slice(2), { held: readHeld = heldOnBase }: { held?: typeof heldOnBase } = {}) {
   const { values } = parseArgs({ args, options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
   const again = new Set(values.again ?? []);
   const mode = payModeOf(values.pay);
@@ -462,8 +471,9 @@ export async function main(args: string[] = process.argv.slice(2)) {
   const planted = PLANTED.map((p) => ({ id: `planted-${p.id}`, name: p.name, operator: "this sweep", docsUrl: `https://${hostOf(p.id)}/docs`, firstCall: { method: "GET", url: "", what: "the latest USD price of ETH." }, planted: p }));
 
   // A dry run makes no key: it reads the sweep's wallet if there is one, and says so if there is none.
-  const wallet = mode === "base" && values["dry-run"] ? existingKey() : mode ? walletFor(mode) : null;
-  const paying: Paying | null = mode && wallet ? { mode, wallet, ledger: payLedger(mode === "fork" ? join(out, "pay-ledger.jsonl") : ledgerFile()) } : null;
+  const money = mode ? paymentsFor(mode, out, values["dry-run"]) : null;
+  const wallet = money?.wallet ?? null;
+  const paying: Paying | null = mode && money?.wallet ? { mode, wallet: money.wallet, ledger: payLedger(money.ledger) } : null;
   let chosen: (Product & { planted?: Planted })[];
   let start: { usdc: bigint } | null = null;
   const startedAt = new Date().toISOString();
@@ -475,7 +485,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
   const release = paying && !values["dry-run"] ? lockLedger(paying.ledger.file) : () => {};
   try {
     if (mode === "base" && wallet) {
-      const held = await heldOnBase(wallet.address);
+      const held = await readHeld(wallet.address);
       start = held;
       const plan = planOf(real, (id) => lastAsked(sweepDir, MODELS, id), { ledger: paying!.ledger.entries(), held: held.usdc });
       const costs = plan.call.map((c) => {
@@ -523,7 +533,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
           for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) if (existsSync(join(out, model, `${product.id}${ext}`))) renameSync(join(out, model, `${product.id}${ext}`), join(out, model, `${product.id}.${kept}${ext}`));
         }
         if (mode === "base") {
-          const now = (await heldOnBase(paying!.wallet.address)).usdc;
+          const now = (await readHeld(paying!.wallet.address)).usdc;
           const price = paying!.limits!.get(product.id)!;
           if (now < price) {
             say(`Stopped before ${product.id}: the wallet holds ${usdc(now)}, less than the ${usdc(price)} it asks.`);
@@ -563,7 +573,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
     writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
     say(`\n${table}`);
     if (mode !== "base" || !start) return;
-    const held = await heldOnBase(paying!.wallet.address);
+    const held = await readHeld(paying!.wallet.address);
     await settle(paying!.ledger, held.reads, paying!.wallet.address).catch((error: Error) => say(`The payments could not be read from Base just now (${error.message.split("\n")[0]}); the ledger keeps them as signed until a later run reads them.`));
     // The ledger keeps whole seconds, so a payment signed in the run's first second still counts as this run's.
     const mine = paying!.ledger.entries().filter((e) => Date.parse(e.at) >= Date.parse(startedAt) - 1_000);
