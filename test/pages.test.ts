@@ -147,6 +147,7 @@ test("an agent page carries who runs it, its evidence, its hirers, its Shipped r
   for (const heading of ["<h2>Who runs it</h2>", "<h2>Runtime evidence</h2>", "<h2>Who hired it</h2>", "<h2>Record on Shipped</h2>", "<h2>Payments</h2>", "<h2>Ledger</h2>"]) assert.ok(html.includes(heading), heading);
   assert.ok(page.includes("Run by Shipped Agents. Takes paid jobs and commissioned runs."));
   assert.ok(html.includes(`<a href="/agents/${ids.dev}/skills.jsonl">Skill chain</a>`), "the ledger section links the skill chain");
+  assert.ok(page.includes("one line per hire and skill, written at its first load"), "and says what a line is");
   assert.ok(page.includes("Shipped Agents runs this agent."));
   assert.ok(page.includes("Not attested.") && page.includes("development runtime"));
   assert.ok(page.includes("Not checked The measured code is a published release."), "a missing pin is shown as not checked");
