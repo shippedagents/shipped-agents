@@ -149,6 +149,14 @@ export interface ReportResult {
   task: TaskView;
 }
 
+/** The x402 library's refusals a payer can act on, as sentences; any other is named by its code in brackets. */
+const X402_REASONS: Record<string, string> = {
+  invalid_exact_evm_insufficient_balance: "the wallet holds less USDG than the price",
+  invalid_exact_evm_nonce_already_used: "this authorization was used before",
+  invalid_exact_evm_payload_authorization_valid_before: "the authorization expired before it was used",
+  invalid_exact_evm_payload_authorization_valid_after: "the authorization is not valid yet",
+};
+
 const TERMINAL = new Set(["delivered", "paid", "refunded", "ended", "failed"]);
 const STATES: Record<string, string> = {
   paying: "The payment is being settled.",
@@ -166,8 +174,9 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt">) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & { notice?: string | null }) => {
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
   if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
@@ -391,6 +400,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     if (task.state !== "awaiting_funds") {
       hire.jobId = task.jobId;
+      if (hire.funded || ["working", "delivered", "paid"].includes(task.state)) onProgress?.({ step: "funded", detail: `Job ${task.jobId} is already funded.`, hire, task });
       return { hire, task };
     }
     const fund = task.fund ?? (() => {
@@ -429,7 +439,12 @@ export function createClient(options: ClientOptions = {}) {
       hire.funded = sent.tx.hash;
     } catch (error) {
       refund();
-      throw error;
+      // A second run of the same hire, as from another terminal, can fund the job first; the SDK then reports a send
+      // it cannot name as an unreachable chain. The job on chain says what happened.
+      const after = await job("fund", (j) => j.get(jobId), { jobId }).catch(() => null);
+      if (!after || !(agreement.bondAfterFunding ? BigInt(after.escrow) >= price : after.funded)) throw error;
+      onProgress?.({ step: "funded", detail: `Job ${fund.jobId} was funded by another run while this one was sending, so this run funded nothing.`, hire });
+      return { hire, task: await getTask(hire.taskId, signal) };
     }
     onProgress?.({ step: "funded", detail: agreement.bondAfterFunding ? `Funded job ${fund.jobId}: ${hire.funded}. The agent posts its bond once it sees your payment, usually within a minute.` : `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
     return { hire, task: await getTask(hire.taskId, signal) };
@@ -551,8 +566,9 @@ export function createClient(options: ClientOptions = {}) {
     if (answer.status === 402) {
       release();
       const why = answer.headers.get("payment-required");
-      const reason = why ? (decodePaymentRequiredHeader(why).error ?? "the payment was refused") : "the payment was refused";
-      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. Check the wallet holds ${formatUsdg(amount)} USDG on chain ${f.chainId}; the authorization was not used.`);
+      const code = why ? decodePaymentRequiredHeader(why).error : undefined;
+      const reason = (code && X402_REASONS[code]) ?? (code ? `the payment was refused (${code})` : "the payment was refused");
+      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. The authorization was not used. Check the wallet holds ${formatUsdg(amount)} USDG on chain ${f.chainId}, then pay again.`);
     }
     const settlement = answer.headers.get("payment-response");
     if (settlement) {
@@ -604,7 +620,7 @@ export function createClient(options: ClientOptions = {}) {
         onProgress?.({ step: "retry", detail: `${error.message.split(".")[0]}. Still waiting.` });
       }
       if (task) {
-        const key = `${task.state}:${task.updatedAt}`;
+        const key = `${task.state}:${task.updatedAt}:${task.notice}`;
         if (key !== last) {
           // A job's payment landing changes what its state means, so a new description is news even in the same state.
           const said = describeState(task);

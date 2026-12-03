@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, keccak256, stringToBytes, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, createPublicClient, fallback, getAddress, http, HttpRequestError, isAddress, keccak256, stringToBytes, parseAbiItem, TimeoutError, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { z } from "zod";
 import { canonical } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
@@ -577,7 +577,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
     return finish();
   }
   const broken = brokenAt(entries, agentId);
-  add("chain", broken === null, broken ? broken.reason : entries.length ? `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.` : "The ledger has no entries yet.");
+  add("chain", broken === null, broken ? broken.reason : entries.length === 1 ? "The ledger's one entry recomputes to the hash it states." : entries.length ? `Every entry follows from the one before it, from entry 0 to entry ${entries.length - 1}.` : "The ledger has no entries yet.");
   if (broken) return finish();
 
   const headAt = (count: number) => (count === 0 ? zeroHash : entries[count - 1]?.hash);
@@ -727,7 +727,7 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
     return [];
   }
   const broken = skillsBrokenAt(lines, agentId);
-  add("skills_chain", broken === null, broken ? broken.reason : lines.length ? `Every skill line follows from the one before it, from line 0 to line ${lines.length - 1}.` : "No hire has loaded a skill its terms name yet.");
+  add("skills_chain", broken === null, broken ? broken.reason : lines.length === 1 ? "The chain's one skill line recomputes to the hash it states." : lines.length ? `Every skill line follows from the one before it, from line 0 to line ${lines.length - 1}.` : "No hire has loaded a skill its terms name yet.");
   if (broken) return [];
   if (attested) {
     const head = attested.count === 0 ? zeroHash : lines[attested.count - 1]?.hash;
@@ -1284,8 +1284,9 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
     return exitOf(result);
   };
 
+  let registry: string | undefined;
   try {
-    const registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(reach, desk));
+    registry = values.registry ?? envRegistry ?? (command === "numbers" ? undefined : await registryOf(reach, desk));
     if (registry !== undefined && !isAddress(registry, { strict: false })) {
       console.error("Pass --registry with the Engagement Registry's address.");
       return EXIT.usage;
@@ -1295,7 +1296,11 @@ export async function main(argv: string[], { fetch: get = globalThis.fetch, fetc
     if (command === "ledger") return print(await verifyLedger({ ...common, agentId: agentId!, registry: getAddress(registry!), desk, chainRpcs, fetch: reach, evidence: values.evidence }));
     return print(await verifyNumbers({ ...common, registry: registry ? getAddress(registry) : undefined, desk, chainRpcs, fetch: reach }));
   } catch (error) {
-    console.error(`Verification could not run: ${error instanceof Unreached ? error.message : (unreadable(error) ?? reasonOf(error))}`);
+    // A registry the desk names on its own chain answers nothing on another one, as on a development desk's fork read
+    // without --rpc.
+    const empty = error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionZeroDataError) !== null;
+    const reason = empty && registry ? `The Engagement Registry ${registry} has no code on the chain read${rpc ? ` at ${new URL(rpc).origin}` : ""} (${rpcFrom}). Name the RPC of the chain the desk runs on with --rpc <url> or SHIPPED_AGENTS_RPC.` : null;
+    console.error(`Verification could not run: ${error instanceof Unreached ? error.message : (reason ?? unreadable(error) ?? reasonOf(error))}`);
     return EXIT.unavailable;
   }
 }

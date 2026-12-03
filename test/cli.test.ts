@@ -1,5 +1,6 @@
 import { after, before, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,6 +81,60 @@ function terminal(key: Hex | null, { answers = [] as string[], interactive = fal
 
 const taskIn = (text: string) => /Task\s+([0-9a-f-]{36})/.exec(text)![1]!;
 
+test("a desk address that is wrong says what is wrong with it, where it came from and how to name another", async () => {
+  let calls = 0;
+  const failing = (code: string) => (async () => {
+    calls++;
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+  }) as typeof fetch;
+  const bare = terminal(null, { fetch: failing("ENOTFOUND") });
+  bare.io.env = { ...bare.io.env, SHIPPED_AGENTS_URL: undefined };
+  assert.equal(await bare.run(["agents"]), EXIT.refused, bare.text());
+  assert.equal(bare.text(), "The desk at https://desk.shippedagents.com (the default) could not be reached: no host is named desk.shippedagents.com. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.");
+  assert.equal(calls, 1, "a name that does not resolve is not tried again");
+  const closed = terminal(null, { fetch: failing("ECONNREFUSED") });
+  assert.equal(await closed.run(["agents", "--desk", "http://127.0.0.1:9"]), EXIT.refused);
+  assert.equal(closed.text(), "The desk at http://127.0.0.1:9 (from --desk) could not be reached: nothing answers at 127.0.0.1:9. Name the desk with --desk <url> or SHIPPED_AGENTS_URL.");
+  calls = 0;
+  const word = terminal(null, { fetch: failing("ENOTFOUND") });
+  assert.equal(await word.run(["agents", "--desk", "foo"]), EXIT.usage);
+  assert.match(word.text(), /^--desk is the desk's address, such as https:\/\/desk\.shippedagents\.com\./);
+  assert.equal(calls, 0, "nothing is asked of an address that is not one");
+  const rpc = terminal(null, { fetch: (async () => new Response("not found", { status: 404 })) as typeof fetch });
+  assert.equal(await rpc.run(["agents", "--desk", "http://127.0.0.1:8641"]), EXIT.refused);
+  assert.equal(rpc.text(), "http://127.0.0.1:8641 answered 404 without a desk's explanation. Check that it is the address of a Shipped Agents desk.");
+});
+
+test("an address or an amount that is wrong is a flag to fix: exit 2, before anything is asked of the desk", async () => {
+  const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+  const flipped = `0x${[...reviewer.slice(2)].map((c, i) => (i === reviewer.slice(2).search(/[a-fA-F]/) ? (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()) : c)).join("")}`;
+  const job = (flags: string[]) => ["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes", ...flags];
+  const cases: [string[], RegExp][] = [
+    [["--reviewer", "0x1234"], /^--reviewer must be an address: 0x and 40 hex characters\./],
+    [["--reviewer", flipped], new RegExp(`^--reviewer ${flipped} fails its checksum, so a character may be mistyped\\. Check it against where you copied it; if every character is right, pass ${reviewer}\\.`)],
+    [["--payee", "0xnot"], /^--payee must be an address/],
+    [["--amount", "0.0000001"], /^--amount: Give the price in USDG with at most six decimals, such as "10" or "12\.5"\./],
+    [["--deadline", "2026-01-01"], /^--deadline 2026-01-01 is 2026-01-01 23:59:59Z, which has passed\. A job is due between one hour and fourteen days from now\./],
+  ];
+  for (const [flags, said] of cases) {
+    let asked = 0;
+    const t = terminal(generatePrivateKey(), { fetch: (async (...args: Parameters<typeof fetch>) => (asked++, h.fetcher()(...args))) as typeof fetch });
+    assert.equal(await t.run(job(flags)), EXIT.usage, `${flags.join(" ")}: ${t.text()}`);
+    assert.match(t.text(), said, flags.join(" "));
+    assert.equal(asked, 0, `${flags.join(" ")}: the desk is asked nothing`);
+  }
+  assert.equal(await terminal(null).run(["agents", "--registry", flipped]), EXIT.usage, "every flag that takes an address checks it");
+});
+
+test("a wallet short of USDG at accept is told the command that takes the hire up again", async () => {
+  // Its saved hire stays out of the folder the other tests count.
+  const t = terminal(generatePrivateKey(), { env: { SHIPPED_AGENTS_HOME: join(home, "short") } });
+  const code = await t.run(["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", privateKeyToAccount(generatePrivateKey()).address, "--yes"]);
+  assert.equal(code, EXIT.refused, t.text());
+  const quote = /Quote ([0-9a-f-]{36})/.exec(t.text())![1]!;
+  assert.match(t.text(), new RegExp(`^This wallet holds 0 USDG\\. Funding this job takes 10 USDG\\. .* To accept again: npm run cli -- hire job --resume ${quote} --yes$`, "m"));
+});
+
 test("hire job with flags, then the reviewer reads, verifies and accepts the report", async () => {
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();
@@ -100,6 +155,10 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.doesNotMatch(t.text(), new RegExp(clientKey.slice(2)), "the key is never printed");
   const taskId = taskIn(t.text());
   assert.equal(readdirSync(join(home, "hires")).length, 1, "progress is saved for --resume");
+  const again = terminal(clientKey);
+  assert.equal(await again.run(["hire", "job", "--resume", readdirSync(join(home, "hires"))[0]!.replace(/\.json$/, ""), "--yes"]), EXIT.ok, again.text());
+  assert.match(again.text(), /^Job \d+ is already funded\.$/m, "a resumed hire says the job is funded");
+  assert.doesNotMatch(again.text(), /Funded job/, "and does not read as a second funding");
 
   // The desk notes the payment once it sees it land; the task stays awaiting_funds until the agent's bond.
   if (h.store.tasks.get(taskId)!.funded_at === null) h.store.tasks.update(taskId, { funded_at: Math.floor(Date.now() / 1000) });
@@ -160,7 +219,7 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   const declined = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "n"] });
   assert.equal(await declined.run(["hire", "job"]), EXIT.declined, declined.text());
   assert.equal(declined.asked.length, 7, "five fields, one retry, one confirmation");
-  assert.match(declined.text(), /Give the price as a number of USDG/);
+  assert.match(declined.text(), /Give the price in USDG with at most six decimals/);
   assert.match(declined.text(), /Nothing was signed or paid/);
 
   const agreedKey = generatePrivateKey();
@@ -499,3 +558,16 @@ function keystore(key: Hex, passphrase: string) {
   const mac = keccak256(concat([derived.subarray(16, 32), ciphertext])).slice(2);
   return JSON.stringify({ version: 3, id: crypto.randomUUID(), crypto: { cipher: "aes-128-ctr", ciphertext: ciphertext.toString("hex"), cipherparams: { iv: iv.toString("hex") }, kdf: "scrypt", kdfparams: { dklen: 32, salt: salt.toString("hex"), n: 1024, r: 8, p: 1 }, mac } });
 }
+
+test("npm run cli before npm ci says to install, in one line", () => {
+  const empty = mkdtempSync(join(tmpdir(), "sa-no-install-"));
+  try {
+    const run = spawnSync(process.execPath, [join(import.meta.dirname, "..", "ops", "installed.mjs"), empty], { encoding: "utf8" });
+    assert.deepEqual([run.status, run.stderr.trim()], [1, "The checkout's dependencies are not installed. Run npm ci in the checkout first."]);
+    assert.equal(spawnSync(process.execPath, [join(import.meta.dirname, "..", "ops", "installed.mjs")]).status, 0, "a checkout with them installed goes on");
+    const scripts = (JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
+    assert.match(scripts.cli!, /^node ops\/installed\.mjs && /, "the cli script runs the check first");
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});

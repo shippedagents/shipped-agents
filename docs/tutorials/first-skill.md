@@ -245,7 +245,8 @@ bundle hash  0x7d26e7c4f184b367d83330b5f693afda5d5b9a998617929b56bac6674627d00b
 The skill hash is what a seat's record shows. The bundle hash is what a seat's client signs to install it.
 ```
 
-The bundle goes next to the folder, since any file inside the folder becomes part of the skill and changes its hash.
+The bundle goes next to the folder: `pack` refuses to write it inside, where it would become part of the skill and
+change its hash.
 `pack` checks the skill first and writes nothing when it is refused. The two hashes serve different readers:
 
 - The **skill hash** covers each file's path and SHA-256. It is what a seat's public record and the catalog show,

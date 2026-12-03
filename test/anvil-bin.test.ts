@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -25,7 +25,7 @@ test("the fork scripts say which anvil they start, and where its path came from"
   assert.deepEqual(anvilBin({ ANVIL_BIN: named }, dir), { path: named, line: `anvil 1.8.1-stable at ${named} (from ANVIL_BIN)` });
   const stable = fake(join(dir, ".foundry", "versions", "stable", "anvil"), "1.5.1-stable");
   assert.deepEqual(anvilBin({}, dir), { path: stable, line: `anvil 1.5.1-stable at ${stable} (the default while ANVIL_BIN is not set)` });
-  assert.throws(() => anvilBin({ ANVIL_BIN: join(dir, "missing") }, dir), { message: `No anvil runs at ${join(dir, "missing")} (from ANVIL_BIN). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested.` });
+  assert.throws(() => anvilBin({ ANVIL_BIN: join(dir, "missing") }, dir), { message: `No anvil runs at ${join(dir, "missing")} (from ANVIL_BIN). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested, and the development desk tutorial downloads it.` });
 });
 
 const CHALLENGE = '<!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title></head><body><div id="challenge-error-text">Enable JavaScript and cookies to continue</div></body></html>';
@@ -178,5 +178,44 @@ test("killing the process that started the smoke desk, as killing npm does, stop
   for (let i = 0; alive(pid) || (await answers(port)); i++) {
     assert.ok(i < 50, "the script and its fork stopped within five seconds of its parent");
     await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+});
+
+test("a fork script with no anvil at ANVIL_BIN stops with that one line, not a stack", () => {
+  const missing = join(tmpdir(), "no-anvil-here", "anvil");
+  for (const script of ["ops/smoke-desk.ts", "ops/scripted-desk.ts", "ops/rehearse-fork.ts"]) {
+    const run = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", script], { cwd: join(import.meta.dirname, ".."), env: { ...process.env, ANVIL_BIN: missing, FORK_PORT: "8991" }, encoding: "utf8", timeout: 60_000 });
+    assert.equal(run.status, 1, script);
+    assert.equal(run.stderr.trim(), `No anvil runs at ${missing} (from ANVIL_BIN). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested, and the development desk tutorial downloads it.`, script);
+  }
+});
+
+test("a second stop signal ends a fork script with its exit handlers run, so no fork or data folder is left behind", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-signal-"));
+  const marker = join(dir, "cleaned");
+  const script = join(dir, "script.ts");
+  writeFileSync(
+    script,
+    `import { writeFileSync } from "node:fs";
+import { exitOnSecondSignal } from ${JSON.stringify(join(import.meta.dirname, "..", "ops", "anvil.ts"))};
+exitOnSecondSignal();
+process.on("exit", () => writeFileSync(${JSON.stringify(marker)}, "cleaned"));
+// The desk's own handler: a shutdown that takes its time.
+process.once("SIGTERM", () => setTimeout(() => process.exit(0), 30_000));
+console.log("ready");
+setInterval(() => {}, 1_000);
+`,
+  );
+  try {
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", script], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((resolve) => child.stdout!.once("data", resolve));
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    child.kill("SIGTERM");
+    await exited;
+    assert.equal(readFileSync(marker, "utf8"), "cleaned", "the exit handlers ran");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -70,6 +70,11 @@ The fork has gone stale: its RPC no longer serves the state of the block it was 
 ```
 
 Start the desk again for a fresh fork, or set `FORK_RPC_URL` to an archive endpoint, which keeps every block's state.
+A fork reads the state it needs only when it first needs it, and no public endpoint keeps older state, so a desk
+cannot read ahead to last longer. A scripted desk also tells the client: a hire still being recorded on a stale fork
+says so in `status` and in the `hire` command's progress, "This development desk's fork of Robinhood Chain has gone
+stale, so new hires cannot be recorded on it. Stop the desk, start it again, and ask for a new quote." The desk's own
+terminal repeats the line every minute.
 If the fork itself stops, its treasury says so on each pass, in the `treasury pass failed` line: "The fork at
 http://127.0.0.1:8641 has stopped answering, so the treasury funded nothing."
 
@@ -92,14 +97,15 @@ npm run build:web
 ```
 
 ```text
-web: 27 files in web/dist
-  app.FJC3QPFK.js 1139315 bytes, 257100 brotli
-  styles.G5S4KBOD.css 34941 bytes, 6761 brotli
-  tree sha256 18c07484c0fd91d5c3b10f1b32f1f943d4fe37a50b1943b79974817335b0d2d1
+web: 126 files in web/dist
+  app.IRUMINYT.js 1071611 bytes, 264532 brotli
+  styles.ZUICZRVV.css 41044 bytes, 7794 brotli
+  tree sha256 6d10801ca93a720eadf9b5819bf672ad2961379d96f6aabb723bcec9cf3cf9d0
 ```
 
 The tree hash covers every file the desk will serve. The same commit gives the same hash on any machine, so yours
-differs from the one shown whenever the web app has changed since this page was written.
+differs from the one shown whenever the web app has changed since this page was written, and so do the file count,
+the file names and their sizes.
 
 ## Start the desk
 
@@ -406,7 +412,8 @@ Scripted development desk: a script plays the model, so the work in every report
   client    0x1F72E85612D00615B96C275cDC61EB78adC591d3  100 USDG and gas on the fork
   reviewer  0x10d530be8d15705f7ACE1BfE1d7F0b9dd044ecdb  gas on the fork
   shop      0x251ABa89be997CF95d5062822044161BAB6a44BF  the stand-in shop every canned task pays
-Load the desk's address, both wallets and the shop's address into a shell with:  . ops/out/scripted-desk.env
+  data      /var/folders/…/T/shipped-agents-scripted-Xr2Lq0  (dev-seal.key here is what a restore of this desk needs; Ctrl-C removes the folder)
+Load the desk's address, the pool agent's id, both wallets and the shop's address into a shell with:  . ops/out/scripted-desk.env
 Ctrl-C stops the desk and the fork.
 ```
 
@@ -434,12 +441,13 @@ export REVIEWER_KEY
 export REVIEWER
 export SHOP
 export SA_OPERATOR_KEY
+export AGENT
 ```
 
 `SHIPPED_AGENTS_URL`, `SHIPPED_AGENTS_RPC` and `SHIPPED_AGENTS_REGISTRY` point every command below at this desk and
 this fork. `SHIPPED_AGENTS_KEY` and `CLIENT` are the client wallet's key and address, `REVIEWER_KEY` and `REVIEWER`
-the reviewer wallet's, `SHOP` the stand-in shop's address, and `SA_OPERATOR_KEY` the desk's operator key. Every key is
-new for this run and holds money only on the fork.
+the reviewer wallet's, `SHOP` the stand-in shop's address, `SA_OPERATOR_KEY` the desk's operator key, and `AGENT` the
+pool agent's id. Every key is new for this run and holds money only on the fork.
 
 The desk says it is scripted wherever it shows: in `/v1/config`, in `/ready`, in the web app's top strip ("Scripted
 development desk: the work is canned and reports are not attested") and at the top of every record page ("A script

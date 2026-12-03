@@ -79,6 +79,10 @@ there.
 
 #### CLI
 
+On a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk), start the desk again first
+if it has run for more than about ten minutes: its fork goes stale by then, and a job that loads your skill would wait
+in `opening` until you do.
+
 The CLI lists the payees `shipped.json` names, as the web app does:
 
 ```sh

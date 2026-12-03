@@ -118,9 +118,11 @@ export interface ApiDeps {
   lifecycle: Lifecycle;
   log: Logger;
   work?: Work;
+  /** What a development harness knows about the chain, such as a fork gone stale; null when nothing is wrong. */
+  chainNotice?: () => string | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model" }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -135,7 +137,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
   }
   const reads = chains.reads as PublicClient;
-  const sources: Sources = { config, store, payments: till.forTask };
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.

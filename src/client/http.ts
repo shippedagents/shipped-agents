@@ -59,7 +59,7 @@ export function refusal(status: number, text: string, headers: Headers, base: st
     body = null;
   }
   const code = typeof body?.error === "string" ? body.error : `http_${status}`;
-  const detail = typeof body?.detail === "string" ? body.detail : `The desk at ${base} answered ${status} without an explanation.`;
+  const detail = typeof body?.detail === "string" ? body.detail : `${base} answered ${status} without a desk's explanation. Check that it is the address of a Shipped Agents desk.`;
   if (code === "quote_expired") return new QuoteExpired(code, detail);
   const retryAfter = retryAfterOf(headers);
   if (status === 429) return new RateLimited(status, code, detail, retryAfter);
@@ -72,6 +72,14 @@ export function refusal(status: number, text: string, headers: Headers, base: st
  * the caller.
  */
 const transient = (status: number, text: string) => status === 502 || status === 504 || (status === 503 && (!text.trim().startsWith("{") || /"shutting_down"/.test(text)));
+
+/** The system's code for a failed connection, such as ENOTFOUND, from wherever the fetch implementation keeps it. */
+function netCode(error: unknown): string | null {
+  for (let e = error as { code?: unknown; cause?: unknown } | undefined, depth = 0; e && depth < 6; e = e.cause as typeof e, depth++) {
+    if (typeof e.code === "string" && /^E[A-Z]+$/.test(e.code)) return e.code;
+  }
+  return null;
+}
 
 export function http(options: HttpOptions) {
   const base = options.base.replace(/\/+$/, "");
@@ -91,7 +99,12 @@ export function http(options: HttpOptions) {
       } catch (error) {
         if (call.signal?.aborted) throw call.signal.reason;
         const timedOut = (error as Error).name === "TimeoutError";
-        last = new Unreachable("unreachable", `The desk at ${base} ${timedOut ? `did not answer within ${options.timeout / 1000} seconds` : "could not be reached"}. Check the address and your connection, then try again; a repeated request is safe.`, { cause: error });
+        const net = netCode(error);
+        // A name that does not resolve, or a port nothing listens on, is an address to fix, not a connection to wait for.
+        const wrong = net === "ENOTFOUND" || net === "ECONNREFUSED";
+        const why = timedOut ? `did not answer within ${options.timeout / 1000} seconds` : net === "ENOTFOUND" ? `could not be reached: no host is named ${new URL(base).hostname}` : net === "ECONNREFUSED" ? `could not be reached: nothing answers at ${new URL(base).host}` : "could not be reached";
+        last = Object.assign(new Unreachable("unreachable", `The desk at ${base} ${why}. ${wrong ? "Check the desk's address." : "Try again; a repeated request is safe."}`, { cause: error }), { desk: base, why });
+        if (wrong) break;
         if (attempt < attempts) await pause(path, attempt, null, timedOut ? "no answer" : "unreachable", call.signal);
         continue;
       }

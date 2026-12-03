@@ -369,6 +369,14 @@ test("a desk that cannot be reached is named, with where its address came from a
   assert.equal(out.at(-1), "--desk is the desk's address, such as https://desk.shippedagents.com.");
 });
 
+test("a registry with no code on the chain read says to name the desk's chain, not what the library answered", async (t) => {
+  const out: string[] = [];
+  t.mock.method(console, "error", (line: string) => out.push(line));
+  const nowhere = "0x000000000000000000000000000000000000dEaD";
+  assert.equal(await main(["agent", ids.dev.toString(), "--rpc", w.url, "--registry", nowhere], { fetch: deskFetch, verifyQuote, env: {} }), EXIT.unavailable);
+  assert.equal(out.at(-1), `Verification could not run: The Engagement Registry ${nowhere} has no code on the chain read at ${new URL(w.url).origin} (from --rpc). Name the RPC of the chain the desk runs on with --rpc <url> or SHIPPED_AGENTS_RPC.`);
+});
+
 test("a reason that carries viem's details reads as one sentence, without the RPC URL", () => {
   assert.equal(reasonOf(new HttpRequestError({ url: `${w.url}/secret`, details: "fetch failed" })), "HTTP request failed: fetch failed");
 });

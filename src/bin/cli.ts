@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { getAddress, isAddress, type Address } from "viem";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, describeState, OverLimit, ShippedError, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { formatUsdg, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -59,10 +59,16 @@ type Values = Record<string, string | boolean | string[] | undefined>;
 
 const str = (values: Values, key: string) => (typeof values[key] === "string" ? (values[key] as string) : undefined);
 const list = (values: Values, key: string) => (Array.isArray(values[key]) ? (values[key] as string[]) : []);
-const address = (value: string, what: string): Address => {
-  if (!isAddress(value, { strict: false })) throw new Usage(`${what} must be an address: 0x and 40 hex characters.`);
-  return getAddress(value);
+const address = (value: string, flag: string): Address => {
+  if (!isAddress(value, { strict: false })) throw new Usage(`${flag} must be an address: 0x and 40 hex characters.`);
+  const checked = getAddress(value);
+  // Mixed case is an EIP-55 checksum, and one that does not match is most often a mistyped character.
+  const mixed = /[a-f]/.test(value.slice(2)) && /[A-F]/.test(value.slice(2));
+  if (mixed && value !== checked) throw new Usage(`${flag} ${value} fails its checksum, so a character may be mistyped. Check it against where you copied it; if every character is right, pass ${checked}.`);
+  return checked;
 };
+const PRICE = /^\d+(\.\d{1,6})?$/;
+const PRICE_RULE = 'Give the price in USDG with at most six decimals, such as "10" or "12.5".';
 
 /** Builds the client a command needs. The key is read here, from the environment or a keystore, and never printed. */
 async function clientFor(values: Values, { io, overrides }: Context, { needsWallet, prompt = true }: { needsWallet: boolean; prompt?: boolean }): Promise<ShippedAgents> {
@@ -74,8 +80,10 @@ async function clientFor(values: Values, { io, overrides }: Context, { needsWall
   const till = str(values, "till") ?? env.SHIPPED_AGENTS_TILL;
   const max = str(values, "max");
   const publicUrl = env.SHIPPED_AGENTS_PUBLIC_URL;
+  const desk = str(values, "desk") ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK;
+  if (!URL.canParse(desk) || !/^https?:$/.test(new URL(desk).protocol)) throw new Usage(`${str(values, "desk") ? "--desk" : "SHIPPED_AGENTS_URL"} is the desk's address, such as ${DEFAULT_DESK}.`);
   return createClient({
-    desk: str(values, "desk") ?? env.SHIPPED_AGENTS_URL ?? DEFAULT_DESK,
+    desk,
     ...(publicUrl ? { publicUrl } : {}),
     ...(wallet ? { wallet } : {}),
     ...(rpc ? { rpc } : {}),
@@ -139,18 +147,28 @@ function progressPrinter(io: Io, save: (hire: Hire) => void) {
 }
 
 /** Asks for what the flags left out, when a person is there to answer; otherwise says which flag is missing. */
-async function need<T>(io: Io, value: T | undefined, flag: string, question: string, parseAnswer: (answer: string) => T): Promise<T> {
-  if (value !== undefined) return value;
+async function need<T>(io: Io, value: string | undefined, flag: string, question: string, parseAnswer: (answer: string) => T): Promise<T> {
+  if (value !== undefined) {
+    // A flag is held to the same rule as an answer, and a value that breaks it is the flag to fix.
+    try {
+      return parseAnswer(value);
+    } catch (error) {
+      throw error instanceof Usage ? error : new Usage(`${flag}: ${(error as Error).message}`);
+    }
+  }
   if (!io.interactive) throw new Usage(`Pass ${flag}.`);
   return askUntil(io, question, parseAnswer);
 }
 
 const deadlineOf = (value: string) => {
+  let at: number;
   try {
-    return parseWhen(value);
+    at = parseWhen(value);
   } catch (error) {
     throw new Usage(`--deadline: ${(error as Error).message}`);
   }
+  if (at <= Date.now() / 1000) throw new Usage(`--deadline ${value} is ${time(at)}, which has passed. A job is due between one hour and fourteen days from now.`);
+  return at;
 };
 
 const brief = (text: string) => {
@@ -208,7 +226,8 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Product", task.product],
     ["State", state],
     ["Fund by", task.state === "awaiting_funds" && task.fund?.agreement.fundBy ? `${time(task.fund.agreement.fundBy)}, or the agent does not take the job` : null],
-    ["Notice", task.notice],
+    // While a hire is being recorded, the state line already carries the notice.
+    ["Notice", task.state === "opening" ? null : task.notice],
     ["Agent", task.agentId],
     ["Client", task.client],
     ["Engagement", task.engagementId],
@@ -245,8 +264,13 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const save = saver(io);
   const print = progressPrinter(io, save);
   let funded = false;
+  // Only a run that sent the funding says it funded the job; a resumed one hears from the client that it already is.
+  let funding = false;
+  let quoteId: string | null = prior?.quote.quoteId ?? null;
   const onProgress = (p: Progress) => {
     if (p.step === "funded") funded = true;
+    if (p.step === "funding") funding = true;
+    if (p.hire) quoteId = p.hire.quote.quoteId;
     print(p);
   };
   let request: QuoteInput;
@@ -262,11 +286,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       title,
       brief: await need(io, values.brief, "--brief", "What will be delivered, and how can anyone tell it is done? ", brief),
       amount: await need(io, values.amount, "--amount", "Price in USDG, such as 10: ", (a) => {
-        if (!/^\d+(\.\d{1,6})?$/.test(a)) throw new Error('Give the price as a number of USDG, such as "10" or "12.5".');
+        if (!PRICE.test(a)) throw new Error(PRICE_RULE);
         return a;
       }),
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
-      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "The reviewer"))),
+      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
       ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
     } as QuoteInput;
   } else if (product === "run") {
@@ -299,7 +323,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   }
   const result =
     request.product === "job"
-      ? await client.hireJob(request, { resume: start, onProgress })
+      ? await client.hireJob(request, { resume: start, onProgress }).catch((error: unknown) => {
+          // The signature is saved with the quote, so the way back is the same command with the quote's id.
+          if (error instanceof DeskRefusal && error.code === "insufficient_usdg" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To accept again: ${CLI} hire job --resume ${quoteId} --yes`, error.retryAfter, error.facts);
+          throw error;
+        })
       : request.product === "run"
         ? await client.commissionRun(request, { resume: start, onProgress, maxPrice })
         : await client.takeSeat(request, { resume: start, onProgress, maxPrice });
@@ -308,7 +336,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.json) json(io, { hire: result.hire, task });
   else {
     io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${formatUsdg(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
-    if (result.hire.funded) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
+    if (result.hire.funded && funding) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
     printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
   }
   return EXIT.ok;
@@ -993,6 +1021,11 @@ export async function main(argv: string[], io: Io = processIo(), overrides: Part
     if (error instanceof Usage) {
       io.err(`${error.message}\n\nRun ${CLI} ${name} --help for its flags and an example.`);
       return EXIT.usage;
+    }
+    if (error instanceof Unreachable && error.why) {
+      const from = argv.some((a) => a === "--desk" || a.startsWith("--desk=")) ? "from --desk" : io.env.SHIPPED_AGENTS_URL ? "from SHIPPED_AGENTS_URL" : "the default";
+      io.err(`The desk at ${error.desk} (${from}) ${error.why}. Name the desk with --desk <url> or SHIPPED_AGENTS_URL${error.why.startsWith("did not answer") ? ", or try again: a repeated request is safe" : ""}.`);
+      return exitFor(error);
     }
     if (error instanceof ShippedError) {
       io.err(error.message);

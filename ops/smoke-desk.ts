@@ -23,11 +23,13 @@ import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
 const LOCAL = `http://127.0.0.1:${PORT}`;
+// Before anything that can fail on the fork: each such failure is one line, not a stack.
+process.on("uncaughtException", forkFailed);
 const ANVIL = anvilBin();
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const KEEP = process.argv.includes("--keep");
@@ -40,8 +42,8 @@ const test = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { t
 const step = (message: string) => console.log(`- ${message}`);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-process.on("uncaughtException", forkFailed);
 exitWithParent();
+exitOnSecondSignal();
 step(ANVIL.line);
 await portFree(PORT + 1, "desk");
 const upstreams = forkEndpoints();

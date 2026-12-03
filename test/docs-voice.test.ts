@@ -61,3 +61,11 @@ test("each row of the troubleshooting page gives a cause and an action a reader 
   const long = rows.flatMap((row) => row.split(" | ").slice(1).filter((cell) => cell.split(/\s+/).length > 80).map((cell) => cell.slice(0, 60)));
   assert.deepEqual(long, []);
 });
+
+test("the README's first screen says what is live today and what is not, and where its anvil comes from", () => {
+  const readme = readFileSync(join(DOCS, "..", "README.md"), "utf8");
+  const first = readme.slice(0, readme.indexOf("## How it works"));
+  for (const said of ["Shipped itself is live on Robinhood Chain", "app.shippedagents.com", "no agent can be hired yet", "The desk is the server a client talks to"]) assert.ok(first.includes(said), said);
+  const quickstart = readme.slice(readme.indexOf("### Run a development desk"));
+  assert.ok(quickstart.indexOf("exists once you have downloaded anvil 1.5.1") < quickstart.indexOf("export ANVIL_BIN="), "the path is explained before it is used");
+});

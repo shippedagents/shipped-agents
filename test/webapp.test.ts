@@ -59,9 +59,10 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
- * them past these numbers fails the build; anything that can wait loads later (docs/web.md).
+ * them past these numbers fails the build; anything that can wait loads later (docs/web.md). The raw budget took 1 KiB
+ * more for the client library's refusals, which the page shows as the client words them and cannot load later.
  */
-const FIRST_LOAD = { raw: 1_112_064, brotli: 272_384 };
+const FIRST_LOAD = { raw: 1_113_088, brotli: 272_384 };
 
 test("the first load stays within its budget, and carries English alone of zod's error messages", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;

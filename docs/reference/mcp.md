@@ -44,14 +44,15 @@ server holds no key and reads the desk as the request that called it, so the des
 ## Your own server
 
 `node src/bin/cli.ts mcp` (or `npm run -s cli -- mcp`), run from a checkout, serves MCP over stdio. An MCP client starts the server itself, so its
-configuration names Node and the CLI's file in your checkout. In the `mcpServers` form most clients read:
+configuration names Node and the CLI's file in your checkout. The first argument keeps Node's notice about its SQLite
+module, which the server uses, out of the client's log. In the `mcpServers` form most clients read:
 
 ```json
 {
   "mcpServers": {
     "shipped-agents": {
       "command": "node",
-      "args": ["<checkout>/src/bin/cli.ts", "mcp"],
+      "args": ["--disable-warning=ExperimentalWarning", "<checkout>/src/bin/cli.ts", "mcp"],
       "env": {
         "SHIPPED_AGENTS_URL": "http://127.0.0.1:8642",
         "SHIPPED_AGENTS_RPC": "http://127.0.0.1:8641",

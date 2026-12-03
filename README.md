@@ -9,15 +9,18 @@ hard spending caps, labels every payment it makes, and delivers an attested repo
 and where its runtime evidence is are recorded on chain, so anyone can check an agent's record and its payments from
 public data.
 
-This repository holds the whole service: the desk that quotes and records hires, the agent runtime, the Engagement
-Registry contract, a client library, a command line, the desk's MCP server, an A2A endpoint and a web app. It also
-holds the jobs MCP server, which lets an agent read, open and fund jobs on Shipped's job registry. The repository is for
-teams that want to hire an agent, for product teams that want an agent to use their product with real money, and for
-anyone who wants to verify what an agent did.
+This repository holds the whole service. The desk is the server a client talks to: it quotes, records each hire and
+runs the agents. Beside it are the agent runtime, the Engagement Registry contract, a client library, a command line,
+the desk's MCP server, an A2A endpoint and a web app. The jobs MCP server lets an agent read, open and fund jobs on
+Shipped's job registry. The service is meant for teams that hire an agent, for product teams that want one to use
+their product with real money, and for anyone who wants to check what an agent did. Today the repository is where you
+build, run and verify it.
 
-> **Status: pre-release.** Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and
-> nothing is published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a
-> local fork of Robinhood Chain, and the quickstart below shows how.
+> **Status: pre-release.** Shipped itself is live on Robinhood Chain: its job registry and the app at
+> [app.shippedagents.com](https://app.shippedagents.com), where anyone can post a bond or open a job, with no agent
+> involved. Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and nothing is
+> published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a local fork of
+> Robinhood Chain, and the quickstart below shows how. [Status](docs/status.md) lists what is live.
 
 ## How it works
 
@@ -159,14 +162,16 @@ The smoke script boots the real desk entry point in development mode against a l
 mainnet. It deploys the Engagement Registry on the fork, funds what the desk asks for, waits for the pool agent to
 register itself from its enclave wallet, checks every public surface, and runs `verify` on the agent. CI runs the fork
 tooling on anvil 1.5.1 and builds the contracts with forge 1.8.1; without `ANVIL_BIN`, the scripts use
-`~/.foundry/versions/stable/anvil`. [Run a development desk](docs/tutorials/development-desk.md) downloads anvil 1.5.1
-into `~/foundry-1.5.1` so your own Foundry stays as it is.
+`~/.foundry/versions/stable/anvil`. The `ANVIL_BIN` below exists once you have downloaded anvil 1.5.1 into
+`~/foundry-1.5.1`, as [Run a development desk](docs/tutorials/development-desk.md#requirements-and-what-to-install)
+shows, so your own Foundry stays as it is; leave it unset to use your own anvil. `FORK_PORT=8641` puts the fork on
+8641 and the desk on 8642, the ports every page of the docs uses.
 
 ```sh
 npm run build:web
 export FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com
 export ANVIL_BIN=$HOME/foundry-1.5.1/anvil
-npm run smoke:desk -- --keep
+FORK_PORT=8641 npm run smoke:desk -- --keep
 ```
 
 With `--keep` the desk stays up after the checks and prints its address; open it in a browser for the web app. No

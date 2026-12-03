@@ -15,7 +15,7 @@ npm run cli -- --help
 
 ```text
 > shipped-agents@0.1.0 cli
-> node --disable-warning=ExperimentalWarning src/bin/cli.ts --help
+> node ops/installed.mjs && node --disable-warning=ExperimentalWarning src/bin/cli.ts --help
 
 Usage: npm run cli -- <command> [options]
 …

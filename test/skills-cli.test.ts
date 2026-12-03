@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +92,11 @@ test("skills pack writes the bundle, which installs to the same hash, and prints
   assert.equal(await skillsMain(["pack", bad, "--out", join(dir(), "x.json")]), 1);
   assert.match(io.out(), /is refused/);
   assert.equal(await skillsMain(["pack", source, "--out"]), 2);
+  const copy = join(dir(), "copy");
+  cpSync(source, copy, { recursive: true });
+  assert.equal(await skillsMain(["pack", copy, "--out", join(copy, "bundle.json")]), 2, "a bundle inside the skill's folder is refused");
+  assert.match(io.err(), /bundle\.json is inside the skill's own folder, so the skill would take the bundle in as one of its files\. Write it outside, such as with --out \.\.\/bundle\.json\./);
+  assert.equal(existsSync(join(copy, "bundle.json")), false, "and nothing is written there");
 
   writeFileSync(out, "an older, longer bundle ".repeat(4_000));
   assert.equal(await skillsMain(["pack", source, "--out", out]), 0, "a file already there is replaced");

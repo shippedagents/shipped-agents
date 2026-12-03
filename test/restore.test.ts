@@ -165,6 +165,7 @@ test("a desk restored from its backup into an empty data directory serves the sa
   assert.equal(verified.ok, true, verified.report);
   assert.deepEqual(verified.payments.map((p) => p.ok), [true]);
   assert.deepEqual(verified.skills.map((k) => [k.name, k.status]), [["price-history", "checked"]], "the restored chain and its checkpoint check the hire's skill");
+  assert.equal(verified.checks.find((c) => c.name === "skills_chain")!.detail, "The chain's one skill line recomputes to the hash it states.");
 
   // The restored ledger carries on from where the store's record stopped.
   restored.booted.books(agentId).authorize(policy, wallet.address, { kind: "float", agentId: agentId.toString(), scope: "treasury", client: null, mark: null, product: null, skill: null, purpose: "float", chainId: 31337, asset: USDG, amount: 1n, to: wallet.address });

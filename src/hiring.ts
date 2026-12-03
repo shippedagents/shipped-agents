@@ -28,6 +28,8 @@ export interface Sources {
   config: Config;
   store: Pick<Store, "quotes" | "tasks">;
   payments?: (taskId: string) => PaymentRow[];
+  /** What the desk says about the chain it records hires on, for a hire still being recorded; null when nothing is wrong. */
+  chainNotice?: () => string | null;
 }
 
 /** What a client funds a job against. On terms whose bond follows the funding, the client funds the price alone. */
@@ -43,7 +45,7 @@ function fundOf(task: TaskRow, terms: Terms): z.infer<typeof fundSchema> | null 
   };
 }
 
-export function taskView(task: TaskRow, { config, store, payments }: Sources): TaskView {
+export function taskView(task: TaskRow, { config, store, payments, chainNotice }: Sources): TaskView {
   const base = task.parent ? (store.tasks.get(task.parent) ?? task) : task;
   const terms = JSON.parse(store.quotes.get(base.quote_id)!.terms) as Terms;
   const payment = payments?.(task.id).at(-1);
@@ -57,7 +59,7 @@ export function taskView(task: TaskRow, { config, store, payments }: Sources): T
     engagementId: task.engagement_id,
     jobId: task.job_id,
     error: task.error,
-    notice: task.notice ?? null,
+    notice: (task.state === "opening" ? chainNotice?.() : null) ?? task.notice ?? null,
     visibility: terms.visibility ?? "public",
     status: at,
     report: task.report ? `${at}/report` : null,

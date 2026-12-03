@@ -20,7 +20,7 @@
 // canned work pays.
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
@@ -31,8 +31,11 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
 import { deskLog, fundingNeeds, scriptedWork } from "./scripted.ts";
+
+/** What a hire still being recorded says once the fork is stale: the client following it may be in another terminal. */
+const STALE_NOTICE = "This development desk's fork of Robinhood Chain has gone stale, so new hires cannot be recorded on it. Stop the desk, start it again, and ask for a new quote.";
 
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
@@ -69,6 +72,7 @@ async function ownFork() {
   const bin = anvilBin();
   step(bin.line);
   exitWithParent();
+  exitOnSecondSignal();
   await portFree(port + 1, "desk");
   const anvil = await startFork(bin.path, forkEndpoints(), port, { patience: forkPatience() });
   const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-scripted-"));
@@ -109,8 +113,14 @@ async function ownFork() {
   });
   const log = deskLog();
   const desk = await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: log, scripted: scriptedWork(shop) });
-  // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first.
-  watchFork(port, (answer) => log.warn("fork: an unused address cannot be read", { error: answer }));
+  // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first. A
+  // hire still being recorded says it too, so the terminal that hired hears it; and this one repeats the line each
+  // minute, so it stays at the bottom where the eye lands.
+  watchFork(port, (answer) => {
+    log.warn("fork: an unused address cannot be read", { error: answer });
+    desk.booted.chainState.notice = STALE_NOTICE;
+    setInterval(() => console.log(forkTrouble(answer)), 60_000).unref();
+  });
 
   // The treasury: whatever the desk lists as needed is sent, as an operator would from the funding list. A seat agent
   // is listed only once a client holds it, so each one also gets a float when it appears: a reader's first message
@@ -157,7 +167,7 @@ async function ownFork() {
   await fund(privateKeyToAccount(reviewer).address, "0.05", "0");
   mkdirSync(OUT, { recursive: true });
   const envFile = join(OUT, "scripted-desk.env");
-  const vars = { SHIPPED_AGENTS_URL: API, SHIPPED_AGENTS_RPC: LOCAL, SHIPPED_AGENTS_REGISTRY: registry, SHIPPED_AGENTS_KEY: client, CLIENT: privateKeyToAccount(client).address, REVIEWER_KEY: reviewer, REVIEWER: privateKeyToAccount(reviewer).address, SHOP: shop, SA_OPERATOR_KEY: operatorKey };
+  const vars = { SHIPPED_AGENTS_URL: API, SHIPPED_AGENTS_RPC: LOCAL, SHIPPED_AGENTS_REGISTRY: registry, SHIPPED_AGENTS_KEY: client, CLIENT: privateKeyToAccount(client).address, REVIEWER_KEY: reviewer, REVIEWER: privateKeyToAccount(reviewer).address, SHOP: shop, SA_OPERATOR_KEY: operatorKey, AGENT: ready.pool };
   writeFileSync(envFile, `${Object.entries(vars).map(([k, v]) => `export ${k}=${v}`).join("\n")}\n`, { mode: 0o600 });
 
   console.log(`
@@ -169,20 +179,23 @@ Scripted development desk: a script plays the model, so the work in every report
   client    ${vars.CLIENT}  100 USDG and gas on the fork
   reviewer  ${vars.REVIEWER}  gas on the fork
   shop      ${shop}  the stand-in shop every canned task pays
-Load the desk's address, both wallets and the shop's address into a shell with:  . ${relative(process.cwd(), envFile) || envFile}
+  data      ${dataDir}  (dev-seal.key here is what a restore of this desk needs; Ctrl-C removes the folder)
+Load the desk's address, the pool agent's id, both wallets and the shop's address into a shell with:  . ${relative(process.cwd(), envFile) || envFile}
 Ctrl-C stops the desk and the fork.
 `);
 
   if (!CHECK) return;
-  const code = await tour({ vars, pool: ready.pool });
+  const code = await tour({ vars, pool: ready.pool, dataDir });
   desk.shutdown("tour finished").finally(() => process.exit(code));
 }
 
 /** The tour a reader takes with the CLI, each command's exit code checked. Prints what each command printed. */
-async function tour({ vars, pool }: { vars: Record<string, string>; pool: string }) {
+async function tour({ vars, pool, dataDir }: { vars: Record<string, string>; pool: string; dataDir: string }) {
   // Asynchronous: the desk answers from this same process.
+  // The hires it saves exist only on this fork, so they stay in the desk's data folder, out of the reader's own.
+  const home = { SHIPPED_AGENTS_HOME: join(dataDir, "cli") };
   const cli = async (args: string[], extra: Record<string, string> = {}) => {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", ...args], { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...vars, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "src/bin/cli.ts", ...args], { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...home, ...vars, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (chunk) => (out += chunk));
     child.stderr.on("data", (chunk) => (out += chunk));
@@ -248,6 +261,7 @@ async function tour({ vars, pool }: { vars: Record<string, string>; pool: string
     expect(await cli(["verify", "numbers", "--allow-unattested"]), [0, 3], "verify numbers");
     const entries = (await (await fetch(`${vars.SHIPPED_AGENTS_URL}/agents/${pool}/ledger.jsonl`)).text()).trim().split("\n").length;
     assert.ok(entries > 4, `the pool agent's public ledger has ${entries} entries`);
+    assert.ok(readdirSync(join(home.SHIPPED_AGENTS_HOME, "hires")).length > 0, "the tour's hires are saved in the desk's data folder, not the reader's own");
     console.log(`\nPASS: every command of the tour ran; agent ${pool}'s public ledger holds ${entries} entries.`);
     return 0;
   } catch (error) {
