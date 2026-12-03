@@ -6,7 +6,9 @@
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts --no-audit --no-fund
+# The registry sometimes drops a connection in the middle of an install (EIDLETIMEOUT). npm ci starts clean each time,
+# so each install is tried up to three times, half a minute apart, before the build fails with npm's own error.
+RUN for try in 1 2 3; do npm ci --ignore-scripts --no-audit --no-fund && break; [ "$try" = 3 ] && exit 1; sleep 30; done
 COPY src ./src
 COPY web ./web
 COPY ops/build-web.ts ./ops/build-web.ts
@@ -18,7 +20,7 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 # viem, abitype and ox name typescript as an optional peer, so the lockfile marks it devOptional, and --omit=dev alone
 # keeps the compiler and its native binary. No package the desk runs is optional.
-RUN npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && npm cache clean --force
+RUN for try in 1 2 3; do npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && break; [ "$try" = 3 ] && exit 1; sleep 30; done && npm cache clean --force
 COPY src ./src
 COPY skills ./skills
 COPY --from=web /web-dist ./web/dist

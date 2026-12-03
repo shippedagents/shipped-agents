@@ -11,6 +11,12 @@ import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 let d: DeskWorld;
 let mode: "ok" | "before" | "after" | "always" = "ok";
 let gate: Promise<void> | null = null;
+/** The transaction a crash "after the broadcast" sent, so a test waits for the chain to hold it rather than for time to pass. */
+let broadcast: Hex | null = null;
+const landed = async () => {
+  await d.w.reads.waitForTransactionReceipt({ hash: broadcast! });
+  broadcast = null;
+};
 
 before(async () => {
   d = await deskWorld({
@@ -23,6 +29,7 @@ before(async () => {
       const hash = await inner(request);
       if (mode === "after") {
         mode = "ok";
+        broadcast = hash;
         throw new Error("the process died after the broadcast");
       }
       return hash;
@@ -104,12 +111,9 @@ test("a release that went out before the process died is found on chain, and the
   mode = "after";
   await assert.rejects(d.till.drive(payment.id), /after the broadcast/);
   assert.equal(d.till.moves(payment.id)[0]!.tx, null, "the hash was never recorded");
-  // The send may still be pending when the process comes back; pushing until the chain shows it is what a restart does.
+  await landed();
   const restarted = d.makeTill();
-  for (let i = 0; i < 20 && restarted.get(payment.id)!.state !== "released"; i++) {
-    await restarted.push();
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  await restarted.push();
   const done = restarted.get(payment.id)!;
   assert.equal(done.state, "released");
   assert.match(done.moved_tx!, /^0x[0-9a-f]{64}$/, "the transaction was found from the token's logs");
@@ -124,8 +128,7 @@ test("a movement whose transaction was lost is booked with it, from logs read in
   d.till.decide(taskId, "release", "delivered");
   mode = "after";
   await assert.rejects(d.till.drive(payment.id), /after the broadcast/);
-  const move = d.till.moves(payment.id)[0]!;
-  for (let i = 0; i < 100 && !(await d.used(d.tillAddress, move.nonce as Hex)); i++) await new Promise((r) => setTimeout(r, 20));
+  await landed();
   const ranges: unknown[] = [];
   let down = true;
   const reads = new Proxy(d.w.reads, {
@@ -286,11 +289,9 @@ test("a part cut off by a crash after its broadcast is found on chain and counte
   d.till.toward(taskId, 500_000n, false, "first part");
   await assert.rejects(d.till.drive(payment.id), /after the broadcast/);
   assert.equal(d.till.get(payment.id)!.released, "0", "nothing is counted before the chain says so");
+  await landed();
   const restarted = d.makeTill();
-  for (let i = 0; i < 20 && restarted.get(payment.id)!.released === "0"; i++) {
-    await restarted.push();
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  await restarted.push();
   assert.equal(restarted.get(payment.id)!.released, "500000");
   restarted.toward(taskId, 500_000n, true, "the rest back");
   await restarted.push();
