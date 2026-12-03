@@ -435,3 +435,29 @@ test("an HTML page comes without what only a browser uses, so its text and links
   assert.equal(leanHtml(page), `<html><head></head><body><h1>Docs</h1><a href="/llms.txt">llms.txt</a></body></html>`);
   assert.equal(leanHtml("{\"a\": \"<script>\"}"), "{\"a\": \"<script>\"}", "an unclosed tag in text is left as it is");
 });
+
+test("a report its record does not back goes back once with the list, and the second is taken with the list kept beside it", async () => {
+  const check = (d: { summary: string }) => (d.summary.includes("Every") ? ["It says something of Every endpoint worked at once."] : []);
+  const world = (history: unknown[] = []) => {
+    let delivered: unknown = null;
+    const notices: string[] = [];
+    const w = context({ check, history: history as never, deliver: (d) => void (delivered = d), delivered: () => delivered !== null, notice: (text) => notices.push(text) });
+    return { ...w, notices, delivered: () => delivered };
+  };
+  const report = { summary: "Every endpoint worked, then the paid call answered 402.", body: "Steps.", stuck: [] };
+  const w = world();
+  const first = await w.call("deliver", report);
+  assert.equal(first.ok, false);
+  assert.deepEqual([output(first).error, output(first).problems], ["report_not_backed", ["It says something of Every endpoint worked at once."]]);
+  assert.match(String(output(first).detail), /Fix each one or leave it out, and call deliver again\. A report comes back only once\./);
+  assert.equal(w.delivered(), null, "nothing was delivered");
+  const second = await w.call("deliver", report);
+  assert.deepEqual([second.ok, output(second).unbacked], [true, ["It says something of Every endpoint worked at once."]]);
+  assert.notEqual(w.delivered(), null);
+  assert.deepEqual(w.notices, ["The report was delivered with 1 statement its record does not back. The run's record lists them."]);
+  // A clean report is taken at once, and a restart after the one send-back does not send it back again.
+  const clean = world();
+  assert.deepEqual(output(await clean.call("deliver", { ...report, summary: "The paid call answered 402." })), { delivered: true, next: "Stop now." });
+  const resumed = world([{ type: "tool_result", name: "deliver", ok: false, output: { error: "report_not_backed" } }]);
+  assert.equal((await resumed.call("deliver", report)).ok, true);
+});

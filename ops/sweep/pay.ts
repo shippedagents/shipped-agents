@@ -77,7 +77,21 @@ export function lockLedger(file: string, now = () => new Date().toISOString()): 
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     throw new PayRefused(`Another paid run holds the ledger (${readFileSync(lock, "utf8").trim()}: process and start). If none is running, remove ${lock} and run again.`);
   }
-  return () => rmSync(lock, { force: true });
+  // The lock goes with the run however it ends: returned, thrown, an uncaught error, or Ctrl-C.
+  const drop = () => rmSync(lock, { force: true });
+  const onSignal = (signal: NodeJS.Signals) => {
+    drop();
+    if (process.listenerCount(signal) <= 1) process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.on("exit", drop);
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  return () => {
+    drop();
+    process.off("exit", drop);
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  };
 }
 
 export interface Named {
@@ -142,9 +156,10 @@ const TRANSFER_WITH_AUTHORIZATION = [
   { name: "nonce", type: "bytes32" },
 ];
 
+// viem lets an EIP712Domain entry in `types` change how the domain is encoded, so one there is refused too.
 const shapeOf = (types: Record<string, unknown> | undefined) => {
   if (!types) return false;
-  const named = Object.keys(types).filter((name) => name !== "EIP712Domain");
+  const named = Object.keys(types);
   const fields = types.TransferWithAuthorization;
   return named.length === 1 && Array.isArray(fields) && JSON.stringify(fields.map((f: { name?: unknown; type?: unknown }) => ({ name: f.name, type: f.type }))) === JSON.stringify(TRANSFER_WITH_AUTHORIZATION);
 };

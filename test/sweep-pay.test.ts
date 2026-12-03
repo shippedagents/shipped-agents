@@ -1,4 +1,5 @@
 import { after, test } from "node:test";
+import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -281,7 +282,7 @@ test("the owner reads the plan before anything is signed, and the payments with 
   const tx = `0x${"ab".repeat(32)}` as Hash;
   const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "seller", model: "m", url: API, payee: PAYEE, amount: "7000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], 993_000n, 2_993_000n);
   assert.match(after, new RegExp(`\\| seller \\| ${PAYEE} \\| 0\\.007 USDC \\| settled \\| https://basescan\\.org/tx/${tx} \\|`));
-  assert.match(after, /Paid in this run: 0\.007 USDC\. Left: the wallet holds 0\.993 USDC on Base, and 2\.993 USDC of the sweep's 3 USDC total\./);
+  assert.match(after, /Paid in this run: 0\.007 USDC\. Left: the wallet holds 0\.993 USDC on Base, and 2\.993 USDC of the 3 USDC total\./);
 });
 
 /** Runs `work` with HOME pointed at a scratch folder, so the sweep's wallet and ledger paths land there. */
@@ -349,6 +350,8 @@ test("the key signs a transfer authorization only in EIP-3009's own shape, so wh
   await assert.rejects(tampered({ TransferWithAuthorization: [...fields.slice(0, 2), fields[3]!, fields[2]!, ...fields.slice(4)] }), /field for field/);
   await assert.rejects(tampered({ TransferWithAuthorization: [...fields, { name: "memo", type: "string" }] }), /field for field/);
   await assert.rejects(tampered({ TransferWithAuthorization: fields, Extra: [{ name: "x", type: "uint256" }] }), /field for field/);
+  // A domain type of the seller's choosing would change the digest the key signs.
+  await assert.rejects(tampered({ EIP712Domain: [{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }], TransferWithAuthorization: fields }), /field for field/);
   assert.equal(ledger.entries().length, 0);
   await sign(100_000n);
 });
@@ -461,4 +464,35 @@ test("every payment is on disk in the ledger before its signature exists", async
   const account = payingAccount(watching, { ledger, terms, product: "seller", model: "m", fromBlock: 1n, now: () => NOW });
   await account.signTypedData(transfer(inner.address, 100_000n) as never);
   assert.equal(checked, true);
+});
+
+test("a rehearsal on the fork prints the real run's plan and closing table, saying it is a rehearsal and linking no transaction on Base", () => {
+  const plan = { call: [{ id: "planted-alder", asked: { amount: 50_000n, payTo: null, from: "the planted products' price" } }], refuse: [], worst: 50_000n, left: 3_000_000n, short: false };
+  const text = preflightText({ wallet: PAYEE, usdcHeld: 1_000_000n, eth: 0n, plan, model: "claude-opus-5-5", modelUsd: 0.2, rehearsal: true });
+  assert.match(text, /^A rehearsal on a fork of Base, paying the planted products from a wallet made for it, 0x1111/);
+  assert.match(text, /Each product's fork gives that wallet 1 USDC on Base\. Nothing it signs is worth anything on Base itself\./);
+  assert.match(text, /planted-alder +0\.05 USDC {2}to the payee its 402 names/);
+  const tx = `0x${"ef".repeat(32)}` as Hash;
+  const after = paidText([{ at: "2026-12-03T20:00:00.000Z", product: "planted-alder", model: "m", url: API, payee: PAYEE, amount: "50000", nonce: nonce(), validBefore: 0, block: "1", status: "settled", tx }], null, 2_950_000n);
+  assert.match(after, new RegExp(`\\| ${tx} \\(on the fork\\) \\|`));
+  assert.doesNotMatch(after, /basescan/);
+  assert.match(after, /Paid in this run: 0\.05 USDC\. Left: 2\.95 USDC of the 3 USDC total\./);
+});
+
+test("the ledger's lock goes with the run on Ctrl-C and on an uncaught error", async () => {
+  const pay = new URL("../ops/sweep/pay.ts", import.meta.url).href;
+  const held = async (end: string) => {
+    const file = join(scratch(), "ledger.jsonl");
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", `import { lockLedger } from ${JSON.stringify(pay)}; lockLedger(${JSON.stringify(file)}); console.log("locked"); ${end}`], { stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise<void>((resolve) => child.stdout!.on("data", (chunk: Buffer) => chunk.toString().includes("locked") && resolve()));
+    assert.ok(existsSync(`${file}.lock`), "the lock is held while the run goes");
+    return { file, child, code: new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code))) };
+  };
+  const interrupted = await held("setInterval(() => {}, 1000);");
+  interrupted.child.kill("SIGINT");
+  assert.equal(await interrupted.code, 130);
+  assert.equal(existsSync(`${interrupted.file}.lock`), false, "Ctrl-C took the lock with it");
+  const crashed = await held("setTimeout(() => { throw new Error('boom'); }, 10);");
+  assert.equal(await crashed.code, 1);
+  assert.equal(existsSync(`${crashed.file}.lock`), false, "an uncaught error took the lock with it");
 });

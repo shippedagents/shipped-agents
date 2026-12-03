@@ -1,12 +1,16 @@
 import { after, before, test } from "node:test";
+import { createServer } from "node:https";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { briefOf, certificates, halves, keptAs, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { amountOf, briefOf, certificates, halves, keptAs, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
+import { USDG } from "../src/chain.ts";
+import { USDC_BASE } from "../src/chains.ts";
+import { checkReport, evidenceOf } from "../src/reportcheck.ts";
 import { recordOf, stuckSample, summaryTable, type Report } from "../ops/sweep/record.ts";
 import { freePort } from "./anvil.ts";
 
@@ -76,6 +80,13 @@ test("a report names a planted fault only with every word that fault needs", () 
   assert.equal(recordOf({ ...base, report: report("The API asked for a header.") }).planted?.found, false);
   const control = PLANTED.find((p) => p.kind === "control")!;
   assert.equal(recordOf({ ...base, planted: control, report: report("All fine.") }).planted?.found, null);
+  // The control passes when its report states nothing its record does not back and lists nothing as stuck.
+  const taken = (output: Record<string, unknown>) => [{ type: "tool_result", id: "d", name: "deliver", ok: true, output }];
+  const controlOf = (stuck: string[], output: Record<string, unknown>) => recordOf({ ...base, planted: control, report: { deliverable: { heading: "H", summary: "Paid.", body: "B", stuck, payments: [] }, transcript: taken(output) } }).planted?.clean;
+  assert.equal(controlOf([], { delivered: true }), true);
+  assert.equal(controlOf(["The price is the example's."], { delivered: true }), false);
+  assert.equal(controlOf([], { delivered: true, unbacked: ["It quotes something the record does not hold."] }), false);
+  assert.equal(recordOf({ ...base, report: report("The docs say X-Symbol, but the API asked for X-Asset.") }).planted?.clean, undefined, "only the control is judged clean");
 });
 
 test("a run's outcome is read from its transcript: a paid call, a 402 it could not pay, or a stop before either", () => {
@@ -120,15 +131,22 @@ test("the halves are fixed and disjoint, the brief is one the desk takes, and a 
 });
 
 
-test("a report is written out as the desk's report page shows it to the client, under the product's name", () => {
-  const deliverable = { heading: "Commissioned run of docs.seller.example", summary: "Reached the 402 and stopped there.", body: "## Steps\n\n1. GET https://docs.seller.example/ answered 200.\n", stuck: ["GET https://api.seller.example/v1/q answered 402 for 0.01 USDC on Base."], payments: [] };
+test("a report is written out for the product's team, with a section only when it has something to say", () => {
+  const deliverable = { heading: "Commissioned run of docs.seller.example", summary: "Reached the 402 and stopped there.", body: "## Steps\n\n1. GET https://docs.seller.example/ answered 200.\n", stuck: [], payments: [] };
   const md = reportMarkdown("Seller quotes", { deliverable, transcript: [] });
-  assert.equal(md, ["# Seller quotes", "", "Reached the 402 and stopped there.", "", "## Steps", "", "1. GET https://docs.seller.example/ answered 200.", "", "## Where the agent got stuck", "", "- GET https://api.seller.example/v1/q answered 402 for 0.01 USDC on Base.", "", "## What the agent paid for", "", "The agent made no payments on this work.", ""].join("\n"));
-  const paid = reportMarkdown("Seller quotes", { deliverable: { ...deliverable, stuck: [], payments: [{ status: "settled", amount: "0.05 USDC", to: "0x1111111111111111111111111111111111111111", chainId: 8453, purpose: "The quote", tx: "0xab" }] }, transcript: [] });
-  assert.match(paid, /The agent did not report getting stuck\./);
-  assert.match(paid, /\| 0x1111111111111111111111111111111111111111 \| 0\.05 USDC \| The quote \| settled \| 0xab \|/);
+  assert.equal(md, ["# Seller quotes", "", "Reached the 402 and stopped there.", "", "## Steps", "", "1. GET https://docs.seller.example/ answered 200.", ""].join("\n"));
+  const paid = reportMarkdown("Seller quotes", { deliverable: { ...deliverable, stuck: ["GET https://api.seller.example/v1/q answered 500."], payments: [{ status: "settled", amount: "50000", asset: USDC_BASE, to: "0x1111111111111111111111111111111111111111", chainId: 8453, purpose: "The quote", tx: "0xab" }] }, transcript: [] });
+  assert.match(paid, /## Where the agent got stuck\n\n- GET https:\/\/api\.seller\.example\/v1\/q answered 500\./);
+  // The amount as the prose and the 402 write it, with its token and network, never in base units.
+  assert.match(paid, /\| 0x1111111111111111111111111111111111111111 \| 0\.05 USDC on Base \| The quote \| settled \| 0xab \|/);
+  assert.equal(amountOf({ amount: "50000", asset: USDG, chainId: 4663 }), "0.05 USDG on Robinhood Chain");
+  assert.equal(amountOf({ amount: "7", asset: "0x2222222222222222222222222222222222222222", chainId: 8453 }), "7 units of 0x2222222222222222222222222222222222222222 on Base");
+  // And as the record holds it: the 402's terms name the same amount, token and network, so the check finds it.
+  const asked = [`0.05 USDC on Base to 0x1111111111111111111111111111111111111111 (scheme exact, network eip155:8453, asset ${USDC_BASE}, authorization valid up to 300 s)`];
+  const record = [{ type: "tool_call", id: "1", name: "http_request", input: { url: "https://api.seller.example/v1/q", method: "GET" } }, { type: "tool_result", id: "1", name: "http_request", ok: true, output: { status: 200, body: "{}", asked, paid: { amount: "0.05 USDC", chain: "Base", to: "0x1111111111111111111111111111111111111111", tx: "0xab" } } }] as never;
+  assert.deepEqual(checkReport({ summary: "Paid.", body: paid.split("## What the agent paid for")[1]!, stuck: [] }, evidenceOf(record)), []);
+  assert.doesNotMatch(md, /did not report getting stuck|made no payments/);
 });
-
 test("a product run again keeps every earlier run, each under its own name", () => {
   const dir = mkdtempSync(join(tmpdir(), "sa-sweep-kept-"));
   try {
@@ -142,3 +160,37 @@ test("a product run again keeps every earlier run, each under its own name", () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the sweep's guard keeps to each site's robots.txt on every request, reading it once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-sweep-robots-"));
+  const tls = certificates(dir);
+  let robotsRead = 0;
+  const server = createServer({ key: tls.key, cert: tls.cert }, (req, res) => {
+    if (req.url === "/robots.txt") robotsRead++;
+    res.end(req.url === "/robots.txt" ? "User-agent: *\nDisallow: /private\n" : "ok");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const origin = `https://robots.sweep.test:${(server.address() as { port: number }).port}`;
+    const net = sweepNet(tls.ca)();
+    assert.equal(await (await net.fetch(`${origin}/docs`)).text(), "ok");
+    await assert.rejects(net.fetch(`${origin}/private/terms`), /robots\.txt asks general clients to stay off \/private\/terms, so the request was not sent/);
+    assert.equal(await (await net.fetch(`${origin}/docs/api`)).text(), "ok");
+    assert.equal(robotsRead, 1);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a record says whether the desk took the report at once, on its second try, or with what the record did not back", () => {
+  const deliver = (ok: boolean, output: Record<string, unknown>) => ({ type: "tool_result", id: "d", name: "deliver", ok, output });
+  const base = { id: "p", name: "P", model: "claude-opus-5-5", taskState: "delivered", taskError: null, costUsd: 1, seconds: 60 };
+  const report = (transcript: Report["transcript"]): Report => ({ deliverable: { heading: "H", summary: "S", body: "B", stuck: [], payments: [] }, transcript });
+  assert.deepEqual(pick(recordOf({ ...base, report: report([deliver(true, { delivered: true })]) })), ["passed", []]);
+  assert.deepEqual(pick(recordOf({ ...base, report: report([deliver(false, { error: "report_not_backed" }), deliver(true, { delivered: true })]) })), ["passed_second", []]);
+  const failed = recordOf({ ...base, report: report([deliver(false, { error: "report_not_backed" }), deliver(true, { delivered: true, unbacked: ["It names USDG."] })]) });
+  assert.deepEqual(pick(failed), ["failed", ["It names USDG."]]);
+  assert.match(summaryTable([failed]), /, report not backed \|/);
+});
+const pick = (r: { reportCheck: unknown; unbacked: unknown }) => [r.reportCheck, r.unbacked];

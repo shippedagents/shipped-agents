@@ -106,7 +106,7 @@ for it, so a long reference costs nothing until it is needed.
 | `shipped_record` | A wallet's public record on Shipped, to judge a payee or a seller. |
 | `notes_read`, `notes_write`, `notes_list` | A sealed notebook for the seat or the task. |
 | `skill_read` | Opens a skill's instructions or one of its files, in pages of 40,000 characters. `"catalog"` lists every listed product. |
-| `deliver` | Hands over the result, once. |
+| `deliver` | Hands over the result, once. On a commissioned run the report is first checked against the run's record: every address, status, amount, token, network and payee it states, and every line it quotes, has to be there, and nothing of the agent's own setup may be. A report that fails goes back once with the list; the second is taken, with the list kept beside it. |
 | `web_search`, `web_fetch` | Public pages, for research. |
 | `email_send`, `email_reply`, `email_threads`, `email_read` | A seat's mail, on a desk that has mail. |
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |

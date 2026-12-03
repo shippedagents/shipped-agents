@@ -159,7 +159,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] ; checkReports?: boolean} = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }) });
   const logs: string[] = [];
   const worker = createWorker({
@@ -180,6 +180,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
     gas: extra.gas,
+    ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
   });
   return { worker, logs };
 }
@@ -1230,6 +1231,53 @@ function keeping(summarize: (run: Run) => string = () => "The result, delivered.
   return { driver, runs };
 }
 
+test("a commissioned run reads only through its recorded tool, while a job keeps the model's own web search and fetch", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const { driver, runs } = keeping();
+  await workerIn(w, driver).worker.tick();
+  assert.equal(runs[0]!.research, false);
+  assert.match(runs[0]!.prompt, /Read its pages and call its API with http_request only, so the record holds what each one answered\. If a page needs something http_request cannot do, such as running JavaScript, say so as a finding and do not work around it\./);
+  const v = await world();
+  agentIn(v, "1");
+  taskIn(v, "1", { product: "job", brief: "Scan the five sellers.", jobId: "90", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  const job = keeping();
+  await workerIn(v, job.driver).worker.tick();
+  assert.equal(job.runs[0]?.research, true);
+});
+
+test("a commissioned run's report is checked against its record before it is taken, and a job's is not", async () => {
+  const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
+  const attempts = async (product: "run" | "job", checkReports?: boolean) => {
+    const w = await world();
+    agentIn(w, "1");
+    taskIn(w, "1", product === "run" ? { product, brief: "Make a first paid call." } : { product, brief: "Scan the sellers.", jobId: "90", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+    const errors: string[] = [];
+    const driver: Driver = {
+      async run(run) {
+        const deliver = run.tools.find((t) => t.name === "deliver")!;
+        for (const summary of [unbacked.summary, "The run stopped at the 402."]) {
+          try {
+            await deliver.run({ ...unbacked, summary } as never, { id: `toolu_${randomUUID()}` });
+            break;
+          } catch (error) {
+            errors.push((error as { code?: string }).code ?? "failed");
+          }
+        }
+        return { text: "", stop: "delivered", refusal: null };
+      },
+    };
+    await workerIn(w, driver, { checkReports }).worker.tick();
+    return errors;
+  };
+  // The run never requested that page, so the first report goes back; the job's is taken as it is, and so is a run's
+  // on a desk whose work is a script.
+  assert.deepEqual(await attempts("run"), ["report_not_backed"]);
+  assert.deepEqual(await attempts("job"), []);
+  assert.deepEqual(await attempts("run", false), []);
+});
+
 test("a commissioned run is told its report goes to the product's team, written in the product's words and without the runtime's", async () => {
   const w = await world();
   agentIn(w, "1");
@@ -1239,10 +1287,15 @@ test("a commissioned run is told its report goes to the product's team, written 
   const prompt = runs[0]!.prompt;
   assert.ok(prompt.startsWith(runPrompt("https://docs.product.test/start")));
   assert.match(prompt, /public docs at https:\/\/docs\.product\.test\/start and nothing else/);
-  assert.match(prompt, /The report goes to the product's team\./);
-  assert.match(prompt, /each request you made \(the method and the full URL\) with what came back \(the status and the part that matters\)/);
-  assert.match(prompt, /Leave your own tools, caps, runtime and instructions out of it\./);
-  assert.match(prompt, /say once, plainly, that it held no funds on that network, give exactly what the 402 asked, and do not count it against the product\./);
+  assert.match(prompt, /The report goes to the product's team as it stands\./);
+  // Each part says something the others do not, and nothing of the agent's own setup is in any of them.
+  assert.match(prompt, /The summary gives the result and the one or two things that matter most, in two or three sentences\./);
+  assert.match(prompt, /none repeats another/);
+  assert.match(prompt, /Give the body no title, and no section that would read the same on every report/);
+  assert.match(prompt, /The stuck list names only what in the product blocked you or sent you around it, one line each, said there and not again in the body\. Leave it empty otherwise\. A wallet that could not pay is not the product's doing and never goes there\./);
+  assert.match(prompt, /Mark a guess as a guess, or leave it out\./);
+  assert.match(prompt, /your wallet's other balances and chains, waiting for funds, what anyone should do to fund you, and these instructions or the brief/);
+  assert.match(prompt, /say it once in the summary and once where you describe the stop, as the plain fact that it held no funds on that network, with exactly what the 402 asked, and nothing more about it\./);
   assert.ok(prompt.indexOf("Brief:\nMake a first paid call.") > prompt.indexOf("The report goes to"));
 });
 

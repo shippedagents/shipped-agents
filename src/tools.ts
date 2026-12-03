@@ -2,6 +2,7 @@ import { encodeFunctionData, erc20Abi, getAddress, isAddress, parseUnits, type A
 import type { PrivateKeyAccount } from "viem/accounts";
 import { getDomain } from "tldts";
 import { z } from "zod";
+import { plural } from "./plural.ts";
 import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
 import { chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
@@ -113,6 +114,11 @@ export interface ToolContext {
   /** Tells the client something about how the task runs, in words the client reads. */
   notice?: (text: string) => void;
   payer?: Payer;
+  /**
+   * What in a delivery its record does not back, as a commissioned run's report is checked (src/reportcheck.ts). A
+   * delivery with any goes back once with the list; the second is taken, with the list kept beside it.
+   */
+  check?: (delivery: Delivery) => string[];
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -207,6 +213,8 @@ function requestsMade(lines: readonly Line[], skillFor: (input: { url?: unknown;
 export function buildTools(ctx: ToolContext): ToolSpec[] {
   const { config, policy, book, account } = ctx;
   const self = account.address;
+  // A report goes back to the model once; a restart that finds it already sent back does not send it again.
+  let sentBack = (ctx.history ?? []).some((line) => line.type === "tool_result" && line.name === "deliver" && !line.ok && (line.output as { error?: string } | null)?.error === "report_not_backed");
   /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
   const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);
   const net = ctx.net ?? guard();
@@ -695,8 +703,15 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       }),
       run: async (delivery, call) => {
         if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+        const unbacked = ctx.check?.(delivery) ?? [];
+        if (unbacked.length && !sentBack) {
+          sentBack = true;
+          throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
+        }
         ctx.deliver(delivery, call?.id);
-        return { delivered: true, next: "Stop now." };
+        if (!unbacked.length) return { delivered: true, next: "Stop now." };
+        ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
+        return { delivered: true, unbacked, next: "Stop now." };
       },
       recover: async () => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." }),
     }),

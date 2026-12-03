@@ -8,11 +8,11 @@ interface Line {
   name?: string;
   input?: { url?: string; method?: string; headers?: Record<string, string>; body?: string };
   ok?: boolean;
-  output?: { status?: number; paid?: unknown; refused?: string | null; error?: string; detail?: string; asked?: string[] };
+  output?: { status?: number; paid?: unknown; refused?: string | null; error?: string; detail?: string; asked?: string[]; unbacked?: string[] };
 }
 
 export interface Report {
-  deliverable: { heading: string; summary: string; body: string; stuck: string[]; payments: { status: string; amount: string; to: string; chainId: number; purpose?: string; tx?: string | null }[] };
+  deliverable: { heading: string; summary: string; body: string; stuck: string[]; payments: { status: string; amount: string; asset?: string; to: string; chainId: number; purpose?: string; tx?: string | null }[] };
   transcript: Line[];
 }
 
@@ -36,8 +36,16 @@ export interface SweepRecord {
   seconds: number;
   taskState: string;
   taskError: string | null;
+  /** Whether the report passed the desk's check against its record: at once, on its second try, or not at all. */
+  reportCheck: "passed" | "passed_second" | "failed" | null;
+  /** What the record did not back in the report the desk took on its second try. */
+  unbacked: string[];
   /** For a planted product: the fault, and whether the report names it. */
-  planted?: { fault: string | null; found: boolean | null };
+  /**
+   * For a planted product: the fault, and whether the report names it. For the control, `clean`: its report states
+   * nothing the record does not back and its stuck list is empty. A reader confirms the first; the code reads both.
+   */
+  planted?: { fault: string | null; found: boolean | null; clean?: boolean };
 }
 
 const paymentWaiting = (line: Line) => line.output?.error === "waiting_for_funds";
@@ -63,6 +71,7 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
   const terms = at402 ? (at402.output?.refused ?? at402.output?.detail ?? "402") : null;
   const outcome: Outcome = !report ? "no_report" : paid ? "paid_call" : at402 ? "reached_402" : "stopped_before_402";
   const text = report ? [report.deliverable.summary, report.deliverable.body, ...report.deliverable.stuck].join("\n") : "";
+  const check = checkOf(lines);
   return {
     id,
     name,
@@ -78,15 +87,26 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
     seconds,
     taskState,
     taskError,
-    ...(planted ? { planted: { fault: planted.fault, found: planted.fault === null ? null : planted.found.every((pattern) => pattern.test(text)) } } : {}),
+    ...check,
+    ...(planted ? { planted: { fault: planted.fault, found: planted.fault === null ? null : planted.found.every((pattern) => pattern.test(text)), ...(planted.fault === null ? { clean: report !== null && report.deliverable.stuck.length === 0 && check.reportCheck !== "failed" } : {}) } } : {}),
   };
+}
+
+/** What the desk's check made of the report: a delivery sent back shows as a failed `deliver`, a taken one lists what it did not back. */
+function checkOf(lines: readonly Line[]): Pick<SweepRecord, "reportCheck" | "unbacked"> {
+  const delivers = lines.filter((l) => l.type === "tool_result" && l.name === "deliver");
+  const taken = delivers.filter((l) => l.ok).at(-1);
+  if (!taken) return { reportCheck: null, unbacked: [] };
+  const unbacked = taken.output?.unbacked ?? [];
+  if (unbacked.length) return { reportCheck: "failed", unbacked };
+  return { reportCheck: delivers.some((l) => !l.ok && l.output?.error === "report_not_backed") ? "passed_second" : "passed", unbacked: [] };
 }
 
 /** The table across products, one row each, for a person to read. */
 export function summaryTable(records: SweepRecord[]): string {
   const head = "| Product | Model | Outcome | Steps | Cost (USD) | Minutes | Where it stopped |\n| --- | --- | --- | --- | --- | --- | --- |";
   const cell = (text: string | null) => (text ?? "").replace(/\|/g, "\\|").replace(/\s+/g, " ").slice(0, 160);
-  const rows = records.map((r) => `| ${r.name} | ${r.model} | ${r.outcome}${r.planted?.fault ? (r.planted.found ? ", fault found" : ", fault missed") : ""} | ${r.steps} | ${r.costUsd.toFixed(2)} | ${(r.seconds / 60).toFixed(1)} | ${cell(r.stoppedAt)} |`);
+  const rows = records.map((r) => `| ${r.name} | ${r.model} | ${r.outcome}${r.planted?.fault ? (r.planted.found ? ", fault found" : ", fault missed") : ""}${r.planted?.clean === undefined ? "" : r.planted.clean ? ", control clean" : ", control not clean"}${r.reportCheck === "failed" ? ", report not backed" : ""} | ${r.steps} | ${r.costUsd.toFixed(2)} | ${(r.seconds / 60).toFixed(1)} | ${cell(r.stoppedAt)} |`);
   return [head, ...rows].join("\n");
 }
 
