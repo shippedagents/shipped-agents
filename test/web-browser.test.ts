@@ -58,7 +58,7 @@ async function figureDrawn(page: import("playwright-core").Page, within: string)
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
-  const { page, problems, context } = await world.open({ wallet: client });
+  const { page, problems, context } = await world.open({ wallet: client, figure: true });
   await fillJob(page, { reviewer: reviewer.account.address });
   const quoteId = await getQuote(page);
   assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}'s record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
@@ -887,7 +887,7 @@ it("a seat hired on a quote from before skills were staged still uploads them af
 });
 
 it("the console shows the order as a figure beside the sheet once the page is idle, hidden from screen readers and pointers; on a phone it is absent and the first field stays above the order line", async () => {
-  const { page, problems, context } = await world.open();
+  const { page, problems, context } = await world.open({ figure: true });
   await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
   const box = page.locator(".aside .figure3d");
@@ -947,7 +947,7 @@ it("a picture another order shows costs nothing: a link to it keeps it, and the 
 });
 
 it("a link naming a version no longer drawn, or the earlier field, opens the build sheet with a new figure at the current version", async () => {
-  const { page, problems, context } = await world.open();
+  const { page, problems, context } = await world.open({ figure: true });
   const named = crypto.randomUUID();
   await page.goto(`${DESK}/hire#product=job&figure=${named}&kit=31`);
   await heading(page, "Hire an agent for a job");

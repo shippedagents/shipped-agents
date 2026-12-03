@@ -26,13 +26,38 @@ const idle = () =>
     else addEventListener("load", later, { once: true });
   });
 
+/** Renderers that draw WebGL on the processor: a part's first draw there holds the page for up to a second. */
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|software|basic render/i;
+
 /**
- * Whether this device should do without the figure: it reports few cores or little memory, which building the figure
- * would hold up for a moment, or it asks for less data.
+ * Set in this browser's storage, the figure is drawn on a software renderer too, which the page otherwise leaves out.
+ * The browser tests set it to exercise the figure on CI, where WebGL is drawn in software.
+ */
+const DRAW_ON_SOFTWARE = "sa:figure:software";
+
+/** Whether WebGL 2 here is drawn by a GPU, asked of a throwaway canvas whose context is released at once. */
+function drawnByGpu() {
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+    if (!gl) return false;
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return !SOFTWARE.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this device does without the figure: it reports few cores or little memory, it asks for less data, or it
+ * draws WebGL in software (virtual desktops, remote sessions, locked-down machines), where the figure would take up
+ * to a minute and hold the page while it builds.
  */
 function lean() {
   const { hardwareConcurrency, deviceMemory } = navigator as Navigator & { deviceMemory?: number };
-  return (hardwareConcurrency ?? 4) < 4 || (deviceMemory ?? 4) < 4 || matchMedia("(prefers-reduced-data: reduce)").matches;
+  if ((hardwareConcurrency ?? 4) < 4 || (deviceMemory ?? 4) < 4 || matchMedia("(prefers-reduced-data: reduce)").matches) return true;
+  return !drawnByGpu() && localStorage.getItem(DRAW_ON_SOFTWARE) !== "draw";
 }
 
 /**

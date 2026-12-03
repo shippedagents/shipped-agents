@@ -33,7 +33,7 @@ const drawn = (page: Page) => until(async () => Boolean(await page.evaluate("(()
 const shot = (page: Page) => page.locator(".figure3d").screenshot({ animations: "allow" });
 
 it("the figure is fetched only after the page has loaded and gone idle, checked by its hash, and the form works while it is on its way", async () => {
-  const { page, problems, context } = await world.open();
+  const { page, problems, context } = await world.open({ figure: true });
   let release!: () => void;
   const held = new Promise<void>((done) => (release = done));
   await page.route(MODULE, async (route) => {
@@ -67,7 +67,7 @@ it("the figure is fetched only after the page has loaded and gone idle, checked 
 
 it("the accessibility tree is the same with the figure and without it, and its box is hidden and takes no pointer", async () => {
   const tree = async (block: boolean) => {
-    const { page, problems, context } = await world.open();
+    const { page, problems, context } = await world.open({ figure: true });
     if (block) await page.route(MODULE, (route) => route.abort());
     await fillJob(page);
     if (block) await page.waitForTimeout(3_000);
@@ -88,7 +88,7 @@ it("the accessibility tree is the same with the figure and without it, and its b
 it("reduced motion holds one view still, and without it the figure turns", async () => {
   const twoFrames = async (motion: "reduce" | "no-preference") => {
     // A smaller window keeps each screenshot of the figure quick.
-    const { page, problems, context } = await world.open({ motion, width: 1024, height: 720 });
+    const { page, problems, context } = await world.open({ figure: true, motion, width: 1024, height: 720 });
     await fillJob(page);
     await drawn(page);
     await page.waitForTimeout(2_500);
@@ -105,7 +105,7 @@ it("reduced motion holds one view still, and without it the figure turns", async
 
 it("a blocked module, or one that is not the build's, leaves the page whole and shows nothing", async () => {
   for (const how of ["blocked", "altered"] as const) {
-    const { page, problems, context } = await world.open();
+    const { page, problems, context } = await world.open({ figure: true });
     await page.route(MODULE, async (route) => {
       if (how === "blocked") return route.abort();
       const file = new URL(route.request().url()).pathname.replace(/^\/web\//, "");
@@ -126,7 +126,7 @@ it("a blocked module, or one that is not the build's, leaves the page whole and 
 });
 
 it("leaving the page releases the figure: twenty visits to the build sheet and away leave no WebGL context behind", async () => {
-  const { page, problems, context } = await world.open();
+  const { page, problems, context } = await world.open({ figure: true });
   const warnings: string[] = [];
   page.on("console", (m) => {
     if (/too many active webgl contexts|context lost/i.test(m.text())) warnings.push(m.text());
@@ -204,7 +204,7 @@ function extent(png: Buffer, floor = 40) {
 }
 
 it("at 1440 by 900 the figure stands whole from the first frame, faint until the order fills it, most of the window's height and within the column", async () => {
-  const { page, problems, context } = await world.open({ width: 1440, height: 900 });
+  const { page, problems, context } = await world.open({ figure: true, width: 1440, height: 900 });
   // One seed, so the figure's own height does not vary from run to run.
   await page.goto(`${DESK}/hire#product=job&figure=8a3f1c2e-5b7d-4e9a-8c1f-2d3e4f5a6b7c&version=${FIGURE_VERSION}`);
   await heading(page, "Hire an agent for a job");
@@ -240,7 +240,7 @@ it("at 1440 by 900 the figure stands whole from the first frame, faint until the
 
 it("a device that reports few cores or little memory does without the figure: nothing fetched, nothing drawn, the page whole", async () => {
   for (const [what, field] of [["two cores", "hardwareConcurrency"], ["2 GB of memory", "deviceMemory"]] as const) {
-    const { page, problems, context } = await world.open();
+    const { page, problems, context } = await world.open({ figure: true });
     const asked: string[] = [];
     page.on("request", (r) => {
       if (MODULE.test(r.url())) asked.push(r.url());
@@ -279,4 +279,27 @@ test("no task of more than 50 ms runs between the form becoming usable and the f
   if (browser!.browserType().name() === "chromium") assert.deepEqual(long.filter(([, length]) => length > 50), [], `between ${Math.round(usable)} and ${Math.round(whole)} ms`);
   assert.deepEqual(problems, []);
   await context.close();
+});
+
+it("where WebGL is drawn in software, or only with a major performance caveat, the page leaves the figure out: nothing fetched, nothing drawn", async () => {
+  const cases = {
+    // A renderer string naming a software rasteriser, as SwiftShader and llvmpipe report themselves.
+    "a software renderer": `(() => { const get = WebGL2RenderingContext.prototype.getParameter; WebGL2RenderingContext.prototype.getParameter = function (p) { const info = this.getExtension("WEBGL_debug_renderer_info"); return info && p === info.UNMASKED_RENDERER_WEBGL ? "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)" : get.call(this, p); }; })()`,
+    // A browser that honours failIfMajorPerformanceCaveat and has only a slow path.
+    "a major performance caveat": `(() => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, options) { return options && options.failIfMajorPerformanceCaveat ? null : get.call(this, kind, options); }; })()`,
+  };
+  for (const [what, script] of Object.entries(cases)) {
+    const { page, problems, context } = await world.open();
+    const asked: string[] = [];
+    page.on("request", (r) => {
+      if (MODULE.test(r.url())) asked.push(r.url());
+    });
+    await page.addInitScript(script);
+    await fillJob(page);
+    await page.waitForTimeout(3_000);
+    assert.deepEqual(asked, [], `${what}: the module is not fetched`);
+    assert.equal(await page.locator(".figure3d canvas").count(), 0, what);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
 });

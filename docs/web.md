@@ -133,8 +133,13 @@ commit), built on its own as `figure3d.<hash>.js`: 617 KB, 136 KB with brotli. N
 page asks for it once it has loaded and the browser is idle, and draws it only where WebGL 2 does. Beside the build
 sheet it is built a part at a time in idle slices of a few milliseconds (the module's `deferBuild`), each part showing
 when it is ready, so typing is never held up: with a GPU, no task of more than 50 ms runs between the form becoming
-usable and the figure being whole. A device that reports fewer than four cores or under 4 GB of memory, or asks for
-reduced data, does without it. The page preloads the module with its sha384, which the build writes into the app, so
+usable and the figure being whole. A device that reports fewer than four cores or under 4 GB of memory, asks for
+reduced data, or draws WebGL in software does without it. The last is asked once, of a throwaway canvas whose context
+is released at once: a WebGL 2 context refused with `failIfMajorPerformanceCaveat`, or a renderer that names
+SwiftShader, llvmpipe or another software rasteriser. Virtual desktops, remote sessions and locked-down machines draw
+that way, and there a part's first draw holds the page for up to a second and the figure takes up to a minute. The
+same rule covers the task page's still. `sa:figure:software` set to `draw` in the browser's storage draws it anyway;
+the browser tests set it where they exercise the figure on CI's software renderer. The page preloads the module with its sha384, which the build writes into the app, so
 the browser checks it as it checks the app's own script. It runs
 under the same policy as the rest of the page: no eval, no inline code, no workers, no network calls. A module that
 does not load, or does not match its hash, leaves an empty box and nothing else, and the page is whole without it. The
@@ -350,8 +355,10 @@ of the build it serves.
   figure faint before anything is answered and no brighter than the secondary text, and the answered figure at least
   58% of the window's height; a device with two cores or 2 GB of memory fetching and drawing none of it; and, where
   a GPU draws WebGL, no task of more than 50 ms between the form becoming usable and the figure being whole (skipped
-  where WebGL is drawn in software, as on CI, where each part's first draw holds the page for hundreds of
-  milliseconds).
+  where WebGL is drawn in software, as on CI); and a software renderer, or a context refused for a major performance
+  caveat, leaving the figure out. These tests, and three of `test/web-browser.test.ts` (a job from the form to funded,
+  the figure in the column, a link naming an earlier version), open their pages with the figure drawn on a software
+  renderer too.
 - `test/figures.test.ts`: hires from one shared link, two racing for one picture, and two seats paid over x402 with one
   picture are all recorded with the picture they asked for; a picture at a version the web app no longer draws is quoted
   as asked. `test/seats.test.ts` holds a renewal to its seat's picture.

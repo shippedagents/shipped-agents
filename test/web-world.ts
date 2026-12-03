@@ -203,11 +203,15 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     await page.addInitScript(PROVIDER);
   }
 
-  /** A page on the desk, with `wallet` injected when given. */
-  /** A page wired to the desk, in a new browser context, or as another tab of `tab`'s context. */
-  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce" }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference" } = {}) {
+  /**
+   * A page wired to the desk, in a new browser context or as another tab of `tab`'s. With `figure`, the order's figure is
+   * drawn even where WebGL is drawn in software, as on CI, which the page otherwise leaves out.
+   */
+  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce", figure = false }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference"; figure?: boolean } = {}) {
     const context = tab ?? (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: motion }));
     const page = await context.newPage();
+    // The switch `web/figure3d.tsx` reads (DRAW_ON_SOFTWARE).
+    if (figure) await page.addInitScript(`try { localStorage.setItem("sa:figure:software", "draw"); } catch {}`);
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
     // The browser logs every non-2xx response; a 402 before an x402 payment and a 404 for evidence a dev desk lacks are expected.
