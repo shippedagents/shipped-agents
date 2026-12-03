@@ -94,6 +94,7 @@ test("a scripted desk is refused outside development mode, and no release file c
   const released = loadConfig(local({ SA_DEV: "0", SA_BLOCKED_PAYEES: "", SA_PUBLIC_URL: "https://desk.test" }));
   assert.equal(released.dev, false);
   await assert.rejects(openDesk(released, { logger: silent, scripted: scriptedWork(shop) }), /A scripted desk runs only in development mode \(SA_DEV=1\)/);
+  await assert.rejects(openDesk(released, { logger: silent, keys: (keys) => keys }), /A desk with its key store wrapped runs only in development mode \(SA_DEV=1\)/);
   await assert.rejects(openDesk(loadConfig(local()), { logger: silent, scripted: { driver: scriptedWork(shop).driver } }), /needs the script's driver and screen/);
 
   // A release file cannot turn development mode on, so its desk refuses a script as above.
