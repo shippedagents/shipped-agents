@@ -159,7 +159,7 @@ function taskIn(w: World, agentId: string, { product = "run", brief = "Do the wo
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] ; checkReports?: boolean} = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }) });
   const logs: string[] = [];
   const worker = createWorker({
@@ -180,6 +180,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     vault: extra.vault,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
     gas: extra.gas,
+    ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
   });
   return { worker, logs };
 }
@@ -1248,7 +1249,7 @@ test("a commissioned run reads only through its recorded tool, while a job keeps
 
 test("a commissioned run's report is checked against its record before it is taken, and a job's is not", async () => {
   const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
-  const attempts = async (product: "run" | "job") => {
+  const attempts = async (product: "run" | "job", checkReports?: boolean) => {
     const w = await world();
     agentIn(w, "1");
     taskIn(w, "1", product === "run" ? { product, brief: "Make a first paid call." } : { product, brief: "Scan the sellers.", jobId: "90", deadline: Math.floor(Date.now() / 1000) + 86_400 });
@@ -1267,12 +1268,14 @@ test("a commissioned run's report is checked against its record before it is tak
         return { text: "", stop: "delivered", refusal: null };
       },
     };
-    await workerIn(w, driver).worker.tick();
+    await workerIn(w, driver, { checkReports }).worker.tick();
     return errors;
   };
-  // The run never requested that page, so the first report goes back; the job's is taken as it is.
+  // The run never requested that page, so the first report goes back; the job's is taken as it is, and so is a run's
+  // on a desk whose work is a script.
   assert.deepEqual(await attempts("run"), ["report_not_backed"]);
   assert.deepEqual(await attempts("job"), []);
+  assert.deepEqual(await attempts("run", false), []);
 });
 
 test("a commissioned run is told its report goes to the product's team, written in the product's words and without the runtime's", async () => {
