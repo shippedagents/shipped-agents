@@ -9,7 +9,7 @@ import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/res
 import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, toEventSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
-import type { Agent } from "../src/agents.ts";
+import { gasFee, type Agent } from "../src/agents.ts";
 import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
@@ -44,6 +44,8 @@ const deeds = new Map<string, { status: number; ruling: number; remainderBps: nu
 let usdgHeld = 0n;
 /** Every wallet's ETH on the fake chain; gas costs one gwei. */
 let ethHeld = 10n ** 18n;
+/** What the chain estimates a send at: a USDG transfer on Robinhood Chain, most of it the cost of posting it to its parent chain. */
+const estimated = 5_284_717n;
 /** Transactions every wallet has sent that are not in a block yet. */
 let pendingTxs = 0;
 const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint256)"]);
@@ -98,6 +100,7 @@ function fakeChain(used: Set<string>): Chains {
       if (method === "eth_getTransactionCount") return numberToHex((params as [Address, string])[1] === "pending" ? pendingTxs : 0);
       if (method === "eth_getBalance") return `0x${ethHeld.toString(16)}`;
       if (method === "eth_gasPrice") return "0x3b9aca00";
+      if (method === "eth_estimateGas") return numberToHex(estimated);
       if (method === "eth_call") {
         const [{ to, data }] = params as [{ to: Address; data: `0x${string}` }];
         if (to.toLowerCase() === USDG.toLowerCase() && data.startsWith("0x70a08231")) return encodeFunctionResult({ abi: balanceOfAbi, functionName: "balanceOf", result: usdgHeld });
@@ -541,6 +544,26 @@ test("a client whose funded job settled by silence before the bond is told when 
   assert.deepEqual(w.books(agent.id).payments(), [], "nothing is sent the agent cannot cover");
   assert.deepEqual(worker.jobAlerts().map((a) => a.key), [`made_good:${id}`]);
   assert.match(worker.jobAlerts()[0]!.detail, /The agent owes the client 0\.909 USDG and cannot pay it yet\./);
+});
+
+test("an agent with the ETH for a payback's estimate but not for the gas it sends with pays nothing and raises the funding alert", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  deeds.set("62", { status: 4, ruling: 6, remainderBps: 909, balance: 10_000_000n });
+  usdgHeld = 10_000_000n;
+  ethHeld = estimated * (await gasFee(w.chains.reads));
+  try {
+    const agent = agentIn(w, "1", { get: async () => ({ state: "partly_paid", escrow: "10000000", deadline: now - 90_000 }), owed: async () => "0" });
+    const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "62", deadline: now - 90_000, bond: 1_000_000n });
+    w.store.tasks.update(id, { funded_at: now - 90_000 });
+    const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
+    await worker.tick();
+    assert.deepEqual(w.books(agent.id).payments(), [], "nothing is sent that the node would refuse for its gas");
+    assert.ok(worker.jobAlerts().some((a) => a.key === `funding:job-gas:${agent.account.address}`), JSON.stringify(worker.jobAlerts()));
+  } finally {
+    usdgHeld = 0n;
+    ethHeld = 10n ** 18n;
+  }
 });
 
 test("a client already paid back is never paid again, and the job is recorded as given up by the agent", async () => {

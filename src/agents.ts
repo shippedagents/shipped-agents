@@ -42,8 +42,6 @@ export const MAX_OPEN_BYTES = 96 * 4 + 2_048;
 export const JOB_GAS = 450_000n;
 /** Of a job's gas, what giving it up takes. */
 export const CONCEDE_GAS = 250_000n;
-/** A USDG transfer (43,466 on the fork), such as paying a client back. */
-export const PAYBACK_GAS = 60_000n;
 
 /** What one unit of gas can cost the agent now: the most a send may pay, or the chain's price where it has no base fee. */
 export async function gasFee(reads: PublicClient): Promise<bigint> {

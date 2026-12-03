@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
-import { CONCEDE_GAS, gasFee, JOB_GAS, PAYBACK_GAS, type Agent, type AgentPool } from "./agents.ts";
+import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
-import { confirm, DEEDS, LOG_SPAN, queued, SendError, submit, USDG, type Chains } from "./chain.ts";
+import { confirm, DEEDS, LOG_SPAN, queued, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
@@ -400,14 +400,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     if (!paid) {
       const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-      if (held < owe || !(await hasGas(agent, PAYBACK_GAS, task, `pay client ${client} back`))) {
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [client, owe] });
+      // Held to the gas the transfer goes out with, from its own estimate: on Robinhood Chain most of that pays for
+      // posting it to the parent chain, which no figure measured on a fork holds, and a client at zero USDG costs more.
+      if (held < owe || !(await hasGas(agent, sendGas(await chains.reads.estimateGas({ account: agent.account.address, to: USDG, data })), task, `pay client ${client} back`))) {
         owing.set(task.id, { amount: owe, since: owing.get(task.id)?.since ?? now() });
         store.tasks.update(task.id, { notice: `This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back ${usdg(owe)} as soon as it can.` });
         log(`task ${task.id}: owes the client ${usdg(owe)} for job ${task.job_id} and holds ${usdg(held)}`, "warn");
         return null;
       }
       const entry = book.authorize(policy, agent.account.address, { kind: "refund", agentId: agent.row.agent_id, scope, client, mark: null, product: null, skill: null, purpose: "Paid back to the client: the default split credited the agent more than its own bond", chainId: config.chainId, asset: USDG, amount: owe, to: client });
-      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [client, owe] });
       try {
         const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
         const receipt = await sends("job", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
