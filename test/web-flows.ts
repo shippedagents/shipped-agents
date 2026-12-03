@@ -35,7 +35,7 @@ export async function fillJob(page: Page, { title = "Market scan of x402 sellers
   await page.getByLabel("Price", { exact: true }).fill(amount);
   await page.getByRole("button", { name: "In 3 days" }).click();
   if (reviewer) {
-    await page.getByText("A second wallet of yours").click();
+    await page.getByText("A second wallet of yours", { exact: true }).click();
     await page.getByLabel("Reviewer wallet").fill(reviewer);
   }
 }

@@ -115,6 +115,10 @@ All notable changes to this project are recorded here. The format follows
   end of the grace still leaves its agent time to work. Its default rose to match.
 - A seat's read session ends eight hours after its signature.
 - The picture beside the build sheet is decoration. One line, read to screen readers, says where the order stands.
+- The build sheet's Terms step says, by the price, the lowest price Shipped's council reviews on the desk, and is not
+  done below it; a link that sets a lower price says so too.
+- The web app's script is about 44 KB lighter: it leaves out zod's schema compiler, which the page's policy keeps
+  from running, and its JSON Schema reader.
 - `reject` takes `--allow-unattested`, `catalog submit` reads a skill's payees from its `shipped.json`, and `ops`
   prints a refusal as the desk's sentence with its code.
 - The client, `verify` and the rehearsal write times as `2026-12-04 01:36:01Z`.

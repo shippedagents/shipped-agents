@@ -44,6 +44,29 @@ const englishOnly: Plugin = {
   },
 };
 
+/**
+ * Two parts of zod the page never runs, which the `z` namespace still pulls in whole: its schema compiler, which builds
+ * functions with eval (the page's policy refuses eval, and web/zod.ts sets jitless), and its JSON Schema reader, which
+ * nothing here calls. Each is answered with stand-ins that throw if called, about 44 KB lighter.
+ */
+const away = (name: string) => `() => { throw new Error("zod's ${name} is left out of the web app."); }`;
+const STAND_INS: Record<string, string> = {
+  "compile.js": `export const INVALID = Symbol.for("zod.compile.invalid");
+export class ZodCompileAsyncError extends Error {}
+export class ZodCompileUnsupportedError extends Error {}
+export const compile = ${away("compile")};
+export const compileFn = ${away("compileFn")};
+export const withParser = ${away("withParser")};`,
+  "from-json-schema.js": `export const fromJSONSchema = ${away("fromJSONSchema")};`,
+};
+const unusedZod: Plugin = {
+  name: "zod-unused",
+  setup(b) {
+    b.onResolve({ filter: /^\.\/(compile|from-json-schema)\.js$/ }, (args) => (/[\\/]zod[\\/]v4[\\/](core|classic)$/.test(args.resolveDir) ? { path: args.path.slice(2), namespace: "zod-unused" } : undefined));
+    b.onLoad({ filter: /.*/, namespace: "zod-unused" }, (args) => ({ contents: STAND_INS[args.path]! }));
+  },
+};
+
 /** Swaps the module the app takes its Shipped jobs client from, for a test build on a chain without Shipped. */
 const swapJobs = (path: string): Plugin => ({
   name: "jobs",
@@ -106,7 +129,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     jsxImportSource: "preact",
     define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }) },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
-    plugins: jobs ? [englishOnly, swapJobs(jobs)] : [englishOnly],
+    plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
   });
 
@@ -183,7 +206,7 @@ export async function audit() {
     jsxImportSource: "preact",
     define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
-    plugins: [englishOnly],
+    plugins: [englishOnly, unusedZod],
     logLevel: "silent",
   });
   const by = new Map<string, number>();

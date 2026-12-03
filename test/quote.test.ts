@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { buildQuote, messageFromJson, messageToJson, priceFloor, QuoteError, quoteRequest } from "../src/quote.ts";
+import { priceFloor } from "../src/client/checks.ts";
+import { buildQuote, messageFromJson, messageToJson, QuoteError, quoteRequest } from "../src/quote.ts";
 
 const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
 const now = 1_800_000_000;

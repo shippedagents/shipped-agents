@@ -22,6 +22,21 @@ export interface Facts {
   config: DeskConfig;
 }
 
+/** Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together. */
+const REVIEWER_SHARE = 10n;
+
+/** The least price a job needs for `fee` to fit within the registry's share, with the agent's bond at `bps` of the price. */
+export function priceFloor(fee: bigint, bps: number): bigint {
+  const need = fee * REVIEWER_SHARE;
+  const scale = 10_000n + BigInt(bps);
+  let price = (need * 10_000n + scale - 1n) / scale;
+  while (price + (price * BigInt(bps)) / 10_000n < need) price++;
+  return price;
+}
+
+/** The least price of a job Shipped's council reviews, on a desk whose agents bond `bps` of the price. */
+export const councilFloor = (bps: number) => priceFloor(COUNCIL_MIN_FEE, bps);
+
 // Only these: a resolver may send another .localhost name to the network.
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const host = (url: URL) => (LOOPBACK.has(url.hostname) ? "loopback" : url.hostname);

@@ -196,7 +196,7 @@ export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
 export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
 
 export interface Context {
-  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork">;
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps">;
   client: Address | null;
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */

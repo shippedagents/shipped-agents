@@ -55,6 +55,34 @@ async function figureDrawn(page: import("playwright-core").Page, within: string)
   await until(async () => Boolean(await page.evaluate(`(() => { const c = document.querySelector(${JSON.stringify(`${within} .figure3d canvas`)}); return Boolean(c && c.width > 300 && c.height > 150); })()`)), "the figure drawn", 30_000);
 }
 
+it("the Terms step says the lowest price Shipped's council reviews on this desk before any quote, and so does a link's preview", async () => {
+  const line = "Shipped's council reviews jobs of 2.272728 USDG or more on this desk. Raise the price, or choose a second wallet of yours to review it.";
+  const { page, problems, context } = await world.open();
+  await fillJob(page, { amount: "1" });
+  const terms = page.locator("li.build-step", { has: page.locator("#step-terms") });
+  const said = page.locator("#c-amount-error").getByText(line);
+  await said.waitFor();
+  assert.equal(await page.getByLabel("Price", { exact: true }).getAttribute("aria-invalid"), "true");
+  assert.notEqual(await terms.getAttribute("data-status"), "done");
+  await page.getByText("A second wallet of yours", { exact: true }).click();
+  await said.waitFor({ state: "detached" });
+  await page.getByText("Shipped's council", { exact: true }).click();
+  await said.waitFor();
+  await page.getByLabel("Price", { exact: true }).fill("2.272728");
+  await said.waitFor({ state: "detached" });
+  assert.equal(await terms.getAttribute("data-status"), "done");
+  await context.close();
+
+  const linked = await world.open();
+  await linked.page.goto(`${DESK}/hire#product=job&amount=1&reviewer=council`);
+  const preview = linked.page.getByRole("status").filter({ hasText: "This link set your build" });
+  await preview.getByText(line).waitFor({ timeout: 20_000 });
+  await openStep(linked.page, "terms");
+  await linked.page.locator("#c-amount-error").getByText(line).waitFor();
+  assert.deepEqual([...problems, ...linked.problems], []);
+  await linked.context.close();
+});
+
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
@@ -976,7 +1004,7 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("7");
   await page.getByRole("button", { name: "In a week" }).click();
-  await page.getByText("A second wallet of yours").click();
+  await page.getByText("A second wallet of yours", { exact: true }).click();
   await page.getByLabel("Reviewer wallet").fill(reviewer);
   // The terms were typed in the open step, where they are read: the line says nothing of them.
   await page.waitForTimeout(1_000);

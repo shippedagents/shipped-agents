@@ -3,6 +3,7 @@ import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "v
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
+import { priceFloor } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
@@ -164,18 +165,6 @@ export class QuoteError extends Error {
     super(message);
     this.code = code;
   }
-}
-
-/** Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together. */
-const REVIEWER_SHARE = 10n;
-
-/** The least price a job needs for `fee` to fit within the registry's share, with the agent's bond at `bps` of the price. */
-export function priceFloor(fee: bigint, bps: number): bigint {
-  const need = fee * REVIEWER_SHARE;
-  const scale = 10_000n + BigInt(bps);
-  let price = (need * 10_000n + scale - 1n) / scale;
-  while (price + (price * BigInt(bps)) / 10_000n < need) price++;
-  return price;
 }
 
 const usdg = (units: bigint) => format(units, { decimals: 6, symbol: "USDG" });

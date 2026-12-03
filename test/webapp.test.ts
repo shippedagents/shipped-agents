@@ -62,7 +62,7 @@ test("index.html runs no inline code and loads only its own hashed files, each p
  * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
  * is idle (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_088_512, brotli: 263_168 };
+const FIRST_LOAD = { raw: 1_046_528, brotli: 254_976 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
@@ -73,6 +73,9 @@ test("the first load stays within its budget, carries English alone of zod's err
   const app = readFileSync(join(first.out, first.entry.js), "utf8");
   // zod's German messages: in the bundle only if every language's are.
   assert.doesNotMatch(app, /Ungültige Eingabe/);
+  // zod's schema compiler and its JSON Schema reader, which the page never runs.
+  assert.doesNotMatch(app, /does not support async refinements/);
+  assert.doesNotMatch(app, /Circular reference not resolved/);
   const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
   assert.ok(figure, "the figure is a file of its own");
   assert.doesNotMatch(app, /__THREE__/, "three.js is not in the app's script");

@@ -10,7 +10,7 @@ import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
 import { chainName, dateTime, plural, relative, short, usdg } from "../format.ts";
-import { fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
+import { councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
 import { useQuote } from "./hire.tsx";
@@ -440,7 +440,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                 </div>
               ))}
           </header>
-          {offer && <LinkOffer offer={offer} onUse={() => {
+          {offer && <LinkOffer offer={offer} short={offer.link.product === "job" ? councilShort(withLink(build, offer.link).job, config) : null} onUse={() => {
             setBuild((b) => withLink(b, offer.link));
             setOffer(null);
           }} onKeep={() => setOffer(null)} />}
@@ -575,19 +575,22 @@ function Twin({ hire, onAgain }: { hire: Hire; onAgain: () => void }) {
 }
 
 /** What a link would set, field by field: applied on an empty build and shown once, else offered. */
-function LinkOffer({ offer, onUse, onKeep }: { offer: NonNullable<Offer>; onUse: () => void; onKeep: () => void }) {
+function LinkOffer({ offer, short, onUse, onKeep }: { offer: NonNullable<Offer>; short: string | null; onUse: () => void; onKeep: () => void }) {
   const list = (
-    <dl class="terms" aria-label="What the link sets">
-      {offer.changes.map((c: Change) => (
-        <Fragment key={c.label}>
-          <dt>{c.label}</dt>
-          <dd>
-            {c.to}
-            {offer.mode !== "told" && c.from !== null && <span class="muted"> (now {c.from})</span>}
-          </dd>
-        </Fragment>
-      ))}
-    </dl>
+    <>
+      <dl class="terms" aria-label="What the link sets">
+        {offer.changes.map((c: Change) => (
+          <Fragment key={c.label}>
+            <dt>{c.label}</dt>
+            <dd>
+              {c.to}
+              {offer.mode !== "told" && c.from !== null && <span class="muted"> (now {c.from})</span>}
+            </dd>
+          </Fragment>
+        ))}
+      </dl>
+      {short && <p class="field-error">{short}</p>}
+    </>
   );
   if (offer.mode === "told") {
     return (
@@ -929,12 +932,14 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
   const job = build.job;
   const set = (patch: Partial<Build["job"]>) => update({ job: { ...job, ...patch } });
   const bond = `${config.workerBondBps / 100}%`;
+  // Shown as soon as it applies: it comes from the desk's rule, so waiting for the step to be confirmed only hides it.
+  const amountError = err("amount") ?? councilShort(job, config);
   return (
     <fieldset disabled={locked} class="stack">
       <legend class="visually-hidden">Terms</legend>
-      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={err("amount")}>
+      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={amountError}>
         <div class="input-suffix">
-          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: err("amount") })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
+          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
           <span>USDG</span>
         </div>
       </Field>

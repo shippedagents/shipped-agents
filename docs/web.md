@@ -215,14 +215,16 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The first load is the script and the stylesheet: 1,048,040 and 40,457 bytes, 255,304 and 7,686 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,088,512 bytes, 263,168 with brotli, and fails the build past it; the
+The first load is the script and the stylesheet: 1,005,521 and 40,457 bytes, 246,756 and 7,686 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,046,528 bytes, 254,976 with brotli, and fails the build past it; the
 figure loads later, so it may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
-about 190 KB out of the script. The pages are not split out of the script: the browser checks the script the page
-names against its hash, and a page split off into a file of its own would load unchecked. The fonts are 450 KB (190 KB
-brotli).
+about 190 KB out of the script. Two more parts of zod are left out, with stand-ins that throw if called, which keeps
+another 44 KB out: its schema compiler, which needs eval (the page's policy refuses it, and `web/zod.ts` sets
+`jitless`), and its JSON Schema reader, which nothing in the app calls. The pages are not split out of the script: the
+browser checks the script the page names against its hash, and a page split off into a file of its own would load
+unchecked. The fonts are 450 KB (190 KB brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.
