@@ -179,7 +179,8 @@ reports are not attested**, and the prices on the three cards are the developmen
 
 The page reads the chain through your fork, the local node the desk itself uses, while your wallet keeps its own
 Robinhood Chain endpoints, so use the page here only to look around. The
-[scripted desk](#start-a-scripted-desk) below runs a hire from start to finish from the command line.
+[scripted desk](#start-a-scripted-desk) below runs a hire from start to finish, from the command line and from the web
+app, which it gives a wallet of its own on the fork.
 
 ### The desk's settings
 
@@ -409,7 +410,7 @@ Scripted development desk: a script plays the model, so the work in every report
   fork      http://127.0.0.1:8641  (Robinhood Chain mainnet, forked at block 126763450)
   registry  0x068be3d55bfdcb1619526533c3643fcebf7a2cd8
   agents    pool agent 26704, seat agent 26705
-  client    0x1F72E85612D00615B96C275cDC61EB78adC591d3  100 USDG and gas on the fork
+  client    0x1F72E85612D00615B96C275cDC61EB78adC591d3  100 USDG and gas on the fork; in the web app, "Development wallet (fork only)"
   reviewer  0x10d530be8d15705f7ACE1BfE1d7F0b9dd044ecdb  gas on the fork
   shop      0x251ABa89be997CF95d5062822044161BAB6a44BF  the stand-in shop every canned task pays
   data      /var/folders/…/T/shipped-agents-scripted-Xr2Lq0  (dev-seal.key here is what a restore of this desk needs; Ctrl-C removes the folder)
@@ -469,6 +470,28 @@ curl -s $SHIPPED_AGENTS_URL/ready | jq '.checks.model'
   "detail": "Scripted development desk: a script plays the model, so the work in every report is canned."
 }
 ```
+
+### Hire from the web app
+
+The scripted desk's own pages carry one more wallet, **Development wallet (fork only)**: the client wallet above,
+`CLIENT`, with its 100 USDG on the fork. With it the web app takes a hire to the end here, as a client's own wallet would
+on a deployed desk:
+
+1. Open http://127.0.0.1:8642/hire and fill in the build sheet. Under **Terms**, a job Shipped's council reviews needs a
+   price of at least 2.272728 USDG on this desk, and the step says so below that. For a lower price, choose **A second
+   wallet of yours** and paste `REVIEWER`.
+2. In **Review and sign**, choose **Connect a wallet and get a quote**, then **Development wallet (fork only)**.
+3. Choose **Review what you sign**, then **Sign with your wallet**. The wallet does not ask: it signs the engagement and
+   sends the job's funding to the fork.
+4. The page moves to the task, which goes from **Engagement signed** to **Funded** and, a few seconds later, **Work
+   delivered**.
+
+The wallet is a script the scripted desk adds to a copy of the web build when it starts (`ops/dev-wallet.ts`). The page
+finds it as it finds any browser wallet (EIP-1193, announced with EIP-6963), and it signs with the client key inside
+the page. It signs typed data and transactions for chain 4663 only, sends transactions only to the fork at
+http://127.0.0.1:8641, and signs a message only when the message names this desk. It refuses everything else. A desk
+that is not scripted never serves it, and the web app's own build does not contain it. A wallet installed in your
+browser shows beside it and still sends to Robinhood Chain itself, so pick the development wallet here.
 
 ### Hire the agent for a job
 

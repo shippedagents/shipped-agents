@@ -7,6 +7,7 @@ import { join, relative } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { buildWeb, type Built } from "../ops/build-web.ts";
+import { withDevWallet } from "../ops/dev-wallet.ts";
 import { catalogPage } from "../src/catalog.ts";
 import { notFoundPage } from "../src/pages.ts";
 import { statementPage } from "../src/usage.ts";
@@ -132,6 +133,35 @@ test("the desk serves the app's pages with the policy and headers, and leaves it
   assert.equal(await (await get("/seats/12/usage")).text(), "statement");
   for (const path of ["/seats/12/usage2", "/hire/other", "/tasks/not-a-task", "/v1/nothing", "/index.html"]) assert.equal((await get(path)).status, 404, path);
   assert.equal((await get("/v1/config")).status, 200);
+});
+
+test("only a scripted desk's own pages carry the development wallet: not the product's build, and not another desk", async () => {
+  const TRACE = /dev-wallet|devwallet|Development wallet/i;
+  for (const file of walk(first.out).filter((f) => !/\.(br|gz|ttf|webp)$/.test(f))) assert.doesNotMatch(readFileSync(file, "utf8"), TRACE, relative(first.out, file));
+  const sources = ["src", "web"].flatMap((dir) => walk(join(import.meta.dirname, "..", dir))).filter((f) => /\.(ts|tsx|js|css)$/.test(f) && !f.includes(`${join("web", "dist")}`));
+  for (const file of sources) assert.doesNotMatch(readFileSync(file, "utf8"), /dev-wallet/, `${relative(join(import.meta.dirname, ".."), file)} reaches the development wallet`);
+
+  const dev = await withDevWallet(first.out, join(root, "dev"), { key: `0x${"11".repeat(32)}`, chainId: 4663, rpc: "http://127.0.0.1:8641", desk: "http://127.0.0.1:8642" });
+  const html = readFileSync(join(dev, "index.html"), "utf8");
+  const [, name, sri] = html.match(/<script src="\/web\/(dev-wallet\.[0-9a-f]{8}\.js)" integrity="(sha384-[^"]+)"><\/script>\n<script type="module"/) ?? [];
+  assert.ok(name, "the wallet's script comes before the app's");
+  const script = readFileSync(join(dev, name));
+  assert.equal(`sha384-${createHash("sha384").update(script).digest("base64")}`, sri);
+  assert.match(script.toString("utf8"), /Development wallet \(fork only\)/);
+  assert.equal(webTree(dev), (JSON.parse(readFileSync(join(dev, "manifest.json"), "utf8")) as { tree: string }).tree);
+
+  const scripted = desk(dev, "http://127.0.0.1:8642");
+  const plain = desk(first.out, "http://127.0.0.1:8642");
+  for (const path of ["/", "/hire"]) {
+    const [ours, theirs] = [await scripted.get(path, { "accept-encoding": "br, gzip" }), await plain.get(path, { "accept-encoding": "br, gzip" })];
+    assert.equal(ours.headers.get("content-security-policy"), theirs.headers.get("content-security-policy"), "the scripted desk's policy is the product's");
+    assert.match(await ours.text(), new RegExp(name.replace(/\./g, "\\.")), `${path} on the scripted desk`);
+    assert.doesNotMatch(await theirs.text(), TRACE, `${path} on another desk`);
+  }
+  const served = await scripted.get(`/web/${name}`);
+  assert.equal(served.status, 200);
+  assert.match(served.headers.get("content-type")!, /^text\/javascript/);
+  assert.equal((await plain.get(`/web/${name}`)).status, 404);
 });
 
 test("assets are content-hashed, cached for a year, and served compressed when the browser asks", async () => {

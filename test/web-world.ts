@@ -6,6 +6,7 @@ import { createWalletClient, getAddress, hexToString, http, isHex, numberToHex, 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { buildWeb } from "../ops/build-web.ts";
+import { withDevWallet } from "../ops/dev-wallet.ts";
 import type { MailProvider } from "../src/email.ts";
 import { policyOf } from "../src/policy.ts";
 import { createScreen, type Screen } from "../src/screen.ts";
@@ -105,7 +106,8 @@ const reply = (content: string) => {
   return { content: [{ type: "text", text: JSON.stringify(answer) }], stop_reason: "end_turn" } as unknown as BetaMessage;
 };
 
-export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null }) {
+/** With `devWallet`, the desk serves its pages as a scripted desk does: with the development wallet on that key. */
+export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex }) {
   let screen: Screen | null = null;
   const h: HireWorld = await hireWorld({
     mailProvider: mail,
@@ -115,9 +117,10 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     screen: async (terms) => (terms.brief.includes("(declined at signing)") ? { decision: "decline" as const, code: "not_checkable", reason: "No reviewer could check this result against the price.", deliverable: null, caps: null, by: "model" as const, retryAfter: null } : { decision: "take" as const, code: "taken", reason: "Taken.", retryAfter: null }),
   });
   screen = createScreen({ db: new DatabaseSync(":memory:"), api: { create: async (params) => reply(String(params.messages[0]!.content)) }, policy: policyOf(h.config.caps, []) });
-  const dir = mkdtempSync(join(tmpdir(), "sa-web-"));
-  await buildWeb({ out: dir, jobs: "test/web-jobs.ts" });
+  const built = mkdtempSync(join(tmpdir(), "sa-web-"));
+  await buildWeb({ out: built, jobs: "test/web-jobs.ts" });
   // Chromium keeps a page on a public origin from reaching loopback, so the page reads anvil through a stand-in host.
+  const dir = devWallet ? await withDevWallet(built, `${built}-dev`, { key: devWallet, chainId: h.chains.chain.id, rpc: RPC, desk: h.config.publicUrl }) : built;
   mountWebapp(h.app, { dir, rpc: [RPC], publicUrl: h.config.publicUrl });
   const fetchApp = h.fetcher();
   const funded = new Set<string>();
@@ -269,7 +272,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null }:
     owed,
     stop: () => {
       h.stop();
-      rmSync(dir, { recursive: true, force: true });
+      for (const path of new Set([built, dir])) rmSync(path, { recursive: true, force: true });
     },
   };
 }

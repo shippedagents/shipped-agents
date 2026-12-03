@@ -49,6 +49,9 @@ All notable changes to this project are recorded here. The format follows
 - The hiring console and the task page show a job's fund-by time and the wait for the agent's bond, offer the earliest
   deadline a busy agent can take, and explain a job its agent gave up.
 - The hiring console shows a picture of the order as it takes shape, and the task page shows the same picture.
+- A scripted development desk (`npm run desk:scripted`) gives its own web app a wallet, "Development wallet (fork
+  only)", holding its client's USDG on the fork, so a hire runs from the build sheet to the task page there. It signs
+  for the fork alone, and no other desk serves it.
 - The jobs MCP server reads every job and bond on Shipped's job registry and, with a key and a spend limit the user
   sets, opens, funds and runs jobs. It runs from a checkout with `npm run mcp:jobs`.
 - Rotating an agent's wallet moves its tokens and ETH on every chain it pays on.

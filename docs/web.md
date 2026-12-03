@@ -331,6 +331,13 @@ The desk never hands the page a remote `SA_RPC_URL`, which can carry a key, in d
 The browser tests reach anvil through a stand-in host, because Chromium keeps a page on a public origin from calling
 a loopback address; a page on `localhost` may call anvil directly.
 
+A scripted desk (`npm run desk:scripted`) gives its pages a wallet as well: `ops/dev-wallet.ts` copies the build and
+adds one same-origin script, `ops/dev-wallet-page.ts`, before the app's. It announces itself as **Development wallet
+(fork only)** and signs with the desk's throwaway client key, for the fork's chain and to the fork's endpoint only, so
+the page's policy stays as it is (`script-src 'self'`). The product's build never contains it:
+`test/webapp.test.ts` checks the build, the sources and a desk that is not scripted for any trace of it, and
+`test/web-dev-wallet.test.ts` hires with it and checks what it refuses.
+
 ## In the image
 
 The Dockerfile builds the app in its own stage (`web`) and copies the output into the measured image, so the image

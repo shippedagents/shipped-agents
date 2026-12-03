@@ -75,7 +75,7 @@ const swapJobs = (path: string): Plugin => ({
   },
 });
 
-const TARGET = ["es2022", "chrome111", "firefox114", "safari16.4"];
+export const TARGET = ["es2022", "chrome111", "firefox114", "safari16.4"];
 
 /**
  * The turning figure beside the build sheet: `web/figure3d/` and three.js as one module of its own, which the app
