@@ -67,10 +67,11 @@ with `Retry-After`, the whole seconds until the next token.
   or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
   `429 too_many_open_quotes`, with `Retry-After: 600`. Accept one or let one expire; each lasts an hour.
-- **Silences**: a wallet with `silences` jobs it left unfunded, or whose work the reviewer wallet it named rejected or
-  left without a ruling, gets `403 not_taking_work` at quote, accept and pay. The count does not
-  lift with time. Nothing Shipped's council does counts, nor does a ruling that the job cannot be judged, or a
-  concession by the agent.
+- **Silences**: a wallet with `silences` jobs that count against it gets `403 not_taking_work` at quote, accept and
+  pay, and the count does not lift with time. A job counts when the wallet left it unfunded, or when a reviewer wallet
+  it named rejected the work after the agent started or left the delivered work without a ruling. A job Shipped's
+  council reviews counts only when it was left unfunded. Rulings that a job cannot be judged, rulings overturned on
+  appeal, rejections of funded jobs the agent never started, and jobs the agent gave up never count.
 
 ```json
 { "error": "rate_limited", "detail": "Too many requests from this address. Try again in 40 seconds." }
@@ -169,7 +170,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_a_party` | Only … can read this report. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
-| `not_taking_work` | This wallet has … it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with …, and the count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_taking_work` | This wallet has … that count against it, and the desk takes no new work from a wallet with …. … The count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
 
 ### 404 Not found
@@ -225,7 +226,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skill_changed` | This quote names the catalog skill …, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `skills_not_staged` | The desk has not received the files of …, … of your own this seat's terms name, so nothing was charged. Add … again on the Skills step and ask for the quote again, or send … files before you pay. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `skills_not_staged` | The desk has not received the files of your …, which this seat's terms name. Nothing was charged. Send … files, then pay again. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many` | A seat keeps at most … secrets. Delete one first. | `/v1/seats/{agentId}/secrets` |
 | `too_many_schedules` | A seat keeps at most … schedules. Delete one first. | `/v1/seats` |
 | `too_often` | A seat runs at most … scheduled instructions a day, and this would make … on …. | `/v1/seats` |
@@ -251,7 +252,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `declined` | … Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `declined` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `refused` | The product was not queued: …. …: … (and 1 more) | `/v1/catalog` |
 | `skill_refused` | The skill was not installed: 1 problem. (and 2 more) | `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 
@@ -285,11 +286,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
-| `no_agent` | This seat's agent is not free right now. Its renewal can be quoted again in a few minutes; nothing was signed. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
-| `screening_unavailable` | … Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
 | `unavailable` | Wallet rotation is not available on this desk. (and 4 more) | `/v1/ops` |
 

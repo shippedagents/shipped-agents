@@ -728,6 +728,7 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   assert.equal(status("notes").detail, `Line 1 records it at ${hash(9)}, and the terms name ${hash(2)}.`);
   assert.equal(status("zeta").detail, "No line records it yet: the job has not started its work.");
   for (const name of ["skills_chain", "skills_head", "skills_terms"]) assert.ok(v.checks.find((c) => c.name === name)?.ok, name);
+  assert.equal(v.checks.find((c) => c.name === "skills_terms")!.detail, "The terms read for each hire hash to the termsHash its engagement holds on chain.");
   assert.deepEqual(v.failures.filter((f) => f.startsWith("skills")), ["skills_loaded"]);
   assert.ok(v.unchecked.some((c) => c.name === "skills_unchecked"));
   assert.match(v.report, /^Skills the hires' terms name \(3\)$/m);

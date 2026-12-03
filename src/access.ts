@@ -148,7 +148,7 @@ export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCo
   // Only a job with a reviewer wallet has a second party: a run's or a seat's report is the client's alone.
   const reviewed = parties.length > 1;
   const readers = reviewed ? "the client and the reviewer" : "the client";
-  const how = `Sign the four lines "Shipped Agents", "Read task ${taskId}", "Desk ${desk}" and "At <unix seconds>" with the ${reviewed ? "client or reviewer" : "client"} wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. A client that signs three lines, without the Desk line, needs updating.`;
+  const how = `Sign the four lines "Shipped Agents", "Read task ${taskId}", "Desk ${desk}" and "At <unix seconds>" with the ${reviewed ? "client or reviewer" : "client"} wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. If your client signs without the Desk line, update it.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only ${readers} can read this report. ${how}`);
   if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
   if (!parties.some((p) => p === proof.address)) throw new DeskError(403, "not_a_party", `Only ${readers} can read this report.`);
@@ -167,7 +167,7 @@ export const verifier = (reads: Pick<PublicClient, "verifyMessage" | "getCode">)
 export async function holderOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { agentId, desk, holder, headers, query, now }: { agentId: string; desk: string; holder: Address; headers: Headers; query: Record<string, string | undefined>; now: number }): Promise<Address> {
   const fromQuery = query.wallet || query.at || query.signature ? new Headers({ "x-wallet": query.wallet ?? "", "x-wallet-at": query.at ?? "", "x-wallet-signature": query.signature ?? "" }) : null;
   const proof = proofOf(fromQuery ?? headers);
-  const how = `Sign the four lines "Shipped Agents", "Read seat ${agentId}", "Desk ${desk}" and "At <unix seconds>" with the wallet that holds the seat (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature, or add wallet, at and signature to the address. A client that signs three lines, without the Desk line, needs updating.`;
+  const how = `Sign the four lines "Shipped Agents", "Read seat ${agentId}", "Desk ${desk}" and "At <unix seconds>" with the wallet that holds the seat (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature, or add wallet, at and signature to the address. If your client signs without the Desk line, update it.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only the client who holds this seat can read it. ${how}`);
   if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
   if (proof.address !== getAddress(holder)) throw new DeskError(403, "not_the_holder", "Only the client who holds this seat can read it.");

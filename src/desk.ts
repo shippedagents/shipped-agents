@@ -17,10 +17,10 @@ import type { Catalog } from "./catalog.ts";
 import type { Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
-import type { Verdict } from "./screen.ts";
+import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
-import { LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
+import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { workerSettings } from "./worker.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -81,7 +81,7 @@ const paymentKeyOf = (payload: unknown) => {
  * Brief screening, awaited before a job is accepted and before a run or seat is paid for, so nothing goes on chain and
  * nothing is charged for a brief the desk does not take.
  */
-export type Screening = (terms: Terms) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter">>;
+export type Screening = (terms: Terms) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
 
 export interface DeskDeps {
   config: Config;
@@ -157,18 +157,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!screen) return;
     const verdict = await screen(terms);
     if (verdict.decision === "take") return;
-    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", `${verdict.reason} Nothing was charged.`, verdict.retryAfter);
-    throw new DeskError(422, "declined", `${verdict.reason} Nothing was charged.`);
+    const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
+    const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
+    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", detail, verdict.retryAfter);
+    throw new DeskError(422, "declined", detail);
   }
 
-  /**
-   * Jobs a wallet left unfunded count, and so do jobs a reviewer wallet it named left unreviewed after delivery, or
-   * rejected once the agent had started. Nothing Shipped's council does counts, nor an overturned ruling, a ruling that
-   * the job cannot be judged, a concession by the agent, or a rejection of a funded job the agent never started.
-   */
   function admit(client: Address) {
     const lapsed = store.tasks.lapsed(client);
-    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with ${config.limits.silences}, and the count does not lift with time. Nothing was charged.`);
+    if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that count against it, and the desk takes no new work from a wallet with ${plural(config.limits.silences, "such job")}. ${LAPSE_RULE} The count does not lift with time. Nothing was charged.`);
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
@@ -191,7 +188,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!agent || agent.row.kind !== "seat") throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
       renewable(request.agentId, request.client);
       // A renewal names the agent's wallet, which a rotation is moving.
-      if (pool.rotating?.(request.agentId)) throw new DeskError(503, "no_agent", "This seat's agent is not free right now. Its renewal can be quoted again in a few minutes; nothing was signed.", 300);
+      if (pool.rotating?.(request.agentId)) throw new DeskError(503, "no_agent", "This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then.", 300);
       return agent;
     }
     if (request.product === "seat") {
@@ -223,7 +220,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const agent = agentFor(request);
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
-    // A renewal keeps its seat's picture.
     const own = seat ? seatFigure(agent.row.agent_id) : null;
     try {
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
@@ -437,7 +433,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (unsent.length) {
       const one = unsent.length === 1;
       const names = one ? unsent[0] : `${unsent.slice(0, -1).join(", ")} and ${unsent.at(-1)}`;
-      throw new DeskError(409, "skills_not_staged", `The desk has not received the files of ${names}, ${one ? "a skill" : "skills"} of your own this seat's terms name, so nothing was charged. Add ${one ? "it" : "them"} again on the Skills step and ask for the quote again, or send ${one ? "its" : "their"} files before you pay.`);
+      throw new DeskError(409, "skills_not_staged", `The desk has not received the files of your ${one ? "skill" : "skills"} ${names}, which this seat's terms name. Nothing was charged. Send ${one ? "its" : "their"} files, then pay again.`);
     }
     await screened(JSON.parse(row.terms) as Terms);
     return null;
@@ -619,7 +615,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       store.tasks.update(task.id, { bond_seq: null, intent_block: null });
     }
     const fundBy = terms.review!.fundBy;
-    if (fundBy !== undefined && now() >= fundBy - FUND_MARGIN) throw new Permanent("The job could not be opened in time for you to fund it. Nothing was funded. Ask for a new quote.");
+    if (fundBy !== undefined && now() >= fundBy - FUND_MARGIN) throw new Permanent("The job could not be opened in time for you to fund it. Nothing was funded.");
     // The job opens on the terms the client signed. Under today's terms nothing is locked, and the agent posts its bond
     // once the client has funded (src/worker.ts), so it has to be able to then; terms signed before lock the bond now.
     const later = terms.review!.bondAfterFunding === true;
@@ -703,12 +699,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   const refundLine = (p: PaymentRow | null) => (p ? ` Your payment of ${usdg(p.amount)} goes back to ${p.payer ?? "the wallet that paid"}.` : "");
 
-  /** A task that cannot be opened fails: a paid one is refunded from the till, and a job's engagement is ended. */
+  /**
+   * A task that cannot be opened fails: a paid one is refunded from the till, and a job's engagement is ended. Its error
+   * says what happened, then where the payment goes, then to ask for a new quote.
+   */
   async function failOpening(task: TaskRow, reason: string) {
+    const next = " Ask for a new quote.";
     const refund = store.tx(() => {
-      if (!store.tasks.move(task.id, "opening", "failed", { error: reason })) return undefined;
+      if (!store.tasks.move(task.id, "opening", "failed", { error: `${reason}${next}` })) return undefined;
       const decided = task.product === "job" ? null : till.decide(task.id, "refund", reason);
-      if (decided) store.tasks.update(task.id, { error: `${reason}${refundLine(decided)}` });
+      if (decided) store.tasks.update(task.id, { error: `${reason}${refundLine(decided)}${next}` });
       return decided;
     });
     if (refund === undefined) return;
@@ -737,7 +737,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         return false;
       }
     }
-    await failOpening(store.tasks.get(task.id)!, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment, and the agent has other paid work waiting. Ask for a new quote.`);
+    await failOpening(store.tasks.get(task.id)!, `The engagement could not be recorded on Robinhood Chain within ${OPENING_HOLD / 60} minutes of your payment.`);
     return true;
   }
 
@@ -757,8 +757,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       log.warn("desk: opening step failed", { task: task.id, attempts, error });
       if (error instanceof Permanent) await failOpening(current, error.message);
       else if (revert) await failOpening(current, `Robinhood Chain refused to record this: ${revert.data?.errorName ?? "the contract reverted"}.`);
-      else if (error instanceof CallsError && error.code === "reverted" && attempts >= UNNAMED_TRIES) await failOpening(current, `The job could not be opened: on ${UNNAMED_TRIES} tries the call failed without a reason, as it does when Shipped's registry or USDG refuses it or when the RPC answers with an error. Nothing was funded. Ask for a new quote.`);
-      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Ask for a new quote." : current.product === "job" && current.engagement_id ? "The job could not be opened on Shipped's registry after several tries: Robinhood Chain did not answer as expected. Nothing was funded. Ask for a new quote." : "The engagement could not be recorded on Robinhood Chain after several tries. Ask for a new quote.");
+      else if (error instanceof CallsError && error.code === "reverted" && attempts >= UNNAMED_TRIES) await failOpening(current, `The job could not be opened: the call failed ${UNNAMED_TRIES} times without a reason. Nothing was funded.`);
+      else if (attempts >= MAX_ATTEMPTS) await failOpening(current, error instanceof Unfunded ? "The agent did not hold enough to open the job in time. Nothing was funded." : current.product === "job" && current.engagement_id ? "The job could not be opened on Shipped's registry after several tries: Robinhood Chain did not answer as expected. Nothing was funded." : "The engagement could not be recorded on Robinhood Chain after several tries.");
       else store.tasks.update(task.id, { attempts, next_at: now() + backoff(attempts) });
     } finally {
       busy.delete(task.id);

@@ -22,7 +22,7 @@ import { DEEDS } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { DEFAULT_LIMITS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
-import { createJobsServer, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
+import { createJobsServer, DRY_RUN, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
 import { RATE_LIMITED, SHUTTING_DOWN } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
@@ -472,14 +472,15 @@ const toolsOf = async (options: Partial<McpOptions>) => (await listed(createMcpS
 
 type Tool = Awaited<ReturnType<typeof toolsOf>>[number];
 
-function toolTable(tools: Tool[]): string {
+/** `shared` is a paragraph every tool's description ends with, which the page states once instead. */
+function toolTable(tools: Tool[], shared = ""): string {
   return tools
     .map((tool) => {
       const properties = (tool.inputSchema.properties ?? {}) as Record<string, { type?: string; description?: string; enum?: unknown[] }>;
       const required = new Set(tool.inputSchema.required ?? []);
       const params = Object.entries(properties).map(([name, p]) => `| \`${name}\` | ${p.enum ? p.enum.map((v) => JSON.stringify(v)).join(" \\| ") : (p.type ?? "any")} | ${required.has(name) ? "yes" : "no"} | ${cell(p.description ?? "")} |`);
       const flags = Object.entries(tool.annotations ?? {}).filter(([k, v]) => k.endsWith("Hint") && v === true).map(([k]) => k.replace(/Hint$/, ""));
-      const description = (tool.description ?? "").replace(/\s*This server signs and pays with[\s\S]*$/, "").replace(/\s*Wallet 0x[0-9a-fA-F]{40}; [\s\S]*$/, "");
+      const description = (tool.description ?? "").replace(/\s*This server signs and pays with[\s\S]*$/, "").replace(/\s*Wallet 0x[0-9a-fA-F]{40}; [\s\S]*$/, "").replace(shared ? ` ${shared}` : "", "");
       return [`### \`${tool.name}\``, "", tool.title ? `**${tool.title}.** ${description}` : description, "", ...(flags.length ? [`Hints: ${flags.join(", ")}.`, ""] : []), ...(params.length ? ["| Parameter | Type | Required | Notes |", "| --- | --- | --- | --- |", ...params] : ["No parameters."])].join("\n");
     })
     .join("\n\n");
@@ -554,7 +555,7 @@ async function jobsBlocks() {
   const reader = await listed(createJobsServer({ chain }));
   const writer = await listed(createJobsServer({ chain, jobs: {} as JobWrites, wallet: privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d").address, limits: { usdg: 25_000_000n, gas: 10n ** 16n } }));
   const writes = writer.tools.filter((t) => !reader.tools.some((r) => r.name === t.name));
-  return { instructions: `\`\`\`text\n${reader.instructions}\n\`\`\``, reads: toolTable(reader.tools), writes: toolTable(writes) };
+  return { instructions: `\`\`\`text\n${reader.instructions}\n\`\`\``, reads: toolTable(reader.tools), writes: [`Each write's description, as a host shows it to the model, ends with this paragraph:\n\n> ${DRY_RUN}`, toolTable(writes, DRY_RUN)].join("\n\n") };
 }
 
 /** Every rule code the skill checker uses, with whether it refuses the skill and what it checks. */

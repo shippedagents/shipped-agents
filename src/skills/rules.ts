@@ -25,7 +25,7 @@ export const RULES = {
   "front-matter-name-markup": ["problem", "The name holds no tags."],
   "front-matter-description-length": ["problem", "The description is at most 1024 characters."],
   "front-matter-description-markup": ["problem", "The description holds no tags."],
-  "template-unedited": ["warning", "The description is the skill's own, no longer the template's."],
+  "template-unedited": ["warning", "The description is the skill's own, not the template's."],
   "front-matter-field-type": ["problem", "license and compatibility are one line of text."],
   "front-matter-field-length": ["problem", "license and compatibility are 1 to 500 characters."],
   "front-matter-metadata-shape": ["problem", "metadata is a set of key: value lines."],

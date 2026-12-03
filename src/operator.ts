@@ -451,7 +451,11 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;
     const desk = config?.publicUrl;
     if (!desk) throw new Error(`The desk at ${base} answered ${settings.status} for /v1/config without its public URL, which an operator request is signed for.`);
-    if (!sameDesk(desk, env.SHIPPED_AGENTS_PUBLIC_URL ?? base)) throw new Error(`The desk at ${base} names itself ${desk}, so what you sign here could be used there. Nothing was signed.`);
+    if (!sameDesk(desk, env.SHIPPED_AGENTS_PUBLIC_URL ?? base)) {
+      const pinned = env.SHIPPED_AGENTS_PUBLIC_URL;
+      const next = pinned ? "Check the address you pinned against the one you were given." : "If you reach this desk through your own gateway, set SHIPPED_AGENTS_PUBLIC_URL to the address it names; otherwise check the address you were given.";
+      throw new Error(`The desk at ${base} names itself ${desk}${pinned ? `, not the ${pinned} you pinned` : ""}, so ops signs nothing for it. Nothing was signed. ${next}`);
+    }
     const body = payload === undefined ? "" : JSON.stringify(payload);
     const digest = archive
       ? await fileDigest(archive).catch((error: unknown) => {

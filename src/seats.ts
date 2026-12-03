@@ -376,7 +376,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const holder = getAddress(h.client as Address);
       const message = seatMessage(agentId, config.publicUrl, body.at, messageHash(body.text));
       if (!(await verifier(reads)({ address: holder, message, signature: body.signature as `0x${string}` }))) {
-        throw new DeskError(401, "bad_signature", `The signature is not the seat client's over this message, desk and time. The signed message names this desk on its second line, "Desk ${config.publicUrl}"; a client that leaves it out needs updating.`);
+        throw new DeskError(401, "bad_signature", `The signature is not the seat client's over this message, desk and time. The signed message names this desk on its second line, "Desk ${config.publicUrl}". If your client signs without it, update it.`);
       }
       // What was signed is the message's id, so a replay in any spelling of the signature is refused by the unique key, and answered with the task.
       const key = `msg:${signedKey(holder, message)}`;

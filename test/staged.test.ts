@@ -129,7 +129,7 @@ test("what was staged loads when the seat is recorded, is shown to its holder on
   const before = await d.balance(client.address);
   const refused = await d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
   assert.equal(refused.status, 409);
-  assert.deepEqual(await refused.json(), { error: "skills_not_staged", detail: "The desk has not received the files of crm-notes, a skill of your own this seat's terms name, so nothing was charged. Add it again on the Skills step and ask for the quote again, or send its files before you pay." });
+  assert.deepEqual(await refused.json(), { error: "skills_not_staged", detail: "The desk has not received the files of your skill crm-notes, which this seat's terms name. Nothing was charged. Send its files, then pay again." });
   assert.equal(await d.balance(client.address), before, "nothing was charged");
   assert.equal((await stage(q.quoteId, other.bundle)).status, 201);
   const { agentId } = await pay(client, q);

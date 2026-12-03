@@ -6,7 +6,7 @@ import type { Screening } from "../src/desk.ts";
 import { logger, type Logger } from "../src/log.ts";
 import { scriptedDriver, type Step } from "../src/model.ts";
 import type { Policy } from "../src/policy.ts";
-import { rules, screenSettings, worded } from "../src/screen.ts";
+import { rules, screenSettings } from "../src/screen.ts";
 import { workerSettings } from "../src/worker.ts";
 import { forkTrouble } from "./anvil.ts";
 
@@ -74,7 +74,7 @@ export function rulesOnly(policy: Policy): Screening {
   const { minWorkMinutes } = screenSettings();
   return async (terms) => {
     const declined = rules(terms, { policy, margin, maxSeconds, minWorkMinutes, now: Math.floor(Date.now() / 1000) });
-    return declined ? worded(declined) : { decision: "take", code: "taken", reason: "The rules passed the brief; a scripted desk has no model to review it.", retryAfter: null };
+    return declined ?? { decision: "take", code: "taken", reason: "The rules passed the brief; a scripted desk has no model to review it.", retryAfter: null };
   };
 }
 

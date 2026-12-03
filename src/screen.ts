@@ -25,6 +25,8 @@ export interface Verdict {
   by: "rules" | "model" | "cache" | "runtime";
   /** For `retry`: seconds before asking again is worth it, or null when asking again does not help. */
   retryAfter: number | null;
+  /** For `retry`: what the client can do next, said after what was charged; none when nothing it does helps. */
+  next?: string;
 }
 
 /** The part of `client.beta.messages` the screen uses. */
@@ -155,7 +157,7 @@ const DELIVERABLE = "reports?|summary|summaries|updates?|digests?|briefings?|new
 const HANDED = "send|give|bring|provide|post|write|prepare|produce|compile|deliver|share|publish|keep|run|do|want|need|get";
 /** Work a client can ask to have done without end: the verbs of watching, keeping up and answering. */
 const STANDING = "monitor|watch|track|check|scan|poll|keep|run|post|update|refresh|log|report|answer|respond|reply|cover|follow|collect|send|compare";
-/** How steadily the work goes on. */
+/** Words that say the work never stops. */
 const ALWAYS = String.raw`continuously|24\/7|around the clock|until further notice|until told otherwise|indefinitely`;
 /** Words after which a frequency word says how the work runs: the end of the clause, or a joining word. */
 const RUNS = String.raw`(?=\s*(?:[.,;:!?()–—-]|$)|\s(?:and|or|then|so|to|until|till|at|in|on|for|with|during|over|through|throughout|from|starting|going|if|when|while|by|again|as)\b)`;
@@ -258,8 +260,6 @@ const CHANGE: Record<string, string> = {
 
 export const changeFor = (code: string): string | null => CHANGE[code] ?? null;
 
-/** A decline as the client reads it wherever it comes: the reason, then what to change. */
-export const worded = (verdict: Verdict): Verdict => (verdict.decision === "decline" && changeFor(verdict.code) ? { ...verdict, reason: `${verdict.reason} ${changeFor(verdict.code)}` } : verdict);
 
 const sentences = (text: string) => text.split(/(?<=[.!?;:\n])\s+/).filter(Boolean);
 
@@ -432,11 +432,11 @@ create index if not exists screen_calls_client on screen_calls(client, at);
 create index if not exists screen_calls_at on screen_calls(at);
 `;
 
-const UNAVAILABLE = "The desk could not review this brief just now. Try again in a minute.";
+const UNAVAILABLE = "The desk could not review this brief just now.";
 /** A desk with no model key reviews nothing, so asking again never helps: no Retry-After. */
 const NO_KEY: Verdict = { decision: "retry", code: "screen_off", reason: "This desk has no model key, so it cannot review briefs and takes no work.", deliverable: null, caps: null, by: "runtime", retryAfter: null };
 
-const retry = (code: string, reason: string, after: number): Verdict => ({ decision: "retry", code, reason, deliverable: null, caps: null, by: "runtime", retryAfter: after });
+const retry = (code: string, reason: string, next: string, after: number): Verdict => ({ decision: "retry", code, reason, next, deliverable: null, caps: null, by: "runtime", retryAfter: after });
 
 /** The brief as the review reads it, fenced off as the client's words. */
 function briefFor(terms: Reviewed, ctx: ScreenContext): string {
@@ -491,10 +491,10 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     const at = now();
     db.prepare("delete from screen_calls where at < ?").run(at - 86_400);
     const count = (sql: string, ...args: (string | number)[]) => Number((db.prepare(sql).get(...args) as { n: number }).n);
-    if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) >= settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now. Try again in a few minutes.", 300);
+    if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) >= settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now.", "Try again in a few minutes.", 300);
     const who = client.toLowerCase();
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) >= settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour. Try again in an hour.", 3_600);
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) >= settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today. Try again tomorrow.", 86_400);
+    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) >= settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
+    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) >= settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
     db.prepare("insert into screen_calls (client, at) values (?, ?)").run(who, at);
     return null;
   }
@@ -518,7 +518,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
       } catch (error) {
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
         log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");
-        return retry("screen_unavailable", UNAVAILABLE, 60);
+        return retry("screen_unavailable", UNAVAILABLE, "Try again in a minute.", 60);
       }
       if (message.stop_reason === "refusal") return { decision: "decline", code: "refused", reason: "The desk does not take this brief.", deliverable: null, caps: null, by: "model", retryAfter: null };
       const text = message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
@@ -533,7 +533,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
       }
       if (parsed) return verdictOf(parsed);
       log(`screen: the review's answer could not be read (attempt ${attempt}, stop ${message.stop_reason})`, "warn");
-      if (attempt >= 2) return retry("screen_unclear", "The desk could not reach a clear verdict on this brief. Try again, or reword it.", 60);
+      if (attempt >= 2) return retry("screen_unclear", "The desk could not reach a clear verdict on this brief.", "Try again, or reword it.", 60);
     }
   }
 
@@ -588,10 +588,10 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     rules: (terms: Checked) => rules(terms, { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() }),
 
     /**
-     * Call after the client's signature is verified and before anything is recorded or sent on chain. A decline's
-     * reason ends with what the client can change, in the same words the advice uses.
+     * Call after the client's signature is verified and before anything is recorded or sent on chain. What the client
+     * can change after a decline is `changeFor` its code, in the same words the advice uses.
      */
-    screen: async (terms: Terms) => worded(await screen(terms)),
+    screen,
 
     /**
      * The desk's answer on a draft. `admit` is asked just before the model would review it, and answers why not when a

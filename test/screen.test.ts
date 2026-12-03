@@ -243,7 +243,8 @@ test("a brief the rules pass gets one low-effort review with a structured answer
 test("the review declines standing work on a job or a run that the rules let through, with what to change", async () => {
   const run = setup([answer({ decision: "decline", category: "one_off", reason: "The brief asks for a running record kept over weeks." })]);
   const verdict = await run.screen.screen(terms({ brief: "Keep a running record of TSLA's price through the month and note each move." }));
-  assert.deepEqual([verdict.decision, verdict.code, verdict.reason], ["decline", "one_off", 'The brief asks for a running record kept over weeks. Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.']);
+  assert.deepEqual([verdict.decision, verdict.code, verdict.reason], ["decline", "one_off", "The brief asks for a running record kept over weeks."]);
+  assert.equal(changeFor(verdict.code), 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.', "what to change comes with the code");
   const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
   assert.match(system, /For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
   assert.match(JSON.stringify(run.requests[0]!.output_config), /"one_off"/);
@@ -254,7 +255,7 @@ test("a verdict is reused for the same brief, also from a new quote, and never p
   const first = await run.screen.screen(terms());
   const again = await run.screen.screen(terms());
   assert.equal(run.requests.length, 1);
-  assert.deepEqual([first.decision, first.code, first.reason], ["decline", "not_checkable", "The brief has no result a reviewer could check. Say what the agent hands over and how a reviewer can check it."], "the review's first sentence, then what to change");
+  assert.deepEqual([first.decision, first.code, first.reason], ["decline", "not_checkable", "The brief has no result a reviewer could check."], "the review's first sentence");
   assert.deepEqual([again.decision, again.by], ["decline", "cache"]);
 });
 
@@ -276,7 +277,7 @@ test("a malformed answer is asked for once more, then the screen fails closed an
 test("a review that times out or meets a down API fails closed with a retry, and is not cached", async () => {
   const slow = setup([(_p, signal) => new Promise<BetaMessage>((_, reject) => signal!.addEventListener("abort", () => reject(new Anthropic.APIUserAbortError())))], { timeoutMs: 50 });
   const timed = await slow.screen.screen(terms());
-  assert.deepEqual([timed.decision, timed.code, timed.reason], ["retry", "screen_unavailable", "The desk could not review this brief just now. Try again in a minute."]);
+  assert.deepEqual([timed.decision, timed.code, timed.reason, timed.next], ["retry", "screen_unavailable", "The desk could not review this brief just now.", "Try again in a minute."]);
   const down = setup([() => Promise.reject(new Anthropic.InternalServerError(529, undefined, "overloaded", new Headers())), answer()]);
   assert.equal((await down.screen.screen(terms())).decision, "retry");
   assert.equal((await down.screen.screen(terms())).decision, "take");

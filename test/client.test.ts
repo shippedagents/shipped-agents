@@ -77,7 +77,7 @@ test("a brief the desk declines is never signed for, and a desk without the chec
   const { client, signer } = setup({}, desk);
   const steps: string[] = [];
   for (const hire of [client.hireJob(jobOf(signer.address), { onProgress: (p) => steps.push(p.step) }), client.commissionRun(runOf(signer.address), { maxPrice: "5" }), client.takeSeat(seatOf(signer.address), { maxPrice: "5" })]) {
-    await assert.rejects(hire, (e: unknown) => e instanceof DeskRefusal && e.status === 422 && e.code === "declined" && e.message === "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for. Nothing was signed.");
+    await assert.rejects(hire, (e: unknown) => e instanceof DeskRefusal && e.status === 422 && e.code === "declined" && e.message === "A job or a commissioned run is one piece of work, done once. Nothing was signed. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for.");
   }
   assert.deepEqual([signer.signed.length, steps], [0, []], "nothing signed, and no step reported");
   assert.equal(desk.requests.filter((r) => r.url.endsWith("/v1/quotes")).length, 0, "no quote asked for");
@@ -105,7 +105,7 @@ test("a desk that names another desk's address gets nothing signed that could be
   const sessions = new Map<string, unknown>();
   const store = { get: (k: string) => (sessions.get(k) as never) ?? null, set: (k: string, v: unknown) => void sessions.set(k, v) };
   const lookalike = createClient({ desk: "https://evil.example", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000", seatSessions: store });
-  const refusal = "The desk at https://evil.example names itself https://desk.test, so what you sign here could be used there. Nothing was signed.";
+  const refusal = "The desk at https://evil.example names itself https://desk.test, so this client signs nothing for it. Nothing was signed. If you reach this desk through your own gateway, set publicUrl (SHIPPED_AGENTS_PUBLIC_URL for the CLI and the local MCP server) to the address it names; otherwise check the address you were given.";
   for (const attempt of [() => lookalike.seat.sessions.open("12"), () => lookalike.hires(), () => lookalike.catalog.signPayee("acme", reviewer), () => lookalike.catalog.releasePayee("acme"), () => lookalike.hireJob(jobOf(signer.address)), () => lookalike.seat.notes.export("12"), () => lookalike.seat.message("12", "Send the notes."), () => lookalike.seat.secrets.list("12"), () => lookalike.catalog.withdraw("acme")]) {
     await assert.rejects(attempt(), (e: unknown) => e instanceof CheckFailed && e.check === "desk" && e.message === refusal);
   }
@@ -115,7 +115,7 @@ test("a desk that names another desk's address gets nothing signed that could be
   await pinned.hires().catch(() => null);
   assert.equal(signer.signed.length, 1, "a caller who names the address it reaches the desk for signs for that address");
   const wrongPin = createClient({ desk: "https://desk.test", publicUrl: "https://other.example", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch });
-  await assert.rejects(wrongPin.hires(), (e: unknown) => e instanceof CheckFailed && e.message === "The desk at https://desk.test names itself https://desk.test, not the https://other.example you pinned, so what you sign here could be used there. Nothing was signed.");
+  await assert.rejects(wrongPin.hires(), (e: unknown) => e instanceof CheckFailed && e.message === "The desk at https://desk.test names itself https://desk.test, not the https://other.example you pinned, so this client signs nothing for it. Nothing was signed. Check the address you pinned against the one you were given.");
 
   assert.equal(sameDesk("http://localhost:8642", "http://127.0.0.1:8642/"), true, "every name of this machine is one host");
   assert.equal(sameDesk("http://[::1]:8642", "http://localhost:8642"), true);

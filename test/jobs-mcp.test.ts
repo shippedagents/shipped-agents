@@ -791,7 +791,7 @@ test("fund_job funds only a job that matches the terms given, and only its price
   fake.usdg.set(CLIENT.toLowerCase(), 5_000_000n);
   const mcp = await connect(fake, { wallet: CLIENT, limit: 50_000_000n });
   assert.equal(refusal(await call(mcp, "fund_job", { ...agreement, confirm: "fund job 5 with 10 USDG" })), `job_mismatch: Job 5 does not match the terms given: The reviewer is ${COUNCIL}, which is not one you accept.`);
-  assert.equal(refusal(await call(mcp, "fund_job", { ...agreement, reviewers: ["council"] })), "insufficient_usdg: This wallet holds 5 USDG, and funding job 5 needs 10 USDG.");
+  assert.equal(refusal(await call(mcp, "fund_job", { ...agreement, reviewers: ["council"] })), "insufficient_usdg: This wallet holds 5 USDG, and funding job 5 needs 10 USDG. Nothing was sent. Add USDG to the wallet, then call again.");
   assert.equal(fake.calls.length + fake.simulated.length, 0);
 });
 
@@ -803,11 +803,11 @@ test("a short balance and a spend limit that would also stop the call are named 
     return refusal(await call(await connect(fake, { wallet: CLIENT, limit }), "fund_job", agreement));
   };
   const balance = "insufficient_usdg: This wallet holds 5 USDG, and funding job 5 needs 10 USDG.";
-  const settings = "The user sets it in the server's settings.";
-  assert.equal(await short(null), `${balance} The spend limit would stop it too: it is not set. ${settings}`);
-  assert.equal(await short(0n), `${balance} The spend limit would stop it too: it is 0 USDG. ${settings}`);
-  assert.equal(await short(4_000_000n), `${balance} The spend limit would stop it too: 4 of its 4 USDG is left. ${settings}`);
-  assert.equal(await short(50_000_000n), balance, "a limit with room is not mentioned");
+  const next = "Nothing was sent. Add USDG to the wallet, and ask the user to raise the spend limit in the server's settings.";
+  assert.equal(await short(null), `${balance} The spend limit would stop it too: it is not set. ${next}`);
+  assert.equal(await short(0n), `${balance} The spend limit would stop it too: it is 0 USDG. ${next}`);
+  assert.equal(await short(4_000_000n), `${balance} The spend limit would stop it too: 4 of its 4 USDG is left. ${next}`);
+  assert.equal(await short(50_000_000n), `${balance} Nothing was sent. Add USDG to the wallet, then call again.`, "a limit with room is not mentioned");
 });
 
 test("fund_job and check_job ask for the terms the user agreed, never the job's own", async () => {

@@ -58,6 +58,6 @@ test("the documented cast and curl examples sign what the desk checks, through a
   const refused = `${old.status} ${((await old.json()) as { error: string }).error}`;
   assert.equal(refused, "401 bad_signature");
   const changelog = readFileSync(join(import.meta.dirname, "..", "CHANGELOG.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(changelog.includes(`refuses a message without it with \`${refused}\`. A client built before this change`), "the changelog says how a client from before the Desk line is refused");
+  assert.ok(changelog.includes(`refuses a message without it with \`${refused}\`. A client from an earlier version`), "the changelog says how a client from before the Desk line is refused");
   assert.ok(changelog.includes("(docs/reference/authentication.md)"), "and where the formats to sign are");
 });

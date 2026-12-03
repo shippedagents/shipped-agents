@@ -138,7 +138,7 @@ test("a desk restored from its backup into an empty data directory serves the sa
   writeFileSync(cut, readFileSync(archive).subarray(0, -64));
   // The replacement is reached at a local address and names itself by the desk's public one.
   assert.equal(await opsMain(["restore", archive], { env: { ...env, SHIPPED_AGENTS_URL: local }, out, err: out }), 1);
-  assert.equal(printed.at(-1), `The desk at ${local} names itself ${DESK}, so what you sign here could be used there. Nothing was signed.`);
+  assert.equal(printed.at(-1), `The desk at ${local} names itself ${DESK}, so ops signs nothing for it. Nothing was signed. If you reach this desk through your own gateway, set SHIPPED_AGENTS_PUBLIC_URL to the address it names; otherwise check the address you were given.`);
   const reached = { ...env, SHIPPED_AGENTS_URL: local, SHIPPED_AGENTS_PUBLIC_URL: DESK };
   assert.equal(await opsMain(["restore", cut], { env: reached, out, err: out }), 1);
   assert.equal(printed.at(-1), "The archive is cut short. (bad_backup)");

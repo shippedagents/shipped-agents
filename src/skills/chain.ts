@@ -1,5 +1,5 @@
-// The skill chain: which of the skills a hire's terms name the agent loaded for that hire, one line per hire and skill,
-// hash-chained like the public ledger (src/checkpoints.ts) and attested by the same checkpoints. A line carries only
+// The skill chain records, for each hire, which of the skills named in its terms the agent loaded: one line per hire
+// and skill, hash-chained like the public ledger (src/checkpoints.ts) and attested by the same checkpoints. A line carries only
 // what the hire's public terms already carry: the engagement, the skill's name and hash, and a catalog skill's versions.
 // A run's terms name no skills, and the runtime's built-in tools are not skills, so neither is on it.
 import { zeroHash, type Hash } from "viem";

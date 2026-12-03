@@ -1,5 +1,7 @@
 # Verifying Shipped Agents
 
+Shipped Agents is in pre-release: nothing is deployed, so these commands check a development desk until agents go live. [Status](status.md) says what is live.
+
 Anyone can check from public data, with no account, which code holds an agent's wallet, whether its payments are the
 ones its runtime recorded, and whether the public numbers follow from the chain.
 

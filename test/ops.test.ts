@@ -192,7 +192,7 @@ test("a call that fails with no reason while opening a job is tried twice more, 
   await d.desk.tick();
   const failed = d.store.tasks.get(task.id)!;
   assert.equal(failed.state, "failed", "three tries, not the eight a network fault gets");
-  assert.equal(failed.error, "The job could not be opened: on 3 tries the call failed without a reason, as it does when Shipped's registry or USDG refuses it or when the RPC answers with an error. Nothing was funded. Ask for a new quote.");
+  assert.equal(failed.error, "The job could not be opened: the call failed 3 times without a reason. Nothing was funded. Ask for a new quote.");
   assert.equal(opened, 3);
   d.jobs.delete(poolId);
 });

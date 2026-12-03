@@ -53,7 +53,7 @@ test("an x402 purchase none of whose offers the wallet can cover waits for funds
   const result = await call("http_request", ask);
   assert.equal(result.ok, false, JSON.stringify(result.output));
   assert.equal(output(result).error, "waiting_for_funds");
-  assert.match(String(output(result).detail), /^Your wallet holds 0\.15 USDG, less than this payment of 0\.85 USDG\. The desk tops it up from its treasury; until then the payment cannot be made\. Nothing was paid and nothing was charged\./);
+  assert.match(String(output(result).detail), /^Your wallet holds 0\.15 USDG, less than this payment of 0\.85 USDG\. Nothing was paid\. The desk tops the wallet up from its treasury; until then this payment cannot be made\./);
   assert.deepEqual(notices, ["The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you."]);
   assert.equal(shop.seen.length, 0, "nothing was signed");
   assert.deepEqual(book.payments(), [], "nothing counts against the caps");

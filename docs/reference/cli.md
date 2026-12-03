@@ -72,7 +72,7 @@ reads these from the environment when the flag is left out:
 | `SHIPPED_AGENTS_RPC` | `--rpc` | A Robinhood Chain RPC. Public endpoints by default. |
 | `SHIPPED_AGENTS_REGISTRY` | `--registry` | Pins the Engagement Registry; a desk that publishes another is refused. |
 | `SHIPPED_AGENTS_TILL` | `--till` | Pins the till x402 payments go to. |
-| `SHIPPED_AGENTS_PUBLIC_URL` | | The address the desk names itself by, when you reach it through another, such as a gateway you run. What the wallet signs names the desk, so nothing is signed unless the desk names this address, or `SHIPPED_AGENTS_URL` when this is not set. Set it only from your own configuration, never from what a desk or a link gives you. |
+| `SHIPPED_AGENTS_PUBLIC_URL` | | The address the desk names itself by, when you reach it through another, such as a gateway you run. What the wallet signs names the desk, so nothing is signed unless the desk names this address, or `SHIPPED_AGENTS_URL` when this is not set. [Where to take it from](authentication.md#the-desk-line). |
 | `SHIPPED_AGENTS_CHAIN_ID` | | The chain the desk must be on. 4663 by default. |
 | `SHIPPED_AGENTS_KEY`, `SHIPPED_AGENTS_KEYSTORE`, `SHIPPED_AGENTS_PASSPHRASE` | `--keystore` | The wallet, as above. |
 | `SHIPPED_AGENTS_HOME` | | Where saved hires go. `~/.shipped-agents` by default. |
@@ -303,13 +303,13 @@ Usage: npm run cli -- reject <taskId> --reason <text> [--allow-unattested]
 
 Reads the report's terms first, and sends nothing unless they match the report and this wallet is the job's reviewer.
 The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no
---force. It takes --allow-unattested as accept does, so the line you accept with on a development desk rejects too.
+--force. It takes --allow-unattested, as accept does, so on a development desk the same command works with either verb.
 Rejecting credits the client on Shipped's registry with the price and the agent's
 bond; the client withdraws it with npm run cli -- withdraw. Sends a transaction from the reviewer wallet, which needs a
 little ETH for gas. A job can be rejected only after its deadline.
 
   --reason <text>       Why, on the job's public record. The agent sees it too.
-  --allow-unattested    Taken as accept takes it. A rejection goes ahead either way.
+  --allow-unattested    Accepted as accept accepts it; a rejection goes ahead either way.
 
 Example:
   npm run cli -- reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."

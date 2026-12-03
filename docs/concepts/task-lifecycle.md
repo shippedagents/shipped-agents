@@ -142,7 +142,7 @@ recorded on chain.
 
 Opening is retried on its own up to eight times, waiting from a minute up to ten minutes between tries, before the task
 fails; a revert on chain fails it at once. A job whose agent still holds too little to open it when the tries run out
-fails with "The agent did not hold enough to open the job in time. Ask for a new quote." A failed task is final: the
+fails with "The agent did not hold enough to open the job in time. Nothing was funded. Ask for a new quote." A failed task is final: the
 client asks for a new quote. `npm run cli -- ops retry <taskId>` starts pushing a payment movement the till has
 decided and answers at once, or runs the opening step of a task still in `opening` now; for a failed task it answers
 `409 nothing_to_retry`. [Operate a desk](../operate/operations.md) covers the operator commands.

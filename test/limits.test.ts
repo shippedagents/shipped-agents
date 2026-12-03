@@ -18,7 +18,7 @@ import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
 import { mountMcp } from "../src/mcp.ts";
 import { policyOf } from "../src/policy.ts";
-import type { Outcome } from "../src/store.ts";
+import { LAPSE_RULE, type Outcome } from "../src/store.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 // One chain per file: the send queue keeps each account's nonces for the life of the process.
@@ -221,7 +221,7 @@ async function endedTwice(outcome: Outcome, reviewer: "wallet" | "council", ip: 
 test("rejections by a reviewer wallet the client named count toward its limit", async () => {
   const refused = await endedTwice("rejected", "wallet", 110);
   assert.equal(refused.status, 403);
-  assert.equal(((await refused.json()) as { detail: string }).detail, "This wallet has 2 jobs it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with 2, and the count does not lift with time. Nothing was charged.");
+  assert.equal(((await refused.json()) as { detail: string }).detail, `This wallet has 2 jobs that count against it, and the desk takes no new work from a wallet with 2 such jobs. ${LAPSE_RULE} The count does not lift with time. Nothing was charged.`);
 });
 
 test("rejections by Shipped's council never count against the client", async () => {
@@ -390,7 +390,7 @@ test("a wallet has to hold what its jobs still need to be funded, and jobs it le
   d.store.tasks.move(id, "awaiting_funds", "refunded", { outcome: "unfunded" });
   const refused = await d.post("/v1/quotes", run(client.address), {}, "198.51.100.94");
   assert.equal(refused.status, 403);
-  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling\./);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^This wallet has 2 jobs that count against it, and the desk takes no new work from a wallet with 2 such jobs\./);
 });
 
 test("a job whose agent stays short of what opening it takes fails and says the agent was short", async () => {
@@ -410,7 +410,7 @@ test("a job whose agent stays short of what opening it takes fails and says the 
   }
   const task = d.store.tasks.get(id)!;
   assert.equal(task.state, "failed");
-  assert.equal(task.error, "The agent did not hold enough to open the job in time. Ask for a new quote.");
+  assert.equal(task.error, "The agent did not hold enough to open the job in time. Nothing was funded. Ask for a new quote.");
 });
 
 test("an address over its limit is answered in the protocol it speaks, and its operator still gets in", async () => {
@@ -554,7 +554,7 @@ test("a paid run still opening ten minutes after its payment is failed while a f
     await d.desk.tick();
     const failed = d.store.tasks.get(runTask)!;
     assert.equal(failed.state, "failed");
-    assert.match(failed.error!, /^The engagement could not be recorded on Robinhood Chain within 10 minutes of your payment, and the agent has other paid work waiting\. Ask for a new quote\./);
+    assert.match(failed.error!, /^The engagement could not be recorded on Robinhood Chain within 10 minutes of your payment\./);
   } finally {
     d.store.tasks.move(jobTask, "awaiting_funds", "refunded", { outcome: "conceded" });
   }

@@ -136,7 +136,7 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
         try {
           const bundle = JSON.parse(sealer.open(readFileSync(file(quoteId, u.name)), label(quoteId, u.name)).toString("utf8")) as unknown;
           const entries = fromBundle(bundle);
-          if (checkSkill(entries).hash !== u.hash) throw new SeatSkillError(409, "hash_mismatch", "The files staged are not the ones the terms name.");
+          if (checkSkill(entries).hash !== u.hash) throw new SeatSkillError(409, "hash_mismatch", "The files staged are not the ones the terms name. Nothing was installed. Send the files the terms name.");
           skills.install(agentId, entries);
           finish.run("loaded", agentId, null, null, now(), quoteId, u.name);
         } catch (error) {

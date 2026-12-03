@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { DRY_RUN } from "../src/jobs-mcp.ts";
+import { LAPSE_RULE } from "../src/store.ts";
 
 const DOCS = join(import.meta.dirname, "..", "docs");
 const pages = (readdirSync(DOCS, { recursive: true, encoding: "utf8" }) as string[]).filter((f) => f.endsWith(".md")).map((f) => join(DOCS, f));
@@ -13,7 +15,7 @@ const prose = (markdown: string) =>
     .replace(/`[^`\n]*`/g, "")
     .replace(/"[^"\n]*"|“[^”\n]*”/g, "");
 
-test("a page says once that nothing was charged, and never that a confirm is not the user's approval", () => {
+test("a page says once that nothing was charged, and states no stock sentence the docs keep in one place", () => {
   const repeated: string[] = [];
   for (const page of pages) {
     const name = relative(DOCS, page);
@@ -23,6 +25,39 @@ test("a page says once that nothing was charged, and never that a confirm is not
     const charged = text.match(/nothing (was|is) charged/gi)?.length ?? 0;
     if (charged > 1) repeated.push(`${name}: "nothing was charged" ${charged} times`);
     if (/not the user's approval/i.test(text)) repeated.push(`${name}: "not the user's approval"`);
+    if (/needs updating/i.test(readFileSync(page, "utf8"))) repeated.push(`${name}: "needs updating"`);
+    if (/only from your own configuration/i.test(text) && name !== join("reference", "authentication.md")) repeated.push(`${name}: where to take publicUrl from, said again`);
   }
   assert.deepEqual(repeated, []);
+});
+
+test("every page that states the limit on a wallet's jobs says which jobs count in the code's words", () => {
+  const stating = ["hiring.md", "hire/job.md", "hire/review.md", "hire/troubleshooting.md", "concepts/bond-registry.md", "reference/errors.md"];
+  const missing = stating.filter((name) => !readFileSync(join(DOCS, name), "utf8").replace(/\s+/g, " ").includes(LAPSE_RULE));
+  assert.deepEqual(missing, []);
+  const naming = pages.filter((page) => /not_taking_work/.test(readFileSync(page, "utf8"))).map((page) => relative(DOCS, page));
+  assert.deepEqual(naming.filter((name) => !stating.includes(name) && !/^(api\.md|openapi\.json|reference\/(cli|library)\.md)$/.test(name)), [], "a page that names the refusal is one of them");
+});
+
+test("a page a newcomer can start from says first that nothing is deployed yet", () => {
+  const entry = ["hiring.md", "how-a-hire-works.md", "ways-to-buy.md", "overview.md", "status.md", "hire/job.md", "hire/run.md", "hire/seat.md", "products/list.md", "verify.md"];
+  const late = entry.filter((name) => !readFileSync(join(DOCS, name), "utf8").slice(0, 900).includes("pre-release"));
+  assert.deepEqual(late, [], "in its first screen");
+  assert.match(readFileSync(join(DOCS, "hiring.md"), "utf8"), /^# Before you hire\n\nShipped Agents is in pre-release: nothing is deployed, so no agent can be hired yet\./, "and the hiring guide before anything else");
+});
+
+test("what readers see describes the product, not how the repository got here", () => {
+  const history = /\b(your change|code under test|before this change|built before this change)\b/i;
+  const found = [...pages, join(DOCS, "..", "CHANGELOG.md"), join(DOCS, "..", "README.md")].filter((page) => history.test(readFileSync(page, "utf8"))).map((page) => relative(DOCS, page));
+  assert.deepEqual(found, []);
+});
+
+test("the jobs MCP reference states the dry run its write tools share once", () => {
+  assert.equal(readFileSync(join(DOCS, "reference", "jobs-mcp.md"), "utf8").split(DRY_RUN).length - 1, 1);
+});
+
+test("each row of the troubleshooting page gives a cause and an action a reader takes in at a glance", () => {
+  const rows = readFileSync(join(DOCS, "hire", "troubleshooting.md"), "utf8").split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| ---"));
+  const long = rows.flatMap((row) => row.split(" | ").slice(1).filter((cell) => cell.split(/\s+/).length > 80).map((cell) => cell.slice(0, 60)));
+  assert.deepEqual(long, []);
 });

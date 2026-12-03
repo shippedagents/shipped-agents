@@ -49,7 +49,7 @@ test("a look costs nothing: hires from one shared link, and two racing for one l
   assert.equal((await d.request(`/v1/figures/${shared.seed}?kit=${shared.kit}`)).status, 404, "there is nothing to ask about a look");
 });
 
-test("a figure at a kit version the desk never issued is quoted as asked, and simply not drawn", async () => {
+test("a figure at a kit version the desk never issued is quoted as asked, and not drawn", async () => {
   for (const version of [KIT.version + 1, 1]) {
     const unissued = { seed: randomUUID(), kit: version };
     const { quote, res } = await hire(unissued);

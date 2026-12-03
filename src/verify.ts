@@ -800,15 +800,15 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
       else if (since !== null && e.openedAt < since) result(hire, "unchecked", `The hire began before this desk recorded skill loads, from ${time(since)}, so a load before then is not on the chain.`);
       else if (terms.product === "job" && mine.length) result(hire, "mismatched", "The job loaded other skills its terms name without this one, and a job works only with every one of them.");
       else if (terms.product === "job" && e.ended) result(hire, "not run", "The job ended without loading the skills its terms name, so it did no work: a job works only with every skill its terms name.");
-      else if (terms.product === "seat" && (mine.length || e.ended)) result(hire, "not loaded", mine.length ? "The month's loads did not take it at the hash its terms name: its client changed or removed it." : "The month ended without loading it at the hash its terms name: no task ran in it, or its client changed or removed it first.");
+      else if (terms.product === "seat" && (mine.length || e.ended)) result(hire, "not loaded", mine.length ? "No load in the month used it at the hash its terms name: its client changed or removed it." : "The month ended without loading it at the hash its terms name: no task ran in it, or its client changed or removed it first.");
       else result(hire, "unchecked", terms.product === "seat" ? "No line records it yet: the seat has run no task in this month." : "No line records it yet: the job has not started its work.");
     }
     for (const l of mine) if (!named.some((n) => n.kind === l.kind && n.name === l.name)) result(l, "mismatched", `Line ${l.n} records ${l.kind === "catalog" ? "the catalog skill" : "a seat's own skill"} ${l.name} for this hire, which its terms do not name.`);
   }
 
-  add("skills_terms", badTerms.length === 0, badTerms.length ? `The terms the desk serves for ${plural(badTerms.length, "engagement")} (${badTerms.join(", ")}) do not hash to the termsHash on chain.` : `The terms of each hire read hash to the termsHash its engagement holds on chain.`);
+  add("skills_terms", badTerms.length === 0, badTerms.length ? `The terms the desk serves for ${plural(badTerms.length, "engagement")} (${badTerms.join(", ")}) do not hash to the termsHash on chain.` : `The terms read for each hire hash to the termsHash its engagement holds on chain.`);
   const wrong = results.filter((r) => r.status === "mismatched");
-  add("skills_loaded", wrong.length === 0, wrong.length ? `${plural(wrong.length, "skill")} on the chain ${wrong.length === 1 ? "does" : "do"} not match ${wrong.length === 1 ? "its" : "their"} hire's terms. The first: ${wrong[0]!.detail}` : `No line records a skill at another hash than its hire's terms name, or a skill they do not name.`);
+  add("skills_loaded", wrong.length === 0, wrong.length ? `${plural(wrong.length, "skill")} on the chain ${wrong.length === 1 ? "does" : "do"} not match ${wrong.length === 1 ? "its" : "their"} hire's terms. The first: ${wrong[0]!.detail}` : `Every line records a skill its hire's terms name, at the hash they name.`);
   const open = results.filter((r) => r.status === "unchecked").length;
   if (open) unchecked.push({ name: "skills_unchecked", ok: false, detail: `${plural(open, "skill")} the hires' terms name ${open === 1 ? "is" : "are"} not checked; the Skills list below says why for each.` });
   if (limited.length) unchecked.push({ name: "skills_terms_limited", ok: false, detail: `The desk kept asking to wait before serving more terms, past the ${TERMS_PATIENCE} seconds this check waits in all, so the skills of ${plural(limited.length, "hire")} were not checked. Run verify ledger again in a few minutes.` });

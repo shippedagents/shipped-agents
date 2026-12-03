@@ -93,7 +93,7 @@ All notable changes to this project are recorded here. The format follows
 - `ws` is held at 8.23.1, the version the dependency audit accepts.
 - Every signed read and action names the desk it is for. A read proof for a report or a seat, a seat or secret action,
   and a catalog submission or withdrawal now carry a `Desk <publicUrl>` line, as read sessions and the hires list
-  already did, and the desk refuses a message without it with `401 bad_signature`. A client built before this change
+  already did, and the desk refuses a message without it with `401 bad_signature`. A client from an earlier version
   can no longer read a report, act on a seat or submit to the catalog. Update the CLI, the client library and the
   local MCP server to this version; the web app updates with the desk. Code that signs its own messages adds the line
   with the address `/v1/config` gives as `publicUrl`, as [Authentication](docs/reference/authentication.md) shows.

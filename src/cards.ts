@@ -7,7 +7,7 @@ import { caip10, IDENTITY_REGISTRY, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { MCP_PATH, MCP_VERSION } from "./mcp.ts";
 import { SEAT_DAYS } from "./quote.ts";
-import type { AgentRow, Store } from "./store.ts";
+import { LAPSE_RULE, type AgentRow, type Store } from "./store.ts";
 
 const REGISTRATION_V1 = "https://eips.ethereum.org/EIPS/eip-8004#registration-v1";
 const fence = "```";
@@ -412,7 +412,7 @@ Errors come back as \`{ error, detail }\`. The detail says what to change.
 - \`401 signature_required\`: the report is for its parties. Sign the read request as shown under "Who reads the report".
 - \`409 replayed\`: that signed seat action was already used. Sign it again with the current time.
 - \`429 rate_limited\`, \`too_many_quotes\`, \`too_many_open_quotes\`: wait the seconds in \`Retry-After\`, or use a quote you already hold.
-- \`403 not_taking_work\`: this wallet has ${plural(config.limits.silences, "job")} it left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling. The desk takes no new work from a wallet with ${config.limits.silences}, and the count does not lift with time. Nothing Shipped's council does counts, nor a ruling that the job cannot be judged, or a job the agent gave up.
+- \`403 not_taking_work\`: the desk takes no new work from a wallet with ${plural(config.limits.silences, "job")} that count against it, and the count does not lift with time. ${LAPSE_RULE}
 
 ${labels}
 

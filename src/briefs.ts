@@ -32,7 +32,7 @@ export const adviceSchema = z.strictObject({
   change: z.string().nullable().describe("For a decline, what to change. Null when nothing would make the desk take the work."),
   deliverable: z.string().nullable().describe("When the model accepted it: the checkable result the agent would hand over, in one sentence."),
   by: z.enum(["rules", "model"]),
-  complete: z.boolean().describe("True when the brief went through every check a draft can take: the fixed rules and, on a desk with a model, its review. The deadline, the price and the skills are read with the terms at signing, and that review decides."),
+  complete: z.boolean().describe("True when the brief went through every check a draft can take: the fixed rules and, on a desk with a model, its review. The deadline, the price and the skills are reviewed with the terms at signing, and that review decides."),
   unreviewed: z
     .strictObject({ code: z.enum(["no_model", "scripted", "check_limit", "checks_busy", "review_unavailable", "review_unclear"]), reason: z.string(), retryAfter: z.number().int().nullable().describe("Seconds before a full review is worth asking for again, or null when asking again does not help.") })
     .nullable()

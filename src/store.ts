@@ -12,6 +12,12 @@ export type AgentKind = "pool" | "seat";
  */
 export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfunded" | "invalid" | "overturned";
 
+/**
+ * Which of a wallet's jobs count toward the desk's limit on them (`silences`), as `tasks.lapsed` counts them. The refusal
+ * and every page that states the limit say it in these words, and a test holds them to it.
+ */
+export const LAPSE_RULE = "A job counts when the wallet left it unfunded, or when a reviewer wallet it named rejected the work after the agent started or left the delivered work without a ruling. A job Shipped's council reviews counts only when it was left unfunded. Rulings that a job cannot be judged, rulings overturned on appeal, rejections of funded jobs the agent never started, and jobs the agent gave up never count.";
+
 /** Shipped's registry's rulings, as a job's outcome. */
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 4: "invalid", 5: "conceded", 6: "silence", 7: "accepted" };
 
@@ -387,12 +393,7 @@ export function openStore(dataDir: string) {
         const where = filters.length ? `where ${filters.map(([sql]) => sql).join(" and ")}` : "";
         return all<TaskRow>(`select * from tasks ${where} order by created_at desc, id limit ?`, ...filters.flatMap(([, v]) => v), limit);
       },
-      /**
-       * The jobs that count toward this client's limit: those it left unfunded, those a reviewer wallet it named left
-       * unreviewed after delivery, and those such a reviewer rejected once the agent had started the work. Nothing
-       * Shipped's council does counts, nor an overturned ruling, a ruling that the milestone cannot be judged, a
-       * concession by the agent, or a rejection of a funded job the agent never started.
-       */
+      /** How many of this client's jobs count toward the desk's limit, as LAPSE_RULE says. */
       lapsed: (client: string) =>
         Number(
           one<{ n: number }>(

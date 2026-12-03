@@ -1082,7 +1082,8 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await brief.fill("Find the five largest x402 sellers on Base and list each with its price and a source (declined at signing).");
   await getQuote(page);
   await reviewAndSign(page);
-  await fieldError.getByText("No reviewer could check this result against the price. Say what the agent hands over and how a reviewer can check it.").waitFor({ timeout: 20_000 });
+  await fieldError.getByText("No reviewer could check this result against the price.").waitFor({ timeout: 20_000 });
+  assert.match((await fieldError.textContent()) ?? "", /Say what the agent hands over and how a reviewer can check it\./, "with what to change");
   await until(async () => (await page.evaluate("document.activeElement?.id")) === "c-brief", "focus on the brief");
   // The decline is the brief's own error, read with the field that has focus; the line does not repeat it.
   await page.waitForTimeout(1_000);

@@ -762,7 +762,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         await drive(second.taskId, "refunded", "the agent to give up the job it could not start in time");
         const given = app.store.tasks.get(second.taskId)!;
         assert.equal(given.outcome, "conceded");
-        assert.match(given.error!, /^The agent was still finishing other work by the time it takes the job, so it posted no bond and gave the job up\./);
+        assert.match(given.error!, /^The agent was still finishing other work when this job had to start, so it posted no bond and gave the job up\./);
         assert.deepEqual([(await deed(second.jobId)).ruling, (await deed(second.jobId)).balance], [RULING.conceded, 10_000_000n], "conceded with the price alone in it");
         holding.letGo();
         await until(async () => {
@@ -1447,7 +1447,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         }, "the run's payment to reach revenue");
       };
 
-      // Before: a run at work holds the rotation off, and the run goes on.
+      // A run at work holds the rotation off, and the run goes on.
       hold();
       let firstRun = "";
       let stale: Quoted;
@@ -1470,7 +1470,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       }
       await released(firstRun);
 
-      // During: the rotation's first transaction waits for a block while two clients come to the desk.
+      // The rotation's first transaction waits for a block while two clients come to the desk.
       const seen: Request[] = [];
       let rotation: Promise<Response> | null = null;
       let asked: { status: number; body: { error: string; detail: string } };
@@ -1494,7 +1494,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual([paidStale.status, paidStale.body.error], [410, "quote_expired"], `a quote made before the rotation is refused before it is paid: ${JSON.stringify(paidStale.body)}`);
       for (const req of seen) assert.equal(req.headers.get("payment-signature"), null, "no payment was signed for it");
 
-      // After: the agent works from its new wallet, and the hire in flight before kept its engagement and its payment.
+      // Once it is done, the agent works from its new wallet, and the hire in flight kept its engagement and its payment.
       const quoteAfter = (await call("/v1/quotes", run(during.address))) as Quoted & { terms: { agentWallet: Address } };
       assert.equal(getAddress(quoteAfter.terms.agentWallet), next, "a quote now names the new wallet");
       const secondRun = ((await (await payQuote(during, quoteAfter, await sign(during, quoteAfter))).json()) as { task: { id: string } }).task.id;

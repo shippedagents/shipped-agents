@@ -39,7 +39,7 @@ Passed (9)
   ok    export                 Downloaded 26 entries, each in canonical form.
   ok    chain                  Every entry follows from the one before it, from entry 0 to entry 25.
   ok    checkpoint_history     Every one of the 6 checkpoints names a head this export has.
-  ok    checkpoint_format      Checkpoint over 26 entries.
+  ok    checkpoint_format      A v2 checkpoint over 26 entries and 0 skill lines.
   ok    checkpoint_subject     It is for agent 26704 of the Identity Registry 0x8004A169FB4a3325136EB29fA0ceB6D2e539a432 on chain 4663.
   ok    checkpoint_data        Its 32 bytes follow from the agent, the entry count and the heads it states.
   ok    checkpoint_head        The latest checkpoint covers 26 entries and its head is the export's head after them.
@@ -112,7 +112,7 @@ never add the two labels together.
 | `skills_chain` | Every line of the skill chain recomputes and follows from the one before | A line was edited, removed, reordered or inserted, or is malformed. The skill checks stop |
 | `skills_head` | The skill chain's head after the latest checkpoint's skill count is the head that checkpoint states | The skill chain was changed after it was attested |
 | `skills_terms` | The terms the desk serves for each engagement hash to the `termsHash` that engagement holds on chain | The desk serves other terms than the client signed |
-| `skills_loaded` | No line records a skill at another hash than its hire's terms name, or a skill they do not name | The chain shows a hire loading something other than its terms name |
+| `skills_loaded` | Every line records a skill its hire's terms name, at the hash they name | The chain shows a hire loading something other than its terms name |
 
 `transactions` matches each settled entry with a transfer in its transaction's receipt: an ERC-20 `Transfer` log of the
 entry's asset, for exactly the amount, to the payee, from an allowed sender; for ETH, the transaction's own value and
@@ -227,11 +227,14 @@ still open.
 
 ## The skill chain
 
-The skill chain records which of the skills a hire's terms name the agent loaded for that hire. The runtime appends a
-line the first time a hire loads such a skill at the hash its terms give, in the same transaction as its own record of
-the load, so neither is written without the other. A job's terms name catalog skills, each by catalog version and
-hash; a seat's name catalog skills the same way and the seat's own skills by name and hash. A commissioned run's terms
-name none, and the runtime's built-in tools are not skills, so neither appears on the chain.
+You can check which skills an agent loaded for each hire against the terms its client signed. The record for this is
+the skill chain: one line per hire and skill, written the first time the hire loads that skill at the hash its terms
+name. The runtime writes the line in the same transaction as its own record of the load, so neither exists without the
+other.
+
+Terms name skills in two ways. A job's terms and a seat's name catalog skills, each by catalog version and hash. A
+seat's terms also name the seat's own skills, by name and hash. A commissioned run names none, and the runtime's
+built-in tools are not skills, so neither appears on the chain.
 
 `/agents/<agentId>/skills.jsonl` serves the chain, one line in canonical JSON each:
 
@@ -247,24 +250,28 @@ name none, and the runtime's built-in tools are not skills, so neither appears o
 | `prev` | The line before's `hash`, or 32 zero bytes for line 0 |
 | `hash` | keccak256 of the canonical JSON of every other field |
 
-A line carries nothing the hire's public terms do not already carry. For each hire with skills, `verify ledger` reads
-its terms from the desk by the hash its engagement holds on chain, and lists each skill they name:
+A line carries nothing the hire's public terms do not already carry.
 
-- **checked**: a line the latest checkpoint covers records it, for that hire, at the hash its terms name;
-- **mismatched**: a line records it at another hash, or records a skill the hire's terms do not name, or a job loaded
-  some of its skills without this one;
-- **not run**: the job ended without loading the skills its terms name, so it did no work. A job works only with every
-  skill its terms name: when one does not load, the agent gives the job up before any work, as any job it cannot do;
-- **not loaded**: a seat month ended without loading the skill at its hash, or its loads did not take it: no task ran
-  in that month, or its client changed or removed the skill;
-- **unchecked**, with the reason: no line records it yet, the line comes after the latest checkpoint, or the hire began
-  before the desk recorded skill loads. When it began is the time of the first checkpoint the desk lists that states an
-  empty skill chain, read from that checkpoint once it passes the same checks as the latest. A chain is empty only
-  before its first load, so no hire before then can have a line. Without such a checkpoint, a hire no line records is
-  judged as any other. The time is the desk's own statement: the checkpoint's 32 bytes cover its counts and heads, not
-  its time.
+For each hire with skills, `verify ledger` reads the terms from the desk by the hash the engagement holds on chain.
+It then gives each skill the terms name one of five results:
 
-`not run` and `not loaded` are listed in the report and keep no result from `VERIFIED`; `unchecked` does.
+- **checked**: a line covered by the latest checkpoint records it for that hire, at the hash the terms name.
+- **mismatched**: a line records it at another hash, a line records a skill the terms do not name, or a job loaded
+  some of its skills without this one.
+- **not run**: the job ended without loading its skills, so it did no work. A job works only with every skill its
+  terms name; when one does not load, the agent gives the job up before it starts.
+- **not loaded**: a seat month ended and no load used the skill at its hash. Either no task ran that month, or the
+  client changed or removed the skill.
+- **unchecked**, with the reason: no line records it yet, its line comes after the latest checkpoint, or the hire
+  began before the desk recorded skill loads.
+
+`not run` and `not loaded` appear in the report and do not stop a `VERIFIED` result; `unchecked` does.
+
+The desk began recording skill loads at the time of the first checkpoint it lists over an empty chain.
+`verify ledger` reads that time from the checkpoint itself, once it passes the same checks as the latest one. A chain
+is empty only before its first load, so no hire opened before then can have a line. Without such a checkpoint, a hire
+with no line is judged like any other. The time is still the desk's own statement: a checkpoint's 32 bytes cover its
+counts and heads, not its time.
 
 A passing skills check proves that the runtime the checkpoint attests recorded loading, at each hire's first load, the
 skill files whose hashes its terms name, and no others in their place. It does not prove what the model did with them,

@@ -179,7 +179,7 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
 });
 
 test("hire checks the brief before the wallet signs, and a decline signs nothing and says what to change", async () => {
-  const decline = "A job or a commissioned run is one piece of work, done once. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for. Nothing was signed.";
+  const decline = "A job or a commissioned run is one piece of work, done once. Nothing was signed. Ask for one result by one deadline, and name the period it covers, such as \"daily closes for October 2026\". Standing work is what a seat is for.";
   const brief = "Check the price of USDG on every exchange daily and log it.";
   const seen: Request[] = [];
   const job = terminal(generatePrivateKey(), { fetch: h.fetcher(undefined, seen) });
@@ -397,7 +397,7 @@ test("an unknown command or option exits as a usage error, and every command's h
   assert.match(reportHelp.text().replace(/\s+/g, " "), /Exits 3 when any check fails, unless the only failure is one --allow-unattested allows\./, "the exit code the report command really gives");
   const rejectHelp = terminal(null);
   await rejectHelp.run(["reject", "--help"]);
-  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force\. It takes --allow-unattested as accept does/m);
+  assert.match(rejectHelp.text(), /^The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no\n--force\. It takes --allow-unattested, as accept does, so on a development desk the same command works with either verb\./m);
   assert.doesNotMatch(rejectHelp.text(), /^  --force /m);
   assert.doesNotMatch(rejectHelp.text(), /Verifies the report/);
   const skillsList = terminal(null);

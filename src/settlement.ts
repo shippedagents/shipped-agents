@@ -343,7 +343,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     hold({ taskId, quoteId, payload, block }: { taskId: string; quoteId: string; payload: unknown; block: bigint }): PaymentRow {
       const parsed = exactPayload.parse(payload);
       const auth = parsed.authorization;
-      if (auth.to !== getAddress(till.address)) throw new DeskError(400, "bad_payment", "The payment is not addressed to the till /v1/config names. Nothing was charged.");
+      if (auth.to !== getAddress(till.address)) throw new DeskError(400, "bad_payment", "The payment is not addressed to the till /v1/config names. Nothing was charged. Sign a new payment to that till.");
       if (BigInt(auth.validBefore) > BigInt(now() + PAY_WINDOW)) throw new DeskError(400, "bad_payment", `The payment authorization stays valid too long. Sign one that expires within ${PAY_TIMEOUT} seconds. Nothing was charged.`);
       const id = paymentIdOf(auth);
       run(

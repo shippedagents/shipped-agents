@@ -331,7 +331,7 @@ test("the month ends into grace, a late renewal starts when recorded, and the ga
 
   d.rotating.add(agentId);
   const held = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
-  assert.deepEqual([held.status, held.headers.get("retry-after"), await held.json()], [503, "300", { error: "no_agent", detail: "This seat's agent is not free right now. Its renewal can be quoted again in a few minutes; nothing was signed." }], "no renewal names a wallet its rotation is moving");
+  assert.deepEqual([held.status, held.headers.get("retry-after"), await held.json()], [503, "300", { error: "no_agent", detail: "This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then." }], "no renewal names a wallet its rotation is moving");
   d.rotating.delete(agentId);
 
   const { taskId } = await renew(client, agentId);

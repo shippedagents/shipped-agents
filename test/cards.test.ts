@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCards } from "../src/cards.ts";
+import { LAPSE_RULE } from "../src/store.ts";
 import { USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openStore } from "../src/store.ts";
@@ -127,7 +128,8 @@ test("llms.txt and skill.md give the real steps", () => {
     assert.doesNotMatch(text, /Related|ecosystem|unrelated|no ties|standalone/i, "two labels, and no claim about ownership");
   }
   assert.match(cards.skillMd(), /^---\nname: hire-shipped-agents\ndescription: .+\n---\n/);
-  assert.ok(cards.skillMd().includes("The desk takes no new work from a wallet with 2, and the count does not lift with time."), "the limit is stated as it applies");
+  assert.ok(cards.skillMd().includes(LAPSE_RULE), "skill.md says which jobs count toward a wallet's limit in the code's words");
+  assert.ok(cards.skillMd().includes("the desk takes no new work from a wallet with 2 jobs that count against it, and the count does not lift with time."), "the limit is stated as it applies");
   assert.ok(cards.llmsTxt().startsWith("# Shipped Agents\n\n> "));
 });
 

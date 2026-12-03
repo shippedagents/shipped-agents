@@ -313,7 +313,7 @@ test("a seat's payment its wallet cannot cover waits for funds: nothing is recor
   const result = await call({ to, amount: "0.01", asset: "ETH", purpose: "More than the wallet holds" }, "toolu_t5");
   assert.equal(result.ok, false);
   assert.equal((result.output as { error: string }).error, "waiting_for_funds");
-  assert.match((result.output as { detail: string }).detail, /^Your wallet holds 0\.005 ETH, less than this payment of 0\.01 ETH\. The desk tops it up from its treasury; until then the payment cannot be made\. Nothing was paid and nothing was charged\./);
+  assert.match((result.output as { detail: string }).detail, /^Your wallet holds 0\.005 ETH, less than this payment of 0\.01 ETH\. Nothing was paid\. The desk tops the wallet up from its treasury; until then this payment cannot be made\./);
   assert.deepEqual(notices, ["The seat is waiting for funds from the desk: a payment of 0.01 ETH could not be made, because its wallet holds 0.005 ETH. Nothing was paid, and nothing was charged to you."]);
   assert.deepEqual(book.entries(), [], "nothing counts against the caps");
   assert.equal(await nonceOf(account.address), 0, "nothing was sent");
@@ -325,7 +325,7 @@ test("a seat whose wallet cannot pay the gas of a payment waits for funds, and t
   const { book, call, account } = await payTools(undefined, undefined, { eth: "0.01", seat: "12", notices });
   const result = await call({ to: someone(), amount: "0.01", asset: "ETH", purpose: "All the wallet holds, with nothing left for gas" }, "toolu_t6");
   assert.equal((result.output as { error: string }).error, "waiting_for_funds");
-  assert.match((result.output as { detail: string }).detail, /^Your wallet holds too little ETH to pay the gas for this payment of 0\.01 ETH\. The desk tops it up from its treasury;/);
+  assert.match((result.output as { detail: string }).detail, /^Your wallet holds too little ETH to pay the gas for this payment of 0\.01 ETH\. Nothing was paid\. The desk tops the wallet up from its treasury;/);
   assert.deepEqual(notices, ["The seat is waiting for funds from the desk: a payment of 0.01 ETH could not be made, because its wallet holds too little ETH for its gas. Nothing was paid, and nothing was charged to you."]);
   assert.deepEqual(book.payments().map((p) => p.status), ["failed"], "the payment no longer counts against the caps");
   assert.equal(await nonceOf(account.address), 0, "nothing was sent");

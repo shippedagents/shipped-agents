@@ -92,7 +92,7 @@ test("when every endpoint turns it away, the fork waits longer each time, then s
   const said: string[] = [];
   const at = Date.now();
   await assert.rejects(startFork(tool("anvil"), [refusing.url, "http://127.0.0.1:1/v1/secret-key"], port, { patience: 2, firstWait: 1, say: (line) => said.push(line) }), {
-    message: "Every Robinhood Chain RPC endpoint tried turned this machine away (endpoint 1: HTTP 403; endpoint 2: no connection), so the fork did not start and none of the code under test ran. Try again later, or set FORK_RPC_URL to an endpoint that serves this machine.",
+    message: "Every Robinhood Chain RPC endpoint tried turned this machine away (endpoint 1: HTTP 403; endpoint 2: no connection), so the fork did not start and nothing else ran. Try again later, or set FORK_RPC_URL to an endpoint that serves this machine.",
   });
   assert.deepEqual(said, ["- every RPC endpoint turned the fork away (endpoint 1: HTTP 403; endpoint 2: no connection); trying again in 1 s"], "one wait of 1 s fits in 2 s of patience, the next of 2 s does not");
   assert.ok(Date.now() - at < 10_000);

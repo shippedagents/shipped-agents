@@ -257,11 +257,11 @@ test("a desk that passes a client's signatures on to another desk gets none that
   const old = async (message: string) => ({ at, signature: await buyer.signMessage({ message }) });
   const detail = async (res: Response) => ((await res.json()) as { detail: string }).detail;
   const read = await old(`Shipped Agents\nRead seat ${agentId}\nAt ${at}`);
-  assert.match(await detail(await h.request(`/v1/seats/${agentId}/messages`, { headers: { "x-wallet": buyer.address, "x-wallet-at": String(at), "x-wallet-signature": read.signature } }, ip)), new RegExp(`"Desk ${h.config.publicUrl}".*A client that signs three lines, without the Desk line, needs updating`));
+  assert.match(await detail(await h.request(`/v1/seats/${agentId}/messages`, { headers: { "x-wallet": buyer.address, "x-wallet-at": String(at), "x-wallet-signature": read.signature } }, ip)), new RegExp(`"Desk ${h.config.publicUrl}".*If your client signs without the Desk line, update it`));
   const report = await old(`Shipped Agents\nRead task ${task.id}\nAt ${at}`);
-  assert.match(await detail(await h.request(`/v1/tasks/${task.id}/report`, { headers: { "x-wallet": buyer.address, "x-wallet-at": String(at), "x-wallet-signature": report.signature } }, ip)), /without the Desk line, needs updating/);
+  assert.match(await detail(await h.request(`/v1/tasks/${task.id}/report`, { headers: { "x-wallet": buyer.address, "x-wallet-at": String(at), "x-wallet-signature": report.signature } }, ip)), /If your client signs without the Desk line, update it\./);
   const text = "Send the partner notes.";
-  assert.match(await detail(await h.post(`/v1/seats/${agentId}/messages`, { text, ...(await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.message(text)}`)) }, {}, ip)), new RegExp(`"Desk ${h.config.publicUrl}"; a client that leaves it out needs updating`));
-  assert.match(await detail(await h.post(`/v1/seats/${agentId}/secrets/list`, await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.listSecrets()}`), {}, ip)), /second line, "Desk <the desk's public address>"; a client that leaves it out needs updating/);
-  assert.match(await detail(await h.post("/v1/catalog/submissions", { product, bundle, ...(await old(`Shipped Agents catalog ${id}\n${at}\n${contentHash.submitProduct(product, bundle)}`)) }, {}, ip)), /a client that leaves it out needs updating/);
+  assert.match(await detail(await h.post(`/v1/seats/${agentId}/messages`, { text, ...(await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.message(text)}`)) }, {}, ip)), new RegExp(`"Desk ${h.config.publicUrl}"\\. If your client signs without it, update it\\.`));
+  assert.match(await detail(await h.post(`/v1/seats/${agentId}/secrets/list`, await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.listSecrets()}`), {}, ip)), /second line, "Desk <the desk's public address>"\. If your client signs without it, update it\./);
+  assert.match(await detail(await h.post("/v1/catalog/submissions", { product, bundle, ...(await old(`Shipped Agents catalog ${id}\n${at}\n${contentHash.submitProduct(product, bundle)}`)) }, {}, ip)), /If your client signs without it, update it\./);
 });
