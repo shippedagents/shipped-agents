@@ -316,7 +316,11 @@ export function Root({ origin, config, settings, wallets }: { origin: string; co
     setRoute(next);
     // A fragment on the console carries the build, not a place on the page.
     if (!url.hash || next.page === "console") scrollTo(0, 0);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true }));
+    // The new page's heading takes focus, unless something on the new page already has it.
+    requestAnimationFrame(() => {
+      if (document.activeElement?.closest("main")) return;
+      document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true });
+    });
   }, []);
 
   const provider = wallet.chosen?.provider ?? null;
