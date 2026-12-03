@@ -143,9 +143,11 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
     if (typeof m.nonce !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(m.nonce)) refuse("its nonce is not 32 bytes");
     const asked = terms.named.find((o) => o.scheme === "exact" && o.network === BASE_NETWORK && isAddress(o.asset) && getAddress(o.asset) === USDC_BASE && isAddress(o.payTo) && getAddress(o.payTo) === to && o.amount === value.toString());
     if (!asked) refuse(`no 402 from the product's own site asked for ${usdc(value)} to ${to} by the exact scheme`);
-    // A paid run on Base pays each product at most what the sweep recorded its 402 asking, which the owner saw first.
-    const forProduct = ledger.entries().filter((e) => e.product === product && e.status !== "unused").reduce((sum, e) => sum + BigInt(e.amount), 0n);
-    if (limit !== undefined && forProduct + value > limit) refuse(`it would take what ${product} is paid to ${usdc(forProduct + value)}, past the ${usdc(limit)} its 402 asked when the sweep recorded it`);
+    // A paid run on Base pays each product once, and no more than the price the sweep recorded, which the owner saw.
+    if (limit !== undefined) {
+      if (ledger.entries().some((e) => e.product === product && e.status !== "unused")) refuse(`${product} was paid once already`);
+      if (value > limit) refuse(`${usdc(value)} is more than the ${usdc(limit)} its 402 asked when the sweep recorded it`);
+    }
     const committed = ledger.committed();
     if (committed + value > caps.total) refuse(`it would take what the sweep has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} total`);
     if (ledger.entries().some((e) => e.nonce === m.nonce)) refuse("its nonce was signed for before");

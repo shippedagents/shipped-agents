@@ -282,15 +282,18 @@ test("on a paid run each product is paid once at most, and no more than the pric
   const wallet = privateKeyToAccount(generatePrivateKey());
   const ledger = payLedger(join(scratch(), "ledger.jsonl"));
   const terms = termsSeen(["https://docs.seller.example/start"]);
-  terms.note(API, answer402([offer("50000"), offer("60000")]));
+  terms.note(API, answer402([offer("10000"), offer("20000"), offer("60000")]));
   const account = payingAccount(wallet, { ledger, terms, product: "seller", model: "m", homeChainId: 4663, fromBlock: 1n, limit: 50_000n, now: () => NOW });
-  await assert.rejects(account.signTypedData(transfer(wallet.address, 60_000n) as never), /past the 0\.05 USDC its 402 asked when the sweep recorded it/);
-  await account.signTypedData(transfer(wallet.address, 50_000n) as never);
-  await assert.rejects(account.signTypedData(transfer(wallet.address, 50_000n) as never), /it would take what seller is paid to 0\.1 USDC/);
+  await assert.rejects(account.signTypedData(transfer(wallet.address, 60_000n) as never), /0\.06 USDC is more than the 0\.05 USDC its 402 asked when the sweep recorded it/);
+  await account.signTypedData(transfer(wallet.address, 10_000n) as never);
+  // A second, smaller payment fits under the price, and is still refused: once means once.
+  await assert.rejects(account.signTypedData(transfer(wallet.address, 20_000n) as never), /seller was paid once already/);
+  // An authorization the chain never used, once freed, leaves the product payable again.
+  ledger.update(ledger.entries()[0]!.nonce, { status: "unused" });
+  await account.signTypedData(transfer(wallet.address, 20_000n) as never);
   const base = (limit?: bigint) => payCaps(0n, limit).find((r) => r.chainId === 8453)!;
   assert.deepEqual([base(7_000n).perPayment, base(7_000n).perJob, base(7_000n).perDay], ["7000", "7000", "3000000"]);
 });
-
 test("the owner reads the plan before anything is signed, and the payments with their transactions after", () => {
   const plan = { call: [{ id: "seller", asked: { amount: 7_000n, payTo: PAYEE, from: "r" } }], refuse: [{ id: "big", why: "its 402 asked 0.75 USDC, more than the 0.1 USDC a call may pay" }], worst: 7_000n, left: 3_000_000n, short: true };
   const text = preflightText({ wallet: PAYEE, usdcHeld: 0n, eth: 0n, plan, model: "claude-opus-5-5", modelUsd: 0.36 });
