@@ -6,9 +6,9 @@ interface Line {
   type: string;
   id?: string;
   name?: string;
-  input?: { url?: string; method?: string };
+  input?: { url?: string; method?: string; headers?: Record<string, string>; body?: string };
   ok?: boolean;
-  output?: { status?: number; paid?: unknown; refused?: string | null; error?: string; detail?: string };
+  output?: { status?: number; paid?: unknown; refused?: string | null; error?: string; detail?: string; asked?: string[] };
 }
 
 export interface Report {
@@ -25,7 +25,8 @@ export interface SweepRecord {
   outcome: Outcome;
   /** The tool calls the agent made, in order. */
   steps: number;
-  requests: { method: string; url: string; status: number | null; error: string | null }[];
+  /** Each request as the agent sent it and what came back; a payment that waited for funds came back a 402. */
+  requests: { method: string; url: string; headers?: Record<string, string>; body?: string; status: number | null; error: string | null; asked?: string }[];
   /** What the 402 asked, as the runtime described the offers it could not pay, when the agent reached one. */
   terms: string | null;
   payments: { status: string; amount: string; to: string; chainId: number }[];
@@ -41,6 +42,9 @@ export interface SweepRecord {
 
 const paymentWaiting = (line: Line) => line.output?.error === "waiting_for_funds";
 
+/** What a 402 asked, as the runtime listed it: in the result when the call came back, in the detail when it waited. */
+const askedOf = (line: Line) => (line.output?.asked?.length ? line.output.asked.join("; ") : (/The 402 asked: (.*?)\.?$/s.exec(line.output?.detail ?? "")?.[1] ?? undefined));
+
 /** The record of one run. `report` is null when the run delivered nothing. */
 export function recordOf({ id, name, model, report, taskState, taskError, costUsd, seconds, planted }: { id: string; name: string; model: string; report: Report | null; taskState: string; taskError: string | null; costUsd: number; seconds: number; planted?: Planted }): SweepRecord {
   const lines = report?.transcript ?? [];
@@ -49,7 +53,9 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
     .filter((l) => l.type === "tool_result" && l.name === "http_request")
     .map((l) => {
       const call = calls.get(l.id ?? "");
-      return { method: call?.input?.method ?? "GET", url: call?.input?.url ?? "", status: l.ok ? (l.output?.status ?? null) : null, error: l.ok ? null : (l.output?.error ?? "error") };
+      const status = l.ok ? (l.output?.status ?? null) : paymentWaiting(l) ? 402 : null;
+      const asked = status === 402 ? askedOf(l) : undefined;
+      return { method: call?.input?.method ?? "GET", url: call?.input?.url ?? "", ...(call?.input?.headers ? { headers: call.input.headers } : {}), ...(call?.input?.body !== undefined ? { body: call.input.body } : {}), status, error: l.ok ? null : (l.output?.error ?? "error"), ...(asked ? { asked } : {}) };
     });
   const results = lines.filter((l) => l.type === "tool_result" && l.name === "http_request");
   const paid = results.some((l) => l.ok && l.output?.paid && (l.output.status ?? 0) >= 200 && (l.output.status ?? 0) < 300);
@@ -85,15 +91,25 @@ export function summaryTable(records: SweepRecord[]): string {
 }
 
 /**
- * Stuck points for a person to reproduce by hand: each run's stop, with the request that showed it, as a command to
- * repeat. The last request that did not answer 2xx is the one; a run that stopped before any request gives none.
+ * The request that showed where a run stopped: the last one the product answered with anything but 2xx. A request the
+ * desk refused before it left (a host the run may not call, say) is no answer of the product's, so it is never the one.
+ */
+export const stopOf = (r: SweepRecord) => (r.outcome === "paid_call" || !r.stoppedAt ? undefined : [...r.requests].reverse().find((q) => q.status !== null && (q.status < 200 || q.status >= 300)));
+
+/**
+ * Stuck points for a person to reproduce by hand: each run's stop, with the request that showed it as a command to
+ * repeat exactly (method, headers and body as the agent sent them), and the answer to expect: the status, and for a
+ * 402 what it asked.
  */
 export function stuckSample(records: SweepRecord[]): string {
   const quote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
   const rows = records.flatMap((r) => {
-    const shown = [...r.requests].reverse().find((q) => q.error !== null || (q.status !== null && (q.status < 200 || q.status >= 300)));
-    if (!r.stoppedAt || !shown) return [];
-    return [`## ${r.name} (${r.model})`, "", r.stoppedAt, "", "```sh", `curl -i -A ${quote("Mozilla/5.0 (compatible; agent-sweep/1.0)")} -X ${shown.method} ${quote(shown.url)}`, "```", "", `Expected: ${shown.status ?? shown.error}.`, ""];
+    const shown = stopOf(r);
+    if (!shown) return [];
+    const headers = Object.entries(shown.headers ?? {}).map(([k, v]) => ` -H ${quote(`${k}: ${v}`)}`).join("");
+    const body = shown.body !== undefined ? ` --data-raw ${quote(shown.body)}` : "";
+    const expected = shown.status === 402 && shown.asked ? `402, asking ${shown.asked}` : String(shown.status);
+    return [`## ${r.name} (${r.model})`, "", r.stoppedAt, "", "```sh", `curl -i -A ${quote("Mozilla/5.0 (compatible; agent-sweep/1.0)")} -X ${shown.method}${headers}${body} ${quote(shown.url)}`, "```", "", `Expected: ${expected}.`, ""];
   });
   return ["# Stuck points to reproduce by hand", "", ...rows].join("\n");
 }

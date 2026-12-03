@@ -86,10 +86,15 @@ test("a run's outcome is read from its transcript: a paid call, a 402 it could n
   assert.deepEqual([stopped.outcome, stopped.requests[0]!.error, stopped.stoppedAt], ["stopped_before_402", "host_not_declared", "Stopped at the 402."]);
   assert.equal(recordOf({ ...base, report: null, taskState: "failed", taskError: "The run stopped." }).outcome, "no_report");
   assert.match(summaryTable([paid, waiting]), /^\| Product \| Model \| Outcome/);
-  const sample = stuckSample([paid, stopped]);
-  assert.match(sample, /curl -i -A 'Mozilla\/5\.0 \(compatible; agent-sweep\/1\.0\)' -X GET 'https:\/\/a\.example\/docs'/, "the stop is a command to repeat");
-  assert.match(sample, /Expected: host_not_declared\./);
-  assert.doesNotMatch(sample, /a\.example\/v1/, "a run that reached its paid call has no stop to repeat");
+  // A payment that waited for funds came back a 402: the stop is that request, exactly as sent, and what it asked.
+  const post = { type: "tool_call", id: "2", name: "http_request", input: { url: "https://a.example/v1/search", method: "POST", headers: { "content-type": "application/json" }, body: `{"q":"it's"}` } };
+  const asked = recordOf({ ...base, report: report([call("1", "https://a.example/docs"), result("1", true, { status: 200 }), post, result("2", false, { error: "waiting_for_funds", detail: "Your wallet holds 0 USDC. The 402 asked: 0.01 USDC on Base to 0xabc (scheme exact, network eip155:8453, authorization valid up to 300 s)." })]) });
+  assert.deepEqual([asked.requests[1]!.status, asked.requests[1]!.asked], [402, "0.01 USDC on Base to 0xabc (scheme exact, network eip155:8453, authorization valid up to 300 s)"]);
+  const sample = stuckSample([paid, stopped, asked]);
+  assert.match(sample, /curl -i -A 'Mozilla\/5\.0 \(compatible; agent-sweep\/1\.0\)' -X POST -H 'content-type: application\/json' --data-raw '\{"q":"it'\\''s"\}' 'https:\/\/a\.example\/v1\/search'/, "the stop is the request to repeat, headers and body included");
+  assert.match(sample, /Expected: 402, asking 0\.01 USDC on Base to 0xabc \(scheme exact/);
+  assert.doesNotMatch(sample, /a\.example\/v1'/, "a run that reached its paid call has no stop to repeat");
+  assert.doesNotMatch(sample, /a\.example\/docs'/, "a request the desk refused before it left is not the product's answer");
 });
 
 test("the halves are fixed and disjoint, the brief is one the desk takes, and a run's worst case bounds its cost", async () => {
