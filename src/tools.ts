@@ -125,9 +125,12 @@ export interface ToolSpec {
 /** A refusal or failure the model can act on: `code` says what kind, the message says what to do next. */
 export class ToolError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** Fields the model gets beside the code and the detail, kept whole where the detail is cut short. */
+  readonly data: Record<string, unknown> | undefined;
+  constructor(code: string, message: string, data?: Record<string, unknown>) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -161,7 +164,8 @@ const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencode
 /** An error with the same code whose message went through `redact`, so nothing filled in on the way out comes back. */
 function scrubbed(error: unknown, redact: (value: unknown) => unknown): ToolError {
   const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
-  return new ToolError(code, String(redact((error as Error).message ?? String(error))));
+  const data = error instanceof ToolError && error.data ? (redact(error.data) as Record<string, unknown>) : undefined;
+  return new ToolError(code, String(redact((error as Error).message ?? String(error))), data);
 }
 
 const sentence = (text: string) => text.replace(/\.$/, "");
@@ -352,7 +356,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     });
     // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
     const asked = bought.offers.map((o) => `${describe(o)} to ${o.payTo} (scheme ${o.scheme}, network ${o.network}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
-    if (waiting) throw new ToolError(waiting.code, `${waiting.message} The 402 asked: ${asked.join("; ")}.`);
+    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked });
     // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
     const res = bought.res ?? bought.answer ?? null;
     if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
