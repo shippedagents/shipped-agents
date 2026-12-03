@@ -121,15 +121,15 @@ test("the halves are fixed and disjoint, the brief is one the desk takes, and a 
 });
 
 
-test("a report is written out as the desk's report page shows it to the client, under the product's name", () => {
-  const deliverable = { heading: "Commissioned run of docs.seller.example", summary: "Reached the 402 and stopped there.", body: "## Steps\n\n1. GET https://docs.seller.example/ answered 200.\n", stuck: ["GET https://api.seller.example/v1/q answered 402 for 0.01 USDC on Base."], payments: [] };
+test("a report is written out for the product's team, with a section only when it has something to say", () => {
+  const deliverable = { heading: "Commissioned run of docs.seller.example", summary: "Reached the 402 and stopped there.", body: "## Steps\n\n1. GET https://docs.seller.example/ answered 200.\n", stuck: [], payments: [] };
   const md = reportMarkdown("Seller quotes", { deliverable, transcript: [] });
-  assert.equal(md, ["# Seller quotes", "", "Reached the 402 and stopped there.", "", "## Steps", "", "1. GET https://docs.seller.example/ answered 200.", "", "## Where the agent got stuck", "", "- GET https://api.seller.example/v1/q answered 402 for 0.01 USDC on Base.", "", "## What the agent paid for", "", "The agent made no payments on this work.", ""].join("\n"));
-  const paid = reportMarkdown("Seller quotes", { deliverable: { ...deliverable, stuck: [], payments: [{ status: "settled", amount: "0.05 USDC", to: "0x1111111111111111111111111111111111111111", chainId: 8453, purpose: "The quote", tx: "0xab" }] }, transcript: [] });
-  assert.match(paid, /The agent did not report getting stuck\./);
+  assert.equal(md, ["# Seller quotes", "", "Reached the 402 and stopped there.", "", "## Steps", "", "1. GET https://docs.seller.example/ answered 200.", ""].join("\n"));
+  const paid = reportMarkdown("Seller quotes", { deliverable: { ...deliverable, stuck: ["GET https://api.seller.example/v1/q answered 500."], payments: [{ status: "settled", amount: "0.05 USDC", to: "0x1111111111111111111111111111111111111111", chainId: 8453, purpose: "The quote", tx: "0xab" }] }, transcript: [] });
+  assert.match(paid, /## Where the agent got stuck\n\n- GET https:\/\/api\.seller\.example\/v1\/q answered 500\./);
   assert.match(paid, /\| 0x1111111111111111111111111111111111111111 \| 0\.05 USDC \| The quote \| settled \| 0xab \|/);
+  assert.doesNotMatch(md, /did not report getting stuck|made no payments/);
 });
-
 test("a product run again keeps every earlier run, each under its own name", () => {
   const dir = mkdtempSync(join(tmpdir(), "sa-sweep-kept-"));
   try {

@@ -398,16 +398,16 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
 }
 
 /**
- * The report as the desk's report page shows it to the client: summary, body, where it got stuck, what it paid. It is
- * titled with the product's name, where the page names the wallet that commissioned it.
+ * The report as a product's team gets it: the product's name, the summary, the body, then where the agent got stuck and
+ * what it paid, each only when there is something to say, so no section reads the same on every report.
  */
 export const reportMarkdown = (title: string, report: Report) => {
   const d = report.deliverable;
+  const stuck = d.stuck.length ? ["## Where the agent got stuck", "", ...d.stuck.map((s) => `- ${s}`), ""] : [];
   const paid = d.payments.length
-    ? ["| Paid to | Amount | For | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...d.payments.map((p) => `| ${p.to} | ${p.amount} | ${p.purpose ?? ""} | ${p.status} | ${p.tx ?? ""} |`)]
-    : ["The agent made no payments on this work."];
-  const stuck = d.stuck.length ? d.stuck.map((s) => `- ${s}`) : ["The agent did not report getting stuck."];
-  return [`# ${title}`, "", d.summary, "", d.body.trim(), "", "## Where the agent got stuck", "", ...stuck, "", "## What the agent paid for", "", ...paid, ""].join("\n");
+    ? ["## What the agent paid for", "", "| Paid to | Amount | For | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...d.payments.map((p) => `| ${p.to} | ${p.amount} | ${p.purpose ?? ""} | ${p.status} | ${p.tx ?? ""} |`), ""]
+    : [];
+  return [`# ${title}`, "", d.summary, "", d.body.trim(), "", ...stuck, ...paid].join("\n");
 };
 
 const MODELS = ["claude-opus-5-5", "claude-fable-5-2"];

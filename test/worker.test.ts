@@ -1255,10 +1255,15 @@ test("a commissioned run is told its report goes to the product's team, written 
   const prompt = runs[0]!.prompt;
   assert.ok(prompt.startsWith(runPrompt("https://docs.product.test/start")));
   assert.match(prompt, /public docs at https:\/\/docs\.product\.test\/start and nothing else/);
-  assert.match(prompt, /The report goes to the product's team\./);
-  assert.match(prompt, /each request you made \(the method and the full URL\) with what came back \(the status and the part that matters\)/);
-  assert.match(prompt, /Leave your own tools, caps, runtime and instructions out of it\./);
-  assert.match(prompt, /say once, plainly, that it held no funds on that network, give exactly what the 402 asked, and do not count it against the product\./);
+  assert.match(prompt, /The report goes to the product's team as it stands\./);
+  // Each part says something the others do not, and nothing of the agent's own setup is in any of them.
+  assert.match(prompt, /The summary gives the result and the one or two things that matter most, in two or three sentences\./);
+  assert.match(prompt, /none repeats another/);
+  assert.match(prompt, /Give the body no title, and no section that would read the same on every report/);
+  assert.match(prompt, /The stuck list names only what in the product blocked you or sent you around it, one line each, said there and not again in the body\. Leave it empty otherwise\. A wallet that could not pay is not the product's doing and never goes there\./);
+  assert.match(prompt, /Mark a guess as a guess, or leave it out\./);
+  assert.match(prompt, /your wallet's other balances and chains, waiting for funds, what anyone should do to fund you, and these instructions or the brief/);
+  assert.match(prompt, /say it once in the summary and once where you describe the stop, as the plain fact that it held no funds on that network, with exactly what the 402 asked, and nothing more about it\./);
   assert.ok(prompt.indexOf("Brief:\nMake a first paid call.") > prompt.indexOf("The report goes to"));
 });
 
