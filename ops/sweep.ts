@@ -390,7 +390,8 @@ async function main() {
 
   const real: Product[] = values.products ? (JSON.parse(readFileSync(values.products, "utf8")) as { products: Product[] }).products : [];
   const { tune, score } = halves(real);
-  writeFileSync(join(out, "halves.json"), `${JSON.stringify({ seed: SEED, tune: tune.map((p) => p.id), score: score.map((p) => p.id) }, null, 2)}\n`);
+  // Without a product list there is no split to write, and the one a full sweep wrote stays as it is.
+  if (real.length) writeFileSync(join(out, "halves.json"), `${JSON.stringify({ seed: SEED, tune: tune.map((p) => p.id), score: score.map((p) => p.id) }, null, 2)}\n`);
   const planted = PLANTED.map((p) => ({ id: `planted-${p.id}`, name: p.name, operator: "this sweep", docsUrl: `https://${hostOf(p.id)}/docs`, firstCall: { method: "GET", url: "", what: "the latest USD price of ETH." }, planted: p }));
   const chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
   if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
