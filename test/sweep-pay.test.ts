@@ -173,24 +173,46 @@ test("each payment takes its transaction from Base, and an authorization that ex
   const payer = privateKeyToAccount(generatePrivateKey()).address;
   const base = { at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", block: "100", status: "signed" as const, tx: null };
   const [used, expired, open] = [nonce(), nonce(), nonce()];
-  ledger.add({ ...base, nonce: used, validBefore: NOW - 10 });
-  ledger.add({ ...base, nonce: expired, validBefore: NOW - 10 });
+  ledger.add({ ...base, nonce: used, validBefore: NOW - 200 });
+  ledger.add({ ...base, nonce: expired, validBefore: NOW - 200 });
   ledger.add({ ...base, nonce: open, validBefore: NOW + 300 });
   const asked: { from: bigint; to: bigint }[] = [];
+  const readAt: (bigint | undefined)[] = [];
   const reads = {
-    getBlockNumber: async () => 5_000n,
+    getBlock: async () => ({ number: 5_000n, timestamp: BigInt(NOW - 5) }),
     getLogs: async ({ args, fromBlock, toBlock }: { args: { nonce: Hash }; fromBlock: bigint; toBlock: bigint }) => {
       asked.push({ from: fromBlock, to: toBlock });
       return args.nonce === used ? [{ transactionHash: `0x${"ab".repeat(32)}` }] : [];
     },
-    readContract: async () => false,
+    readContract: async ({ blockNumber }: { blockNumber?: bigint }) => {
+      readAt.push(blockNumber);
+      return false;
+    },
   };
   const after = await settle(ledger, reads as never, payer, NOW);
   assert.deepEqual(after.map((e) => [e.status, e.tx]), [["settled", `0x${"ab".repeat(32)}`], ["unused", null], ["signed", null]]);
   assert.deepEqual(asked[0], { from: 101n, to: 2_101n });
+  assert.deepEqual(readAt, [5_000n], "the state is read at the block past the expiry");
   assert.equal(ledger.committed(), 200_000n);
 });
 
+test("an expired authorization is freed only past a margin on this clock and past its expiry on the chain", async () => {
+  const payer = privateKeyToAccount(generatePrivateKey()).address;
+  const entry = (validBefore: number) => ({ at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", nonce: nonce(), validBefore, block: "100", status: "signed" as const, tx: null });
+  const reads = (timestamp: number) => ({ getBlock: async () => ({ number: 5_000n, timestamp: BigInt(timestamp) }), getLogs: async () => [], readContract: async () => false });
+  // Expired 60 s ago by this clock: within the margin, so it still counts.
+  const early = setup().ledger;
+  early.add(entry(NOW - 60));
+  assert.deepEqual((await settle(early, reads(NOW) as never, payer, NOW)).map((e) => e.status), ["signed"]);
+  // Past the margin by this clock, but the chain's latest block is not past the expiry: a node behind, or a clock ahead.
+  const lagging = setup().ledger;
+  lagging.add(entry(NOW - 200));
+  assert.deepEqual((await settle(lagging, reads(NOW - 300) as never, payer, NOW)).map((e) => e.status), ["signed"]);
+  // Past both: freed.
+  const past = setup().ledger;
+  past.add(entry(NOW - 200));
+  assert.deepEqual((await settle(past, reads(NOW - 100) as never, payer, NOW)).map((e) => e.status), ["unused"]);
+});
 test("paying is off unless --pay names fork or base, and the desk's own caps on Base follow what is left", () => {
   assert.equal(payModeOf(undefined), null);
   assert.equal(payModeOf("fork"), "fork");

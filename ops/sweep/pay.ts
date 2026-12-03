@@ -195,24 +195,31 @@ const AUTHORIZATION_STATE = parseAbi(["function authorizationState(address autho
 
 /** Blocks searched for a payment's transaction: its authorization expires within 900 s, 450 of Base's blocks. */
 const SETTLE_SPAN = 2_000n;
+/**
+ * How long after an authorization expires before the ledger frees it: this machine's clock may run ahead of the chain,
+ * and a public node may lag behind it.
+ */
+export const EXPIRY_MARGIN = 120;
 
 /**
  * What became of each signed payment, from Base itself: the transaction that used its authorization, or, once it has
- * expired with the chain never using it, unused, when it stops counting against the total.
+ * expired with the chain never using it, unused, when it stops counting against the total. An authorization is freed
+ * only when this clock is past its expiry by the margin and the chain's own latest block is past it too, and its state
+ * is read at that block: from there on it can never be used.
  */
-export async function settle(ledger: PayLedger, reads: Pick<PublicClient, "getLogs" | "readContract" | "getBlockNumber">, payer: Address, now = Math.floor(Date.now() / 1000)): Promise<Paid[]> {
-  const head = await reads.getBlockNumber();
+export async function settle(ledger: PayLedger, reads: Pick<PublicClient, "getLogs" | "readContract" | "getBlock">, payer: Address, now = Math.floor(Date.now() / 1000)): Promise<Paid[]> {
+  const head = await reads.getBlock({ blockTag: "latest" });
   for (const entry of ledger.entries().filter((e) => e.status === "signed")) {
     // The block was read before the payment was signed, so its transaction can only come after it.
     const from = BigInt(entry.block) + 1n;
-    const to = from + SETTLE_SPAN < head ? from + SETTLE_SPAN : head;
+    const to = from + SETTLE_SPAN < head.number ? from + SETTLE_SPAN : head.number;
     const [used] = await reads.getLogs({ address: USDC_BASE, event: AUTHORIZATION_USED, args: { authorizer: payer, nonce: entry.nonce }, fromBlock: from, toBlock: to });
     if (used) {
       ledger.update(entry.nonce, { status: "settled", tx: used.transactionHash });
       continue;
     }
-    if (entry.validBefore >= now) continue;
-    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce] });
+    if (now <= entry.validBefore + EXPIRY_MARGIN || head.timestamp <= BigInt(entry.validBefore)) continue;
+    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce], blockNumber: head.number });
     ledger.update(entry.nonce, spent ? { status: "settled" } : { status: "unused" });
   }
   return ledger.entries();
