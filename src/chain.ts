@@ -414,6 +414,13 @@ function refused(error: unknown): boolean {
 }
 
 /**
+ * The gas limit a send goes out with for its estimate, and so what a wallet has to hold gas for. An estimate is exact for
+ * the block it was made on, and a write can cost more in the block it lands in: storing block.timestamp over an equal
+ * value is cheap when estimated and full price a second later. A quarter over it, as Shipped's SDK sends.
+ */
+export const sendGas = (estimate: bigint) => (estimate * 5n) / 4n;
+
+/**
  * Prepares, signs and broadcasts one transaction from `account` through its queue. `onSigned` runs with the hash
  * before the broadcast, so a crash mid-broadcast still leaves a record to check. Throws `SendError("rejected")` only
  * when the node refused it and then said it does not have it; any other failed broadcast is `unknown`.
@@ -423,7 +430,8 @@ export async function submit(writes: WalletClient, account: LocalAccount, tx: { 
   const chain = writes.chain;
   if (!chain) throw new Error("The wallet client has no chain.");
   // The nonce is taken after fees and gas: a call that would revert fails here, before it holds up the queue.
-  const request = await writes.prepareTransactionRequest({ account, chain, ...tx, parameters: ["fees", "gas", "type", "chainId"] } as never);
+  const prepared = (await writes.prepareTransactionRequest({ account, chain, ...tx, parameters: ["fees", "gas", "type", "chainId"] } as never)) as { gas: bigint };
+  const request = tx.gas === undefined ? { ...prepared, gas: sendGas(prepared.gas) } : prepared;
   const nonce = await sends.consume({ address: account.address, chainId: chain.id, client: writes });
   let raw: Hex;
   try {

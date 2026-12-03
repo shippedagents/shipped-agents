@@ -62,7 +62,7 @@ export interface Route {
 
 const problem = (description: string): Response => ({ description, schema: errorSchema });
 const limited = { 429: problem("Too many requests. Wait for Retry-After seconds.") };
-const takenUp = { 429: problem("This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.") };
+const takenUp = { 429: problem("This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.") };
 const unchecked = { 503: problem("A smart account's signature could not be checked against the chain now. Try again after Retry-After.") };
 const holderRead = { 400: problem("The read proof is malformed."), 401: problem("Sign the read with the wallet that holds the seat. A read session does not open this."), 403: problem("That wallet does not hold the seat."), 404: problem("No client holds that seat."), ...unchecked };
 const sessionRead = { ...holderRead, 401: problem("Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.") };
@@ -110,12 +110,12 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need. Nothing was recorded."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need. Nothing was recorded."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
   },
   {
     method: "post",
     path: "/v1/quotes/:id/pay",
-    summary: "Pay a run or seat quote over x402, with the client's signature. Sending it again returns the same task and charges nothing.",
+    summary: "Pay a run or seat quote over x402, with the client's signature. A refusal charges nothing, and sending it again returns the same task.",
     tag: "hire",
     auth: "x402",
     params: { id: uuid },
@@ -128,12 +128,12 @@ export const ROUTES: Route[] = [
       402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
-      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged."),
+      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged)."),
       410: problem("The quote expired."),
       ...takenUp,
-      422: problem("The brief was declined. Nothing was charged."),
+      422: problem("The brief was declined."),
       502: { description: "The x402 payment service failed; error says how." },
-      503: problem("Payments are off, the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read. Nothing was charged."),
+      503: problem("Payments are off, the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read."),
     },
   },
   { method: "get", path: "/v1/tasks/:id", summary: "A task's state, links and payment.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The task.", schema: taskViewSchema }, 404: problem("No task has that id.") } },

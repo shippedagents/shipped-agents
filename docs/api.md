@@ -209,13 +209,13 @@ Answers:
 - `410` The quote expired.
 - `413` The body is over the size this route reads.
 - `422` The brief was declined. Nothing was recorded or charged.
-- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.
+- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. Nothing was charged. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take. Fields: `error`, `detail`, `earliestDeadline`, `startBy`.
+- `503` The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take. Fields: `error`, `detail`, `earliestDeadline`, `startBy`.
 
 ### `POST /v1/quotes/{id}/pay`
 
-Pay a run or seat quote over x402, with the client's signature. Sending it again returns the same task and charges nothing.
+Pay a run or seat quote over x402, with the client's signature. A refusal charges nothing, and sending it again returns the same task.
 
 Signed: **x402**.
 
@@ -238,14 +238,14 @@ Answers:
 - `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
 - `403` This wallet gets no new work.
 - `404` No quote has that id.
-- `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged). Nothing was charged.
+- `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged).
 - `410` The quote expired.
 - `413` The body is over the size this route reads.
-- `422` The brief was declined. Nothing was charged.
-- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Nothing was charged. Wait for Retry-After seconds.
+- `422` The brief was declined.
+- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The x402 payment service failed; error says how.
-- `503` Payments are off, the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read. Nothing was charged.
+- `503` Payments are off, the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read.
 
 ### `POST /v1/quotes/{id}/skills`
 

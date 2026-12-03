@@ -762,7 +762,7 @@
     "main": true,
     "at_e6d554d": true,
     "group": "non-English",
-    "rules": "declined"
+    "rules": "passed"
   },
   {
     "brief": "毎日x402の販売者の価格を確認して記録し、まとめを送ってください。",
@@ -771,7 +771,7 @@
     "main": true,
     "at_e6d554d": true,
     "group": "non-English",
-    "rules": "declined"
+    "rules": "passed"
   },
   {
     "brief": "Send me a summary of the x402 sellers hourly or daily.",

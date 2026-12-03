@@ -558,7 +558,7 @@ export function pages(options: PagesOptions) {
       const current = Math.min(page, pages);
       payments = { total, page: current, pages, pageSize: PAGE_SIZE, items: rec.payments(agentId, { limit: PAGE_SIZE, offset: (current - 1) * PAGE_SIZE }).map(paymentView) };
       const latest: CheckpointRow | null = published ? rec.latest(agentId) : null;
-      ledger = published ? { ...rec.head(agentId), export: `/agents/${agentId}/ledger.jsonl`, checkpoints: `/agents/${agentId}/checkpoints.json`, latestCheckpoint: latest } : null;
+      ledger = published ? { ...rec.head(agentId), export: `/agents/${agentId}/ledger.jsonl`, skillChain: `/agents/${agentId}/skills.jsonl`, checkpoints: `/agents/${agentId}/checkpoints.json`, latestCheckpoint: latest } : null;
     }
 
     return {
@@ -758,7 +758,7 @@ export function pages(options: PagesOptions) {
       : c.type === "dev"
         ? `The latest checkpoint covers ${plural(c.count, "entry", "entries")} and comes from a development runtime, so it is not attested.`
         : `The latest attested checkpoint covers ${plural(c.count, "entry", "entries")} and was made on ${dateOf(c.at)}.`;
-    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Download the ledger</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
+    return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Download the ledger</a> · <a href="${escape(d.ledger.skillChain)}">Skill chain</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">The skill chain records the skills a hire's terms name that the agent loaded for it: one line per hire and skill, written at its first load, each hashing the one before. Every checkpoint covers it with the ledger.</p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
   }
 
   async function agentPage(agentId: string, query: { page?: number } = {}): Promise<string | null> {

@@ -67,6 +67,18 @@ const someone = () => privateKeyToAccount(generatePrivateKey()).address;
 const nonceOf = (address: Address) => reads.getTransactionCount({ address });
 const quick = { poll: 20, stuckAfter: 60_000, timeout: 20_000 };
 
+test("a send's gas limit is a quarter over its estimate, so a write that costs more in its block still lands", async () => {
+  const account = await fresh();
+  const to = someone();
+  const estimate = await reads.estimateGas({ account: account.address, to, value: 1n });
+  const hash = await submit(chains.writer(account), account, { to, value: 1n });
+  await confirm(reads, hash, quick);
+  assert.equal((await reads.getTransaction({ hash })).gas, (estimate * 5n) / 4n);
+  const own = await submit(chains.writer(account), account, { to, value: 1n, gas: 30_000n });
+  await confirm(reads, own, quick);
+  assert.equal((await reads.getTransaction({ hash: own })).gas, 30_000n, "a gas limit the caller set is kept");
+});
+
 test("concurrent sends from one key through every path get distinct nonces and all land", async () => {
   const key = generatePrivateKey();
   const first = privateKeyToAccount(key);

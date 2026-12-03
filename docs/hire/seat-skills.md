@@ -58,7 +58,7 @@ products in the seat's quote are picked once, when the seat opens, at exactly th
 listed in the meantime. A pick stays on its version until you pick it again, which moves it to the version listed
 then, or until a renewal names it; a renewal that names a product the seat has not picked adds it, at the version its
 quote names, when the new month opens. A quote naming a product its publisher has since withdrawn is refused at
-payment with `409 skill_changed`, and nothing is charged. When its publisher withdraws a product from the
+payment with `409 skill_changed`. When its publisher withdraws a product from the
 catalog, seats that picked it stop loading it, and it drops off the list above and the record's `current`. The
 record's `history` keeps it. A seat paid before such a withdrawal opens with the pick in its `history`, and does not
 load it.

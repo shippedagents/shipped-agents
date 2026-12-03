@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, keccak256, stringToBytes, type Address, type Hash, type PrivateKeyAccount } from "viem";
+import { createTestClient, createWalletClient, getAddress, http, HttpRequestError, keccak256, stringToBytes, zeroHash, type Address, type Hash, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -671,6 +671,36 @@ test("verify names a command it does not have, and an agent id that is not a num
   assert.deepEqual(said, ["There is no verify command agnet. Run npm run cli -- verify --help.", "An agent id is a number, and abc is not one. Run npm run cli -- verify ledger <agentId>."]);
 });
 
+test("verify reads a single document up to 4,000,000 bytes, and an export line by line, each line up to 65,536 bytes", async () => {
+  const flood = (path: string, chunk: Uint8Array) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!new URL(String(url)).pathname.endsWith(path)) return deskFetch(url, init);
+      let sent = 0;
+      return new Response(new ReadableStream({ pull: (c) => (sent++ < 5 ? c.enqueue(chunk) : c.close()) }));
+    }) as typeof fetch;
+  const long = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: flood("/ledger.jsonl", new Uint8Array(1_000_000).fill(97)), fetchEvidence: plainFetch, verifyQuote, allowUnattested: true });
+  assert.match(long.checks.find((c) => c.name === "export")!.detail, /^The ledger or its checkpoints could not be downloaded: Line 1 of the ledger export at \S+ is longer than 65,536 bytes\.$/);
+  const numbers = await numbersRun(flood("/numbers.json", new Uint8Array(1_000_000).fill(32)));
+  assert.match(numbers.checks.find((c) => c.name === "exports")!.detail, /^The numbers or the hires export could not be downloaded: The numbers at \S+ is larger than 4,000,000 bytes\.$/);
+});
+
+test("verify ledger reads an export larger than a single document may be, and it verifies", async () => {
+  const book = ledgers(ids.dev);
+  // Long product names stand in for the thousands of payments that make a busy agent's ledger this large.
+  const product = "p".repeat(30_000);
+  for (let i = 0; i < 150; i++) {
+    const entry = book.authorize(policy, w.accounts.agent.address, { kind: "payment", agentId: ids.dev.toString(), scope: "task:large", client: null, mark: "earned", product, skill: "pay", purpose: `row ${i}`, chainId: 31337, asset: USDG, amount: 1n, to: shop });
+    book.fail(entry.seq, "not sent");
+  }
+  await record.checkpoint(ids.dev.toString(), "schedule");
+  const size = (await (await deskFetch(`${DESK}/agents/${ids.dev}/ledger.jsonl`)).arrayBuffer()).byteLength;
+  assert.ok(size > 4_000_000, `the export is ${size} bytes`);
+  const v = await verifyLedger({ agentId: ids.dev.toString(), registry: w.registry, reads: w.reads, desk: DESK, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote, allowUnattested: true });
+  // The tests before this one change the agent's evidence and its earlier payments; what reads the export is what counts.
+  for (const name of ["export", "chain", "checkpoint_history", "checkpoint_data", "checkpoint_head"]) assert.equal(v.checks.find((c) => c.name === name)?.ok, true, `${name}: ${v.report}`);
+  assert.match(v.checks.find((c) => c.name === "export")!.detail, /^Downloaded \d+ entries, each in canonical form\.$/);
+});
+
 // Last: its hires and its checkpoint over a skill chain would change what the tests above count.
 test("verify ledger compares each hire's skills with the skill chain: checked, mismatched, or unchecked with the reason", async () => {
   const { clientA, clientB } = w.accounts;
@@ -715,12 +745,37 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   assert.match(ended.unchecked.find((c) => c.name === "skills_unchecked")!.detail, /^1 skill the hires' terms name is not checked/, "only the job still waiting counts as unchecked");
   assert.match(ended.report, new RegExp(`^  not run +#${idleJob} +catalog +ledger-notes`, "m"));
 
-  // A hire that began before the desk recorded skill loads, as on a desk upgraded while it ran, says so.
+  // When the desk began recording skill loads is read from a checkpoint over an empty chain, once that verifies.
   const later = 10_000_000;
+  // The desk's first checkpoint over the empty chain was made before any test switched TDX on, so it is a development one.
+  const zeta = async () => (await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, allowUnattested: true, fetch: deskFetch, fetchEvidence: plainFetch, verifyQuote })).skills.find((s) => s.name === "zeta")!.detail;
   store.db.prepare("update record_checkpoints set at = at + ? where agent_id = ? and skill_head is not null").run(later, agentId);
-  const upgraded = await run();
-  assert.match(upgraded.skills.find((s) => s.name === "zeta")!.detail, /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/);
+  assert.equal(await zeta(), "No line records it yet: the job has not started its work.", "the desk's list of checkpoints dates nothing");
   store.db.prepare("update record_checkpoints set at = at - ? where agent_id = ? and skill_head is not null").run(later, agentId);
+  const docOf = (n: number) => (store.db.prepare("select doc from record_checkpoints where agent_id = ? and n = ?").get(agentId, n) as { doc: string }).doc;
+  const serve = (n: number, doc: Record<string, unknown>) => store.db.prepare("update record_checkpoints set doc = ? where agent_id = ? and n = ?").run(canonical(doc), agentId, n);
+  const empty = (store.db.prepare("select n from record_checkpoints where agent_id = ? and skill_count = 0 order by n limit 1").get(agentId) as { n: number }).n;
+  const emptyDoc = docOf(empty);
+  const doc = JSON.parse(emptyDoc) as { at: number; data: string };
+  serve(empty, { ...doc, at: doc.at + later });
+  assert.match(await zeta(), /^The hire began before this desk recorded skill loads, from .+, so a load before then is not on the chain\.$/, "a hire before a checkpoint over the empty chain is not judged");
+  serve(empty, { ...doc, at: doc.at + later, data: zeroHash });
+  assert.equal(await zeta(), "No line records it yet: the job has not started its work.", "one that does not verify excuses nothing");
+  serve(empty, JSON.parse(emptyDoc));
+
+  // A desk that leaves its checkpoints over the empty chain out of its list cannot date the start from a later one.
+  const last = (store.db.prepare("select n from record_checkpoints where agent_id = ? order by n desc limit 1").get(agentId) as { n: number }).n;
+  const lastDoc = docOf(last);
+  serve(last, { ...JSON.parse(lastDoc), at: JSON.parse(lastDoc).at + later });
+  const hiding = (async (url: string | URL | Request, init?: RequestInit) => {
+    const response = await deskFetch(url, init);
+    if (!new URL(String(url)).pathname.endsWith("/checkpoints.json")) return response;
+    const list = (await response.json()) as { checkpoints: { skills?: { count: number } | null }[] };
+    return Response.json({ ...list, checkpoints: list.checkpoints.filter((c) => c.skills?.count !== 0) });
+  }) as typeof fetch;
+  const hidden = await verifyLedger({ agentId, registry: w.registry, reads: w.reads, desk: DESK, pins, allowUnattested: true, fetch: hiding, fetchEvidence: plainFetch, verifyQuote });
+  assert.deepEqual(hidden.skills.filter((k) => k.engagement === idleJob.toString()).map((k) => k.status), ["not run"], "a job that never loaded is judged, not excused");
+  serve(last, JSON.parse(lastDoc));
 
   // A line after the latest checkpoint is not covered by it yet.
   append({ engagement: waiting, kind: "catalog", name: "zeta", skillHash: hash(3), catalogVersion: 1, version: "1.0.0" });

@@ -13,7 +13,7 @@ type Locked = { dev?: boolean; optional?: boolean; devOptional?: boolean; depend
 test("the runtime image installs what the desk runs and leaves the TypeScript compiler out", () => {
   const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
   const build = dockerfile.slice(dockerfile.indexOf(" AS build"), dockerfile.lastIndexOf("FROM "));
-  const install = /^RUN npm ci (.*)$/m.exec(build)?.[1] ?? "";
+  const install = /npm ci ([^&;]*)/.exec(build)?.[1] ?? "";
   const omit = new Set([...install.matchAll(/--omit=(\w+)/g)].map((m) => m[1]));
   const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")) as { packages: Record<string, Locked> };
   // npm leaves out dev and optional packages when told to, and a devOptional one only when both are left out.
@@ -29,6 +29,13 @@ test("the runtime image installs what the desk runs and leaves the TypeScript co
   };
   const missing = [["", lock.packages[""]!] as const, ...Object.entries(lock.packages).filter(([path]) => installed.has(path))].flatMap(([path, p]) => Object.keys(p.dependencies ?? {}).filter((name) => !resolves(path, name)).map((name) => `${path || "the desk"} needs ${name}`));
   assert.deepEqual(missing, []);
+});
+
+test("every npm ci in the image build is tried up to three times, so a registry that drops a connection does not fail the build", () => {
+  const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
+  const runs = dockerfile.split("\n").filter((line) => line.startsWith("RUN ") && line.includes("npm ci "));
+  assert.equal(runs.length, 2, "the web stage and the build stage");
+  for (const line of runs) assert.match(line, /^RUN for try in 1 2 3; do npm ci [^;]* && break; \[ "\$try" = 3 \] && exit 1; sleep 30; done( && npm cache clean --force)?$/, line);
 });
 
 test("every path the build context lets in is in the repository", () => {

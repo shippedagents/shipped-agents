@@ -58,7 +58,8 @@ checks named.
 
 ## What it reads
 
-1. `/numbers.json` from `--desk`, then the hires export it names (`/numbers/hires.json`), each with a 30-second limit.
+1. `/numbers.json` from `--desk`, with 30 seconds and at most 4,000,000 bytes, then the hires export it names
+   (`/numbers/hires.json`), which grows with the desk: up to five minutes and 500,000,000 bytes.
 2. The Engagement Registry the document names. When you pin one with `--registry` or `SHIPPED_AGENTS_REGISTRY`, the
    command checks against yours and fails `registry` if the desk names another. This command never reads `/v1/config`.
 3. Every `EngagementOpened` event on that registry from the block engagement 1 was opened in (or the document's

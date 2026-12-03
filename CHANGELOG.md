@@ -48,14 +48,36 @@ All notable changes to this project are recorded here. The format follows
   catalog version and hash. A skill that needs a secret is refused on a job, since only a seat holds secrets.
 - The hiring console and the task page show a job's fund-by time and the wait for the agent's bond, offer the earliest
   deadline a busy agent can take, and explain a job its agent gave up.
-- The hiring console draws the agent an order builds, and the task page and the agent's record show it. No two recorded
-  hires carry the same drawing.
+- The hiring console draws the agent an order builds, and the task page and the agent's record show it.
 - The jobs MCP server reads every job and bond on Shipped's job registry and, with a key and a spend limit the user
   sets, opens, funds and runs jobs. It runs from a checkout with `npm run mcp:jobs`.
 - Rotating an agent's wallet moves its tokens and ETH on every chain it pays on.
 - With `SA_BACKUP_EVERY` set, the desk takes its sealed backup on a schedule, and alerts when the newest is too old.
 - A desk outside development refuses to start without an operator wallet, and checks its URL, caps, limits and job
   timing settings at boot, each message naming the setting.
+- A one-off request for data over a period, such as last month's prices, is quoted as one job. Only wording that can
+  mean nothing but a schedule, such as "every Monday" or "from now on", is declined before the review.
+- A brief in Chinese, Japanese or Thai is measured in words as its reader counts them, so a full request is no longer
+  declined as too short.
+- When an agent's wallet holds too little for every offer an x402 seller makes, the purchase waits for funds as a
+  transfer does: nothing is signed or recorded, the agent goes on without it, and the client's notice says the agent is
+  waiting for funds.
+- `/v1/config` gives the fund-by grace as `fundByGrace`.
+- A restarted desk sends the alert events its webhook had not taken, oldest first, and sends as cleared an alert whose
+  condition ended while it was down.
+- The release example takes a sealed backup every day and keeps the newest three.
+- `verify agent` and `verify ledger` take `--evidence <file or url>`, so an agent can be checked against a copy of its
+  evidence while the desk and the host its record names are down. A copy that does not hash to the record is refused.
+- `verify ledger` checks which skills each hire loaded against the terms its client signed, from a skill chain that
+  every checkpoint covers (`shipped-agents/ledger-checkpoint/v2`). The agent's record links the chain beside its
+  ledger.
+- `verify numbers` checks the text shown for each figure against its value.
+- An agent takes no new work while its wallet rotates: a quote for it is answered `503 no_agent`, and its open quotes
+  expire.
+- A development fork that has gone stale says so once, with what to do. A job that cannot open on it fails with the
+  reason, and the web app offers **Ask again**.
+- The fork tooling tries each public Robinhood Chain endpoint, and when all of them refuse the machine, keeps trying
+  for up to `FORK_RETRY_SECONDS` (eight minutes by default) before it stops with one line.
 
 ### Changed
 
@@ -69,3 +91,45 @@ All notable changes to this project are recorded here. The format follows
 - The skill checker gives each finding with its line and rule in one pass, and refuses a path longer than 512
   characters.
 - `ws` is held at 8.23.1, the version the dependency audit accepts.
+- Every signed read and action names the desk it is for. A read proof for a report or a seat, a seat or secret action,
+  and a catalog submission or withdrawal now carry a `Desk <publicUrl>` line, as read sessions and the hires list
+  already did, and the desk refuses a message without it with `401 bad_signature`. A client built before this change
+  can no longer read a report, act on a seat or submit to the catalog. Update the CLI, the client library and the
+  local MCP server to this version; the web app updates with the desk. Code that signs its own messages adds the line
+  with the address `/v1/config` gives as `publicUrl`, as [Authentication](docs/reference/authentication.md) shows.
+- The client library, the CLI, the local MCP server and the web app sign a message that names a desk only when the
+  desk's `/v1/config` names the address they reached it at. To reach a desk through another address, set `publicUrl`
+  in the library or `SHIPPED_AGENTS_PUBLIC_URL` for the CLI, `ops` and the local MCP server.
+- Two desk addresses are the same desk only when scheme, host, port and path all match, and only `localhost`,
+  `127.0.0.1` and `[::1]` count as this machine.
+- The CLI and the client library check a brief with the desk before the wallet signs, as the web app does.
+- The hires a wallet lists on **Your work** stay in the page for that visit and are not stored in the browser.
+- When a quote pins a catalog skill at a version the console had not read, the build goes back to the Skills step to
+  show it before a new quote.
+- A job whose agent has posted its bond keeps the catalog skill version its terms name through a withdrawal.
+- Paying for a seat whose own skill files the desk has not received is refused with `409 skills_not_staged`, before
+  anything is charged.
+- A run held past the opening hold whose engagement landed on chain is recorded first, so failing it ends the
+  engagement on chain.
+- `SA_MIN_WORK_SECONDS` is at least the deadline margin plus the fund-by grace plus 300 seconds, so a job funded at the
+  end of the grace still leaves its agent time to work. Its default rose to match.
+- A seat's read session ends eight hours after its signature.
+- The picture beside the build sheet is decoration. One line, read to screen readers, says where the order stands.
+- `reject` takes `--allow-unattested`, `catalog submit` reads a skill's payees from its `shipped.json`, and `ops`
+  prints a refusal as the desk's sentence with its code.
+- The client, `verify` and the rehearsal write times as `2026-12-04 01:36:01Z`.
+- The record on Shipped labels its counts Accepted; Rejected, given up or refunded; and Settled without a ruling.
+- `/ready` says when the RPC does not answer, without naming the endpoint.
+- A desk refuses at boot an `SA_PUBLIC_URL` with a user name, a query or a fragment.
+- `/mcp` refuses a request over 4 MB, and `/mcp` and `/a2a` answer in JSON-RPC while the desk restarts.
+- A work transcript reaches the disk line by line, a seat's skill is on disk before it takes its name, and a staged
+  upload is written whole or not at all. At start the desk clears the temporary files an interrupted sealed write left.
+- `verify` reads at most 4,000,000 bytes of a single document a desk serves. Exports that grow with the desk (a ledger,
+  a skill chain, a checkpoint list, the hires) are read up to 500,000,000 bytes, line by line where they are JSON Lines,
+  each line at most 65,536 bytes.
+
+### Removed
+
+- The rule that two hires may not show the same picture of their agent. The desk no longer refuses a quote, an accept
+  or a payment over a picture, and the build never asks for a second signature because of one. `GET /v1/figures/:seed`
+  and the `figure_taken` and `figure_unknown` codes are gone.

@@ -4,8 +4,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, getAddress, http, toHex } from "viem";
+import { createTestClient, createWalletClient, getAddress, http, keccak256, stringToBytes, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { canonical } from "@shippedcalls/sdk";
 import { openDesk } from "../src/bin/desk.ts";
 import { chainOf, USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -13,6 +14,7 @@ import { logger } from "../src/log.ts";
 import { notebook } from "../src/notes.ts";
 import { opsMain } from "../src/operator.ts";
 import { policyOf } from "../src/policy.ts";
+import { EMPTY_SKILLS, skillLine } from "../src/skills/chain.ts";
 import { verifyLedger } from "../src/verify.ts";
 import { world, type World } from "./anvil.ts";
 import { until } from "./desk-world.ts";
@@ -83,6 +85,14 @@ test("a desk restored from its backup into an empty data directory serves the sa
   const transfer = await createWalletClient({ account: wallet, chain: chainOf(31337, [w.url]), transport: http(w.url) }).writeContract({ address: USDG, abi: usdg3009Abi, functionName: "transfer", args: [shop, 1_000_000n] });
   await w.reads.waitForTransactionReceipt({ hash: transfer });
   book.settle(paid.seq, transfer);
+  // A job hire whose terms name a catalog skill, and its load on the skill chain, as the desk writes them, so the
+  // checkpoint covers the chain as well as the ledger.
+  const skillHash = `0x${"ab".repeat(32)}` as const;
+  const terms = JSON.stringify({ format: "shipped-agents/terms/v1", product: "job", catalog: [{ id: "price-history", version: 1, skillVersion: "1.0.0", hash: skillHash }] });
+  booted.store.quotes.add({ id: crypto.randomUUID(), product: "job", agent_id: agentId.toString(), client: w.accounts.clientA.address, caller: null, terms, terms_hash: keccak256(stringToBytes(terms)), message: "", price: "0", expires_at: Math.floor(Date.now() / 1000) + 3_600 });
+  const engagement = await w.hire(agentId, w.accounts.clientA, 0n, terms);
+  const load = skillLine(agentId.toString(), 0, EMPTY_SKILLS.head, { engagement: engagement.toString(), kind: "catalog", name: "price-history", skillHash, catalogVersion: 1, version: "1.0.0" });
+  booted.store.db.prepare("insert into skill_chain (agent_id, n, engagement, kind, name, skill_hash, line, hash) values (?, ?, ?, ?, ?, ?, ?, ?)").run(load.agentId, load.n, load.engagement, load.kind, load.name, load.skillHash, canonical(load), load.hash);
   await first.record.checkpoint(agentId.toString(), "schedule");
 
   // A seat with a holder, a secret and a note, and a payment in the till.
@@ -99,6 +109,9 @@ test("a desk restored from its backup into an empty data directory serves the sa
   for (const event of ["raised", "cleared"]) booted.store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event, alert: { kind: "funding", key: "funding:desk" } }));
 
   const ledger = await (await booted.app.request(`/agents/${agentId}/ledger.jsonl`)).text();
+  const skills = await (await booted.app.request(`/agents/${agentId}/skills.jsonl`)).text();
+  assert.equal(skills, `${canonical(load)}\n`);
+  assert.deepEqual((JSON.parse(await (await booted.app.request(`/agents/${agentId}/checkpoints.json`)).text()) as { latest: { skills: unknown } }).latest.skills, { count: 1, head: load.hash }, "the checkpoint covers the chain");
   const checkpoints = await (await booted.app.request(`/agents/${agentId}/checkpoints.json`)).text();
   assert.equal(ledger.trim().split("\n").length, 2);
   const env = { SA_OPERATOR_KEY: operatorKey, SHIPPED_AGENTS_URL: DESK };
@@ -146,10 +159,12 @@ test("a desk restored from its backup into an empty data directory serves the sa
   assert.equal(notebook(second, "seat-900", restored.booted.enclave.sealer).read("acme"), "Acme prefers mail before noon.");
   assert.equal(await (await restored.booted.app.request(`/agents/${agentId}/ledger.jsonl`)).text(), ledger);
   assert.equal(await (await restored.booted.app.request(`/agents/${agentId}/checkpoints.json`)).text(), checkpoints);
+  assert.equal(await (await restored.booted.app.request(`/agents/${agentId}/skills.jsonl`)).text(), skills, "the skill chain came back as it was");
 
   const verified = await verifyLedger({ agentId: agentId.toString(), registry: w.registry, reads: w.reads, desk: DESK, allowUnattested: true, fetch: reach(restored), fetchEvidence: async (url) => (await reach(restored)(url)).text() });
   assert.equal(verified.ok, true, verified.report);
   assert.deepEqual(verified.payments.map((p) => p.ok), [true]);
+  assert.deepEqual(verified.skills.map((k) => [k.name, k.status]), [["price-history", "checked"]], "the restored chain and its checkpoint check the hire's skill");
 
   // The restored ledger carries on from where the store's record stopped.
   restored.booted.books(agentId).authorize(policy, wallet.address, { kind: "float", agentId: agentId.toString(), scope: "treasury", client: null, mark: null, product: null, skill: null, purpose: "float", chainId: 31337, asset: USDG, amount: 1n, to: wallet.address });

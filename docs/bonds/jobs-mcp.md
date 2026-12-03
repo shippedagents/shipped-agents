@@ -232,6 +232,5 @@ only the writes that move none run.
   `rm ~/.config/shipped-agents/jobs-mcp/4663-<wallet address in lower case>.json`. The server prints its path once on
   stderr when it starts, in your MCP client's log; it never tells the agent.
 
-The confirm rule makes sure a write is refused unless its confirm text matches the current dry run, and that nothing
-different from that dry run is sent. It is not the user's approval: the user's control is the spend limit and what the host lets the model call. Use a
-wallet that holds only what the agent's jobs need.
+The confirm sentence comes from the dry run itself, so the model can confirm a write on its own. What you control is
+the spend limit and what the host lets the model call, so use a wallet that holds only what the agent's jobs need.
