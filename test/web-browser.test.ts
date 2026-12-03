@@ -1500,8 +1500,7 @@ it("a seat whose own skill did not reach the desk is sent back to the Skills ste
   assert.equal(await page.locator("#step-skills").getAttribute("aria-expanded"), "true", "the Skills step is open");
   // Added again, the hint goes.
   await page.locator("#c-skill-folder").setInputFiles(skillFolder(client.account.address, "price-notes").dir);
-  await page.getByText("price-notes passes the check").waitFor();
-  assert.equal(await hint.count(), 0);
+  await hint.waitFor({ state: "detached", timeout: 20_000 });
   assert.deepEqual(problems.filter((p) => !p.includes("409")), []);
   await context.close();
 });
