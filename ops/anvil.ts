@@ -14,7 +14,7 @@ export function anvilBin(env: NodeJS.ProcessEnv = process.env, home = homedir())
   const path = env.ANVIL_BIN || join(home, ".foundry/versions/stable/anvil");
   const source = env.ANVIL_BIN ? "from ANVIL_BIN" : "the default while ANVIL_BIN is not set";
   const run = spawnSync(path, ["--version"], { encoding: "utf8" });
-  if (run.error || run.status !== 0) throw new Error(`No anvil runs at ${path} (${source}). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested.`);
+  if (run.error || run.status !== 0) throw new ForkError(`No anvil runs at ${path} (${source}). Set ANVIL_BIN to an anvil binary; 1.5.1 is the version tested, and the development desk tutorial downloads it.`);
   const version = /Version:\s*(\S+)/.exec(run.stdout)?.[1] ?? run.stdout.split("\n")[0]!.trim();
   return { path, line: `anvil ${version} at ${path} (${source})` };
 }
