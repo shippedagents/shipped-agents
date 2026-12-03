@@ -455,7 +455,8 @@ five deliveries. A `v1` checkpoint, from before the skill chain, has no `skills`
 the first command to recompute its bytes.
 
 The skill chain follows from itself the same way, and its head after the checkpoint's `skills.count` lines is the
-checkpoint's `skills.head`, or 32 zero bytes for none:
+checkpoint's `skills.head`, or 32 zero bytes for none. The loop prints only a line that breaks; the last two commands
+print the chain's head after `skills.count` lines, then the checkpoint's:
 
 ```sh
 curl -s $DESK/agents/$ID/skills.jsonl -o skills.jsonl
@@ -465,7 +466,13 @@ while read -r line; do
   [ "$(cast keccak "$(echo "$line" | jq -cS 'del(.hash)')")" = "$(echo "$line" | jq -r .hash)" ] || echo "line $(echo "$line" | jq .n) does not hash to its hash"
   prev=$(echo "$line" | jq -r .hash)
 done < skills.jsonl
+count=$(jq .skills.count checkpoint.json)
+[ "$count" = 0 ] && echo 0x0000000000000000000000000000000000000000000000000000000000000000 || sed -n "${count}p" skills.jsonl | jq -r .hash
+jq -r .skills.head checkpoint.json
 ```
+
+The two hashes are the same. Lines after the first `skills.count` are loads since the checkpoint, which the next one
+covers.
 
 Each line's `engagement`, `name` and `skillHash` are then compared with that engagement's terms at
 `$DESK/v1/terms/<termsHash>`, as [The skill chain](ledger.md#the-skill-chain) describes.

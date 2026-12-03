@@ -146,6 +146,7 @@ test("an agent page carries who runs it, its evidence, its hirers, its Shipped r
   const page = text(html);
   for (const heading of ["<h2>Who runs it</h2>", "<h2>Runtime evidence</h2>", "<h2>Who hired it</h2>", "<h2>Record on Shipped</h2>", "<h2>Payments</h2>", "<h2>Ledger</h2>"]) assert.ok(html.includes(heading), heading);
   assert.ok(page.includes("Run by Shipped Agents. Takes paid jobs and commissioned runs."));
+  assert.ok(html.includes(`<a href="/agents/${ids.dev}/skills.jsonl">Skill chain</a>`), "the ledger section links the skill chain");
   assert.ok(page.includes("Shipped Agents runs this agent."));
   assert.ok(page.includes("Not attested.") && page.includes("development runtime"));
   assert.ok(page.includes("Not checked The measured code is a published release."), "a missing pin is shown as not checked");
@@ -185,6 +186,7 @@ test("agentData is the same content as JSON, with failed, not checked and passed
   assert.equal(json.payments.items.at(-1).client, w.accounts.clientB.address);
   assert.equal(json.payments.items.at(-1).product.name, "Shop");
   assert.equal(json.ledger.count, 9);
+  assert.equal(json.ledger.skillChain, "/agents/1/skills.jsonl", "the record points to the skill chain beside the ledger");
   assert.deepEqual(json.legend, Object.values(LEGEND));
 });
 
