@@ -59,10 +59,16 @@ type Values = Record<string, string | boolean | string[] | undefined>;
 
 const str = (values: Values, key: string) => (typeof values[key] === "string" ? (values[key] as string) : undefined);
 const list = (values: Values, key: string) => (Array.isArray(values[key]) ? (values[key] as string[]) : []);
-const address = (value: string, what: string): Address => {
-  if (!isAddress(value, { strict: false })) throw new Usage(`${what} must be an address: 0x and 40 hex characters.`);
-  return getAddress(value);
+const address = (value: string, flag: string): Address => {
+  if (!isAddress(value, { strict: false })) throw new Usage(`${flag} must be an address: 0x and 40 hex characters.`);
+  const checked = getAddress(value);
+  // Mixed case is an EIP-55 checksum, and one that does not match is most often a mistyped character.
+  const mixed = /[a-f]/.test(value.slice(2)) && /[A-F]/.test(value.slice(2));
+  if (mixed && value !== checked) throw new Usage(`${flag} ${value} fails its checksum, so a character may be mistyped. Check it against where you copied it; if every character is right, pass ${checked}.`);
+  return checked;
 };
+const PRICE = /^\d+(\.\d{1,6})?$/;
+const PRICE_RULE = 'Give the price in USDG with at most six decimals, such as "10" or "12.5".';
 
 /** Builds the client a command needs. The key is read here, from the environment or a keystore, and never printed. */
 async function clientFor(values: Values, { io, overrides }: Context, { needsWallet, prompt = true }: { needsWallet: boolean; prompt?: boolean }): Promise<ShippedAgents> {
@@ -141,18 +147,28 @@ function progressPrinter(io: Io, save: (hire: Hire) => void) {
 }
 
 /** Asks for what the flags left out, when a person is there to answer; otherwise says which flag is missing. */
-async function need<T>(io: Io, value: T | undefined, flag: string, question: string, parseAnswer: (answer: string) => T): Promise<T> {
-  if (value !== undefined) return value;
+async function need<T>(io: Io, value: string | undefined, flag: string, question: string, parseAnswer: (answer: string) => T): Promise<T> {
+  if (value !== undefined) {
+    // A flag is held to the same rule as an answer, and a value that breaks it is the flag to fix.
+    try {
+      return parseAnswer(value);
+    } catch (error) {
+      throw error instanceof Usage ? error : new Usage(`${flag}: ${(error as Error).message}`);
+    }
+  }
   if (!io.interactive) throw new Usage(`Pass ${flag}.`);
   return askUntil(io, question, parseAnswer);
 }
 
 const deadlineOf = (value: string) => {
+  let at: number;
   try {
-    return parseWhen(value);
+    at = parseWhen(value);
   } catch (error) {
     throw new Usage(`--deadline: ${(error as Error).message}`);
   }
+  if (at <= Date.now() / 1000) throw new Usage(`--deadline ${value} is ${time(at)}, which has passed. A job is due between one hour and fourteen days from now.`);
+  return at;
 };
 
 const brief = (text: string) => {
@@ -267,11 +283,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       title,
       brief: await need(io, values.brief, "--brief", "What will be delivered, and how can anyone tell it is done? ", brief),
       amount: await need(io, values.amount, "--amount", "Price in USDG, such as 10: ", (a) => {
-        if (!/^\d+(\.\d{1,6})?$/.test(a)) throw new Error('Give the price as a number of USDG, such as "10" or "12.5".');
+        if (!PRICE.test(a)) throw new Error(PRICE_RULE);
         return a;
       }),
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
-      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "The reviewer"))),
+      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
       ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
     } as QuoteInput;
   } else if (product === "run") {

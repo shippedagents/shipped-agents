@@ -104,6 +104,27 @@ test("a desk address that is wrong says what is wrong with it, where it came fro
   assert.equal(rpc.text(), "http://127.0.0.1:8641 answered 404 without a desk's explanation. Check that it is the address of a Shipped Agents desk.");
 });
 
+test("an address or an amount that is wrong is a flag to fix: exit 2, before anything is asked of the desk", async () => {
+  const reviewer = privateKeyToAccount(generatePrivateKey()).address;
+  const flipped = `0x${[...reviewer.slice(2)].map((c, i) => (i === reviewer.slice(2).search(/[a-fA-F]/) ? (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()) : c)).join("")}`;
+  const job = (flags: string[]) => ["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes", ...flags];
+  const cases: [string[], RegExp][] = [
+    [["--reviewer", "0x1234"], /^--reviewer must be an address: 0x and 40 hex characters\./],
+    [["--reviewer", flipped], new RegExp(`^--reviewer ${flipped} fails its checksum, so a character may be mistyped\\. Check it against where you copied it; if every character is right, pass ${reviewer}\\.`)],
+    [["--payee", "0xnot"], /^--payee must be an address/],
+    [["--amount", "0.0000001"], /^--amount: Give the price in USDG with at most six decimals, such as "10" or "12\.5"\./],
+    [["--deadline", "2026-01-01"], /^--deadline 2026-01-01 is 2026-01-01 23:59:59Z, which has passed\. A job is due between one hour and fourteen days from now\./],
+  ];
+  for (const [flags, said] of cases) {
+    let asked = 0;
+    const t = terminal(generatePrivateKey(), { fetch: (async (...args: Parameters<typeof fetch>) => (asked++, h.fetcher()(...args))) as typeof fetch });
+    assert.equal(await t.run(job(flags)), EXIT.usage, `${flags.join(" ")}: ${t.text()}`);
+    assert.match(t.text(), said, flags.join(" "));
+    assert.equal(asked, 0, `${flags.join(" ")}: the desk is asked nothing`);
+  }
+  assert.equal(await terminal(null).run(["agents", "--registry", flipped]), EXIT.usage, "every flag that takes an address checks it");
+});
+
 test("hire job with flags, then the reviewer reads, verifies and accepts the report", async () => {
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();
@@ -188,7 +209,7 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   const declined = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "n"] });
   assert.equal(await declined.run(["hire", "job"]), EXIT.declined, declined.text());
   assert.equal(declined.asked.length, 7, "five fields, one retry, one confirmation");
-  assert.match(declined.text(), /Give the price as a number of USDG/);
+  assert.match(declined.text(), /Give the price in USDG with at most six decimals/);
   assert.match(declined.text(), /Nothing was signed or paid/);
 
   const agreedKey = generatePrivateKey();
