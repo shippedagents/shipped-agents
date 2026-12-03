@@ -34,7 +34,7 @@ import { guard, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { DOMAIN, hostOf, PLANTED, serveFaulty, type Planted } from "./sweep/faulty.ts";
-import { recordOf, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
+import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
 
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 /** What every outbound request of the agent says it is: a plain client, naming no company. */
@@ -311,6 +311,7 @@ async function main() {
   }
   const table = summaryTable(records);
   writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
+  writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
   say(`\n${table}`);
 }
 

@@ -83,3 +83,17 @@ export function summaryTable(records: SweepRecord[]): string {
   const rows = records.map((r) => `| ${r.name} | ${r.model} | ${r.outcome}${r.planted?.fault ? (r.planted.found ? ", fault found" : ", fault missed") : ""} | ${r.steps} | ${r.costUsd.toFixed(2)} | ${(r.seconds / 60).toFixed(1)} | ${cell(r.stoppedAt)} |`);
   return [head, ...rows].join("\n");
 }
+
+/**
+ * Stuck points for a person to reproduce by hand: each run's stop, with the request that showed it, as a command to
+ * repeat. The last request that did not answer 2xx is the one; a run that stopped before any request gives none.
+ */
+export function stuckSample(records: SweepRecord[]): string {
+  const quote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
+  const rows = records.flatMap((r) => {
+    const shown = [...r.requests].reverse().find((q) => q.error !== null || (q.status !== null && (q.status < 200 || q.status >= 300)));
+    if (!r.stoppedAt || !shown) return [];
+    return [`## ${r.name} (${r.model})`, "", r.stoppedAt, "", "```sh", `curl -i -A ${quote("Mozilla/5.0 (compatible; agent-sweep/1.0)")} -X ${shown.method} ${quote(shown.url)}`, "```", "", `Expected: ${shown.status ?? shown.error}.`, ""];
+  });
+  return ["# Stuck points to reproduce by hand", "", ...rows].join("\n");
+}

@@ -7,7 +7,7 @@ import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { briefOf, certificates, halves, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
-import { recordOf, summaryTable, type Report } from "../ops/sweep/record.ts";
+import { recordOf, stuckSample, summaryTable, type Report } from "../ops/sweep/record.ts";
 import { freePort } from "./anvil.ts";
 
 let dir: string;
@@ -86,6 +86,10 @@ test("a run's outcome is read from its transcript: a paid call, a 402 it could n
   assert.deepEqual([stopped.outcome, stopped.requests[0]!.error, stopped.stoppedAt], ["stopped_before_402", "host_not_declared", "Stopped at the 402."]);
   assert.equal(recordOf({ ...base, report: null, taskState: "failed", taskError: "The run stopped." }).outcome, "no_report");
   assert.match(summaryTable([paid, waiting]), /^\| Product \| Model \| Outcome/);
+  const sample = stuckSample([paid, stopped]);
+  assert.match(sample, /curl -i -A 'Mozilla\/5\.0 \(compatible; agent-sweep\/1\.0\)' -X GET 'https:\/\/a\.example\/docs'/, "the stop is a command to repeat");
+  assert.match(sample, /Expected: host_not_declared\./);
+  assert.doesNotMatch(sample, /a\.example\/v1/, "a run that reached its paid call has no stop to repeat");
 });
 
 test("the halves are fixed and disjoint, the brief is one the desk takes, and a run's worst case bounds its cost", async () => {
