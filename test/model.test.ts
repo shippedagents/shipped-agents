@@ -8,7 +8,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { loopDriver, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { loopDriver, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { verifyLines } from "../src/lines.ts";
 import { usageOf, type RunState } from "../src/runs.ts";
 import { redactor } from "../src/secrets.ts";
 import type { Connector } from "../src/skills/connectors.ts";
@@ -133,6 +134,45 @@ test("a paused server turn is sent back as it is, with no new user message", asy
   await run.go();
   assert.equal(run.requests[1]!.messages.at(-1)!.role, "assistant");
   assert.equal(run.requests[1]!.messages.length, 2);
+});
+
+test("what the model read through its own fetch, search and code is in the record, cut where a body is cut, and the hash chain holds it", async () => {
+  const page = "Five sellers took x402 payments on Base last month. ".repeat(50);
+  const long = "x".repeat(READ_KEPT + 10);
+  const cite = { type: "web_search_result_location", url: "https://news.example/x402", title: "x402 sellers", cited_text: "Five sellers took x402 payments on Base", encrypted_index: "e" };
+  const run = setup([
+    {
+      content: [
+        { type: "server_tool_use", id: "f1", name: "web_fetch", input: { url: "https://news.example/x402" } },
+        { type: "web_fetch_tool_result", tool_use_id: "f1", content: { type: "web_fetch_result", url: "https://news.example/x402", retrieved_at: "2026-12-05T00:00:00Z", content: { type: "document", title: "x402 sellers", citations: null, source: { type: "text", media_type: "text/plain", data: page } } } },
+        { type: "server_tool_use", id: "f2", name: "web_fetch", input: { url: "https://news.example/long" } },
+        { type: "web_fetch_tool_result", tool_use_id: "f2", content: { type: "web_fetch_result", url: "https://news.example/long", retrieved_at: null, content: { type: "document", title: null, citations: null, source: { type: "text", media_type: "text/plain", data: long } } } },
+        { type: "server_tool_use", id: "s1", name: "web_search", input: { query: "x402 sellers" } },
+        { type: "web_search_tool_result", tool_use_id: "s1", content: [{ type: "web_search_result", url: "https://news.example/x402", title: "x402 sellers", page_age: "2 days", encrypted_content: "opaque" }] },
+        { type: "server_tool_use", id: "c1", name: "code_execution", input: { code: "print(len(page))" } },
+        { type: "code_execution_tool_result", tool_use_id: "c1", content: { type: "code_execution_result", stdout: "2650\n", stderr: "", return_code: 0, content: [] } },
+        { type: "text", text: "Five sellers took payments.", citations: [cite] },
+        use("d", "deliver", { summary: "done" }),
+      ],
+      stop_reason: "tool_use",
+    },
+  ] as never);
+  await run.go();
+  const lines = run.tx.lines();
+  const read = (name: string) => lines.filter((l) => l.type === "server_tool" && l.name === name).map((l) => (l as unknown as { output: Record<string, unknown> }).output);
+  const [fetched, cut] = read("web_fetch_tool_result");
+  // A fetch whose text the record dropped fails here: the page is kept as the model read it.
+  assert.deepEqual(fetched, { toolUseId: "f1", url: "https://news.example/x402", retrievedAt: "2026-12-05T00:00:00Z", title: "x402 sellers", mediaType: "text/plain", text: page });
+  assert.deepEqual([String(cut!.text).length, cut!.truncated, cut!.chars, cut!.sha256], [READ_KEPT, true, READ_KEPT + 10, createHash("sha256").update(long).digest("hex")]);
+  assert.deepEqual(read("web_search_tool_result")[0], { toolUseId: "s1", results: [{ url: "https://news.example/x402", title: "x402 sellers", pageAge: "2 days" }], text: "not kept: the API sends search results' text encrypted" });
+  assert.deepEqual(read("code_execution_tool_result")[0], { toolUseId: "c1", returnCode: 0, stdout: "2650\n", stderr: "" });
+  const said = lines.find((l) => l.type === "model") as unknown as { citations: unknown };
+  assert.deepEqual(said.citations, [{ url: "https://news.example/x402", title: "x402 sellers", citedText: "Five sellers took x402 payments on Base" }]);
+  // The report's transcript check covers what was read: change one word of the page and the chain breaks there.
+  assert.equal(verifyLines(lines), null);
+  const at = lines.findIndex((l) => l.type === "server_tool" && l.name === "web_fetch_tool_result");
+  const edited = lines.map((l, i) => (i === at ? { ...l, output: { ...(l as unknown as { output: object }).output, text: page.replace("Five", "Six") } } : l));
+  assert.equal(verifyLines(edited as never), at);
 });
 
 test("a restart between turns resumes from the checkpoint and replays the conversation byte for byte", async () => {
