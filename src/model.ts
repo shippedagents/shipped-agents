@@ -496,9 +496,12 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
 
     function logBlocks(message: BetaMessage, content: readonly BetaContentBlock[]) {
       for (const block of content) {
-        if (block.type === "text" && block.text.trim()) run.transcript.add({ type: "model", text: block.text, stop: message.stop_reason ?? "" });
+        if (block.type === "text" && block.text.trim()) {
+          const cited = citationsOf(block.citations);
+          run.transcript.add({ type: "model", text: block.text, stop: message.stop_reason ?? "", ...(cited.length ? { citations: cited } : {}) });
+        }
         if (block.type === "server_tool_use") run.transcript.add({ type: "server_tool", name: block.name, input: block.input, output: null });
-        if (block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result") run.transcript.add({ type: "server_tool", name: block.type, input: null, output: summarizeServerResult(block) });
+        if (READ_RESULTS.has(block.type)) run.transcript.add({ type: "server_tool", name: block.type, input: null, output: serverRead(block as ServerResult) });
         if (block.type === "compaction") run.transcript.add({ type: "server_tool", name: "compaction", input: null, output: { summarized: block.content !== null } });
         if (block.type === "fallback") run.transcript.add({ type: "server_tool", name: "fallback", input: null, output: { from: block.from, to: block.to } });
         if (block.type === "mcp_tool_listing") run.transcript.add({ type: "server_tool", name: "mcp_tool_listing", input: { server: block.mcp_server_name }, output: { tools: block.tools.map((t) => t.name) } });
@@ -522,12 +525,54 @@ export function claudeDriver(config: Config, client = new Anthropic({ apiKey: co
   return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt });
 }
 
-/** Search results and fetched pages are kept as their sources, not their full text, so a transcript stays readable. */
-function summarizeServerResult(block: { type: string; content?: unknown }) {
-  const content = block.content as unknown;
-  if (Array.isArray(content)) return content.map((r) => ({ url: (r as { url?: string }).url, title: (r as { title?: string }).title }));
-  if (content && typeof content === "object" && "url" in content) return { url: (content as { url: string }).url };
-  return content;
+/** As much of what the model read as `http_request` returns of a body. Past it the record keeps the length and hash. */
+export const READ_KEPT = 100_000;
+const READ_RESULTS = new Set(["web_fetch_tool_result", "web_search_tool_result", "code_execution_tool_result", "bash_code_execution_tool_result", "text_editor_code_execution_tool_result"]);
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+const kept = (text: string) => (text.length <= READ_KEPT ? { text } : { text: text.slice(0, READ_KEPT), truncated: true, chars: text.length, sha256: sha256(text) });
+
+interface ServerResult {
+  type: string;
+  tool_use_id: string;
+  content: unknown;
+}
+
+/**
+ * What the model read through its own server tools, as the record keeps it, so a report can be checked against it
+ * like any other step: a fetched page's text (a PDF as its base64 bytes) with its address and when it was fetched; a
+ * search's results by address, title and age, since the API sends their text to the model encrypted and the desk never
+ * sees it; and what code the model ran printed. Each is cut where `http_request` cuts a body, and says so, with the
+ * length and hash of the whole.
+ */
+export function serverRead(block: ServerResult): Record<string, unknown> {
+  const c = (block.content ?? {}) as Record<string, unknown>;
+  const at = { toolUseId: block.tool_use_id };
+  if (Array.isArray(block.content)) {
+    return { ...at, results: (block.content as { url?: string; title?: string; page_age?: string | null }[]).map((r) => ({ url: r.url, title: r.title, pageAge: r.page_age ?? null })), text: "not kept: the API sends search results' text encrypted" };
+  }
+  if (typeof c.error_code === "string") return { ...at, error: c.error_code };
+  if (c.type === "web_fetch_result") {
+    const doc = (c.content ?? {}) as { title?: string | null; source?: { type?: string; media_type?: string; data?: string } };
+    const source = doc.source ?? {};
+    return { ...at, url: c.url, retrievedAt: c.retrieved_at ?? null, title: doc.title ?? null, mediaType: source.media_type ?? null, ...(source.type === "base64" ? { encoding: "base64" } : {}), ...kept(String(source.data ?? "")) };
+  }
+  if (c.type === "code_execution_result" || c.type === "bash_code_execution_result") {
+    const stdout = kept(String(c.stdout ?? ""));
+    const stderr = kept(String(c.stderr ?? ""));
+    return { ...at, returnCode: c.return_code ?? null, stdout: stdout.text, ...(stdout.truncated ? { stdoutCut: { chars: stdout.chars, sha256: stdout.sha256 } } : {}), stderr: stderr.text, ...(stderr.truncated ? { stderrCut: { chars: stderr.chars, sha256: stderr.sha256 } } : {}) };
+  }
+  if (c.type === "text_editor_code_execution_view_result") return { ...at, fileType: c.file_type ?? null, ...kept(String(c.content ?? "")) };
+  // An encrypted code result, or a file the model wrote or edited: the record says what it was, as the API names it.
+  return { ...at, result: c.type ?? null, text: "not kept: the API sends no readable content for it" };
+}
+
+/** What a model's text cites, as the API passes it: the address, the title and the passage quoted. */
+function citationsOf(citations: readonly unknown[] | null | undefined): { url: string | null; title: string | null; citedText: string }[] {
+  return (citations ?? []).flatMap((c) => {
+    const cite = c as { url?: string; title?: string | null; document_title?: string | null; cited_text?: string };
+    return typeof cite.cited_text === "string" ? [{ url: cite.url ?? null, title: cite.title ?? cite.document_title ?? null, citedText: cite.cited_text }] : [];
+  });
 }
 
 export interface Step {

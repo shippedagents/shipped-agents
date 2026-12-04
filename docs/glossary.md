@@ -152,8 +152,10 @@ links to it.
   seat's fee in steps as its month runs, and refunds the wallet that paid when the work fails.
 - **Top-up.** Model use or spending paid in advance for a seat, over x402. It raises the month's allowance and is credit
   against the next bill.
-- **Transcript (work log).** The hash-chained record of a task: the brief, every tool call and its result, the end of
-  the run and the delivery. A report carries it, and its head is in the envelope.
+- **Transcript (work log).** The hash-chained record of a task: the brief, every tool call and its result, what the
+  model read through its own web fetch and code (cut at 100,000 characters, with the whole's length and hash), the
+  passages it cites, the addresses and titles its web searches returned (their text is not available to the desk), the
+  end of the run and the delivery. A report carries it, and its head is in the envelope.
 - **USDG.** The dollar stablecoin every hire is paid in, at `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168` on Robinhood
   Chain. 6 decimals.
 - **Withdraw.** Sending what the job registry holds for a wallet to that wallet, in one transaction from it:

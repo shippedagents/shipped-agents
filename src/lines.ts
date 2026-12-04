@@ -7,7 +7,8 @@ import { hashJson } from "@shippedcalls/sdk";
  */
 export type Step =
   | { type: "brief"; text: string }
-  | { type: "model"; text: string; stop: string }
+  /** What the model wrote, and the passages it cited from what it read, as the API passes them. */
+  | { type: "model"; text: string; stop: string; citations?: { url: string | null; title: string | null; citedText: string }[] }
   | { type: "tool_call"; id: string; name: string; input: unknown }
   | { type: "tool_result"; id: string; name: string; ok: boolean; output: unknown }
   | { type: "server_tool"; name: string; input: unknown; output: unknown }

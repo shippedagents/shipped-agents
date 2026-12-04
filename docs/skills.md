@@ -107,7 +107,7 @@ for it, so a long reference costs nothing until it is needed.
 | `notes_read`, `notes_write`, `notes_list` | A sealed notebook for the seat or the task. |
 | `skill_read` | Opens a skill's instructions or one of its files, in pages of 40,000 characters. `"catalog"` lists every listed product. |
 | `deliver` | Hands over the result, once. |
-| `web_search`, `web_fetch` | Public pages, for research. |
+| `web_search`, `web_fetch` | Public pages, for research. The task's record keeps what a fetch returned, cut at 100,000 characters, and a search's results by address and title: their text reaches the model encrypted and is not available to the desk. |
 | `email_send`, `email_reply`, `email_threads`, `email_read` | A seat's mail, on a desk that has mail. |
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |
 
