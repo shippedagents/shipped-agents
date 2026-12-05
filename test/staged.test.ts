@@ -48,11 +48,12 @@ async function pay(client: PrivateKeyAccount, q: Awaited<ReturnType<typeof seatQ
 }
 const stagedFiles = (quoteId: string) => (existsSync(join(d.config.dataDir, "staged", quoteId)) ? readdirSync(join(d.config.dataDir, "staged", quoteId)) : []);
 
-test("the terms name each skill of the client's own by its hash, and staging takes those files, sealed", async () => {
+test("the terms' private part names each skill of the client's own by its hash, and staging takes those files, sealed", async () => {
   const client = await d.client(20_000_000n);
   const notes = folder(client, "price-notes");
   const q = await seatQuote(client, [{ name: "price-notes", hash: notes.hash }]);
-  assert.deepEqual((q.terms as { uploads: unknown }).uploads, [{ name: "price-notes", hash: notes.hash }]);
+  assert.deepEqual((q.private as { uploads: unknown }).uploads, [{ name: "price-notes", hash: notes.hash }]);
+  assert.equal((q.terms as { uploads?: unknown }).uploads, undefined, "the public terms name none of them");
   const staged = await stage(q.quoteId, notes.bundle);
   assert.deepEqual([staged.status, staged.body], [201, { name: "price-notes", hash: notes.hash, state: "staged" }]);
   const [file] = stagedFiles(q.quoteId);
@@ -62,7 +63,7 @@ test("the terms name each skill of the client's own by its hash, and staging tak
   assert.ok(!sealed.includes(skillMd.slice(0, 40)) && !notes.bundle.files.some((f) => sealed.includes(f.content)), "the files are sealed on the desk");
   assert.equal((await d.request(`/v1/quotes/${q.quoteId}/skills`)).status, 404, "nothing staged is served back");
   const seatQuoteNoUploads = await seatQuote(client, []);
-  assert.equal((seatQuoteNoUploads.terms as { uploads?: unknown }).uploads, undefined, "a seat with none has terms as before");
+  assert.deepEqual((seatQuoteNoUploads.private as { uploads: unknown }).uploads, [], "a seat with none names none");
 });
 
 test("a staged skill is on disk, in a folder on disk, before the desk records it as staged", async (t) => {

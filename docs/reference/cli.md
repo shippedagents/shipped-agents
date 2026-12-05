@@ -176,7 +176,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
                         comes out of the price). Never this wallet: a rejection refunds it.
-  --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
+  --visibility <who>    parties, the default: you and your reviewer read the title, brief and report, which the
+                        desk holds. public: anyone with the link reads them. A council job is public.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
@@ -203,7 +204,8 @@ fails. Missing flags are asked for in a terminal.
   --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
                         terminal you confirm the quoted price instead.
-  --visibility <who>    public (the default for a run) or parties.
+  --visibility <who>    parties, the default: you read the docs address, brief and report, which the desk holds.
+                        public: anyone with the link reads them.
   --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
@@ -227,7 +229,8 @@ the unused part comes back to you. Then run the seat with npm run cli -- seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
-  --visibility <who>    parties (the default for a seat: only you read its reports) or public.
+  --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
+                        public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.

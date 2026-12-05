@@ -70,7 +70,7 @@ const addressOf = (value: unknown, check: string, what: string): Address => (typ
 const units = (value: unknown, check: string, what: string): bigint => (typeof value === "string" && /^\d{1,78}$/.test(value) ? BigInt(value) : fail(check, `${what} in the quote is not a whole number. Nothing was signed.`));
 
 /** Who reads the report when the request leaves it out, as the desk's rule states it. */
-export const defaultVisibility = (request: QuoteInput) => (request.product === "job" && request.reviewer === "council" ? "public" : request.product === "run" ? "public" : "parties");
+export const defaultVisibility = (request: QuoteInput) => (request.product === "job" && request.reviewer === "council" ? "public" : "parties");
 
 const usdg = (amount: bigint) => {
   const whole = amount / 1_000_000n;
@@ -85,6 +85,31 @@ export const usdgText = (amount: bigint) => usdg(amount).replace(/^\d+/, (whole)
 /** A unix time as every line the client writes gives it, such as 2026-12-04 01:36:01Z. */
 export const formatTime = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000Z", "Z").replace("T", " ");
 
+/** What the client wrote, as a quote holds it: in v2 terms' private part, in v1 terms themselves. */
+export interface Words {
+  title: string;
+  brief: string;
+  docsUrl: string | null;
+  uploads: { name: string; hash: string }[];
+}
+
+/** The title v2 terms show for each product; the one the client wrote is in the private part. */
+const PUBLIC_TITLES = { job: "Shipped Agents job", run: "Commissioned run", seat: "Monthly seat" } as const;
+
+/**
+ * The words of a quote's client. For v2 terms they come from the private part, which has to hash to the terms'
+ * `private`; a quote without it, whose part does not match, or whose public terms carry the client's words, is
+ * refused before anything is signed.
+ */
+export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
+  const terms = quote.terms;
+  if (terms.format === "shipped-agents/terms/v1") return { title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, uploads: terms.uploads ?? [] };
+  if ("brief" in terms || "docsUrl" in terms || "uploads" in terms || terms.title !== PUBLIC_TITLES[terms.product]) fail("terms", "The quote's public terms carry words that v2 terms keep private, so signing them would publish what you wrote. Nothing was signed; ask for a new quote.");
+  const part = quote.private ?? fail("terms", "The quote holds no private part, so the brief and title it was made for cannot be checked. Nothing was signed; ask for a new quote.");
+  if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads };
+}
+
 /**
  * Checks a quote against what was asked, the served terms and the desk's own published facts, and returns the
  * engagement to sign, built here from those checked values. Throws CheckFailed naming the first thing that differs,
@@ -97,13 +122,14 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (keccak256(stringToBytes(document)) !== quote.termsHash) fail("terms", "The terms the desk serves do not hash to the quote's termsHash. Nothing was signed; ask for a new quote.");
   if (canonical(JSON.parse(document)) !== canonical(terms)) fail("terms", "The terms the desk serves differ from the terms in the quote. Nothing was signed; ask for a new quote.");
   if (quote.termsURI !== `${facts.publicUrl}/v1/terms/${quote.termsHash}`) fail("terms", `The quote's termsURI is not on the desk's own address (${facts.publicUrl}). Nothing was signed.`);
-  if (terms.format !== "shipped-agents/terms/v1") fail("terms", `The terms are in a format this client does not know (${terms.format}). Update the client.`);
+  if (terms.format !== "shipped-agents/terms/v1" && terms.format !== "shipped-agents/terms/v2") fail("terms", `The terms are in a format this client does not know (${(terms as { format: string }).format}). Update the client.`);
+  const words = wordsOf(quote);
 
   if (terms.product !== request.product) fail("product", `You asked for a ${request.product} and the quote is for a ${terms.product}. Nothing was signed.`);
   const client = getAddress(request.client);
   if (!same(client, signer)) fail("client", `The quote names ${client} as the client, and the wallet signing is ${signer}. Sign with the client wallet.`);
   if (!same(terms.client, client)) fail("client", `The quote names ${terms.client} as the client, not ${client}. Nothing was signed.`);
-  if (terms.brief !== request.brief) fail("request", "The brief in the quote is not the brief you sent. Nothing was signed.");
+  if (words.brief !== request.brief) fail("request", "The brief in the quote is not the brief you sent. Nothing was signed.");
   const payees = (request.ownPayees ?? []).map((p) => getAddress(p)).sort();
   if (canonical([...terms.ownPayees].map((p) => getAddress(p)).sort()) !== canonical(payees)) fail("request", "The quote lists payees other than the ones you sent. Nothing was signed.");
   // A renewal carries its seat's figure, whatever the request named; anything else carries exactly the one asked for.
@@ -118,7 +144,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
 
   if (request.product === "job") {
     if (terms.payment !== "shipped-job") fail("payment", "A job is paid through a Shipped job, and this quote asks for another way. Nothing was signed.");
-    if (terms.title !== request.title) fail("request", "The title in the quote is not the title you sent. Nothing was signed.");
+    if (words.title !== request.title) fail("request", "The title in the quote is not the title you sent. Nothing was signed.");
     if (price !== usdgToUnits(request.amount, "amount")) fail("price", `You offered ${request.amount} USDG and the quote says ${usdg(price)} USDG. Nothing was signed.`);
     if (terms.deadline !== request.deadline) fail("request", "The deadline in the quote is not the one you sent. Nothing was signed.");
     const review = terms.review ?? fail("review", "The job quote names no reviewer. Nothing was signed.");
@@ -140,11 +166,11 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (published === undefined) fail("price", `The desk publishes no price for a ${request.product}. Nothing was signed.`);
     if (request.product === "run") {
       if (price !== BigInt(published!)) fail("price", `The quote's price (${usdg(price)} USDG) is not the desk's published price for a run. Nothing was signed.`);
-      if (terms.docsUrl !== request.docsUrl) fail("request", "The docs URL in the quote is not the one you sent. Nothing was signed.");
+      if (words.docsUrl !== request.docsUrl) fail("request", "The docs URL in the quote is not the one you sent. Nothing was signed.");
     } else {
       if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
       const own = (list: readonly { name: string; hash: string }[] | undefined) => canonical((list ?? []).map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })));
-      if (own((terms as { uploads?: { name: string; hash: string }[] }).uploads) !== own(request.uploads)) fail("request", "The skills of your own in the quote are not the ones you checked. Nothing was signed.");
+      if (own(words.uploads) !== own(request.uploads)) fail("request", "The skills of your own in the quote are not the ones you checked. Nothing was signed.");
       if (request.agentId !== undefined && terms.agentId !== request.agentId) fail("request", `You asked to renew seat ${request.agentId} and the quote is for seat ${terms.agentId}. Nothing was signed.`);
       const bill = (terms as { bill?: TermsBill | null }).bill ?? { fee: terms.price.amount, usage: null, total: terms.price.amount };
       if (units(bill.fee, "price", "The seat's fee") !== BigInt(published!)) fail("price", `The seat's monthly fee in the quote (${usdg(BigInt(bill.fee))} USDG) is not the desk's published price. Nothing was signed.`);

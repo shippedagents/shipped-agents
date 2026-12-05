@@ -8,7 +8,7 @@ import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
-import { formatUsdg, usdgText, type QuoteInput } from "../client/checks.ts";
+import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 
@@ -337,7 +337,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.wait) task = await client.waitFor(task.id, { ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}), onProgress: (p) => p.step === "state" && io.err(p.detail) });
   if (values.json) json(io, { hire: result.hire, task });
   else {
-    io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${usdgText(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
+    io.out(`\n${wordsOf(result.hire.quote).title}: agent ${task.agentId}, ${usdgText(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
     if (result.hire.funded && funding) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
     printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
   }
@@ -730,7 +730,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
                         comes out of the price). Never this wallet: a rejection refunds it.
-  --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
+  --visibility <who>    parties, the default: you and your reviewer read the title, brief and report, which the
+                        desk holds. public: anyone with the link reads them. A council job is public.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
@@ -756,7 +757,8 @@ fails. Missing flags are asked for in a terminal.
   --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
                         terminal you confirm the quoted price instead.
-  --visibility <who>    public (the default for a run) or parties.
+  --visibility <who>    parties, the default: you read the docs address, brief and report, which the desk holds.
+                        public: anyone with the link reads them.
   --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
@@ -779,7 +781,8 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
-  --visibility <who>    parties (the default for a seat: only you read its reports) or public.
+  --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
+                        public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.

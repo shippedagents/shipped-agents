@@ -18,7 +18,7 @@ import { envelopeOf } from "./envelope.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
-import { messageFromJson, type Terms } from "./quote.ts";
+import { messageFromJson, publicTermsOf, type PrivateTerms } from "./quote.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
@@ -32,7 +32,7 @@ import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { mountStaged, type StagedSkills } from "./skills/staged.ts";
 import { HttpError } from "./skills/signed.ts";
-import { IllegalMove, type Store, type TaskRow } from "./store.ts";
+import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
 import { networkOf, resourceServer } from "./x402.ts";
 
@@ -348,11 +348,11 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.
-  app.get("/v1/quotes/:id", (c) => {
+  app.get("/v1/quotes/:id", async (c) => {
     const row = store.quotes.get(quoteId(c));
     if (!row) throw new DeskError(404, "unknown_quote", "No quote has that id. Ask for a quote first.");
     const message = messageFromJson(row.message);
-    const quote = quoteView({ terms: JSON.parse(row.terms) as Terms, document: row.terms, termsHash: row.terms_hash as `0x${string}`, termsURI: `${config.publicUrl}/v1/terms/${row.terms_hash}`, message, typedData: engagementTypedData(config.chainId, desk.registry, message) }, config);
+    const quote = quoteView({ terms: publicTermsOf(row), private: await privateFor(c, row), termsHash: row.terms_hash as `0x${string}`, termsURI: `${config.publicUrl}/v1/terms/${row.terms_hash}`, typedData: engagementTypedData(config.chainId, desk.registry, message) }, config);
     const task = store.tasks.forQuote(row.id);
     const status = row.status === "open" && row.expires_at < now() ? "expired" : row.status;
     return c.json({ quote, status, task: task ? taskView(task, sources) : null });
@@ -363,6 +363,19 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const row = HASH.test(hash) ? store.quotes.byTermsHash(hash) : undefined;
     if (!row) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
     return c.body(row.terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+  });
+
+  // What the client of v2 terms wrote: to anyone when the hire is public, else to the client and the reviewer.
+  app.get("/v1/terms/:hash/private", async (c) => {
+    const hash = c.req.param("hash");
+    const row = HASH.test(hash) ? store.quotes.byTermsHash(hash) : undefined;
+    if (!row) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
+    if (!row.private) return c.json({ error: "not_found", detail: `These terms keep nothing private: every field is at ${config.publicUrl}/v1/terms/${row.terms_hash}.` }, 404);
+    const part = await privateFor(c, row);
+    const task = store.tasks.forQuote(row.id);
+    if (!part && task) throw new DeskError(401, "signature_required", `Only the client and the reviewer can read what these terms keep private. Send a read proof for task ${task.id}, as for its report.`);
+    if (!part) throw new DeskError(403, "not_a_party", "Only the client and the reviewer can read what these terms keep private. The wallet that asked for the quote has it in the quote's answer.");
+    return c.json(part, 200, { "cache-control": publicTermsOf(row).visibility === "public" ? "public, max-age=31536000, immutable" : "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   });
 
   app.post("/v1/quotes/:id/accept", async (c) => {
@@ -381,10 +394,26 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.get("/v1/tasks/:id", (c) => c.json(taskView(taskOf(c), sources)));
 
+  // Shipped's council as reviewer is no wallet that signs a read proof: it reads a parties hire with its member keys,
+  // which this list gains when the council's reading lands.
   const partiesOf = (task: TaskRow): Address[] => {
     const reviewer = desk.termsOf(task).review?.reviewer;
     return [getAddress(task.client), ...(reviewer && reviewer !== "council" ? [getAddress(reviewer)] : [])];
   };
+
+  /**
+   * The private part of v2 terms for this request: to anyone when the hire is public, and otherwise to a party of the
+   * task the quote became, on a read proof. Null for v1 terms, and when the request carries no proof.
+   */
+  async function privateFor(c: Context, row: QuoteRow): Promise<PrivateTerms | null> {
+    if (!row.private) return null;
+    const part = JSON.parse(row.private) as PrivateTerms;
+    if (publicTermsOf(row).visibility === "public") return part;
+    const task = store.tasks.forQuote(row.id);
+    if (!task || !c.req.header("x-wallet")) return null;
+    await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), what: "what this hire's terms keep private" });
+    return part;
+  }
 
   /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
   async function forParties(c: Context, task: TaskRow, body: string) {

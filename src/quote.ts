@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "viem";
+import { randomBytes, randomUUID } from "node:crypto";
+import { getAddress, keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
@@ -86,8 +86,19 @@ export const quoteRequest = z.discriminatedUnion("product", [
 
 export type QuoteRequest = z.infer<typeof quoteRequest>;
 
+/** Terms quoted before the client's words were kept private: every field is in the served document. */
+export const TERMS_V1 = "shipped-agents/terms/v1";
+/** Terms whose client-written fields are in a private part the document commits to by hash (`private`). */
+export const TERMS_V2 = "shipped-agents/terms/v2";
+
+/**
+ * A hire's terms as the desk works from them. For v2 terms, the title, brief, docs address and a seat's own skills
+ * come from the private part; the served document (`PublicTerms`) carries the product's own title and the part's hash.
+ */
 export interface Terms {
-  format: "shipped-agents/terms/v1";
+  format: typeof TERMS_V1 | typeof TERMS_V2;
+  /** v2: keccak256 of the private part, as canonical JSON. */
+  private?: Hash;
   quoteId: string;
   product: Product;
   provider: Address;
@@ -130,6 +141,49 @@ export interface Terms {
   validUntil: number;
 }
 
+/** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+
+/**
+ * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
+ * a run starts from (and so the site it may call), and a seat's own skills by name and hash. The salt keeps anyone from
+ * finding the words by hashing guesses.
+ */
+export interface PrivateTerms {
+  format: "shipped-agents/terms-private/v1";
+  salt: Hex;
+  title: string;
+  brief: string;
+  docsUrl: string | null;
+  uploads: { name: string; hash: string }[];
+}
+
+/** A v2 quote's public title: its product's, never the client's words. */
+export const PUBLIC_TITLE: Record<Product, string> = { job: "Shipped Agents job", run: "Commissioned run", seat: "Monthly seat" };
+
+/** The hash v2 terms carry of their private part. */
+export const privateHash = (part: PrivateTerms): Hash => keccak256(stringToBytes(canonical(part)));
+
+/** A quote row's terms as the desk works from them: the served document, with a v2 quote's private part put back. */
+export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
+  const served = JSON.parse(row.terms) as Terms;
+  if (!row.private) return served;
+  const part = JSON.parse(row.private) as PrivateTerms;
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}) };
+}
+
+/** The served document of a quote row, which anyone may read. */
+export const publicTermsOf = (row: Pick<QuoteRow, "terms">) => JSON.parse(row.terms) as PublicTerms;
+
+/**
+ * What a job holds on Shipped's registry, which anyone reads: for v2 terms the product's title and the engagement with
+ * its terms' address, never the client's words. The registry appends the amounts tag to the brief.
+ */
+export function onChainJob(terms: { format: Terms["format"]; title: string; brief?: string }, engagementId: string | bigint, termsURI: string) {
+  if (terms.format === TERMS_V2) return { title: PUBLIC_TITLE.job, brief: `Shipped Agents engagement ${engagementId}. Terms: ${termsURI}` };
+  return { title: terms.title, brief: `${terms.brief}${jobSuffix(engagementId, termsURI)}` };
+}
+
 /** A catalog skill as a quote names it: the product, its catalog version, the skill's own version and its hash. */
 export interface CatalogPin {
   id: string;
@@ -148,7 +202,10 @@ export interface SeatTerms {
 }
 
 export interface Quote {
-  terms: Terms;
+  /** The terms as served and signed over. */
+  terms: PublicTerms;
+  /** What the client wrote, for whoever asked for the quote. */
+  private: PrivateTerms;
   /** A seat's bill, itemised, for its holder only: the terms are public and carry the totals. */
   bill: Bill | null;
   /** The terms document exactly as served at `termsURI`; `termsHash` is its keccak256. */
@@ -187,12 +244,13 @@ function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: nu
   }
 }
 
+/** Every product's brief and report stay with the parties unless the client makes them public. */
 export function visibilityOf(request: QuoteRequest): Visibility {
   if (request.product === "job" && request.reviewer === "council") {
     if (request.visibility === "parties") throw new QuoteError("council_reads_public", "Shipped's council reads the report without signing in, so a job it reviews has a public report. To keep the report to you and your reviewer, name a reviewer wallet instead.");
     return "public";
   }
-  return request.visibility ?? (request.product === "run" ? "public" : "parties");
+  return request.visibility ?? "parties";
 }
 
 export function priceOf(request: QuoteRequest, config: Config): bigint {
@@ -239,8 +297,18 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
 
   const quoteId = randomUUID();
   const bond = (price * BigInt(config.workerBondBps)) / 10_000n;
-  const terms: Terms = {
-    format: "shipped-agents/terms/v1",
+  const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
+  const part: PrivateTerms = {
+    format: "shipped-agents/terms-private/v1",
+    salt: toHex(randomBytes(32)),
+    title: request.product === "job" ? request.title : request.product === "run" ? `Commissioned run of ${new URL(request.docsUrl).host}` : ctx.seat?.renews ? "Monthly seat, renewed" : "Monthly seat",
+    brief: request.brief,
+    docsUrl: request.product === "run" ? request.docsUrl : null,
+    uploads,
+  };
+  const terms: PublicTerms = {
+    format: TERMS_V2,
+    private: privateHash(part),
     quoteId,
     product: request.product,
     provider: ctx.provider,
@@ -249,9 +317,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     client: request.client,
     price: { amount: price.toString(), asset: caip10(USDG, config.chainId), symbol: "USDG", decimals: 6 },
     payment: request.product === "job" ? "shipped-job" : "x402",
-    title: request.product === "job" ? request.title : request.product === "run" ? `Commissioned run of ${new URL(request.docsUrl).host}` : ctx.seat?.renews ? "Monthly seat, renewed" : "Monthly seat",
-    brief: request.brief,
-    docsUrl: request.product === "run" ? request.docsUrl : null,
+    title: PUBLIC_TITLE[request.product],
     skills: request.product === "run" ? [] : request.skills,
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
@@ -260,7 +326,6 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
-    ...(request.product === "seat" && request.uploads.length ? { uploads: request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) } : {}),
     ...(figure ? { figure: { seed: figure.seed, version: figure.version } } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
@@ -272,7 +337,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     // Refuse here anything Shipped's registry would refuse, before the engagement goes on chain.
     try {
       jobTerms(
-        { title: terms.title, brief: `${terms.brief}${jobSuffix(2n ** 64n, termsURI)}`, client: terms.client, amount: price, deadline: terms.deadline!, reviewer: terms.review.reviewer, reviewWindow: terms.review.window, reviewerFee: BigInt(terms.review.reviewerFee), workerBond: BigInt(terms.review.workerBond) },
+        { ...onChainJob(terms, 2n ** 64n, termsURI), client: terms.client, amount: price, deadline: terms.deadline!, reviewer: terms.review.reviewer, reviewWindow: terms.review.window, reviewerFee: BigInt(terms.review.reviewerFee), workerBond: BigInt(terms.review.workerBond) },
         { worker: ctx.agentWallet, now },
       );
     } catch (error) {
@@ -290,7 +355,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     nonce: freshNonce(),
     deadline: BigInt(terms.validUntil),
   };
-  return { terms, bill, document, termsHash, termsURI, message, typedData: engagementTypedData(config.chainId, ctx.registry, message) };
+  return { terms, private: part, bill, document, termsHash, termsURI, message, typedData: engagementTypedData(config.chainId, ctx.registry, message) };
 }
 
 /** A seat month's bill, itemised, from its quote: the terms carry only the totals. */

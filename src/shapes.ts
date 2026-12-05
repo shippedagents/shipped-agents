@@ -31,8 +31,7 @@ const usageBillSchema = z.strictObject({
 
 export const billSchema = z.strictObject({ fee: units, usage: nullable(z.strictObject({ due: units })).describe("For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."), total: units }).describe("A seat's price: the month's fee and the usage it bills.");
 
-export const termsSchema = z.strictObject({
-  format: z.literal("shipped-agents/terms/v1"),
+const termsFields = {
   quoteId: text,
   product: z.enum(["job", "run", "seat"]),
   provider: text,
@@ -41,9 +40,6 @@ export const termsSchema = z.strictObject({
   client: text,
   price: z.strictObject({ amount: units, asset: text, symbol: z.literal("USDG"), decimals: z.literal(6) }),
   payment: z.enum(["shipped-job", "x402"]),
-  title: text,
-  brief: text,
-  docsUrl: nullable(text),
   skills: z.array(text),
   catalog: z
     .array(z.strictObject({ id: text, version: z.number().int(), skillVersion: text, hash: text }))
@@ -64,17 +60,47 @@ export const termsSchema = z.strictObject({
   ownPayees: z.array(text),
   bill: nullable(billSchema).optional(),
   renews: nullable(text).optional().describe("For a renewal: the engagement of the seat month it continues."),
-  uploads: z.array(z.strictObject({ name: text, hash: text })).optional().describe("A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded."),
   figure: z.strictObject({ seed: text, version: z.number().int() }).optional().describe("The picture of the order as the client's build drew it: the draft's id that seeds it and the version of the picture the order is pinned to. The web app draws the same picture from these on the task page."),
   issuedAt: z.number().int(),
   validUntil: z.number().int(),
-});
+};
+
+const termsV1Schema = z.strictObject({
+  format: z.literal("shipped-agents/terms/v1"),
+  title: text,
+  brief: text,
+  docsUrl: nullable(text),
+  uploads: z.array(z.strictObject({ name: text, hash: text })).optional().describe("A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded."),
+  ...termsFields,
+}).describe("Terms quoted before the client's words were kept private, every field in the served document.");
+
+const termsV2Schema = z.strictObject({
+  format: z.literal("shipped-agents/terms/v2"),
+  private: text.describe("keccak256 of the private part's canonical JSON: the title, brief, docs address and a seat's own skills the client wrote, which the terms commit to without holding them."),
+  title: text.describe("The product's own title: Shipped Agents job, Commissioned run or Monthly seat."),
+  ...termsFields,
+}).describe("Terms that keep the client's words in a private part, committed to by hash.");
+
+export const termsSchema = z.discriminatedUnion("format", [termsV1Schema, termsV2Schema]);
+
+export const privateTermsSchema = z
+  .strictObject({
+    format: z.literal("shipped-agents/terms-private/v1"),
+    salt: text.describe("32 random bytes, so nobody can find the words by hashing guesses."),
+    title: text,
+    brief: text,
+    docsUrl: nullable(text),
+    uploads: z.array(z.strictObject({ name: text, hash: text })),
+  })
+  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address and a seat's own skills. Its keccak256, as canonical JSON, is the terms' private.");
+
 
 const typedDataSchema = z.object({ domain: z.record(text, z.unknown()), types: z.record(text, z.unknown()), primaryType: z.literal("Engagement"), message: z.record(text, text) }).describe("EIP-712 typed data for the client wallet to sign, with integers as decimal strings.");
 
 export const quoteViewSchema = z.strictObject({
   quoteId: text,
   terms: termsSchema,
+  private: nullable(privateTermsSchema).describe("The private part of v2 terms. A quote's answer holds it for whoever asked; a later read holds it for the client and the reviewer on a read proof, or for anyone when the hire is public, and null otherwise or for v1 terms."),
   termsHash: text,
   termsURI: text,
   typedData: typedDataSchema,

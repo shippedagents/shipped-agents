@@ -77,7 +77,7 @@ With `product` "seat":
 
 Answers:
 
-- `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `termsHash`, `termsURI`, `typedData`, `next`.
+- `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `private`, `termsHash`, `termsURI`, `typedData`, `next`.
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
@@ -154,7 +154,7 @@ Answers:
 
 ### `GET /v1/quotes/{id}`
 
-A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.
+A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart. Its private part is null unless the hire is public, or the request carries the client's or the reviewer's read proof for that task in X-Wallet headers.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -163,14 +163,17 @@ A quote as it was issued, where it stands, and the task it became, for picking u
 Answers:
 
 - `200` The quote. Fields: `quote`, `status`, `task`.
+- `400` The read proof is malformed.
+- `401` The read proof is stale or not the wallet's signature.
+- `403` The read proof is not the client's or the reviewer's.
 - `404` No quote has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` The desk is restarting. Try again in a few seconds.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
 
 ### `GET /v1/terms/{hash}`
 
-A quote's terms, byte for byte as hashed into its engagement.
+A quote's terms, byte for byte as hashed into its engagement. v2 terms hold only a hash of what the client wrote.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -178,11 +181,34 @@ A quote's terms, byte for byte as hashed into its engagement.
 
 Answers:
 
-- `200` The terms document. Fields: `format`, `quoteId`, `product`, `provider`, `agentId`, `agentWallet`, `client`, `price`, `payment`, `title`, `brief`, `docsUrl`, `skills`, `catalog`, `deadline`, `seatDays`, `review`, `visibility`, `ownPayees`, `bill`, `renews`, `uploads`, `figure`, `issuedAt`, `validUntil`.
+- `200` The terms document.
 - `404` No terms have that hash.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/terms/{hash}/private`
+
+What the client of v2 terms wrote: to anyone when the hire is public, and otherwise to the client and the reviewer on a read proof for the task the quote became, in X-Wallet headers.
+
+Signed: **wallet**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `hash` | path | string | yes |
+| `X-Wallet` | header | string | no |
+| `X-Wallet-At` | header | string | no |
+
+Answers:
+
+- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`.
+- `400` The read proof is malformed.
+- `401` Sign the read request for the task.
+- `403` Only the client and the reviewer read it; before the hire is recorded, only the wallet that asked for the quote has it.
+- `404` No terms have that hash, or they are v1 terms, which keep nothing private.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
 
 ### `POST /v1/quotes/{id}/accept`
 

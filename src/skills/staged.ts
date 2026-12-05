@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { DeskError } from "../errors.ts";
-import type { Terms } from "../quote.ts";
+import { termsOf as termsOfRow, type Terms } from "../quote.ts";
 import { syncDir, writeAtomic, type Sealer } from "../seal.ts";
 import type { HoldingRow, Store } from "../store.ts";
 import { checkSkill, fromBundle, type Problem } from "./check.ts";
@@ -56,7 +56,7 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
 
   const termsOf = (quoteId: string) => {
     const row = store.quotes.get(quoteId);
-    return row ? { row, terms: JSON.parse(row.terms) as Terms } : null;
+    return row ? { row, terms: termsOfRow(row) } : null;
   };
   /** The quote lapsed unpaid, or was paid and its seat never opened: what was staged for it is no longer wanted. */
   const lapsed = (quoteId: string) => {

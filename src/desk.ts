@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
-import { CallsError, hashJson, jobMilestone } from "@shippedcalls/sdk";
+import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
 import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
@@ -16,7 +16,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
-import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, messageFromJson, messageToJson, onChainJob, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
@@ -110,7 +110,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
-  const termsOf = (task: TaskRow) => JSON.parse(store.quotes.get(baseOf(task).quote_id)!.terms) as Terms;
+  const termsOf = (task: TaskRow) => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const busy = new Set<string>();
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
 
@@ -237,7 +237,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const q = buildQuote(request, { config, provider, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
-      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, expires_at: q.terms.validUntil });
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
@@ -251,7 +251,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const last = h ? store.seats.periods(h.id).at(-1) : undefined;
     const task = last ? store.tasks.get(last.task_id) : undefined;
     const row = task ? store.quotes.get(task.quote_id) : undefined;
-    return row ? ((JSON.parse(row.terms) as Terms).figure ?? null) : null;
+    return row ? (termsOfRow(row).figure ?? null) : null;
   }
 
   /**
@@ -274,7 +274,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
     refuseWallet(message.client, "client", route);
     admit(message.client);
-    stillOffered(JSON.parse(row.terms) as Terms);
+    stillOffered(termsOfRow(row));
     return { row, message, prior: null };
   }
 
@@ -327,8 +327,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    */
   function jobGas(terms: Terms, quote: QuoteRow, engagementId: string | null, open: boolean) {
     if (open) return JOB_GAS;
-    const milestone = jobMilestone(`${terms.brief}${jobSuffix(engagementId ?? "9".repeat(20), termsURI(quote))}`, BigInt(terms.price.amount), BigInt(terms.review!.workerBond));
-    return JOB_GAS + openGas(Buffer.byteLength(terms.title) + Buffer.byteLength(milestone));
+    const job = onChainJob(terms, engagementId ?? "9".repeat(20), termsURI(quote));
+    const milestone = jobMilestone(job.brief, BigInt(terms.price.amount), BigInt(terms.review!.workerBond));
+    return JOB_GAS + openGas(Buffer.byteLength(job.title) + Buffer.byteLength(milestone));
   }
 
   /**
@@ -391,7 +392,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const { row, prior } = await signedQuote(quoteId, signature, "accept");
     if (prior) return prior;
     const agent = usable(row.agent_id);
-    const terms = JSON.parse(row.terms) as Terms;
+    const terms = termsOfRow(row);
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
     const [held, wallet] = await Promise.all([balances(agent, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
@@ -464,11 +465,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const names = one ? unsent[0] : `${unsent.slice(0, -1).join(", ")} and ${unsent.at(-1)}`;
       throw new DeskError(409, "skills_not_staged", `The desk has not received the files of your ${one ? "skill" : "skills"} ${names}, which this seat's terms name. Nothing was charged. Send ${one ? "its" : "their"} files, then pay again.`);
     }
-    await screened(JSON.parse(row.terms) as Terms);
+    await screened(termsOfRow(row));
     return null;
   }
 
-  const renewal = (row: QuoteRow) => row.product === "seat" && Boolean((JSON.parse(row.terms) as Terms).renews);
+  const renewal = (row: QuoteRow) => row.product === "seat" && Boolean(termsOfRow(row).renews);
 
   /**
    * Runs and seats are paid over x402. This runs once the payment is verified and before it settles: it takes the
@@ -626,10 +627,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   async function ensureJob(task: TaskRow) {
     if (task.job_id) return;
     const quote = store.quotes.get(task.quote_id)!;
-    const terms = JSON.parse(quote.terms) as Terms;
+    const terms = termsOfRow(quote);
     const agent = pool.get(task.agent_id)!;
     const book = books(agent.id);
-    const brief = `${terms.brief}${jobSuffix(task.engagement_id!, termsURI(quote))}`;
+    const { title, brief } = onChainJob(terms, task.engagement_id!, termsURI(quote));
     const bond = BigInt(terms.review!.workerBond);
     if (task.intent_block !== null) {
       const found = await findJob(agent, jobMilestone(brief, BigInt(terms.price.amount), bond), BigInt(task.intent_block));
@@ -664,7 +665,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     let opened;
     try {
       opened = await sends("job", task, () => agent.shipped.jobs.open({
-        title: terms.title,
+        title,
         brief,
         client: task.client,
         amount: BigInt(terms.price.amount),

@@ -272,7 +272,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const report = JSON.parse(app.store.tasks.get(taskId)!.report!) as { deliverable: { heading: string; payments: unknown[] } };
       assert.ok(report.deliverable.heading.startsWith(`Commissioned by ${client.address}`));
       assert.deepEqual(report.deliverable.payments, [], "the 50 USDG payment was refused by the cap before it was authorized");
-      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 200, "a run's report is public");
+      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 200, "a public run's report is anyone's to read");
       await until(async () => {
         await app.till.push();
         return (await movesOf(taskId)).payment.state === "released";
@@ -1795,7 +1795,8 @@ const movesOf = async (taskId: string) => {
   return { payment, moves };
 };
 
-const run = (client: Address, brief = "Sign up and make a first paid call using only the public docs.") => ({ product: "run", client, docsUrl: "https://docs.example.com/start", brief });
+// Public, so the scenarios read its report without a read proof; a run is its client's alone by default.
+const run = (client: Address, brief = "Sign up and make a first paid call using only the public docs.") => ({ product: "run", client, docsUrl: "https://docs.example.com/start", brief, visibility: "public" });
 // Three days away by default: the desk takes a job only if the agent's other accepted work leaves time to start it.
 const job = (client: Address, reviewer: Address, { brief = "Collect the dataset and summarize it in one page.", seconds = 3 * 86_400, amount = "10" } = {}) => ({ product: "job", client, title: "Rehearsal job", brief, amount, deadline: nowS() + seconds, reviewer });
 type Accepted = { task: { id: string; engagementId: string }; fund: { jobId: string; agreement: { amount: string; reviewers: string[]; worker: string; notAfter: number; maxReviewerFee: string; minWorkerBond: string; bondAfterFunding?: boolean; silenceReturnsBond?: boolean } } };

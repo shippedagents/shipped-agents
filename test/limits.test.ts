@@ -262,22 +262,19 @@ test("an agent takes a job only with the gas for everything the job can need of 
   }
 });
 
-test("the gas an agent holds for opening a job is reckoned from the job's own brief: a long one needs more than a short one", async () => {
+test("the gas an agent holds for opening a job is reckoned from what the job holds on chain, which leaves a private brief off", async () => {
   assert.ok(openGas(1_950) >= (1_779_782n * 5n) / 4n, "the longest brief measured on a fork, with the quarter a send adds");
   assert.ok(openGas(266) < 700_000n, "and a short one reserves little more than it takes");
   const fee = await gasFee(createPublicClient({ transport: http(d.w.url) }));
-  // Enough for a job whose title and milestone take 800 bytes: a short brief's, not a 1,500-character one's.
+  // Enough for a job whose title and milestone take 800 bytes, far short of what a 1,500-character brief would take.
   await setEth((JOB_GAS + openGas(800)) * fee);
   try {
     const client = await d.client(20_000_000n);
     const reviewer = (await d.client()).address;
     const long = await d.quote({ ...job(client.address, reviewer), brief: "List the five largest x402 sellers on Base with sources. ".repeat(26).slice(0, 1_500) }, "198.51.100.163");
-    const refused = await d.post(`/v1/quotes/${long.quoteId}/accept`, { signature: await d.sign(client, long) }, {}, "198.51.100.163");
-    assert.equal(refused.status, 503, "a 1,500-character brief takes about 2.1M gas to open, with the quarter a send adds");
-    const short = await d.quote(job(client.address, reviewer), "198.51.100.164");
-    const taken = await d.post(`/v1/quotes/${short.quoteId}/accept`, { signature: await d.sign(client, short) }, {}, "198.51.100.164");
-    assert.ok(taken.status < 300, await taken.clone().text());
-    const task = d.store.tasks.forQuote(short.quoteId)!;
+    const taken = await d.post(`/v1/quotes/${long.quoteId}/accept`, { signature: await d.sign(client, long) }, {}, "198.51.100.163");
+    assert.ok(taken.status < 300, `the job opens with its engagement line, not its 1,500-character brief: ${await taken.clone().text()}`);
+    const task = d.store.tasks.forQuote(long.quoteId)!;
     await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
     d.store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded" });
   } finally {

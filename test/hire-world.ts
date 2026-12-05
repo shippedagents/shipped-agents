@@ -7,6 +7,8 @@ import { CallsError, canonical, DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { envelopeOf, type Deliverable } from "../src/envelope.ts";
+import { termsOf } from "../src/quote.ts";
+import type { QuoteRow } from "../src/store.ts";
 import { transcript } from "../src/transcript.ts";
 import { deskWorld, type DeskWorld, type Jobs } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
@@ -36,11 +38,17 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
   const agentId = await d.addAgent("pool", agent);
   await d.mint(agent.address, 50_000_000n);
   const opened: unknown[] = [];
+  // The job on chain carries the product's title; the one its client wrote is the desk's, found by the engagement.
+  const titleOf = (input: { title: string; brief: string }) => {
+    const engagement = /^Shipped Agents engagement (\d+)\./.exec(input.brief)?.[1];
+    const row = engagement ? (d.store.db.prepare("select q.terms, q.private from tasks t join quotes q on q.id = t.quote_id where t.engagement_id = ?").get(engagement) as Pick<QuoteRow, "terms" | "private"> | undefined) : undefined;
+    return row ? termsOf(row).title : input.title;
+  };
   let funded = false;
   let bonded = false;
   const jobs: Jobs = {
     open: async (input: never) => {
-      if ((input as { title: string }).title.includes("(refused at opening)")) throw new CallsError("The deadline has to be at least ten minutes away and within three years.", "InvalidDeadline");
+      if (titleOf(input as { title: string; brief: string }).includes("(refused at opening)")) throw new CallsError("The deadline has to be at least ten minutes away and within three years.", "InvalidDeadline");
       opened.push(input);
       return { id: String(100 + opened.length), tx: { hash: `0x${String(opened.length).padStart(64, "0")}` } };
     },
@@ -70,7 +78,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
   async function deliver(taskId: string, { payments = [] as Payment[], body = "# Result\n\nThe work, in full." } = {}) {
     const task = d.store.tasks.get(taskId)!;
     const quote = d.store.quotes.get(task.quote_id)!;
-    const terms = JSON.parse(quote.terms) as { agentWallet: string; brief: string };
+    const terms = termsOf(quote);
     const tx = transcript(join(dir, `${taskId}.jsonl`));
     tx.add({ type: "brief", text: terms.brief });
     tx.add({ type: "model", text: "Working through the brief.", stop: "tool_use" });

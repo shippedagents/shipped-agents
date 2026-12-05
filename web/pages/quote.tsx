@@ -7,13 +7,14 @@ import { href } from "../routes.ts";
 import { Label, Stamp } from "../ui.tsx";
 import { keepDraft } from "./console.tsx";
 import { HireFlowBody, productWord, termsFields, useHireFlow } from "./hire-flow.tsx";
+import { shown } from "../types.ts";
 
 export { termsFields } from "./hire-flow.tsx";
 
 export function QuotePage({ quoteId }: { quoteId: string }) {
   const { saved } = useApp();
   const [hire] = useState<Hire | null>(() => saved.hire(quoteId));
-  usePage(hire ? `Quote for ${hire.quote.terms.title}` : "Quote");
+  usePage(hire ? `Quote for ${shown(hire.quote.terms, hire.quote.private).title}` : "Quote");
 
   if (!hire) {
     return (
@@ -38,7 +39,7 @@ function Quote({ saved: initial }: { saved: Hire }) {
   const flow = useHireFlow(initial);
   const { hire, phase, left, resuming } = flow;
   const { quote } = hire;
-  const terms = quote.terms;
+  const terms = shown(quote.terms, quote.private);
 
   useEffect(() => {
     if (hire.taskId && phase === "terms") navigate(href.task(hire.taskId), { replace: true });

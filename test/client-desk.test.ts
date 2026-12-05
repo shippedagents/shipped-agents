@@ -119,7 +119,7 @@ test("a run paid over x402 into the till, followed to delivery, with a public re
   const buyer = await h.client(10_000_000n);
   const client = clientFor(buyer);
   const before = await h.balance(buyer.address);
-  const { task } = await client.commissionRun({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." }, { maxPrice: "2" });
+  const { task } = await client.commissionRun({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs.", visibility: "public" }, { maxPrice: "2" });
   assert.equal(before - (await h.balance(buyer.address)), 2_000_000n);
   assert.equal(h.till.forTask(task.id)[0]!.state, "held");
 

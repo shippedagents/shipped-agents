@@ -22,7 +22,7 @@ development desk](../tutorials/development-desk.md#start-a-scripted-desk), where
 | How long it runs | Up to the desk's limit for one task, and never past a margin before the deadline the terms name, three days after the quote. By default the limit is two hours and the margin 15 minutes ([Time limits on the work](../concepts/task-lifecycle.md#time-limits-on-the-work)). A run that cannot deliver by then fails, and your payment comes back. The web app shows no report due date for a run. |
 | What it costs | The desk's price for a run, published at `/v1/config` as `prices.run`. The client refuses a quote at any other price. |
 | How it is paid | Over x402, into the desk's till, before the run starts. Your wallet needs USDG and no ETH. |
-| What you get | A report titled "Commissioned run of" your docs' host, public by default. |
+| What you get | A report titled "Commissioned run of" your docs' host, for you alone unless you make it public. |
 
 Your docs' own site needs no skill. The agent may call any host on the docs address's site, its registrable domain (for
 `https://docs.example.com`, `example.com` and every host under it; a docs host on a shared suffix such as
@@ -52,8 +52,8 @@ another product the run needed, which it bought the way it would on a client's p
 
 Open the desk and choose **Commission a run**. The build sheet opens on a run. Under **Brief**, fill in **Docs address** and
 **What a new customer should do**. Under **Terms**, enter one address per line in **Payment addresses**, at most 20,
-and under **Who can read the report**, keep **Anyone with its link** or choose **Only you**. Under **Review and sign**,
-choose **Get a quote**.
+and under **Who can read the brief and the report**, keep **Only you** or choose **Anyone with its link**. Under
+**Review and sign**, choose **Get a quote**.
 
 When the quote opens in that step, choose **Review what you sign**, then **Sign and pay**. Your wallet signs twice: the
 engagement, then the EIP-3009 authorization that moves exactly the quoted price to the desk's till. Neither is a
@@ -64,7 +64,7 @@ transaction, so the wallet pays no gas.
 ```sh
 npm run cli -- hire run --docs https://docs.example.com \
   --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." \
-  --payee $SHOP \
+  --payee $SHOP --visibility public \
   --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
 ```
 
@@ -75,7 +75,7 @@ The quote matches your request, its terms and the desk's published facts.
 Hire agent 26704: Commissioned run of docs.example.com
   - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0xa4716719Bd6A0EA3De57E4847534295755476829 on chain 4663).
 …
-  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0x83a9347bc103f717d3470db70697a8253e6ee146a386f2556fe4c3214e49af15
+  - Brief and report: public, readable by anyone with their link. The terms are at http://127.0.0.1:8642/v1/terms/0x83a9347bc103f717d3470db70697a8253e6ee146a386f2556fe4c3214e49af15
 …
 Signed the engagement.
 …
@@ -103,8 +103,9 @@ product. The lines cut here state the price and the till it is paid into, the se
 payment's state, `released` once the report was delivered: the till releases the payment to the desk on delivery and
 sends it back to you if the run fails. Without `--max`, in a terminal, the CLI quotes first and
 shows the price, and that price is the ceiling you confirm; with `--yes`, or with no terminal, pass `--max`, the most
-you allow the run to cost. `--visibility parties` keeps the report to you; `--resume <quoteId>` continues a run that
-stopped, and nothing is paid twice.
+you allow the run to cost. `--visibility public` lets anyone with the link read the docs address, the brief and the
+report; without it they stay with you and the desk. `--resume <quoteId>` continues a run that stopped, and nothing is
+paid twice.
 
 #### Library
 
@@ -148,7 +149,7 @@ that amount, on USDG. [Payments and refunds](payments.md#x402-payments) covers t
 A run moves from `paying` (the payment is settling) to `opening` (the engagement is being recorded) to `working` and
 then `delivered`, where it ends. The till holds your payment until then and releases it when the report is delivered.
 
-The report is public unless you chose `parties`, since a run's report is made to be shared. It opens with who
+The report is yours alone unless you chose `public`, which suits a report made to be shared. It opens with who
 commissioned it and lists where the agent got stuck and what it paid for, each payment with its label:
 
 ```sh

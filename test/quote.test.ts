@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address } from "viem";
+import { canonical } from "@shippedcalls/sdk";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { priceFloor } from "../src/client/checks.ts";
-import { buildQuote, messageFromJson, messageToJson, QuoteError, quoteRequest } from "../src/quote.ts";
+import { buildQuote, jobSuffix, messageFromJson, messageToJson, onChainJob, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
 
 const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
 const now = 1_800_000_000;
@@ -22,6 +23,26 @@ test("a job quote binds the terms by hash and opens no earlier than the block", 
   assert.deepEqual([q.terms.review!.bondAfterFunding, q.terms.review!.silenceSplitBps], [true, 909], "the agent posts its bond once the client has funded, and silence returns it");
   assert.equal(q.terms.review!.fundBy, now + 7200 - 2700, "the client funds it by the deadline less the work time the desk needs, an hour less the run's margin by default");
   assert.deepEqual(messageFromJson(messageToJson(q.message)), q.message);
+});
+
+test("v2 terms hold a salted hash of what the client wrote, and a v1 row reads and opens its job as it always did", () => {
+  const q = buildQuote(job(), ctx);
+  assert.equal(q.terms.format, "shipped-agents/terms/v2");
+  assert.equal(q.terms.title, "Shipped Agents job");
+  assert.ok(!("brief" in q.terms) && !("docsUrl" in q.terms) && !("uploads" in q.terms), "the public terms carry none of the client's words");
+  assert.deepEqual(Object.keys(q.private).sort(), ["brief", "docsUrl", "format", "salt", "title", "uploads"]);
+  assert.match(q.private.salt, /^0x[0-9a-f]{64}$/);
+  assert.equal(q.terms.private, keccak256(stringToBytes(canonical(q.private))));
+  assert.notEqual(buildQuote(job(), ctx).terms.private, q.terms.private, "the same words hash differently in each quote, so a guess cannot be checked against the hash");
+  const merged = termsOf({ terms: q.document, private: canonical(q.private) });
+  assert.deepEqual([merged.title, merged.brief, merged.docsUrl], ["One-page market scan", "Find the five largest x402 sellers on Base by buyers and list them with sources.", null]);
+  const uri = `https://agents.example/v1/terms/${q.termsHash}`;
+  assert.deepEqual(onChainJob(merged, 7n, uri), { title: "Shipped Agents job", brief: `Shipped Agents engagement 7. Terms: ${uri}` });
+
+  const { private: _hash, ...rest } = q.terms;
+  const v1 = { ...rest, format: "shipped-agents/terms/v1" as const, title: merged.title, brief: merged.brief, docsUrl: null };
+  assert.deepEqual(termsOf({ terms: canonical(v1), private: null }), v1, "a row from before the upgrade has no private part");
+  assert.deepEqual(onChainJob(v1, 7n, uri), { title: "One-page market scan", brief: `${merged.brief}${jobSuffix(7n, uri)}` });
 });
 
 test("job quotes refuse what Shipped's registry would", () => {
@@ -57,7 +78,9 @@ test("runs and seats are paid over x402 and priced by the desk", () => {
   const run = buildQuote(quoteRequest.parse({ product: "run", client, docsUrl: "https://docs.product.test/start", brief: "Sign up and make one paid call from the public docs only." }), ctx);
   assert.equal(run.terms.payment, "x402");
   assert.equal(run.terms.price.amount, "2000000");
-  assert.equal(run.terms.title, "Commissioned run of docs.product.test");
+  assert.equal(run.terms.title, "Commissioned run", "the public title is the product's own");
+  assert.equal(run.private.title, "Commissioned run of docs.product.test");
+  assert.equal(run.terms.visibility, "parties", "a run's brief and report stay with its client unless it asks otherwise");
   const seat = buildQuote(quoteRequest.parse({ product: "seat", client, brief: "Answer our partner inbox and keep notes on every thread." }), ctx);
   assert.equal(seat.terms.seatDays, 30);
   assert.equal(seat.message.end, BigInt(now + 3600 + 30 * 86_400));

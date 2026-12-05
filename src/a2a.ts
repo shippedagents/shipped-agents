@@ -134,7 +134,8 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
   async function start(request: Record<string, unknown>, contextId: string, fetcher: typeof fetch): Promise<Hire | Part[]> {
     try {
       const quote = await remoteHiring(publicUrl, fetcher).quote(request);
-      bounded(quotes, quote.quoteId, { quote, contextId });
+      // Later reads of the task by its id return the terms alone: what the client wrote is for the answer to the asker.
+      bounded(quotes, quote.quoteId, { quote: { ...quote, private: null }, contextId });
       return { id: quote.quoteId, contextId, state: "input-required", say: signStep(quote), artifacts: [quoteArtifact(quote)], metadata: { product: quote.terms.product } };
     } catch (error) {
       if (!(error instanceof DeskError)) throw error;

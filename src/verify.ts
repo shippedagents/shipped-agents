@@ -672,9 +672,13 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   return finish();
 }
 
-/** What a hire's terms name: a job's or a seat's catalog skills by version and hash, and a seat's own by name and hash. */
+/**
+ * What a hire's terms name: a job's or a seat's catalog skills by version and hash, and a seat's own by name and hash.
+ * Terms that keep the client's words private (`private`, v2) name a seat's own skills only in that private part.
+ */
 const termsSchema = z.object({
   product: z.enum(["job", "run", "seat"]),
+  private: z.string().optional(),
   catalog: z.array(z.object({ id: z.string(), version: z.number(), skillVersion: z.string(), hash: z.string() })).optional(),
   uploads: z.array(z.object({ name: z.string(), hash: z.string() })).optional(),
 });
@@ -803,7 +807,11 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
       else if (terms.product === "seat" && (mine.length || e.ended)) result(hire, "not loaded", mine.length ? "No load in the month used it at the hash its terms name: its client changed or removed it." : "The month ended without loading it at the hash its terms name: no task ran in it, or its client changed or removed it first.");
       else result(hire, "unchecked", terms.product === "seat" ? "No line records it yet: the seat has run no task in this month." : "No line records it yet: the job has not started its work.");
     }
-    for (const l of mine) if (!named.some((n) => n.kind === l.kind && n.name === l.name)) result(l, "mismatched", `Line ${l.n} records ${l.kind === "catalog" ? "the catalog skill" : "a seat's own skill"} ${l.name} for this hire, which its terms do not name.`);
+    for (const l of mine) {
+      if (named.some((n) => n.kind === l.kind && n.name === l.name)) continue;
+      if (l.kind === "upload" && terms.private) result(l, "unchecked", `Line ${l.n} records a seat's own skill by its hash. This hire's terms keep its own skills private, so only its client can match the line to the skills it signed for.`);
+      else result(l, "mismatched", `Line ${l.n} records ${l.kind === "catalog" ? "the catalog skill" : "a seat's own skill"} ${l.name} for this hire, which its terms do not name.`);
+    }
   }
 
   add("skills_terms", badTerms.length === 0, badTerms.length ? `The terms the desk serves for ${plural(badTerms.length, "engagement")} (${badTerms.join(", ")}) do not hash to the termsHash on chain.` : `The terms read for each hire hash to the termsHash its engagement holds on chain.`);

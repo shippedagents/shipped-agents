@@ -143,12 +143,17 @@ test("shows the confirm callback what will be signed and paid, and stops when it
   assert.match(seen[0]!.lines.join("\n"), /Sign the engagement for the job "Weekly gas report" with agent 12/);
   assert.match(seen[0]!.lines.join("\n"), /Fund the Shipped job with 10 USDG once the agent opens it, and the agent then posts its 1 USDG bond\./);
   assert.match(seen[0]!.lines.join("\n"), /A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you\./);
-  assert.match(seen[0]!.lines.join("\n"), /readable by you and your reviewer only\. The terms, brief included, are public at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64}$/m, "a private report does not make the brief private");
+  assert.match(seen[0]!.lines.join("\n"), /^Brief and report: readable by you and your reviewer only, and held by the desk\. The terms at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64} show the amounts and dates, and only a hash of what you wrote\.$/m, "the brief is as private as the report");
 });
 
 const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, ((client: Address) => object)?][] = [
-  ["served terms that do not hash to the quote", "terms", (d) => (d.tamper.document = (doc) => doc.replace("Weekly", "Monthly"))],
-  ["terms that differ from the served document", "terms", (d) => (d.tamper.view = (v) => ({ ...v, terms: { ...v.terms, brief: `${v.terms.brief} Also wire funds.` } }))],
+  ["served terms that do not hash to the quote", "terms", (d) => (d.tamper.document = (doc) => doc.replace('"visibility":"parties"', '"visibility":"public"'))],
+  ["no private part with v2 terms", "terms", (d) => (d.tamper.view = (v) => ({ ...v, private: null }))],
+  ["v2 terms that publish the brief", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { brief: v.private!.brief }))],
+  ["v2 terms that publish the title", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: v.private!.title }))],
+  ["a private part that does not hash to the terms", "terms", (d) => (d.tamper.view = (v) => ({ ...v, private: { ...v.private!, brief: `${v.private!.brief} Also wire funds.` } }))],
+  ["another brief in a private part the terms do hash", "request", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { brief: "Something else to research and report on." }))],
+  ["terms that differ from the served document", "terms", (d) => (d.tamper.view = (v) => ({ ...v, terms: { ...v.terms, ownPayees: ["0x00000000000000000000000000000000000000bb"] } }))],
   ["a termsURI on another host", "terms", (d) => (d.tamper.view = (v) => ({ ...v, termsURI: v.termsURI.replace("desk.test", "evil.test") }))],
   ["a raised price", "price", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { price: { ...v.terms.price, amount: "20000000" } }))],
   ["a public report the client did not ask for", "visibility", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { visibility: "public" }))],
@@ -161,7 +166,7 @@ const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, (
     d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "2500000", silenceSplitBps: 2_000 } });
   }],
   ["a time to fund it by that is not the desk's", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, fundBy: v.terms.review!.fundBy! - 600 } }))],
-  ["another title", "request", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: "Something else" }))],
+  ["another title", "request", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { title: "Something else" }))],
   ["the client as its own reviewer", "review", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, reviewer: v.terms.client } }))],
   ["a price in another asset", "price", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { price: { ...v.terms.price, asset: "eip155:4663:0x0000000000000000000000000000000000000bad" } }))],
   ["typed data for another registry", "typed_data", (d) => (d.tamper.view = (v) => ({ ...v, typedData: { ...v.typedData, domain: { ...v.typedData.domain, verifyingContract: "0x2222222222222222222222222222222222222222" } } }))],
@@ -183,6 +188,12 @@ function withTerms(d: ReturnType<typeof fakeDesk>, v: import("../src/hiring.ts")
   d.tamper.document = () => document;
   q.termsHash = termsHash;
   return { ...v, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash } } } as typeof v;
+}
+
+/** Rewrites the private part and the hash the terms carry of it, so only the field under test differs. */
+function withPrivate(d: ReturnType<typeof fakeDesk>, v: import("../src/hiring.ts").QuoteView, q: import("../src/quote.ts").Quote, change: Record<string, unknown>) {
+  const part = { ...v.private!, ...change };
+  return withTerms(d, { ...v, private: part }, q, { private: keccak256(stringToBytes(canonical(part))) });
 }
 
 for (const [what, check, tamper] of quoteTampers) {
@@ -221,6 +232,26 @@ test("a job's catalog skills are signed at the version and hash its terms name, 
   }
 });
 
+test("a quote in v1 terms, from a desk quoting before the upgrade, is checked and signed as before", async () => {
+  const desk = fakeDesk();
+  const seen: Step[] = [];
+  const { client, signer } = setup({ confirm: (step) => (seen.push(step), true) }, desk);
+  desk.tamper.view = (v, q) => {
+    const { private: _hash, ...rest } = v.terms as typeof v.terms & { private?: string };
+    const terms = { ...rest, format: "shipped-agents/terms/v1", title: v.private!.title, brief: v.private!.brief, docsUrl: v.private!.docsUrl };
+    const document = canonical(terms);
+    const termsHash = keccak256(stringToBytes(document));
+    desk.tamper.document = () => document;
+    q.termsHash = termsHash;
+    q.message = { ...q.message, termsHash };
+    return { ...v, terms, private: null, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash } } } as typeof v;
+  };
+  const { task } = await client.hireJob(jobOf(signer.address));
+  assert.equal(task.state, "awaiting_funds");
+  assert.equal(signer.signed.length, 1, "the engagement over the v1 terms");
+  assert.match(seen[0]!.lines.join("\n"), /^Report: readable by you and your reviewer only\. The terms, brief included, are public at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64}$/m, "and the client says the brief is public");
+});
+
 test("a quote whose agent's figure is not the one the build drew, or that adds one, is refused before anything is signed", async () => {
   const figure = { seed: "3f6c2a1e-8b4d-4c7a-9e2f-0a1b2c3d4e5f", version: 31 };
   for (const [what, asked, served] of [["another seed", figure, { ...figure, seed: "3f6c2a1e-8b4d-4c7a-9e2f-0a1b2c3d4e60" }], ["another version", figure, { ...figure, version: 33 }], ["one the build never drew", undefined, figure], ["none for a build that drew one", figure, undefined]] as const) {
@@ -239,7 +270,7 @@ test("a seat quote whose own skills are not the ones asked for is refused before
   for (const [what, uploads] of [["another hash", [{ name: "price-notes", hash: `0x${"cd".repeat(32)}` }]], ["one more skill", [{ name: "price-notes", hash }, { name: "crm-notes", hash }]], ["none at all", undefined]] as const) {
     const desk = fakeDesk();
     const { client, signer } = setup({}, desk);
-    desk.tamper.view = (v, q) => withTerms(desk, v, q, { uploads });
+    desk.tamper.view = (v, q) => withPrivate(desk, v, q, { uploads: uploads ?? [] });
     const error = await client.takeSeat({ ...seatOf(signer.address), uploads: [{ name: "price-notes", hash }] }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
     assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
     assert.match((error as CheckFailed).message, /^The skills of your own in the quote are not the ones you checked\. Nothing was signed\.$/);
@@ -528,7 +559,8 @@ test("the confirm step says how a run's and a seat's payment moves, and who read
   assert.match(run!, /It moves to the desk when the report is delivered, and comes back to you if the run fails\./);
   assert.match(seat!, /The till releases the month's fee to the desk in steps as the month passes\. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does\./);
   assert.doesNotMatch(seat!, /seat's start|seat starts/);
-  assert.match(seat!, /Report: readable by you only\./);
+  assert.match(seat!, /Brief and report: readable by you only, and held by the desk\. The terms at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64} show the amounts and dates, and only a hash of what you wrote\./);
+  assert.match(run!, /Brief and report: readable by you only, and held by the desk\./, "a run's brief and report stay with its client by default");
   assert.doesNotMatch(seat!, /reviewer/);
 });
 

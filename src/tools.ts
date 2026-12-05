@@ -653,7 +653,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       name: "deliver",
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
-        summary: z.string().min(10).max(2_000).describe("What was done, in a few sentences"),
+        summary: z.string().min(10).max(2_000).describe("What was done, in a few sentences. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),
         body: z.string().min(1).max(100_000).describe("The full result, in Markdown"),
         stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
       }),

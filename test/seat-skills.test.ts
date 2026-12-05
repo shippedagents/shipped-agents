@@ -320,6 +320,13 @@ test("each hire's load puts the skills its terms name on the skill chain, once p
   const mine = skills.list("7").uploads.find((u) => u.name === "mine")!.hash!;
   skills.load(seat, { catalog: terms.catalog, uploads: [{ name: "mine", hash: mine }, { name: "other", hash: `0x${"ab".repeat(32)}` }] });
   assert.deepEqual(parseSkillExport(skills.chainExport("7")).map((l) => [l.engagement, l.kind, l.name, l.catalogVersion, l.version]), [["70", "catalog", "acme", 1, "1.0.0"], ["70", "upload", "mine", null, null]]);
+
+  // Terms that keep the client's words private (v2) name its own skills in that private part: the public chain carries
+  // such a skill by its hash, and its catalog picks by id as before.
+  skills.load({ ...seat, engagement_id: "71" }, { format: "shipped-agents/terms/v2", catalog: terms.catalog, uploads: [{ name: "mine", hash: mine }] });
+  skills.load({ ...seat, engagement_id: "71" }, { format: "shipped-agents/terms/v2", catalog: terms.catalog, uploads: [{ name: "mine", hash: mine }] });
+  const v2 = parseSkillExport(skills.chainExport("7")).filter((l) => l.engagement === "71");
+  assert.deepEqual(v2.map((l) => [l.kind, l.name, l.skillHash]), [["catalog", "acme", terms.catalog[0]!.hash.toLowerCase()], ["upload", mine.toLowerCase(), mine.toLowerCase()]], "once per hire, and never by its name");
 });
 
 test("a skill line is written in the transaction that records its load: a stop between them leaves neither", async () => {

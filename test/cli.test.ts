@@ -271,7 +271,7 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(low.text(), /over your ceiling of 1 USDG/);
 
   const t = terminal(key);
-  assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2"]), EXIT.ok, t.text());
+  assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--visibility", "public", "--yes", "--max", "2"]), EXIT.ok, t.text());
   assert.match(t.text(), /Pay 2 USDG over x402 into the desk's till/);
   const taskId = taskIn(t.text());
   await until(() => h.store.tasks.get(taskId)!.state === "working", "the run to start");

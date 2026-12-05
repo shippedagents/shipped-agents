@@ -7,7 +7,7 @@ import { blocks, type Policy } from "../policy.ts";
 import type { Sealer } from "../seal.ts";
 import type { Vault } from "../secrets.ts";
 import type { TaskRow } from "../store.ts";
-import type { CatalogPin, Terms } from "../quote.ts";
+import { TERMS_V2, type CatalogPin, type Terms } from "../quote.ts";
 import { EMPTY_SKILLS, skillLine, type SkillLoad } from "./chain.ts";
 import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
 import { BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
@@ -141,24 +141,28 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
    * once per hire. `record` writes the agent's record of the same load; both go in one transaction, so neither is
    * written without the other.
    */
-  function chainLoads(agentId: string, engagement: string | null, named: Omit<SkillLoad, "engagement">[], loaded: Loaded, record: (skill: Loaded["active"][number]) => void = () => {}) {
+  function chainLoads(agentId: string, engagement: string | null, named: (Omit<SkillLoad, "engagement"> & { recorded: string })[], loaded: Loaded, record: (skill: Loaded["active"][number]) => void = () => {}) {
     if (engagement === null) return;
     for (const want of named) {
       const skill = loaded.active.find((s) => s.source === want.kind && s.name === want.name && s.hash.toLowerCase() === want.skillHash.toLowerCase());
-      if (!skill || one("select 1 from skill_chain where agent_id = ? and engagement = ? and kind = ? and name = ? and skill_hash = ?", agentId, engagement, want.kind, want.name, want.skillHash.toLowerCase())) continue;
+      if (!skill || one("select 1 from skill_chain where agent_id = ? and engagement = ? and kind = ? and name = ? and skill_hash = ?", agentId, engagement, want.kind, want.recorded, want.skillHash.toLowerCase())) continue;
       atomic(() => {
         record(skill);
         const { count, head } = chainHead(agentId);
-        const line = skillLine(agentId, count, head, { ...want, engagement });
+        const line = skillLine(agentId, count, head, { kind: want.kind, name: want.recorded, skillHash: want.skillHash, catalogVersion: want.catalogVersion, version: want.version, engagement });
         run("insert into skill_chain (agent_id, n, engagement, kind, name, skill_hash, line, hash) values (?, ?, ?, ?, ?, ?, ?, ?)", agentId, line.n, engagement, line.kind, line.name, line.skillHash, canonical(line), line.hash);
       });
     }
   }
 
-  /** What a hire's terms name: a job's or a seat's catalog pins, and a seat's own skills by name and hash. */
-  const namedBy = (terms: Pick<Terms, "catalog" | "uploads"> | undefined): Omit<SkillLoad, "engagement">[] => [
-    ...(terms?.catalog ?? []).map((pin) => ({ kind: "catalog" as const, name: pin.id, skillHash: pin.hash as Hex, catalogVersion: pin.version, version: pin.skillVersion })),
-    ...(terms?.uploads ?? []).map((u) => ({ kind: "upload" as const, name: u.name, skillHash: u.hash as Hex, catalogVersion: null, version: null })),
+  /**
+   * What a hire's terms name: a job's or a seat's catalog pins, and a seat's own skills by name and hash. `recorded` is
+   * the name the public skill chain carries: a seat's own skill is recorded by its hash when the terms keep its name
+   * private (v2).
+   */
+  const namedBy = (terms: Pick<Terms, "catalog" | "uploads"> & { format?: Terms["format"] } | undefined): (Omit<SkillLoad, "engagement"> & { recorded: string })[] => [
+    ...(terms?.catalog ?? []).map((pin) => ({ kind: "catalog" as const, name: pin.id, recorded: pin.id, skillHash: pin.hash as Hex, catalogVersion: pin.version, version: pin.skillVersion })),
+    ...(terms?.uploads ?? []).map((u) => ({ kind: "upload" as const, name: u.name, recorded: terms?.format === TERMS_V2 ? u.hash.toLowerCase() : u.name, skillHash: u.hash as Hex, catalogVersion: null, version: null })),
   ];
 
   /** Records the built-ins the agent loads whenever their hash changes, so a runtime upgrade shows on the record. */
@@ -221,7 +225,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
      * seat's picks from its quote were adopted when it opened, so a client who removed them, or deleted the seat's data,
      * does not get them back here.
      */
-    load(task: TaskLike, terms?: Pick<Terms, "catalog" | "uploads">): Loaded {
+    load(task: TaskLike, terms?: Pick<Terms, "catalog" | "uploads"> & { format?: Terms["format"] }): Loaded {
       const agentId = task.agent_id;
       let loaded: Loaded;
       if (task.product === "job" && terms?.catalog) {
@@ -267,7 +271,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
 
     /** For `createWorker({ skills })`. */
     source() {
-      return (task: TaskLike, terms: Pick<Terms, "catalog" | "uploads">) => api.load(task, terms);
+      return (task: TaskLike, terms: Pick<Terms, "catalog" | "uploads"> & { format?: Terms["format"] }) => api.load(task, terms);
     },
 
     list(agentId: string) {

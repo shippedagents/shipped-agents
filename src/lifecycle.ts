@@ -7,7 +7,7 @@ import { DeskError } from "./errors.ts";
 import { spending } from "./gas.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
-import { seatBill, type Terms } from "./quote.ts";
+import { seatBill, termsOf as termsOfRow } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
 import type { Till } from "./settlement.ts";
 import { notebookRoot, type Notebook } from "./notes.ts";
@@ -162,7 +162,7 @@ export interface HoldingsDeps {
 }
 
 export function openHoldings({ store, till, usage, settings, reads, reader, endEngagement, skills, wipers, log = silent, now = () => Math.floor(Date.now() / 1000) }: HoldingsDeps) {
-  const termsOf = (task: TaskRow) => JSON.parse(store.quotes.get(task.quote_id)!.terms) as Terms;
+  const termsOf = (task: TaskRow) => termsOfRow(store.quotes.get(task.quote_id)!);
   const busy = new Set<string>();
 
   /** Keeps the agent's status in line with its holding. A retired agent stays retired. */

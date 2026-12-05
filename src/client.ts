@@ -14,7 +14,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -297,8 +297,9 @@ export function createClient(options: ClientOptions = {}) {
 
   function hireStep(view: QuoteView, f: Facts, till: Address | null): Step {
     const t = view.terms;
+    const words = wordsOf(view);
     const price = priceOf(view);
-    const product = t.product === "job" ? `the job "${t.title}"` : t.product === "run" ? `a commissioned run of ${t.docsUrl}` : `a ${t.seatDays}-day seat`;
+    const product = t.product === "job" ? `the job "${words.title}"` : t.product === "run" ? `a commissioned run of ${words.docsUrl}` : `a ${t.seatDays}-day seat`;
     const lines = [`Sign the engagement for ${product} with agent ${t.agentId} (EIP-712, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}).`];
     if (t.product === "job") {
       const review = t.review!;
@@ -317,8 +318,14 @@ export function createClient(options: ClientOptions = {}) {
     }
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
-    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`);
-    return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
+    lines.push(
+      t.format === "shipped-agents/terms/v1"
+        ? `Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`
+        : t.visibility === "public"
+          ? `Brief and report: public, readable by anyone with their link. The terms are at ${view.termsURI}`
+          : `Brief and report: readable by ${readers} only, and held by the desk. The terms at ${view.termsURI} show the amounts and dates, and only a hash of what you wrote.`,
+    );
+    return { kind: "hire", title: `Hire agent ${t.agentId}: ${words.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
   }
 
   /**
@@ -385,7 +392,7 @@ export function createClient(options: ClientOptions = {}) {
       const { f, typedData } = await checked(request, view, s);
       onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
       if (!hire.signature) {
-        fits(price, price, `Job "${view.terms.title}"`);
+        fits(price, price, `Job "${wordsOf(view).title}"`);
         await confirmed(hireStep(view, f, null));
       }
       const signature = await sign(hire, s, typedData, onProgress);

@@ -57,7 +57,7 @@ const READ_PROOF = `personal_sign over the four lines "Shipped Agents", "Read ta
 const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
 const VERDICT = "verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. With allowUnattested, a development runtime's failed enclave check leaves verdict.ok true: it stays failed in verdict.checks and verdict.warnings says it was allowed. Items in verdict.notChecked were not checked and did not pass.";
 
-const VISIBILITY = `Who reads the report: "public" for anyone with the link, "parties" for the client and the reviewer wallet only. Jobs with a reviewer wallet and seats default to parties, runs to public. A council-reviewed job is always public. Either way the terms, brief included, are public: the agent's record links to them.`;
+const VISIBILITY = `Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. A council-reviewed job is always public. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote.`;
 
 const json = (value: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
 
@@ -111,7 +111,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       inputSchema: z.object({
         product: z.enum(["job", "run", "seat"]),
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
-        brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done. The brief is public: it is part of the terms the agent's record links to."),
+        brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done. It is read by whoever visibility names."),
         title: z.string().optional().describe("Jobs only. 3 to 96 characters."),
         amount: z.string().optional().describe("Jobs only. The price in USDG as a decimal string, within the job price range /v1/config publishes."),
         deadline: z.number().int().optional().describe("Jobs only. When the work is due, in unix seconds, one hour to 14 days from now."),

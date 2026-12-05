@@ -9,6 +9,7 @@ import { href } from "../routes.ts";
 import { quoteLeft } from "../task.ts";
 import { listOf } from "../verdict.ts";
 import { Addr, Button, Disclosure, Notice, ProblemNotice, Raw, useNow, type LabelField } from "../ui.tsx";
+import { shown as withWords, type Shown } from "../types.ts";
 
 // One hire from its quote to the task: the terms in words, what the wallet will be asked, the checks, the review of
 // what is signed and paid, signing, paying or funding, and resuming after a reload. The quote page and the console's
@@ -24,8 +25,9 @@ export const productWord = (p: Terms["product"]) => (p === "job" ? "Job" : p ===
  * The quote's terms in the order the wallet asks for them: the engagement's fields as its typed data lists them, then
  * the money, then the rest of the terms. The quote page, the console's review and the receipt read the same list.
  */
-export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "termsURI" | "typedData">): LabelField[] {
-  const { terms, termsHash, termsURI } = quote;
+export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "termsHash" | "termsURI" | "typedData">): LabelField[] {
+  const { termsHash, termsURI } = quote;
+  const terms = withWords(quote.terms, quote.private);
   const message = quote.typedData.message;
   // A start of 0 is the moment the registry records the engagement.
   const at = (value: string | undefined) => (value === "0" ? "When the engagement is recorded" : value && /^\d+$/.test(value) ? dateTime(Number(value)) : "Not set");
@@ -80,7 +82,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "termsHash" | "
       if (bill?.usage) fields.push({ k: "Bill", v: <>Fee {usdg(bill.fee)}, plus usage {usdg(bill.usage.due)} after top-up credit. Your usage statement itemises it.</>, wide: true });
     }
   }
-  fields.push({ k: "Agent wallet", v: <Addr value={terms.agentWallet} /> }, { k: "Report", v: terms.visibility === "public" ? "Public, to anyone with its link" : terms.product === "job" ? "You and your reviewer" : "Only you" });
+  fields.push({ k: "Agent wallet", v: <Addr value={terms.agentWallet} /> }, { k: terms.format === "shipped-agents/terms/v1" ? "Report" : "Brief and report", v: terms.visibility === "public" ? "Public, to anyone with its link" : terms.product === "job" ? "You and your reviewer" : "Only you" });
   return fields;
 }
 
@@ -113,7 +115,7 @@ function skillsField(terms: Hire["quote"]["terms"]): LabelField {
 }
 
 /** What the wallet will be asked, in order, for each kind of hire. */
-export function signSteps(terms: Terms, till: string | null, chain: string): { title: string; body: string }[] {
+export function signSteps(terms: Shown, till: string | null, chain: string): { title: string; body: string }[] {
   const engagement = { title: "Sign the engagement", body: `An EIP-712 signature over the agent, your wallet, the desk, the dates and the terms' hash. The desk records it on the Engagement Registry on ${chain}, where it names your wallet as the client. It moves no money.` };
   if (terms.product === "job") {
     const later = terms.review?.bondAfterFunding === true;
@@ -123,7 +125,7 @@ export function signSteps(terms: Terms, till: string | null, chain: string): { t
       { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas.${later ? ` The agent then posts its ${usdg(terms.review!.workerBond)} bond, usually within a minute, or gives the job up and your payment is credited back.` : ""} The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and ${later ? "your payment comes" : "comes"} back to you if nobody does.` },
     ];
   }
-  const own = (terms as { uploads?: { name: string }[] }).uploads ?? [];
+  const own = terms.uploads ?? [];
   return [
     engagement,
     ...(own.length ? [{ title: `Send your ${own.length === 1 ? "skill" : `${own.length} skills`}`, body: `${listOf(own.map((u) => u.name))} ${own.length === 1 ? "goes" : "go"} to the desk, sealed and kept for this quote alone. The terms you sign name each by its hash, so only those files are taken. They load when the seat is recorded, and are dropped if it never is. It moves no money and asks for no signature.` }] : []),
@@ -180,7 +182,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
 
   useEffect(() => () => flow.current?.abort(new Error("left")), []);
 
-  const terms = hire.quote.terms;
+  const terms = withWords(hire.quote.terms, hire.quote.private);
   const left = quoteLeft(terms.validUntil, now, MARGIN[terms.product]);
   const spent = Boolean(hire.signature) && error !== null && problemOf(error).kind === "expired";
 
@@ -268,7 +270,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
   const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet } = flow;
-  const steps = signSteps(hire.quote.terms, config.till ?? null, chainName(config.chainId));
+  const steps = signSteps(withWords(hire.quote.terms, hire.quote.private), config.till ?? null, chainName(config.chainId));
   const changed = error instanceof Error && (error.message === "account_changed" || error.message === "chain_changed");
   const shown = switchError ?? error;
 

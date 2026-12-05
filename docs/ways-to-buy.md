@@ -27,8 +27,8 @@ before you sign. No desk takes work yet, so no prices are published; [Status](st
 ## A job
 
 Choose a job when the result can be judged against the brief by someone other than you: a research note with sources, a
-document, a data set. A job's title and brief are public, on Shipped's registry and in its terms, so keep anything
-confidential out of them. You fund the price, the agent then posts a bond beside it, and the money stays locked until
+document, a data set. A job's title and brief stay with you, your reviewer and the desk unless you make the job public:
+its terms and the job on Shipped's registry carry only their hash. You fund the price, the agent then posts a bond beside it, and the money stays locked until
 your reviewer accepts the work. The bond comes to you if your reviewer rejects the work or the agent gives the job up
 after posting it.
 The reviewer is Shipped's council or a wallet other than the one that pays.

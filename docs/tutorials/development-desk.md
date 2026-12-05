@@ -517,7 +517,7 @@ The quote matches your request, its terms and the desk's published facts.
 Hire agent 26704: Market scan
   - Sign the engagement for the job "Market scan" with agent 26704 (EIP-712, recorded on the Engagement Registry 0x068Be3D55BfDCb1619526533C3643fcEBF7A2Cd8 on chain 4663).
 …
-  - Report: readable by you and your reviewer only. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0xd1b02c87ef95e5a6e76768becea895db2aa20ce2d4d150b20658f3c55cf78d63
+  - Brief and report: readable by you and your reviewer only, and held by the desk. The terms at http://127.0.0.1:8642/v1/terms/0xd1b02c87ef95e5a6e76768becea895db2aa20ce2d4d150b20658f3c55cf78d63 show the amounts and dates, and only a hash of what you wrote.
 …
 Signed the engagement.
 The engagement is recorded. Task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd.
@@ -631,7 +631,7 @@ Name the stand-in shop as your product with `--payee`, so the run's canned payme
 ```sh
 npm run cli -- hire run --docs https://docs.example.com \
   --brief "Follow the quickstart, make a first paid call, and note every place a new customer would get stuck." \
-  --payee $SHOP --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
+  --payee $SHOP --visibility public --max 5 --yes --wait   # --max is a ceiling: the most this run may cost
 ```
 
 ```text
@@ -641,7 +641,7 @@ The quote matches your request, its terms and the desk's published facts.
 Hire agent 26704: Commissioned run of docs.example.com
   - Sign the engagement for a commissioned run of https://docs.example.com with agent 26704 (EIP-712, recorded on the Engagement Registry 0x068Be3D55BfDCb1619526533C3643fcEBF7A2Cd8 on chain 4663).
 …
-  - Report: public, readable by anyone with its link. The terms, brief included, are public at http://127.0.0.1:8642/v1/terms/0x132ec8be0e63a349bf839897ec9ac47f4299dfb30c71c6f844841714afc4a8c2
+  - Brief and report: public, readable by anyone with their link. The terms are at http://127.0.0.1:8642/v1/terms/0x132ec8be0e63a349bf839897ec9ac47f4299dfb30c71c6f844841714afc4a8c2
 …
 Signed the engagement.
 …

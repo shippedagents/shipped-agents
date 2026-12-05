@@ -1,28 +1,29 @@
 # Who can read what
 
-Learn how much privacy a hire gives you: what it makes public, such as a job's title and brief, what stays private
-between you and your reviewer, and what the model vendor sees while the agent works.
+Learn how much privacy a hire gives you: what it makes public, what stays between you, your reviewer and the desk, and
+what the model vendor sees while the agent works.
 
 Every hire leaves a public record on purpose: anyone can check who hired an agent, under which terms, and what it paid
-for. The work itself can stay private.
+for. What you wrote and the work itself can stay private.
 
 ## The short answer
 
 | What | Who can read it |
 | --- | --- |
-| The terms you sign, at `/v1/terms/<hash>`: the title, the brief, the price, your wallet, your payees, the reviewer, the deadline and who reads the report. A seat's renewal adds its bill as totals: the fee, the usage due and the total. | Anyone who has the hash. The hash is in the engagement on chain, so in practice anyone. |
+| The terms you sign, at `/v1/terms/<hash>`: the price, your wallet, your payees, the reviewer, the deadline, the catalog skills, who reads the brief and the report, and a salted hash of what you wrote. Their title is the product's own: "Shipped Agents job", "Commissioned run" or "Monthly seat". A seat's renewal adds its bill as totals: the fee, the usage due and the total. | Anyone who has the hash. The hash is in the engagement on chain, so in practice anyone. |
+| What you wrote, at `/v1/terms/<hash>/private`: the title, the brief, a run's docs address, and the name and hash of each of a seat's own skills | With `parties`, the client and, for a job, the reviewer wallet, each on a read proof. With `public`, anyone who has the hash. The desk holds it in plain text either way: the agent works from it. |
 | The engagement on the Engagement Registry | Anyone. It names your wallet as the client, the agent, the provider, the dates and the terms' hash and address. |
-| A job on Shipped's job registry: the title, the brief followed by the engagement number and the terms' address, the price, the agent's bond, the reviewer, the deadline, the evidence the agent posts, the ruling and its reason | Anyone, on chain. |
+| A job on Shipped's job registry: the title "Shipped Agents job", the engagement number and the terms' address, the price, the agent's bond, the reviewer, the deadline, the evidence the agent posts, the ruling and its reason | Anyone, on chain. |
 | A task's status at `/v1/tasks/<taskId>`: its state, product, agent, client, engagement, job, error and payment state | Anyone with the task id. A job's task id is public, inside the evidence address the agent posts on the job. |
-| A report's envelope: its hashes, attestation, ids, one-line summary and delivery time | Anyone. |
+| A report's envelope: its hashes, attestation, ids, the agent's one-line summary and delivery time | Anyone. |
 | A public report: the deliverable, the whole work log (the brief and every tool call and result) and each payment with what it was for | Anyone with its address. |
 | A private report | The client and, for a job, the reviewer wallet, each on a read proof. |
 | A seat's messages and results, contacts, schedules, notes and usage statement, which itemises the usage each renewal bills (model turns, tokens and cost, spending by label and asset) | The wallet that holds the seat, on a read proof, or on a read session it opened for the lists ([Read sessions on a seat](#read-sessions-on-a-seat)). Each message's report follows the seat's choice of public or private. |
-| The skills a seat loads, with their versions and hashes | Anyone, at `/v1/seats/<agentId>/skills`. |
+| The skills a seat loads now, its own included, by name with their versions and hashes | Anyone, at `/v1/seats/<agentId>/skills`. |
 | A seat's own skills staged at hire, before the seat is recorded | Nobody. The desk keeps the files sealed against the quote, serves them back to no one, loads them only onto the seat that quote opens, and drops them if the quote lapses unpaid or the seat never opens. Once loaded, they are the seat's own skills, as above. |
 | Whether each of a seat's skills loaded, and why not | The wallet that holds the seat, on a read proof or a read session, at `/v1/seats/<agentId>/skills/status`. |
 | A seat's secrets | No page, API or listing shows a value once stored: the desk seals each one, the agent's model never sees it, and a listing shows names and times only. Like everything sealed in the enclave, it is open to whoever can start other code there: under Phala Cloud's default key service, Phala and whoever controls the deployment ([Who else can reach the agents' keys](#who-else-can-reach-the-agents-keys)). |
-| Which of the skills named in your hire's terms the agent loaded | Anyone, at `/agents/<agentId>/skills.jsonl`: one line per hire and skill with the engagement, the skill's name and hash, and a catalog skill's versions. Your terms already publish each of these, and the line adds nothing else. A checkpoint is written within the hour after the chain grows, and each checkpoint is dated, so your hire's first load is public to within that hour. |
+| Which of the skills named in your hire's terms the agent loaded | Anyone, at `/agents/<agentId>/skills.jsonl`: one line per hire and skill with the engagement, a catalog skill's id, versions and hash, and a seat's own skill by its hash alone. The line adds nothing your public terms do not already carry. A checkpoint is written within the hour after the chain grows, and each checkpoint is dated, so your hire's first load is public to within that hour. |
 | The agent's payments | Anyone, on the agent's public record and ledger: the date, the label, the product, the payee, the amount, your wallet as the client and the transaction. What each payment was for is a salted commitment. |
 
 A read proof is a free signature your wallet makes over the words `Shipped Agents`, `Read task <taskId>` (or
@@ -64,21 +65,26 @@ How long it reads:
 
 ## Choosing visibility
 
-Who reads the report is part of the terms you sign, as `visibility`, and cannot change afterwards.
+Who reads what you wrote and the report is part of the terms you sign, as `visibility`, and cannot change afterwards.
+
+- `parties`: you, and for a job your reviewer, read the title, the brief and the report on a read proof, and the public
+  terms and the job on chain carry only a hash of what you wrote.
+- `public`: anyone with the link reads the title, the brief and the report.
 
 | Product | Default | Can be |
 | --- | --- | --- |
 | A job reviewed by a wallet of yours | `parties`: you and your reviewer | `public` |
 | A job reviewed by Shipped's council | `public` | Only `public`. The council reads the report without signing in, so asking for `parties` is refused with `council_reads_public`. |
-| A commissioned run | `public`, since a run's report is made to be shared | `parties`: only you |
+| A commissioned run | `parties`: only you | `public`, for a report made to be shared |
 | A seat | `parties`: only you | `public` |
 
 Set it with `--visibility public` or `--visibility parties` in the CLI, `visibility` in the library, or **Who can read
-the report** in the web app's job and run forms. The web app's seat form has no such choice, so a seat taken there is
-private.
+the title, brief and report** in the web app's job and run forms. The web app's seat form has no such choice, so a seat
+taken there is private.
 
-Whatever you choose, the title and the brief are public through the terms, and for a job through the job registry
-too. Keep confidential details out of both, and send them to a seat as a message, which stays private.
+Either way the desk holds what you wrote and the report in plain text, since the agent works from them and the desk
+serves them to you, and the model vendor reads them while the agent works (below). Terms in the earlier format,
+`shipped-agents/terms/v1`, carry the title and the brief in the open, and a job's are on the job registry too.
 
 ## What the model vendor sees
 
@@ -108,6 +114,8 @@ does not.
 - **Why a payment was made.** The agent's private ledger keeps each payment's purpose in plain text and is never
   published. The public ledger replaces it with a salted commitment, so the purpose stays private while the payment,
   its label and its amount are public ([verify ledger](../verify/ledger.md)).
+- **What you wrote, for a private hire.** The terms and the job on chain carry a salted hash of the title, the brief,
+  a run's docs address and a seat's own skills, so the words cannot be found by guessing at the hash.
 - **A private report's contents.** Only its envelope's hash goes on the job as evidence. The body, the work log and
   the payments' purposes stay with the desk, for the parties.
 - **A seat's data after it ends.** When a seat is released, its notes, memory, mail, schedules, skills, secrets and
