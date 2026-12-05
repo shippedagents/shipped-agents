@@ -1526,6 +1526,8 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       }
       for (const log of await pub.getLogs({ fromBlock: from + 1n, toBlock: to })) look(`an event in ${log.transactionHash}`, bytesText(log.data));
       assert.deepEqual(leaked, []);
+      // The search spent this address's request allowance on the desk; the scenarios after it start with it full.
+      app.store.db.prepare("delete from rate_buckets").run();
       return `a private job accepted and one conceded, a private run, and a seat with a skill of its own staged at hire: ${paths.length} routes, the MCP and A2A answers, the desk's log lines and ${sentTxs} transactions with their events hold none of what the clients wrote; the envelope carries the fixed summary and the holder reads its skill by name`;
     },
   },
