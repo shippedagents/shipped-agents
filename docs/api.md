@@ -100,6 +100,7 @@ With `product` "job":
 | `product` | "job" | yes |  |
 | `title` | string | yes | 3 to 96 characters. |
 | `brief` | string | yes | 20 to 1,500 characters. |
+| `amount` | string | no | The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase. |
 | `client` | address | no | The wallet that will sign, when it is known. Its own limit applies on top of the address's. |
 
 With `product` "run":

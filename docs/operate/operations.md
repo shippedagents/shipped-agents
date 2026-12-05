@@ -270,7 +270,7 @@ Here the pool agent had just posted its bond on a job its client had funded:
       "asset": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
       "decimals": 6,
       "address": "0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C",
-      "why": "agent 26704: worker bonds on 50 jobs of … USDG, as many as a day of its USDG cap pays for",
+      "why": "agent 26704: worker bonds on 50 jobs of … USDG, as many as it may bond in a day",
       "amount": "…",
       "floor": "…",
       "units": "…"
@@ -289,7 +289,7 @@ What each wallet needs:
 | The desk | Gas, to open engagements, record evidence and submit the till's payments: some twenty-five of its sends (5,000,000 gas) at what gas costs now, and never less than 0.0001 ETH |
 | A new agent's wallet | Gas, before it can register itself; until then it waits under `waiting` in `ops agents` |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. The pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
-| The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as a day of its USDG cap pays for, and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
+| The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (its USDG day cap, or one such bond when that is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 | The pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
 
@@ -326,7 +326,7 @@ On the development desk, with a Safe on the fork as `SA_TREASURY` and the same n
 
 ```text
 Safe 0xa257ecD2d54A437eD33867261343112727C3F2aD on Robinhood Chain (chain 4663): 1 transfer, checksum 0xd3430ba38ca145420dae9bce946c2a09c87148f0f058650dfafb30d41a294a23.
-  … USDG to 0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C, up to its floor of … USDG: agent 26704: worker bonds on 50 jobs of … USDG, as many as a day of its USDG cap pays for.
+  … USDG to 0xb3B0cfDa10E95D6166bE770e83525AfeD3FaAB8C, up to its floor of … USDG: agent 26704: worker bonds on 50 jobs of … USDG, as many as it may bond in a day.
   In all … USDG. The Safe holds 100 USDG.
 Wrote safe-batch-4663.json. Load it into the Transaction Builder of that Safe, and sign only if it shows the same Safe, chain and transfers, with no warning that the file was changed.
 ```
@@ -1317,6 +1317,7 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
 | `desk: agent cannot take a job` | warn | The pool agent holds too little ETH for the gas this job and its funded jobs still waiting for their bond can take of it (opening this one, reckoned from its brief, then the bond's approval and funding, the evidence, a concession), or too little USDG for their bonds. Accept answers 503 `agent_unavailable` and nothing is recorded. | `ops funding`, and send what it lists. |
+| `desk: the agent's bonds for the day are taken` | warn | The bonds the agent locked in the last day, with those promised to its accepted jobs not bonded yet, leave no room for this job's bond under the day total (`SA_CAPS`' USDG `perDay`, or the bond on the largest job when that is more). Accept answers 503 `agent_unavailable` with the time room opens and a `Retry-After`, and nothing is recorded. | Nothing, if the desk should bond no more in a day; otherwise raise the USDG `perDay` in `SA_CAPS`. |
 | `desk: the policy refuses a job's bond` | warn | The job's bond is over the bond on the largest job the desk quotes now: the quote was made while `SA_PRICE_JOB_MAX` or `SA_WORKER_BOND_BPS` was higher. Accept answers 503 `agent_unavailable` with no `Retry-After`, and nothing is recorded. | The client asks for a new quote. |
 | `desk: the bond is refused by the agent's policy` | error | A job quoted under terms that lock the bond as the job opens has a bond the policy's bond rule refuses; the task fails before the client funds anything. | Check `SA_PRICE_JOB_MAX` and `SA_WORKER_BOND_BPS`. |
 | `task <id>: agent <agentId> holds too little ETH to …` | warn | The agent lacks the gas for a job's next step: posting its bond and seeing the job through, giving the job up, or paying a client back. It sends nothing and books nothing, the task waits, and the `funding` alert keyed `funding:job-gas:<address>` stays until the ETH arrives. | Send the ETH the alert names. |

@@ -134,9 +134,11 @@ All notable changes to this project are recorded here. The format follows
 - `verify` reads at most 4,000,000 bytes of a single document a desk serves. Exports that grow with the desk (a ledger,
   a skill chain, a checkpoint list, the hires) are read up to 500,000,000 bytes, line by line where they are JSON Lines,
   each line at most 65,536 bytes.
-- A job's bond is held to its own rule, not to the agent's spending caps: it goes only to Shipped's job registry and
-  is at most the bond on the largest job the desk quotes. The caps hold what the agent buys, so a job whose bond is
-  above the per-payment cap is no longer refused at accept, and a bond no longer uses up the job's or the day's caps.
+- A job's bond is held to its own rule, not to the agent's spending caps: it goes only to Shipped's job registry, in
+  USDG, is at most the bond on the largest job the desk quotes, and the bonds an agent locks in a day, with those
+  promised to accepted jobs, are at most the USDG day cap or one such bond, whichever is more. The caps hold what the
+  agent buys, so a job whose bond is above the per-payment cap is no longer refused at accept, and a bond no longer
+  uses up the job's or the day's purchases.
   The pool agent's USDG floor keeps one task's purchases beside a bond on the largest job.
 - The web app's job form starts with a second wallet of the client's as the reviewer, and Shipped's council is the
   other choice. A link or a saved build that names the council keeps it.

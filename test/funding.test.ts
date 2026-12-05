@@ -18,14 +18,14 @@ function world(usdg: bigint) {
 
 const desk = privateKeyToAccount(generatePrivateKey()).address;
 
-test("the pool agent's floor covers a bond on the largest job for every job a day of its cap pays for", async () => {
+test("the pool agent's floor covers a bond on the largest job for every job it may bond in a day", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding" });
   assert.equal(config.prices.jobMax, 10_000_000n);
   assert.equal(config.caps.find((c) => c.asset === USDG)!.perDay, 50_000_000n);
   const { pool, chains, agent } = world(3_000_000n);
   const [need] = await fundingNeeds({ config, chains, pool, desk });
   assert.deepEqual({ address: need!.address, amount: need!.amount, token: need!.token }, { address: agent, amount: "47", token: "USDG" }, "50 bonds of 1 USDG, less the 3 it holds");
-  assert.match(need!.why, /worker bonds on 50 jobs of 10 USDG, as many as a day of its USDG cap pays for/);
+  assert.match(need!.why, /worker bonds on 50 jobs of 10 USDG, as many as it may bond in a day/);
 });
 
 test("a daily cap below one bond still asks for the one bond the next job needs, and a task's purchases beside it", async () => {

@@ -2,7 +2,7 @@ import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, 
 import { dirname, join } from "node:path";
 import { getAddress, zeroHash, type Address, type Hash } from "viem";
 import { canonical, hashJson } from "@shippedcalls/sdk";
-import { check, checkBond, checkCard, checkPayee, DOLLAR_DECIMALS, assetKey, dollarValue, PolicyError, ruleFor, usd, type AssetRule, type CardLimits, type Policy, type Spend, type Spent } from "./policy.ts";
+import { check, checkBond, checkCard, checkPayee, DOLLAR_DECIMALS, assetKey, dollarValue, PolicyError, ruleFor, usd, type AssetRule, type Bonded, type CardLimits, type Policy, type Spend, type Spent } from "./policy.ts";
 import type { Mark } from "./marks.ts";
 
 /**
@@ -206,6 +206,18 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
   // Only purchases count against the caps: a bond is held to its own rule (`checkBond`).
   const counted = (e: Entry): e is Authorized => e.type === "authorized" && e.kind === "payment" && outcomes.get(e.seq)?.type !== "failed";
 
+  /**
+   * The agent's bonds in one asset over the last day, oldest first, as payments count: authorized and not failed. A
+   * bond the job paid back still counts, as a settled payment does.
+   */
+  function bondsToday({ chainId, asset, agentId }: { chainId: number; asset: Address; agentId: string }): Bonded[] {
+    const since = now() - DAY;
+    const wanted = getAddress(asset);
+    return entries
+      .filter((e): e is Authorized => e.type === "authorized" && e.kind === "bond" && e.agentId === agentId && e.chainId === chainId && getAddress(e.asset) === wanted && e.at > since && outcomes.get(e.seq)?.type !== "failed")
+      .map((e) => ({ amount: BigInt(e.amount), freesAt: e.at + DAY }));
+  }
+
   /** Sums `value` of the entries that pass `filter`, for one scope and over the last day, failed payments left out. */
   function sum(filter: (e: Authorized) => boolean, value: (e: Authorized) => bigint, scope: string) {
     const since = now() - DAY;
@@ -263,7 +275,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     return left(policy.allowance.left, used);
   }
 
-  function checks(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits) {
+  function checks(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits, ahead = 0n) {
     if (auth.card) {
       if (auth.kind !== "payment" || !auth.via) throw new LedgerError("A card purchase is a payment from the card wallet.");
       if (!cardLimits) throw new LedgerError("A card purchase is checked against the card limits, and none were given.");
@@ -271,7 +283,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
       checkPayee(policy, auth, self);
       checkCard(cardLimits, auth.amount * 10n ** BigInt(DOLLAR_DECIMALS - auth.card.decimals), cards(auth));
     } else if (auth.kind === "payment") check(policy, auth, spent(auth), self, dollars(policy, auth) as Spent);
-    else if (auth.kind === "bond") checkBond(policy, auth, self);
+    else if (auth.kind === "bond") checkBond(policy, auth, self, { today: bondsToday(auth), ahead });
     else if (auth.amount <= 0n) throw new LedgerError("An amount has to be more than zero.");
     if (auth.kind !== "payment" && auth.mark !== null) throw new LedgerError(`A ${auth.kind} carries no mark.`);
     const room = auth.kind === "payment" ? allowanceLeft(policy, auth.agentId) : null;
@@ -317,7 +329,9 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     /** What is left of a seat run's spending allowance, in dollars at 18 decimals; null when the policy sets none. */
     allowanceLeft,
     /** Runs every check `authorize` runs and records nothing: for choosing among offers before one is paid. */
-    preview: checks,
+    preview: (policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits) => checks(policy, self, auth, cardLimits),
+    /** `preview` for a bond, with `ahead` more already promised to jobs accepted and not bonded yet. */
+    previewBond: (policy: Policy, self: Address, auth: Authorization, ahead: bigint) => checks(policy, self, auth, undefined, ahead),
     /**
      * Checks the policy and records the payment in one step, so two payments cannot both pass on the same headroom. A
      * payment is checked against its asset's rule and the dollar total, a card purchase against the card limits it must

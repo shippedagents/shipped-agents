@@ -163,7 +163,7 @@ worker bonds:
       "amount": "50",
       "token": "USDG",
       "chain": "Robinhood Chain",
-      "why": "agent 26702: worker bonds on 50 jobs of 10 USDG, as many as a day of its USDG cap pays for"
+      "why": "agent 26702: worker bonds on 50 jobs of 10 USDG, as many as it may bond in a day"
     }
   ]
 }

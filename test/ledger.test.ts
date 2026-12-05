@@ -204,6 +204,37 @@ test("a job's bond is held to the bond rule, not the purchase caps: 150 USDG on 
   assert.equal(book.entries().length, before, "nothing refused is recorded, so nothing is signed");
 });
 
+test("a day of bonds is bounded by the day cap, or one largest bond when that is more, with promised bonds counted and returned ones not freeing room", () => {
+  const bond = (amount: bigint, scope: string) => ({ ...pay(amount, scope), kind: "bond" as const, mark: null, purpose: "Worker bond on the job", to: DEEDS });
+  let clock = 3_000_000;
+  // Jobs up to 1,500 USDG: one 150 USDG bond is more than the 10 USDG day cap, so it is the day's room.
+  const big = policyOf(policy.rules.map((r) => ({ ...r })), [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 1_500_000_000n }, workerBondBps: 1_000 }) });
+  const book = ledger(fresh(), { now: () => clock });
+  const first = book.authorize(big, self, bond(150_000_000n, "task:a"));
+  book.settle(first.seq, tx(1));
+  const before = book.entries().length;
+  const full = { code: "over_bond_day_cap", message: "The agent has taken on all the bonds it may lock in a day: 150 USDG of 150 USDG, and this job's bond is 1 USDG.", at: 3_000_000 + DAY };
+  assert.throws(() => book.authorize(big, self, bond(1_000_000n, "task:b")), full);
+  assert.equal(book.entries().length, before, "nothing refused is recorded, so nothing is signed");
+  book.authorize(big, self, pay(5_000_000n, "task:b"));
+  clock += 3_600;
+  assert.throws(() => book.authorize(big, self, bond(1_000_000n, "task:b")), full, "a bond the job paid back does not free the day, as a settled payment does not");
+  clock = 3_000_000 + DAY + 1;
+  book.authorize(big, self, bond(150_000_000n, "task:b"));
+
+  // Jobs up to 10 USDG: the 10 USDG day cap holds ten 1 USDG bonds, as the caps did before bonds had their own rule.
+  const small = policyOf(policy.rules.map((r) => ({ ...r })), [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 10_000_000n }, workerBondBps: 1_000 }) });
+  const smallBook = ledger(fresh(), { now: () => clock });
+  const bonds = Array.from({ length: 9 }, (_, i) => smallBook.authorize(small, self, bond(1_000_000n, `task:${i}`)));
+  assert.doesNotThrow(() => smallBook.previewBond(small, self, bond(1_000_000n, "task:9"), 0n));
+  assert.throws(() => smallBook.previewBond(small, self, bond(1_000_000n, "task:9"), 1_000_000n), { code: "over_bond_day_cap", message: /: 10 USDG of 10 USDG, and this job's bond is 1 USDG\.$/, at: clock + DAY }, "a bond promised to an accepted job counts");
+  assert.throws(() => ledger(fresh(), { now: () => clock }).previewBond(small, self, bond(1_000_000n, "task:9"), 10_000_000n), { code: "over_bond_day_cap", at: null }, "promised bonds alone free no room with time");
+  smallBook.authorize(small, self, bond(1_000_000n, "task:9"));
+  assert.throws(() => smallBook.authorize(small, self, bond(1_000_000n, "task:10")), { code: "over_bond_day_cap", at: clock + DAY });
+  smallBook.fail(bonds[0]!.seq, "The bond did not land.");
+  smallBook.authorize(small, self, bond(1_000_000n, "task:10"));
+});
+
 test("caps that could never pass stop the boot", () => {
   const base = { chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5n, perJob: 8n, perDay: 10n };
   assert.throws(() => policyOf([base, base]), /Two spending rules/);

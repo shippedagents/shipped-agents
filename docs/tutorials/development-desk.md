@@ -586,7 +586,7 @@ Where the agent got stuck:
   - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled         250000 units to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9  Canned purchase for a scripted job
+  settled        0.25 USDG to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9  Canned purchase for a scripted job
 
 Checks
   ok    envelope     The report is the one its public envelope describes, hash for hash.
@@ -673,7 +673,7 @@ npm run -s cli -- report b7c9a248-4609-4ce0-acb3-08500d1767cb --allow-unattested
 
 ```text
 Payments the agent made:
-  settled         250000 units to 0x251ABa89be997CF95d5062822044161BAB6a44BF  commissioned  0x6bf80e48154d3a96cdb3a99b8d9d780ec0e8c3f7e4ed8042a1940fc346e2d890  Canned purchase for a scripted run
+  settled        0.25 USDG to 0x251ABa89be997CF95d5062822044161BAB6a44BF  commissioned  0x6bf80e48154d3a96cdb3a99b8d9d780ec0e8c3f7e4ed8042a1940fc346e2d890  Canned purchase for a scripted run
 ```
 
 ### Take a seat and send it work

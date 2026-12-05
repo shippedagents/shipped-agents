@@ -83,10 +83,18 @@ A skill's limits only ever narrow the agent's caps. Each payment has to fit both
 and the agent sees the combined limits in its instructions.
 
 A job's bond has a rule of its own. It is the share of the price the desk publishes as `workerBondBps`, locked in the
-job on Shipped's job registry, so the agent posts it only to that registry, in USDG on the desk's chain, and never
-above the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`). The bond is
-recorded in the ledger before it is signed, like a payment. The desk checks it against the rule when the client
-accepts, and refuses a job its agent could not bond (`503 agent_unavailable`) before anything is recorded.
+job on Shipped's job registry, and a client who rejects the work takes it. So the rule bounds four things:
+
+- **Payee:** Shipped's job registry, and nothing else.
+- **Asset:** USDG on the desk's chain.
+- **Size:** at most the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`).
+- **A day:** the bonds the agent locked in the last 24 hours, with those promised to its jobs accepted and not bonded
+  yet, at most the USDG day cap in `caps`, or one bond on the largest job when that is more. A bond counts from when
+  it is recorded until a day later, whether the job pays it back or not, and a bond that never landed stops counting.
+
+The bond is recorded in the ledger before it is signed, like a payment. The desk checks it against the rule when the
+client accepts and refuses a job its agent could not bond (`503 agent_unavailable`) before anything is recorded. A
+day that is full says when room opens, and `Retry-After` carries the same time.
 
 ## The caps a desk publishes
 

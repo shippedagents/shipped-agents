@@ -44,7 +44,8 @@ export interface Policy {
 /**
  * A job's bond is a share of its price locked in the job, not a purchase, so the purchase caps neither hold it nor
  * count it. It goes only to Shipped's registry, in one asset, and is at most the bond on the largest job the desk
- * quotes.
+ * quotes. A client who rejects the work takes the bond, so what an agent locks in bonds over a day is bounded too: by
+ * the day cap of the bond's asset, or by one bond on the largest job when that is more.
  */
 export interface BondRule {
   chainId: number;
@@ -86,9 +87,12 @@ export interface Spent {
 
 export class PolicyError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** For a refusal that time lifts: when it lifts, in unix seconds. Null otherwise. */
+  readonly at: number | null;
+  constructor(code: string, message: string, at: number | null = null) {
     super(message);
     this.code = code;
+    this.at = at;
   }
 }
 
@@ -237,7 +241,18 @@ export function check(policy: Policy, spend: Spend, spent: Spent, self: Address,
 }
 
 /** Throws a PolicyError naming why a job's bond may not be posted: its rule, never the purchase caps, decides. */
-export function checkBond(policy: Policy, spend: Spend, self: Address) {
+/** A bond that counts against the day: its amount, and when it stops counting, in unix seconds. */
+export interface Bonded {
+  amount: bigint;
+  freesAt: number;
+}
+
+/**
+ * Throws a PolicyError naming why a job's bond may not be posted: its rule, never the purchase caps, decides. `today`
+ * holds the bonds already counted against the day, oldest first; `ahead` the bonds promised to jobs accepted and not
+ * yet bonded.
+ */
+export function checkBond(policy: Policy, spend: Spend, self: Address, { today = [], ahead = 0n }: { today?: readonly Bonded[]; ahead?: bigint } = {}) {
   const rule = policy.bond;
   if (!rule) throw new PolicyError("no_bonds", "This desk's policy names no bond, so the agent posts none.");
   if (spend.chainId !== rule.chainId || getAddress(spend.asset) !== rule.asset) throw new PolicyError("asset_not_allowed", `A bond is posted in ${rule.asset} on chain ${rule.chainId} only.`);
@@ -247,6 +262,26 @@ export function checkBond(policy: Policy, spend: Spend, self: Address) {
   if (spend.amount <= 0n) throw new PolicyError("bad_amount", "A bond has to be more than zero.");
   const unit = ruleFor(policy, rule.chainId, rule.asset) ?? { decimals: 6, symbol: "USDG" };
   if (spend.amount > rule.most) throw new PolicyError("over_bond_cap", `A bond of ${format(spend.amount, unit)} is over the ${format(rule.most, unit)} bond on the largest job this desk quotes.`);
+  const day = bondDay(policy);
+  const taken = today.reduce((sum, b) => sum + b.amount, 0n) + ahead;
+  if (taken + spend.amount <= day) return;
+  // Room opens as the oldest bonds stop counting; bonds still only promised free none.
+  let left = taken + spend.amount;
+  let opens: number | null = null;
+  for (const b of today) {
+    if (left <= day) break;
+    left -= b.amount;
+    opens = b.freesAt;
+  }
+  throw new PolicyError("over_bond_day_cap", `The agent has taken on all the bonds it may lock in a day: ${format(taken, unit)} of ${format(day, unit)}, and this job's bond is ${format(spend.amount, unit)}.`, left <= day ? opens : null);
+}
+
+/** The most an agent locks in bonds over a day: the day cap of the bond's asset, or one largest bond when that is more. */
+export function bondDay(policy: Policy): bigint {
+  const rule = policy.bond;
+  if (!rule) return 0n;
+  const cap = ruleFor(policy, rule.chainId, rule.asset)?.perDay ?? 0n;
+  return cap > rule.most ? cap : rule.most;
 }
 
 /** The card limits' side of a card purchase. `value` and `spent` are dollars at 18 decimals. */

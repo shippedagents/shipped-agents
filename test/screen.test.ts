@@ -64,6 +64,16 @@ test("a brief's length is counted fairly in scripts written without spaces", () 
   for (const brief of ["写一份报告", "要約して", "요약해 주세요", "สรุปอีเมล"]) assert.equal(declined(brief), "too_short", brief);
 });
 
+test("at signing, money the brief names at the job's own price or bond is not a purchase, and a purchase over the caps is still declined", async () => {
+  const { screen, requests } = setup([answer()]);
+  const big = { price: { amount: "1500000000", asset: USDG, symbol: "USDG" as const, decimals: 6 as const }, review: { reviewer: "council" as const, reviewerFee: "250000", window: 259_200, workerBond: "150000000" } };
+  const priced = await screen.screen(terms({ ...big, brief: "We pay 1,500 USDG for this report, and the agent posts a 150 USDG bond: compare the three cheapest x402 data sellers, with links." }));
+  assert.equal(priced.decision, "take", "the job's price and bond are not purchases");
+  assert.equal(requests.length, 1, "the review read it");
+  const buy = await screen.screen(terms({ ...big, brief: "Buy the 100 USDG price dataset from the cheapest x402 data seller and report what it holds, with links." }));
+  assert.deepEqual([buy.decision, buy.code], ["decline", "over_caps"]);
+});
+
 test("the rules decline what the runtime cannot do, each under its own code", () => {
   const declined = (brief: string, over: Partial<Terms> = {}) => rules(terms({ brief, ...over }), ctx)?.code ?? null;
   assert.equal(declined("Do it now."), "too_short");

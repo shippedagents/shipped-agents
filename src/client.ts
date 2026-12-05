@@ -327,7 +327,7 @@ export function createClient(options: ClientOptions = {}) {
    */
   async function screened(request: QuoteInput, signal?: AbortSignal) {
     const { brief, client } = request;
-    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
+    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
     const advice = await checkBrief(draft, signal).catch((error: unknown) => {
       if (error instanceof DeskRefusal && error.status === 404) return null;
       throw error;

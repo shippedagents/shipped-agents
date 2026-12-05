@@ -251,7 +251,7 @@ async function tour({ vars, pool, dataDir, prices }: { vars: Record<string, stri
     expect(run, [0], "hire run");
     const runReport = await cli(["report", row(run.out, "Task", "hire run"), "--allow-unattested"]);
     expect(runReport, [0], "report on the run");
-    assert.match(runReport.out, new RegExp(`units to ${vars.SHOP}  commissioned`, "i"), "the run's payment to the shop is Commissioned");
+    assert.match(runReport.out, new RegExp(`0\\.25 USDG to ${vars.SHOP}  commissioned`, "i"), "the run's payment to the shop is Commissioned");
     const seat = await cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", usdg(prices.seat), "--yes", "--wait"]);
     expect(seat, [0], "hire seat");
     const seatId = row(seat.out, "Agent", "hire seat");

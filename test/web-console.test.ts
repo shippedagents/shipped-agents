@@ -147,7 +147,7 @@ test("console: a saved build from an older draft or a stranger is filled out to 
 test("console: the desk's answer on the brief holds while the brief is unchanged, and a decline stops the quote at step 02", () => {
   const declined: Advice = { decision: "declined", code: "too_broad", reason: "Mapping every seller is too broad for one run.", change: "Narrow it to one result the agent can finish in one run.", deliverable: null, by: "model", complete: true, unreviewed: null };
   const b = job();
-  assert.deepEqual(draftOf(b), { product: "job", title: "Market scan", brief });
+  assert.deepEqual(draftOf(b), { product: "job", title: "Market scan", brief, amount: "10" });
   assert.deepEqual(draftOf({ ...emptyBuild(), product: "run", brief: ` ${brief} `, run: { ...emptyBuild().run, docsUrl: " https://docs.example.com ", payees: client } }), { product: "run", docsUrl: "https://docs.example.com", brief }, "a run's payees are not part of what the desk reads");
   assert.equal(draftOf(emptyBuild()), null);
   const checked: Build = { ...b, check: { for: draftOf(b)!, advice: declined } };
@@ -160,6 +160,8 @@ test("console: the desk's answer on the brief holds while the brief is unchanged
   assert.equal(readyToQuote(problemsOf(edited, ctx)), true);
   assert.equal(adviceOf({ ...checked, job: { ...checked.job, title: "Another scan" } }), null, "so does a new title");
   assert.equal(adviceOf({ ...checked, job: { ...checked.job, amount: "12" } }), declined, "the terms are not part of it");
+  const overCaps: Advice = { ...declined, code: "over_caps", reason: "The brief asks the agent to spend $1500, and one task may spend at most $20." };
+  assert.equal(adviceOf({ ...checked, check: { for: draftOf(b)!, advice: overCaps }, job: { ...checked.job, amount: "1500" } }), null, "but a new price is part of a decline over the caps: money in the brief at the price is the price");
   assert.deepEqual(problemsOf({ ...checked, brief: "short" }, ctx).brief, { brief: "Write at least 20 characters: 15 more." }, "the brief's own problem comes first");
 
   const atSigning = declinedAtSigning(b, `${declineText(declined)} Nothing was charged.`);

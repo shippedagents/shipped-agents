@@ -318,6 +318,39 @@ test("a job's bond is held to the desk's bond rule at accept, never to the agent
   }
 });
 
+test("at accept, the bonds the agent locked in the last day and those promised to its accepted jobs are held to the day cap, and a full day says when room opens", async () => {
+  const book = d.books(BigInt(poolId));
+  const policy = policyOf(d.config.caps, [], { bond: bondRule(d.config) });
+  const agent = agentWallet();
+  const posted = [];
+  for (let i = 0; i < 49; i++) posted.push(book.authorize(policy, agent, { kind: "bond", agentId: poolId, scope: `task:day-${i}`, client: null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: d.config.chainId, asset: USDG, amount: 1_000_000n, to: DEEDS }).seq);
+  const accept = async (ip: string) => {
+    const client = await d.client(20_000_000n);
+    const q = await d.quote(job(client.address, (await d.client()).address), ip);
+    return { q, answer: await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, ip) };
+  };
+  const close = async (quoteId: string) => {
+    const task = d.store.tasks.forQuote(quoteId)!;
+    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+    d.store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+  };
+  try {
+    const waiting = await accept("198.51.100.171");
+    assert.ok(waiting.answer.status < 300, await waiting.answer.clone().text());
+    const refused = await accept("198.51.100.172");
+    assert.equal(refused.answer.status, 503);
+    assert.match(((await refused.answer.json()) as { detail: string }).detail, /^The agent has taken on all the bonds it may lock in a day: 50 USDG of 50 USDG, and this job's bond is 1 USDG\. Nothing was recorded\. Ask again after \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.$/, "the job accepted and not funded yet holds its bond's room");
+    assert.ok(Number(refused.answer.headers.get("retry-after")) > 86_000, "room opens a day after the first bond");
+    assert.equal(d.store.tasks.forQuote(refused.q.quoteId), undefined, "nothing was recorded");
+    await close(waiting.q.quoteId);
+    const after = await accept("198.51.100.173");
+    assert.ok(after.answer.status < 300, `a closed job frees its promised bond: ${await after.answer.clone().text()}`);
+    await close(after.q.quoteId);
+  } finally {
+    for (const seq of posted) book.fail(seq, "A stand-in for a day of bonds.");
+  }
+});
+
 test("a quote signed under terms that lock the bond at opening opens that way, with the bond in the agent's ledger", async () => {
   const opened: { bondAfterFunding?: boolean; silenceReturnsBond?: boolean }[] = [];
   const prior = d.jobs.get(poolId)!;

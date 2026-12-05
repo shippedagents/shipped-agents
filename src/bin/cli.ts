@@ -3,7 +3,9 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { getAddress, isAddress, type Address } from "viem";
+import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "viem";
+import { USDG } from "../chain.ts";
+import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { formatUsdg, usdgText, type QuoteInput } from "../client/checks.ts";
@@ -373,6 +375,13 @@ async function status(argv: string[], ctx: Context): Promise<number> {
   return EXIT.ok;
 }
 
+/** A payment as a person reads it, in its token with the token's symbol: "0.25 USDG". */
+function paid({ chainId, asset, amount }: { chainId: number; asset: string; amount: string }) {
+  if (!isAddress(asset, { strict: false })) return `${amount} units of ${asset}`;
+  const known = assetOf(chainRegistry(), chainId, asset) ?? (getAddress(asset) === USDG ? { decimals: 6, symbol: "USDG" } : getAddress(asset) === zeroAddress ? { decimals: 18, symbol: "ETH" } : null);
+  return known ? `${formatUnits(BigInt(amount), known.decimals)} ${known.symbol}` : `${amount} units of ${asset}`;
+}
+
 function printReport(io: Io, result: ReportResult) {
   const { report, verdict, task } = result;
   if (report) {
@@ -383,7 +392,7 @@ function printReport(io: Io, result: ReportResult) {
     if (d.stuck.length) io.out(`Where the agent got stuck:\n${d.stuck.map((s) => `  - ${s}`).join("\n")}\n`);
     if (d.payments.length) {
       io.out("Payments the agent made:");
-      for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${p.amount.padStart(12)} units to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}  ${p.purpose}`);
+      for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}  ${p.purpose}`);
       io.out("");
     }
   }

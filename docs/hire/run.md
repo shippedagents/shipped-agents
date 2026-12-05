@@ -168,7 +168,7 @@ Where the agent got stuck:
   - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled         250000 units to 0x0c479a4B25FB4A069F43A359D3BDa76B89AA4224  commissioned  0x75d6e2005b7012f0e9b943171b20fa27e532b6ff6449b6ddc7c189dd62e1e9ca  Canned purchase for a scripted run
+  settled        0.25 USDG to 0x0c479a4B25FB4A069F43A359D3BDa76B89AA4224  commissioned  0x75d6e2005b7012f0e9b943171b20fa27e532b6ff6449b6ddc7c189dd62e1e9ca  Canned purchase for a scripted run
 …
 ```
 

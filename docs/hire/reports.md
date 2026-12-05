@@ -108,7 +108,7 @@ Where the agent got stuck:
   - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled         250000 units to 0xa3c04a648D4410Bf1C444630BA89CddE1638651D  earned  0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32  Canned purchase for a scripted job
+  settled        0.25 USDG to 0xa3c04a648D4410Bf1C444630BA89CddE1638651D  earned  0x01e849621d26759bf7d87983595113eafd9cf9627bd9988652293519dbc64e32  Canned purchase for a scripted job
 
 Checks
   ok    envelope     The report is the one its public envelope describes, hash for hash.

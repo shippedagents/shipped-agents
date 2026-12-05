@@ -37,8 +37,8 @@ export interface Need {
 
 /**
  * The least each wallet needs to do its next piece of work: gas for the desk and every agent, and for the pool agent
- * the worker bonds on as many of the largest jobs the desk will quote as a day of its USDG cap pays for, and never less
- * than one such bond and one task's purchases. Purchases inside a job are paid from what is left. A seat agent that a
+ * the worker bonds on as many of the largest jobs the desk will quote as it may bond in a day, and never less than one
+ * such bond and one task's purchases. Purchases inside a job are paid from what is left. A seat agent that a
  * client holds needs what it may still spend: the month's spending allowance left at cost, and never more than one day
  * of its caps. Agents hold gas only on chains where the registry says they send transactions, at that chain's
  * `minGas`; on Base they buy by signed authorizations and need none.
@@ -91,9 +91,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   await homeGas(desk, deskGas > DESK_MIN_GAS ? deskGas : DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
   for (const { wallet, kind } of pool.waiting()) await homeGas(wallet, MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const bond = bondRule(config).most;
-  // The floor holds bonds on as many of the largest jobs as a day of the agent's USDG cap would pay for, at least one.
-  // A bond is not a purchase, so on a large job one bond can be most of that: the floor then also keeps one task's
-  // purchases beside the bond, so the work does not wait for the treasury once the bond is in.
+  // The bond rule bounds a day of bonds by the USDG day cap, or by one largest bond when that is more, so the floor
+  // holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a purchase, so on a large
+  // job one bond can take all of that: the floor then also keeps one task's purchases beside the bond, so the work
+  // does not wait for the treasury once the bond is in.
   const cap = config.caps.find((c) => c.chainId === config.chainId && c.asset === USDG);
   const perDay = cap?.perDay ?? 0n;
   const bonds = bond > 0n && perDay / bond > 1n ? perDay / bond : 1n;
@@ -120,7 +121,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
     }
     if (agent.row.kind !== "pool") continue;
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
-    const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as a day of its USDG cap pays for` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
+    const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
     await short(tokenOf(chains.reads, USDG, agent.account.address), bondFloor, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}` });
     await float(agent.account.address, `agent ${agent.id}`);
   }

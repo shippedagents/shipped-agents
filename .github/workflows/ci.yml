@@ -263,13 +263,15 @@ jobs:
       - run: npm run smoke:desk
       - name: Tour the scripted desk with the CLI
         run: npm run desk:scripted -- --check
-      # The same tour with four-figure test prices under the default caps: a 1,500 USDG job, whose 150 USDG bond is over
-      # every cap, and a 1,500 USDG run.
+      # The same tour with four-figure test prices: a 1,500 USDG job, whose 150 USDG bond is over every purchase cap, and a
+      # 1,500 USDG run. With the default caps an agent bonds one such job a day, so the USDG day cap is raised to 300 for
+      # the tour's second job, as an operator would; a payment and a task keep their default caps.
       - name: Tour the scripted desk at four-figure prices
         run: npm run desk:scripted -- --check
         env:
           SA_PRICE_JOB_MAX: "1500"
           SA_PRICE_RUN: "1500"
+          SA_CAPS: '[{"chainId":4663,"asset":"0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168","symbol":"USDG","decimals":6,"perPayment":"5000000","perJob":"20000000","perDay":"300000000"}]'
       - run: npm run rehearse:fork
       - name: Fork tests
         run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/client-fork.test.ts test/job-fork.test.ts test/jobs-mcp-fork.test.ts test/wallets.test.ts
