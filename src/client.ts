@@ -14,7 +14,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -285,11 +285,11 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
-  async function checked(request: QuoteInput, view: QuoteView, s: Signer) {
+  async function checked(request: QuoteInput, view: QuoteView, s: Signer, signed: boolean) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(view.termsHash ?? "")) throw new CheckFailed("terms", "The quote carries no terms hash. Nothing was signed.");
     const f = await facts();
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
-    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now() });
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -297,8 +297,9 @@ export function createClient(options: ClientOptions = {}) {
 
   function hireStep(view: QuoteView, f: Facts, till: Address | null): Step {
     const t = view.terms;
+    const words = wordsOf(view);
     const price = priceOf(view);
-    const product = t.product === "job" ? `the job "${t.title}"` : t.product === "run" ? `a commissioned run of ${t.docsUrl}` : `a ${t.seatDays}-day seat`;
+    const product = t.product === "job" ? `the job "${words.title}"` : t.product === "run" ? `a commissioned run of ${words.docsUrl}` : `a ${t.seatDays}-day seat`;
     const lines = [`Sign the engagement for ${product} with agent ${t.agentId} (EIP-712, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}).`];
     if (t.product === "job") {
       const review = t.review!;
@@ -317,8 +318,14 @@ export function createClient(options: ClientOptions = {}) {
     }
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
-    lines.push(`Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`);
-    return { kind: "hire", title: `Hire agent ${t.agentId}: ${t.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
+    lines.push(
+      t.format === "shipped-agents/terms/v1"
+        ? `Report: ${t.visibility === "public" ? "public, readable by anyone with its link" : `readable by ${readers} only`}. The terms, brief included, are public at ${view.termsURI}`
+        : t.visibility === "public"
+          ? `Brief and report: public, readable by anyone with their link. The terms are at ${view.termsURI}`
+          : `Brief and report: readable by ${readers} only, and held by the desk. The terms at ${view.termsURI} show the amounts and dates, and only a hash of what you wrote.`,
+    );
+    return { kind: "hire", title: `Hire agent ${t.agentId}: ${words.title}`, lines, pays: price, details: { quoteId: view.quoteId, product: t.product, agentId: t.agentId, price: t.price, termsHash: view.termsHash, termsURI: view.termsURI, terms: t, ...(till ? { payTo: till } : {}) } };
   }
 
   /**
@@ -382,10 +389,10 @@ export function createClient(options: ClientOptions = {}) {
     const view = hire.quote;
     const price = priceOf(view);
     if (!hire.taskId) {
-      const { f, typedData } = await checked(request, view, s);
+      const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
       onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
       if (!hire.signature) {
-        fits(price, price, `Job "${view.terms.title}"`);
+        fits(price, price, `Job "${wordsOf(view).title}"`);
         await confirmed(hireStep(view, f, null));
       }
       const signature = await sign(hire, s, typedData, onProgress);
@@ -507,7 +514,7 @@ export function createClient(options: ClientOptions = {}) {
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
     if (hire.taskId) return { hire, task: await getTask(hire.taskId, signal) };
-    const { f, typedData } = await checked(request, view, s);
+    const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
     const till = tillOf(f);
     const price = priceOf(view);
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
@@ -929,7 +936,8 @@ export function createClient(options: ClientOptions = {}) {
       return api.post<{ deleted: boolean; parts: { name: string; clean: boolean }[] }>(`/v1/seats/${agentId}/data/delete`, proof);
     },
     skills: {
-      list: (agentId: string) => api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`),
+      /** What the seat loads now. With a wallet, as the seat's holder, with its own skills named; without, by hash. */
+      list: (agentId: string) => (options.wallet ? seatGet<{ skills: unknown[] }>(agentId, "/skills") : api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`)),
       /** Each of the seat's skills, loaded or not and why: its own, those staged at hire, and its catalog picks. */
       status: (agentId: string) => seatGet<{ skills: SkillState[] }>(agentId, "/skills/status"),
       async install(agentId: string, bundle: { files: { path: string; content: string }[] }) {

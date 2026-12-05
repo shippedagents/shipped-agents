@@ -40,7 +40,7 @@ export type Errors = Partial<Record<string, string>>;
 export const LIMITS = { title: [3, 96], brief: [20, 1500], payees: 20, skills: 20 } as const;
 
 export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "wallet", reviewerWallet: "", visibility: "parties" });
-export const emptyRun = (): RunForm => ({ docsUrl: "", brief: "", visibility: "public", payees: "" });
+export const emptyRun = (): RunForm => ({ docsUrl: "", brief: "", visibility: "parties", payees: "" });
 export const emptySeat = (): SeatForm => ({ brief: "", skills: [] });
 
 const length = (value: string, [min, max]: readonly [number, number], what: string) => {

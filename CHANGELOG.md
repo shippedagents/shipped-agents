@@ -152,6 +152,27 @@ All notable changes to this project are recorded here. The format follows
 - `SA_BLOCKED_WALLETS`, a secret required outside development mode like `SA_BLOCKED_PAYEES`, lists wallets the desk
   takes no work from: a client at quote, accept and payment, and a reviewer a job names at quote, refused with
   `403 wallet_refused` before anything is recorded or charged, and logged with the wallet and the step.
+- New quotes carry terms `shipped-agents/terms/v2`: what the client wrote (the title, the brief, a run's docs address,
+  a seat's own skills by name and hash) is a private part with a random salt, and the terms carry its keccak256 as
+  `private` and the product's own title. The quote's answer returns the private part to the asker; `GET
+  /v1/terms/{hash}/private` and `GET /v1/quotes/{id}` serve it to the client and the reviewer on a read proof, and to
+  anyone for a public hire. A job opens on Shipped's registry as "Shipped Agents job", with the engagement and the
+  terms' address, and its amounts tag unchanged. A seat's own skill is on the skill chain by its hash. v1 quotes still
+  verify and are still served.
+- Every hire is for its parties by default, a run included; public is the client's choice. The web app, the CLI and the
+  MCP server say what each choice shows to whom.
+- The client library refuses a v2 quote whose private part is missing, out of its format, holding what its product
+  does not take, not hashing to `private`, or holding another title, brief or docs address than asked, and one whose
+  public terms hold a key or a value outside the strict v2 schema, before anything is signed. It signs v1 terms only to
+  finish a hire that already holds its signature; a fresh v1 quote is refused, since those terms publish the title and
+  brief. The desk refuses a private part that does not fit its product, and only a run's docs are the client's own
+  site.
+- A private hire's public envelope carries a fixed line in place of the agent's summary, which its parties read in the
+  report. `GET /v1/quotes/{id}` is `private, no-store` for v2 quotes.
+- The public skill record (`/v1/seats/{agentId}/skills`, `/v1/agents/{agentId}/skills`, the agent page) shows a seat's
+  own skills by hash alone; the seat's holder reads their names and versions on a read proof or a read session.
+- Staging a skill against a quote answers `409 not_in_terms` alike whether the name or the files differ, and echoes no
+  hash.
 
 ### Removed
 

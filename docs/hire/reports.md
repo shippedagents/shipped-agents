@@ -24,9 +24,10 @@ Each payment's label is `earned`, `commissioned`, or none for movements that car
 scrubbed from the work log before it is written.
 
 Next to the report, the desk serves its public **envelope** at `/v1/tasks/<taskId>/envelope` to anyone: every hash the
-attestation covers, the ids, the one-line summary and the delivery time, and `reportHash`, the keccak256 of the report
-exactly as served. It holds no body, work log or payments. A job whose report is private posts the envelope's hash on
-the job as its evidence. From the scripted desk:
+attestation covers, the ids, a one-line summary and the delivery time, and `reportHash`, the keccak256 of the report
+exactly as served. It holds no body, work log or payments. For a private hire the summary is a fixed line, "The summary
+is in the report, which only this hire's parties read.", since an agent's own summary restates the work; the agent's is
+in the report. A job whose report is private posts the envelope's hash on the job as its evidence. From the scripted desk:
 
 ```sh
 curl -s "$DESK/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/envelope" | python3 -m json.tool
@@ -163,7 +164,7 @@ Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At
 
 | Check | In the web app | A pass establishes | Made |
 | --- | --- | --- | --- |
-| `envelope` | Matches its public envelope | The report hashes to the envelope's `reportHash`, and matches it in the deliverable hash, both heads, the attestation, every id, the summary and the delivery time. | Always |
+| `envelope` | Matches its public envelope | The report hashes to the envelope's `reportHash`, and matches it in the deliverable hash, both heads, the attestation, every id, the summary (or, for a private hire, the fixed line in its place) and the delivery time. | Always |
 | `deliverable` | The deliverable is unchanged | The deliverable hashes to its `deliverableHash`: nothing in it changed after it was hashed. | Always |
 | `transcript` | The work log is complete | Every line of the work log chains to the one before it, the last line delivers this deliverable, and the line before it is the head the deliverable names. Nothing was dropped, reordered or edited. | Always |
 | `attestation` | The attestation covers this report | The attestation's `reportData` is made from this deliverable's hash and this work log's last hash. | Always |

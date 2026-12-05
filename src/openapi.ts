@@ -5,7 +5,7 @@ import { adviceSchema, draftRequest } from "./briefs.ts";
 import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
-import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
+import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest } from "./quote.ts";
 import { contactsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, signedOnly, topupBody } from "./seats.ts";
@@ -101,8 +101,17 @@ export const ROUTES: Route[] = [
     query: hiresQuery,
     responses: { 200: { description: "The wallet's hires, newest first, and its seats. Empty lists for a wallet with none.", schema: hiresSchema }, 400: problem("The cursor or the read proof is malformed."), 401: problem("Not signed, signed at a time more than two minutes off, not the wallet's signature over this list, or a nonce already used."), ...limited, ...unchecked },
   },
-  { method: "get", path: "/v1/quotes/:id", summary: "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The quote.", schema: quoteLookupSchema }, 404: problem("No quote has that id.") } },
-  { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },
+  { method: "get", path: "/v1/quotes/:id", summary: "A quote as it was issued, where it stands, and the task it became, for picking up a hire after a restart. Its private part is null unless the hire is public, or the request carries the client's or the reviewer's read proof for that task in X-Wallet headers.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The quote.", schema: quoteLookupSchema }, 400: problem("The read proof is malformed."), 401: problem("The read proof is stale or not the wallet's signature."), 403: problem("The read proof is not the client's or the reviewer's."), 404: problem("No quote has that id."), ...unchecked } },
+  { method: "get", path: "/v1/terms/:hash", summary: "A quote's terms, byte for byte as hashed into its engagement. v2 terms hold only a hash of what the client wrote.", tag: "hire", params: { hash }, responses: { 200: { description: "The terms document.", schema: termsSchema }, 404: problem("No terms have that hash.") } },
+  {
+    method: "get",
+    path: "/v1/terms/:hash/private",
+    summary: "What the client of v2 terms wrote: to anyone when the hire is public, and otherwise to the client and the reviewer on a read proof for the task the quote became, in X-Wallet headers.",
+    tag: "hire",
+    auth: "wallet",
+    params: { hash },
+    responses: { 200: { description: "The private part; its keccak256, as canonical JSON, is the terms' private.", schema: privateTermsSchema }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request for the task."), 403: problem("Only the client and the reviewer read it; before the hire is recorded, only the wallet that asked for the quote has it."), 404: problem("No terms have that hash, or they are v1 terms, which keep nothing private."), ...unchecked },
+  },
   {
     method: "post",
     path: "/v1/quotes/:id/accept",
@@ -224,7 +233,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: z.strictObject({ bundle: z.unknown().describe("{ files: [{ path, content }] } with each file in base64, as npm run cli -- skills pack writes it.") }),
-    responses: { 201: { description: "Staged.", schema: z.strictObject({ name: z.string(), hash: z.string(), state: z.literal("staged") }) }, 400: problem("Not a seat quote, or the bundle is not one the desk reads."), 404: problem("No quote has that id."), 409: problem("The terms name no skill of that name (not_in_terms), the files hash to something other than the terms name (hash_mismatch), or the quote is paid (quote_paid)."), 410: problem("The quote lapsed."), 413: problem("The request is over 3 MB."), 422: problem("The skill check refused the bundle; problems lists each one.") },
+    responses: { 201: { description: "Staged.", schema: z.strictObject({ name: z.string(), hash: z.string(), state: z.literal("staged") }) }, 400: problem("Not a seat quote, or the bundle is not one the desk reads."), 404: problem("No quote has that id."), 409: problem("The terms name no skill of your own with this name and these files' hash (not_in_terms, the same answer either way), or the quote is paid (quote_paid)."), 410: problem("The quote lapsed."), 413: problem("The request is over 3 MB."), 422: problem("The skill check refused the bundle; problems lists each one.") },
   },
   { method: "get", path: "/v1/seats/:agentId/skills/status", summary: "Each of your seat's skills, loaded or not and why: its own, those staged at hire, and its catalog picks.", tag: "seats", auth: "seat", session: true, params: { agentId }, responses: { 200: { description: "One entry per skill.", schema: z.strictObject({ skills: z.array(skillStateSchema) }) }, ...sessionRead } },
   { method: "get", path: "/v1/seats/:agentId/skills", summary: "The skills the seat loads now, with their hashes.", tag: "seats", params: { agentId }, responses: { 200: { description: "Current skills.", schema: owned } } },

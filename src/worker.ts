@@ -18,7 +18,7 @@ import { notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, resolve } from "./payments.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
-import type { Terms } from "./quote.ts";
+import { termsOf as termsOfRow, type Terms } from "./quote.ts";
 import { openMemory, openRuns, openUsage, usageOf, type Holding, type RunState } from "./runs.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -162,7 +162,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const memory = openMemory(store.db, enclave.sealer, { summarize: driver.summarize });
   const model = modelSettings();
   const baseOf = (task: TaskRow) => (task.parent ? store.tasks.get(task.parent)! : task);
-  const termsOf = (task: TaskRow): Terms => JSON.parse(store.quotes.get(baseOf(task).quote_id)!.terms) as Terms;
+  const termsOf = (task: TaskRow): Terms => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
@@ -597,7 +597,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         book,
         products: products(),
         skills: set.active,
-        ownHosts: terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
+        // A run's docs are the client's own site; no other product names one.
+        ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
         notes: notebook(config.dataDir, seat ? `seat-${seat}` : `task-${task.id}`, enclave.sealer),
         jobs: agent.shipped.jobs,
         store,

@@ -8,7 +8,7 @@ import { decodeFunctionData, hashTypedData, keccak256, parseAbi, stringToBytes, 
 import { canonical } from "@shippedcalls/sdk";
 import { readMessage, signRead, signedBy, signedEngagement } from "../src/access.ts";
 import { openEnclave } from "../src/enclave.ts";
-import { checkReport } from "../src/envelope.ts";
+import { checkReport, PRIVATE_SUMMARY } from "../src/envelope.ts";
 import type { Terms } from "../src/quote.ts";
 import type { TaskRow } from "../src/store.ts";
 import { transcript } from "../src/transcript.ts";
@@ -64,7 +64,8 @@ test("a parties job posts an envelope as its evidence: public, matching its hash
   const envelope = await res.text();
   assert.equal(keccak256(stringToBytes(envelope)), evidence.hash, "the hash on the job is the served envelope's");
   assert.ok(!envelope.includes("confidential body"));
-  assert.equal(JSON.parse(envelope).summary, "Five sellers, with sources.");
+  assert.equal(JSON.parse(envelope).summary, PRIVATE_SUMMARY, "a private hire's envelope carries the fixed line, never the agent's summary");
+  assert.equal((JSON.parse(report) as { deliverable: { summary: string } }).deliverable.summary, "Five sellers, with sources.", "which its parties read in the report");
   assert.equal(JSON.parse(envelope).reportHash, keccak256(stringToBytes(report)));
   assert.deepEqual(checkReport(report, envelope), [], "the full report checks out against the envelope");
   assert.ok(checkReport(report.replace("confidential", "edited"), envelope).length > 0, "an edited report does not");
@@ -110,9 +111,11 @@ test("a parties run's report is the client's alone, and its refusals name no rev
   assert.equal(await (await read(task.id, client)).text(), report);
 });
 
-test("a run is public by default and a council job is public always", async () => {
+test("a run is its client's alone by default and public when asked, and a council job is public always", async () => {
   const client = await d.client();
-  const { task, report } = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const own = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  assert.equal((await read(own.task.id)).status, 401, "a run's report needs its client's read proof unless it was made public");
+  const { task, report } = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call.", visibility: "public" });
   const res = await read(task.id);
   assert.equal(res.status, 200);
   assert.equal(await res.text(), report);
@@ -122,7 +125,7 @@ test("a run is public by default and a council job is public always", async () =
   assert.equal(council.status, 400);
   assert.equal(((await council.json()) as { error: string }).error, "council_reads_public");
   assert.equal(((await d.quote(job(client.address, "council"))).terms as unknown as Terms).visibility, "public");
-  assert.equal(((await d.quote({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call.", visibility: "parties" })).terms as unknown as Terms).visibility, "parties");
+
 });
 
 test("a smart account's signature is checked through the chain, and an unreachable chain is not a refusal", async () => {
@@ -193,7 +196,7 @@ test("interim evidence the agent posted is served byte for byte, under the repor
   assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/2`, { headers: await signRead(reviewer, task.id, d.config.publicUrl) })).status, 404);
   assert.equal((await d.request(`/v1/tasks/${task.id}/evidence/0`)).status, 404);
 
-  const run = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const run = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call.", visibility: "public" });
   d.interim.set(`${run.task.id}:1`, document);
   assert.equal((await d.request(`/v1/tasks/${run.task.id}/evidence/1`)).status, 200, "a public task's evidence is public");
 });

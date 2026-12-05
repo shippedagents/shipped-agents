@@ -13,7 +13,7 @@ import { fakeDesk, REGISTRY } from "./fake-desk.ts";
 
 const buyer = privateKeyToAccount(generatePrivateKey());
 const job = () => ({ product: "job", client: buyer.address, title: "Weekly gas report", brief: "A one-page report on median gas for the past week.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: "council" });
-const run = () => ({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs." });
+const run = () => ({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs.", visibility: "public" });
 
 const BOOM = "00000000-0000-4000-8000-00000000b00b";
 

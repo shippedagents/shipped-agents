@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { EXPLORER } from "@shippedcalls/sdk";
 import type { TaskView } from "../../src/client.ts";
-import type { Terms } from "../types.ts";
+import { shown, type Shown, type Terms } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
 import { dateTime, short, span, usdg } from "../format.ts";
@@ -27,20 +27,33 @@ const following = (t: Pick<TaskView, "state" | "product">) => ["paying", "openin
 
 export const txLink = (chainId: number, hash: string) => (chainId === 4663 ? `${EXPLORER}/tx/${hash}` : null);
 
-/** The terms behind a task: from the hire this browser saved, or by the hash its public envelope carries. */
-export function useTerms(task: TaskView | null): Terms | null {
+/**
+ * The terms behind a task: from the hire this browser saved, with what its client wrote, or by the hash its public
+ * envelope carries, with what the client wrote when the hire is public.
+ */
+export function useTerms(task: TaskView | null): Shown | null {
   const { saved, origin } = useApp();
-  const [terms, setTerms] = useState<Terms | null>(() => (task ? (saved.hireOfTask(task.id)?.quote.terms as Terms | undefined) ?? null : null));
+  const savedOf = (id: string) => {
+    const quote = saved.hireOfTask(id)?.quote;
+    return quote ? shown(quote.terms as Terms, quote.private) : null;
+  };
+  const [terms, setTerms] = useState<Shown | null>(() => (task ? savedOf(task.id) : null));
   useEffect(() => {
     if (!task || terms) return;
-    const local = saved.hireOfTask(task.id)?.quote.terms as Terms | undefined;
+    const local = savedOf(task.id);
     if (local) return setTerms(local);
     if (!task.envelope) return;
     let stop = false;
     fetch(`${origin}/v1/tasks/${task.id}/envelope`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((envelope: { termsHash?: string } | null) => (envelope?.termsHash ? fetch(`${origin}/v1/terms/${envelope.termsHash}`).then((r) => (r.ok ? r.json() : null)) : null))
-      .then((found: Terms | null) => {
+      .then(async (envelope: { termsHash?: string } | null) => {
+        if (!envelope?.termsHash) return null;
+        const found = (await fetch(`${origin}/v1/terms/${envelope.termsHash}`).then((r) => (r.ok ? r.json() : null))) as Terms | null;
+        if (!found || found.format === "shipped-agents/terms/v1" || found.visibility !== "public") return found;
+        const part = await fetch(`${origin}/v1/terms/${envelope.termsHash}/private`).then((r) => (r.ok ? r.json() : null));
+        return shown(found, part);
+      })
+      .then((found: Shown | null) => {
         if (!stop && found) setTerms(found);
       })
       .catch(() => undefined);
@@ -229,7 +242,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   );
 }
 
-function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Terms | null; viewer: string; refresh: () => void }) {
+function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Shown | null; viewer: string; refresh: () => void }) {
   const { session, saved, connect, onChain } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -405,7 +418,7 @@ function Withdraw() {
 }
 
 /** The reviewer's ruling, with what each one does to the money stated before the wallet is asked. */
-export function Review({ task, terms, refresh }: { task: TaskView; terms: Terms; refresh: () => void }) {
+export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown; refresh: () => void }) {
   const { session, onChain, config } = useApp();
   const [reason, setReason] = useState("");
   const [decision, setDecision] = useState<"accept" | "reject" | null>(null);

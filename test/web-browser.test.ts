@@ -128,7 +128,8 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
   const reviewing = await world.open({ wallet: reviewer });
   await reviewing.page.goto(`${DESK}/tasks/${id}`);
-  await heading(reviewing.page, "Market scan of x402 sellers");
+  // A browser that did not start the hire shows the product's title: the client's words reach the reviewer in the report.
+  await heading(reviewing.page, "Shipped Agents job");
   await reviewing.page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(reviewing.page);
   await reviewing.page.getByRole("heading", { name: "Your ruling" }).waitFor({ timeout: 20_000 }).catch(() => undefined);
@@ -322,6 +323,7 @@ it("a run paid over x402 to a report verified in the page", async () => {
   const commissioned = { ...(await world.pay(own, 500_000n)), mark: "commissioned" };
   await world.deliver(id, { payments: [earned, commissioned], body: "# Result\n\nSigned up and paid. See <https://docs.example.com> and **step 3**.\n\n<script>alert(1)</script>\n\n![chart](https://evil.example/x.png)" });
   await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
   await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
   const panel = await page.locator(".verdict").textContent();
   assert.match(panel ?? "", /Each payment is on chain/);
@@ -1398,6 +1400,7 @@ it("a tampered report is shown as failing, prominently", async () => {
   parsed.deliverable.body = "# Result\n\nA different result than the one attested.";
   world.store.tasks.update(id, { report: canonical(parsed), envelope });
   await page.goto(`${DESK}/tasks/${id}/report`);
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
   await page.getByRole("heading", { level: 2, name: /checks? failed/ }).waitFor({ timeout: 20_000 });
   assert.match(await page.getByRole("alert").first().textContent() ?? "", /This report failed/);
   assert.equal(await page.locator('.verdict[data-ok="false"]').count(), 1);

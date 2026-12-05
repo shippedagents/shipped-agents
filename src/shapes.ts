@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { privateTermsSchema, termsSchema } from "./terms-shape.ts";
+
+export { billSchema, PUBLIC_TITLES, privateFits, privateTermsSchema, termsSchema, termsV2Schema } from "./terms-shape.ts";
 
 /**
  * Every response body the API sends, once, with no Node-only import, so a browser client checks answers with the same
@@ -29,52 +32,12 @@ const usageBillSchema = z.strictObject({
   due: units,
 });
 
-export const billSchema = z.strictObject({ fee: units, usage: nullable(z.strictObject({ due: units })).describe("For a renewal: the usage since the last bill, after top-up credit. The holder's usage statement itemises it."), total: units }).describe("A seat's price: the month's fee and the usage it bills.");
-
-export const termsSchema = z.strictObject({
-  format: z.literal("shipped-agents/terms/v1"),
-  quoteId: text,
-  product: z.enum(["job", "run", "seat"]),
-  provider: text,
-  agentId: text,
-  agentWallet: text,
-  client: text,
-  price: z.strictObject({ amount: units, asset: text, symbol: z.literal("USDG"), decimals: z.literal(6) }),
-  payment: z.enum(["shipped-job", "x402"]),
-  title: text,
-  brief: text,
-  docsUrl: nullable(text),
-  skills: z.array(text),
-  catalog: z
-    .array(z.strictObject({ id: text, version: z.number().int(), skillVersion: text, hash: text }))
-    .optional()
-    .describe("A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version."),
-  deadline: nullable(z.number().int()),
-  seatDays: nullable(z.number().int()),
-  review: nullable(z.strictObject({
-    reviewer: text,
-    reviewerFee: units,
-    window: z.number().int(),
-    workerBond: units,
-    bondAfterFunding: z.boolean().optional().describe("The agent posts its bond once the client has funded the price."),
-    silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it."),
-    fundBy: z.number().int().optional().describe("Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back."),
-  })),
-  visibility: z.enum(["public", "parties"]),
-  ownPayees: z.array(text),
-  bill: nullable(billSchema).optional(),
-  renews: nullable(text).optional().describe("For a renewal: the engagement of the seat month it continues."),
-  uploads: z.array(z.strictObject({ name: text, hash: text })).optional().describe("A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded."),
-  figure: z.strictObject({ seed: text, version: z.number().int() }).optional().describe("The picture of the order as the client's build drew it: the draft's id that seeds it and the version of the picture the order is pinned to. The web app draws the same picture from these on the task page."),
-  issuedAt: z.number().int(),
-  validUntil: z.number().int(),
-});
-
 const typedDataSchema = z.object({ domain: z.record(text, z.unknown()), types: z.record(text, z.unknown()), primaryType: z.literal("Engagement"), message: z.record(text, text) }).describe("EIP-712 typed data for the client wallet to sign, with integers as decimal strings.");
 
 export const quoteViewSchema = z.strictObject({
   quoteId: text,
   terms: termsSchema,
+  private: nullable(privateTermsSchema).describe("The private part of v2 terms. A quote's answer holds it for whoever asked; a later read holds it for the client and the reviewer on a read proof, or for anyone when the hire is public, and null otherwise or for v1 terms."),
   termsHash: text,
   termsURI: text,
   typedData: typedDataSchema,

@@ -182,7 +182,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       reviewerWallet: text(job.reviewerWallet, 64),
       visibility: job.visibility === "public" ? "public" : "parties",
     },
-    run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "parties" ? "parties" : "public" },
+    run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "public" ? "public" : "parties" },
     skills: Array.isArray(r.skills) ? [...new Set(r.skills.filter((s): s is string => typeof s === "string" && s.length <= 64 && SKILL_ID.test(s)))].slice(0, 100) : [],
     versions: restoreVersions(r.versions),
     uploads: Array.isArray(r.uploads)
@@ -426,7 +426,7 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
     return { ...base, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" && !council ? "public" : "parties" }, quoteId: null };
   }
   if (request.product === "run") {
-    return { ...base, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "parties" ? "parties" : "public", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
+    return { ...base, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
   }
   return { ...base, product: "seat", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), renew: typeof r.agentId === "string" ? r.agentId : null, quoteId: null };
 }

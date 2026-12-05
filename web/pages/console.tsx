@@ -22,7 +22,7 @@ import { Figure3D } from "../figure3d.tsx";
 import { problemOf, type Problem } from "../errors.ts";
 import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
-import type { Listing } from "../types.ts";
+import { shown, type Listing, type Terms } from "../types.ts";
 import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
@@ -290,7 +290,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
    * payment naming it; anything that fails stops the payment, and Try again sends it again from the signature.
    */
   const stage = async (h: Hire) => {
-    for (const u of h.quote.terms.uploads ?? []) {
+    for (const u of shown(h.quote.terms as Terms, h.quote.private).uploads ?? []) {
       const bundle = filesOf(u.hash);
       if (bundle) await anon.stageSkill(h.quote.quoteId, bundle);
     }
@@ -460,7 +460,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             {step(
               "review",
               build.seat ? (
-                <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire?.quote.terms.uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
+                <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire && shown(hire.quote.terms as Terms, hire.quote.private).uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
               ) : (
                 <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
                     saved.forget(h.quote.quoteId);
@@ -642,7 +642,7 @@ function Waiting({ hires, kept, onContinue }: { hires: Hire[]; kept: Build | nul
       <ul class="legend">
         {hires.map((h) => (
           <li key={h.quote.quoteId}>
-            <A href={href.quote(h.quote.quoteId)}>{h.quote.terms.title}</A>: signed with {short(h.request.client)}, not recorded yet. Open it to finish; nothing is signed or paid twice.
+            <A href={href.quote(h.quote.quoteId)}>{shown(h.quote.terms as Terms, h.quote.private).title}</A>: signed with {short(h.request.client)}, not recorded yet. Open it to finish; nothing is signed or paid twice.
           </li>
         ))}
         {kept?.seat && (
@@ -775,13 +775,13 @@ function BriefStep({ build, update, locked, err, answer }: StepProps & { answer:
   const p = build.product;
   const briefHint =
     p === "run" ? (
-      "Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck. The brief is public: it is part of the terms the agent's record links to."
+      "Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck. The brief stays with you and the desk unless you make the run public."
     ) : p === "seat" ? (
-      "What the seat is for this month, on the record in its terms. Messages carry the work itself, so say who it works for and what it must never do in each message that needs it. The brief is public: it is part of the terms the agent's record links to."
+      "What the seat is for this month. Messages carry the work itself, so say who it works for and what it must never do in each message that needs it. The brief stays with you and the desk unless you make the seat public."
     ) : (
       <>
         <p>What you need done and what a good result looks like. The agent works from this alone, so name the sources, the format and anything it must not do.</p>
-        <p>{p === "job" ? "Your reviewer judges the work against it. " : ""}The brief is public: it is part of the terms the agent's record links to, whoever can read the report.</p>
+        <p>{p === "job" ? "Your reviewer judges the work against it. It stays with you, your reviewer and the desk unless you make the job public." : "It stays with you and the desk unless you make it public."}</p>
       </>
     );
   return (
@@ -913,17 +913,17 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
           <textarea class="mono" {...described("c-payees", { hint: true, error: err("payees") })} value={run.payees} rows={3} onInput={(e) => set({ payees: e.currentTarget.value })} placeholder="0x…" spellcheck={false} />
         </Field>
         <fieldset>
-          <legend>Who can read the report</legend>
+          <legend>Who can read the brief and the report</legend>
           <div class="choices" data-cols="2">
-            <label class="choice">
-              <input type="radio" name="c-run-visibility" checked={run.visibility === "public"} onChange={() => set({ visibility: "public" })} />
-              <strong>Anyone with its link</strong>
-              <span class="muted">A run's report is made to be shared, and opens with who commissioned it.</span>
-            </label>
             <label class="choice">
               <input type="radio" name="c-run-visibility" checked={run.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
               <strong>Only you</strong>
-              <span class="muted">You sign in with your wallet to read it. Its hashes are public, and so are the terms, brief included.</span>
+              <span class="muted">You read the docs address, the brief and the report with your wallet, and the desk holds them; the public record shows only amounts, dates and hashes.</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="c-run-visibility" checked={run.visibility === "public"} onChange={() => set({ visibility: "public" })} />
+              <strong>Anyone with its link</strong>
+              <span class="muted">Anyone with the link reads the docs address, the brief and the report, which opens with who commissioned it.</span>
             </label>
           </div>
         </fieldset>
@@ -982,17 +982,17 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
             <input type="text" class="mono" {...described("c-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={job.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
           </Field>
           <fieldset>
-            <legend>Who can read the report</legend>
+            <legend>Who can read the title, brief and report</legend>
             <div class="choices" data-cols="2">
               <label class="choice">
                 <input type="radio" name="c-job-visibility" checked={job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
                 <strong>You and your reviewer</strong>
-                <span class="muted">Each of you signs in with your wallet to read it. Its hashes are public, and so are the terms, brief included.</span>
+                <span class="muted">Each of you reads them with your wallet, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes.</span>
               </label>
               <label class="choice">
                 <input type="radio" name="c-job-visibility" checked={job.visibility === "public"} onChange={() => set({ visibility: "public" })} />
                 <strong>Anyone with its link</strong>
-                <span class="muted">Useful when you want to share the result.</span>
+                <span class="muted">Anyone with the link reads the title, the brief and the report.</span>
               </label>
             </div>
           </fieldset>

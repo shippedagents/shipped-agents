@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { DeskError } from "../errors.ts";
-import type { Terms } from "../quote.ts";
+import { termsOf as termsOfRow, type Terms } from "../quote.ts";
 import { syncDir, writeAtomic, type Sealer } from "../seal.ts";
 import type { HoldingRow, Store } from "../store.ts";
 import { checkSkill, fromBundle, type Problem } from "./check.ts";
@@ -56,7 +56,7 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
 
   const termsOf = (quoteId: string) => {
     const row = store.quotes.get(quoteId);
-    return row ? { row, terms: JSON.parse(row.terms) as Terms } : null;
+    return row ? { row, terms: termsOfRow(row) } : null;
   };
   /** The quote lapsed unpaid, or was paid and its seat never opened: what was staged for it is no longer wanted. */
   const lapsed = (quoteId: string) => {
@@ -108,9 +108,10 @@ export function stagedSkills({ db, dataDir, sealer, store, skills, now = () => M
       }
       if (!checked.ok) throw new SeatSkillError(422, "skill_refused", `The skill was not staged: ${checked.problems.length} ${checked.problems.length === 1 ? "problem" : "problems"}.`, checked.problems);
       const name = checked.manifest!.name;
-      const listed = (terms.uploads ?? []).find((u) => u.name === name);
-      if (!listed) throw new DeskError(409, "not_in_terms", `The quote names no skill of your own called ${name}. Ask for a new quote that lists it.`);
-      if (listed.hash !== checked.hash) throw new DeskError(409, "hash_mismatch", `These files hash to ${checked.hash}, and the quote lists ${name} at ${listed.hash}. Check the folder again and ask for a new quote.`);
+      // Anyone holding the quote id can send files here, so a refusal says the same whatever the terms hold: it shows
+      // neither which names they list nor at which hash.
+      const listed = (terms.uploads ?? []).find((u) => u.name === name && u.hash === checked.hash);
+      if (!listed) throw new DeskError(409, "not_in_terms", "The quote names no skill of your own with these files: its terms list each by its name and its files' hash. Nothing was staged. Check the folder against the one you named when you asked for the quote, or ask for a new quote that lists it.");
       if (mkdirSync(join(root, quoteId), { recursive: true, mode: 0o700 })) syncDir(root);
       writeAtomic(file(quoteId, name), sealer.seal(Buffer.from(JSON.stringify(bundle)), label(quoteId, name)));
       db.prepare("insert into staged_skills (quote_id, name, hash, client, state, staged_at) values (?, ?, ?, ?, 'staged', ?) on conflict (quote_id, name) do update set staged_at = excluded.staged_at").run(quoteId, name, listed.hash, row.client.toLowerCase(), now());

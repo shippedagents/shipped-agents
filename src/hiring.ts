@@ -2,7 +2,7 @@ import type { Hex } from "viem";
 import { DEEDS } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
-import type { Quote, Terms } from "./quote.ts";
+import { publicTermsOf, type PrivateTerms, type PublicTerms, type Quote } from "./quote.ts";
 import { paymentView, type PaymentRow } from "./settlement.ts";
 import type { AcceptedView, QuoteView, TaskView, fundSchema } from "./shapes.ts";
 import type { Store, TaskRow } from "./store.ts";
@@ -12,11 +12,13 @@ export * from "./shapes.ts";
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 
-export function quoteView(q: Omit<Quote, "bill">, config: Config): QuoteView {
+/** A quote as the API answers it. `private` is the part of v2 terms only its readers get, or null. */
+export function quoteView(q: Pick<Quote, "terms" | "termsHash" | "termsURI" | "typedData"> & { private: PrivateTerms | null }, config: Config): QuoteView {
   const at = `${config.publicUrl}/v1/quotes/${q.terms.quoteId}`;
   return {
     quoteId: q.terms.quoteId,
-    terms: q.terms,
+    terms: q.terms as QuoteView["terms"],
+    private: q.private,
     termsHash: q.termsHash,
     termsURI: q.termsURI,
     typedData: plain(q.typedData),
@@ -33,7 +35,7 @@ export interface Sources {
 }
 
 /** What a client funds a job against. On terms whose bond follows the funding, the client funds the price alone. */
-function fundOf(task: TaskRow, terms: Terms): z.infer<typeof fundSchema> | null {
+function fundOf(task: TaskRow, terms: PublicTerms): z.infer<typeof fundSchema> | null {
   if (task.product !== "job" || !terms.review || !task.job_id) return null;
   const review = terms.review;
   const agreement = { amount: terms.price.amount, reviewers: [review.reviewer], worker: terms.agentWallet, notAfter: terms.deadline!, maxReviewerFee: review.reviewerFee, minWorkerBond: review.workerBond };
@@ -47,7 +49,7 @@ function fundOf(task: TaskRow, terms: Terms): z.infer<typeof fundSchema> | null 
 
 export function taskView(task: TaskRow, { config, store, payments, chainNotice }: Sources): TaskView {
   const base = task.parent ? (store.tasks.get(task.parent) ?? task) : task;
-  const terms = JSON.parse(store.quotes.get(base.quote_id)!.terms) as Terms;
+  const terms = publicTermsOf(store.quotes.get(base.quote_id)!);
   const payment = payments?.(task.id).at(-1);
   const at = `${config.publicUrl}/v1/tasks/${task.id}`;
   return {
@@ -74,7 +76,7 @@ export function taskView(task: TaskRow, { config, store, payments, chainNotice }
 
 /** An accepted job as POST /v1/quotes/{id}/accept answers it. `fund` is null while the job is still being opened. */
 export function acceptedView(task: TaskRow, sources: Sources): AcceptedView {
-  const terms = JSON.parse(sources.store.quotes.get(task.quote_id)!.terms) as Terms;
+  const terms = publicTermsOf(sources.store.quotes.get(task.quote_id)!);
   return { task: taskView(task, sources), fund: fundOf(task, terms) };
 }
 

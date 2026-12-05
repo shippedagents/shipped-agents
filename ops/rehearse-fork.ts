@@ -24,6 +24,7 @@ import { serve } from "@hono/node-server";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, keccak256, parseAbi, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { checkJob, COUNCIL, COUNCIL_MIN_FEE, createClient, DEEDS, hashJson, silenceSplit } from "@shippedcalls/sdk";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
@@ -39,7 +40,7 @@ import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
-import { checkReport } from "../src/envelope.ts";
+import { checkReport, PRIVATE_SUMMARY } from "../src/envelope.ts";
 import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
 import { scriptedDriver, type Driver, type Step } from "../src/model.ts";
@@ -47,9 +48,10 @@ import { guard } from "../src/net.ts";
 import { bindingOf, engagementTypedData, readRegistry } from "../src/registry.ts";
 import { messageHash, seatMessage } from "../src/seats.ts";
 import { tokenAbi } from "../src/settlement.ts";
-import { toBundle, type Entry } from "../src/skills/check.ts";
+import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
+import { bytesText, leaks, routePaths } from "./marker-scan.ts";
 import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
@@ -272,7 +274,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const report = JSON.parse(app.store.tasks.get(taskId)!.report!) as { deliverable: { heading: string; payments: unknown[] } };
       assert.ok(report.deliverable.heading.startsWith(`Commissioned by ${client.address}`));
       assert.deepEqual(report.deliverable.payments, [], "the 50 USDG payment was refused by the cap before it was authorized");
-      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 200, "a run's report is public");
+      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 200, "a public run's report is anyone's to read");
       await until(async () => {
         await app.till.push();
         return (await movesOf(taskId)).payment.state === "released";
@@ -1378,7 +1380,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       await call(`/v1/seats/${seatId}/skills`, { bundle: upload, ...(await seat.signed(hashJson(upload))) });
       const putSecret = await fetch(`${API}/v1/seats/${seatId}/secrets/partner-desk/PARTNER_API_KEY`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: PARTNER_KEY, ...(await seat.signed(hashJson({ action: "secret.put", skill: "partner-desk", name: "PARTNER_API_KEY", value: PARTNER_KEY }))) }) });
       assert.equal(putSecret.status, 201);
-      const loads = ((await call(`/v1/seats/${seatId}/skills`)) as { skills: { name: string; source: string }[] }).skills.filter((s) => s.source !== "built-in").map((s) => s.name).sort();
+      const loads = ((await seat.read(`/v1/seats/${seatId}/skills`)) as { skills: { name: string; source: string }[] }).skills.filter((s) => s.source !== "built-in").map((s) => s.name).sort();
       assert.deepEqual(loads, [name, "partner-desk"].sort());
 
       const calls = partnerCalls.length;
@@ -1425,6 +1427,108 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const clean = ((await call(`/v1/seats/${offered.terms.agentId}/skills`)) as { skills: { source: string }[] }).skills.filter((s) => s.source !== "built-in");
       assert.deepEqual(clean, []);
       return `seat ${seatId} picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its ${usdg(3_000_000n)} reached revenue in ${moves.length} ${moves.length === 1 ? "step" : "steps"}`;
+    },
+  },
+  {
+    // What a client writes stays with the hire's parties. Each hire here carries words found nowhere else: a job its
+    // reviewer accepts, one the agent concedes, a run and a seat with a skill of its own staged at hire, all private.
+    // Then every transaction and event since the scenario began (opening, bond, evidence, ruling, concession, the
+    // engagements and the till), every GET route the desk's app registers, its MCP and A2A answers and its log lines
+    // are searched for those words.
+    name: "private-words",
+    async run() {
+      const from = await pub.getBlockNumber();
+      const logged = deskLines.length;
+      const [client, reviewer, holder] = [fresh(), fresh(), fresh()];
+      await fund(client.address, "1", "40");
+      await fund(reviewer.address, "1", "0");
+      await fund(holder.address, "1", "10");
+      await treasury();
+
+      const accepted = await openJob(client, reviewer.address, { title: SECRET.title, brief: SECRET.brief });
+      assert.equal(accepted.quote.terms.visibility, "parties");
+      await app.worker.tick();
+      await drive(accepted.taskId, "delivered", "the private job's delivery");
+      const envelope = JSON.parse(await (await fetch(`${API}/v1/tasks/${accepted.taskId}/envelope`)).text()) as { summary: string };
+      assert.equal(envelope.summary, PRIVATE_SUMMARY, "the public envelope carries the fixed line, not the agent's summary");
+      await shipped(reviewer).jobs.accept(accepted.jobId, "Accepted: every vendor has a source.");
+      await drive(accepted.taskId, "paid", "the private job's collection");
+
+      const conceded = await openJob(client, reviewer.address, { title: SECRET.title, brief: `${SECRET.brief} ${FAIL}` });
+      await drive(conceded.taskId, "failed", "the private job's concession");
+      assert.equal(app.store.tasks.get(conceded.taskId)!.outcome, "conceded");
+
+      const runQuote = (await call("/v1/quotes", { product: "run", client: client.address, docsUrl: `https://${SECRET.host}/start`, brief: SECRET.brief })) as Quoted;
+      assert.equal(runQuote.terms.visibility, "parties", "a run is its client's alone unless asked otherwise");
+      const runTask = ((await (await payQuote(client, runQuote, await sign(client, runQuote))).json()) as { task: { id: string } }).task.id;
+      await drive(runTask, "delivered", "the private run");
+
+      // A seat with a skill of its own, staged at hire, which the first message loads onto the skill chain.
+      await idleSeat();
+      const own = [
+        ownFile("SKILL.md", `---\nname: ${SECRET.skill}\ndescription: Notes on the vendors the client follows.\n---\n\n# Notes\n\nRead the notes before every reply.\n`),
+        ownFile("shipped.json", JSON.stringify({ schema: 2, name: SECRET.skill, version: "1.0.0", hosts: ["api.partner.example"], spend: [], payees: [] })),
+      ];
+      const seatQuote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief: SECRET.brief, uploads: [{ name: SECRET.skill, hash: checkSkill(own).hash }] })) as Quoted;
+      const seatId = seatQuote.terms.agentId;
+      assert.equal(((await call(`/v1/quotes/${seatQuote.quoteId}/skills`, { bundle: toBundle(own) })) as { state: string }).state, "staged");
+      const seatTask = ((await (await payQuote(holder, seatQuote, await sign(holder, seatQuote))).json()) as { task: { id: string } }).task.id;
+      await until(() => app.store.agents.get(seatId)!.status === "active", "the seat to start");
+      await treasury();
+      const ask = `What do the notes say about the ${SECRET.brief}`;
+      const at = nowS();
+      const sent = (await call(`/v1/seats/${seatId}/messages`, { text: ask, at, signature: await holder.signMessage({ message: seatMessage(seatId, API, at, messageHash(ask)) }) })) as { taskId: string };
+      await drive(sent.taskId, "delivered", "the seat's message");
+      const named = (await call(`/v1/seats/${seatId}/skills`, undefined, await signSeatRead(holder, seatId, API))) as { skills: { name: string; source: string }[] };
+      assert.ok(named.skills.some((s) => s.source === "upload" && s.name === SECRET.skill), "the holder reads its own skill by name");
+
+      const quotes = [accepted.quote.quoteId, conceded.quote.quoteId, runQuote.quoteId, seatQuote.quoteId];
+      const ids = { tasks: [accepted.taskId, conceded.taskId, runTask, seatTask, sent.taskId], quotes, terms: quotes.map((id) => app.store.quotes.get(id)!.terms_hash), agents: [agent.id.toString(), seatId] };
+      const leaked: string[] = [];
+      const look = (what: string, said: string) => leaked.push(...leaks(said, SECRET.marks).map((m) => `${what}: ${m}`));
+      // The desk limits how fast one address reads it; the search waits as it is told to, as any client should.
+      const patient = async <T,>(work: () => Promise<T>): Promise<T> => {
+        for (;;) {
+          try {
+            return await work();
+          } catch (error) {
+            const wait = /retryAfter":(\d+)|Retry-After (\d+)/.exec(String(error));
+            if (!wait) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 1000 * Number(wait[1] ?? wait[2])));
+          }
+        }
+      };
+      const text = (url: string, init?: RequestInit) =>
+        patient(async () => {
+          const res = await fetch(url, init);
+          if (res.status === 429) throw new Error(`Retry-After ${res.headers.get("retry-after") ?? "1"}`);
+          return res.text();
+        });
+      const paths = routePaths(app.app.routes, ids);
+      for (const { path } of paths) look(path, await text(`${API}${path}`));
+      for (const id of [...ids.tasks, ...quotes]) look(`A2A GetTask ${id}`, await text(`${API}/a2a`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id } }) }));
+      const mcp = new Client({ name: "rehearsal", version: "1" });
+      await patient(() => mcp.connect(new StreamableHTTPClientTransport(new URL(`${API}/mcp`))));
+      try {
+        for (const taskId of ids.tasks) for (const name of ["task_status", "read_report"]) look(`MCP ${name} ${taskId}`, JSON.stringify(await patient(() => mcp.callTool({ name, arguments: { taskId } }))));
+      } finally {
+        await mcp.close();
+      }
+      look("a staging refusal", await text(`${API}/v1/quotes/${seatQuote.quoteId}/skills`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ bundle: { files: [] } }) }));
+      look("the desk's log lines", deskLines.slice(logged).join("\n"));
+      const to = await pub.getBlockNumber();
+      let sentTxs = 0;
+      for (let n = from + 1n; n <= to; n++) {
+        for (const tx of (await pub.getBlock({ blockNumber: n, includeTransactions: true })).transactions) {
+          sentTxs++;
+          look(`transaction ${tx.hash}`, bytesText(tx.input));
+        }
+      }
+      for (const log of await pub.getLogs({ fromBlock: from + 1n, toBlock: to })) look(`an event in ${log.transactionHash}`, bytesText(log.data));
+      assert.deepEqual(leaked, []);
+      // The search spent this address's request allowance on the desk; the scenarios after it start with it full.
+      app.store.db.prepare("delete from rate_buckets").run();
+      return `a private job accepted and one conceded, a private run, and a seat with a skill of its own staged at hire: ${paths.length} routes, the MCP and A2A answers, the desk's log lines and ${sentTxs} transactions with their events hold none of what the clients wrote; the envelope carries the fixed summary and the holder reads its skill by name`;
     },
   },
   {
@@ -1603,6 +1707,19 @@ const partner = guard({
   },
 });
 
+/**
+ * What private-words' clients write: each holds a word found nowhere else, and `marks` are those words. The brief is a
+ * phrase the scripted agent restates.
+ */
+const SECRET = {
+  title: "Okapi7f3a vendor map",
+  brief: "Quokka91c2 vendors selling over x402 on Base, each with its price page and a source.",
+  host: "wombat55d1.example.com",
+  skill: "numbat4e8b-notes",
+  marks: ["okapi7f3a", "quokka91c2", "wombat55d1", "numbat4e8b"],
+};
+const ownFile = (name: string, content: string): Entry => ({ path: name, kind: "file", executable: false, bytes: Buffer.from(content) });
+
 const pay = (to: Address, amount: string, purpose: string): Step => ({ tool: "pay_transfer", input: { to, amount, asset: "USDG", purpose } });
 const deliver = (summary: string, body: string, stuck: string[] = []): Step => ({ tool: "deliver", input: { summary, body, stuck } });
 /** What the model does, by the task's prompt: a seat acts on its message; a job or run pays from its float and delivers. */
@@ -1618,19 +1735,26 @@ function script(prompt: string): Step[] {
       ];
     }
     if (message.startsWith(DATASET)) return [pay(shop, "0.85", "Partner dataset the client asked for"), deliver("Bought this week's partner dataset.", "# Dataset\n\nBought.")];
+    if (message.includes(SECRET.brief)) return [deliver(`Read the notes on the ${SECRET.brief}`, "The notes are read.")];
     return [deliver("Nothing new from Acme since the last note.", "No new partner records.")];
   }
   return [
     { tool: "notes_write", input: { name: "plan", text: "Pay the shop for the data, then deliver." } },
     ...(prompt.includes("commissioned run") ? [] : [pay(shop, "1", "Dataset needed for the brief")]),
     pay(shop, "50", "Over the cap on purpose"),
-    ...(prompt.includes(FAIL) ? [] : [deliver("Delivered the rehearsal result.", "# Result\n\nThe rehearsal ran.", ["Nothing; the 50 USDG payment was refused by the cap, as intended."])]),
+    // An agent's summary restates its task, as a model's does: a private hire's envelope must not carry it.
+    ...(prompt.includes(FAIL) ? [] : [deliver(prompt.includes(SECRET.brief) ? `Mapped the ${SECRET.brief}` : "Delivered the rehearsal result.", "# Result\n\nThe rehearsal ran.", ["Nothing; the 50 USDG payment was refused by the cap, as intended."])]),
   ];
 }
 
-// Desk logs as one readable line each; request lines are left out.
+// Desk logs as one readable line each; request lines are left out. Every line is kept whole, fields and all, for the
+// search in private-words.
+const deskLines: string[] = [];
 const quiet = (): Logger => {
-  const emit = (msg: string, fields?: Record<string, unknown>) => (/^(ops: )?request$/.test(msg) ? undefined : console.log(`  [desk] ${msg}${fields?.why ?? fields?.error ? `: ${String(fields.why ?? fields.error).slice(0, 300)}` : ""}`));
+  const emit = (msg: string, fields?: Record<string, unknown>) => {
+    deskLines.push(`${msg} ${JSON.stringify(fields ?? {}, (_k, v) => (typeof v === "bigint" ? v.toString() : v instanceof Error ? v.message : v))}`);
+    if (!/^(ops: )?request$/.test(msg)) console.log(`  [desk] ${msg}${fields?.why ?? fields?.error ? `: ${String(fields.why ?? fields.error).slice(0, 300)}` : ""}`);
+  };
   const self: Logger = { info: emit, warn: emit, error: emit, child: () => self };
   return self;
 };
@@ -1795,14 +1919,15 @@ const movesOf = async (taskId: string) => {
   return { payment, moves };
 };
 
-const run = (client: Address, brief = "Sign up and make a first paid call using only the public docs.") => ({ product: "run", client, docsUrl: "https://docs.example.com/start", brief });
+// Public, so the scenarios read its report without a read proof; a run is its client's alone by default.
+const run = (client: Address, brief = "Sign up and make a first paid call using only the public docs.") => ({ product: "run", client, docsUrl: "https://docs.example.com/start", brief, visibility: "public" });
 // Three days away by default: the desk takes a job only if the agent's other accepted work leaves time to start it.
-const job = (client: Address, reviewer: Address, { brief = "Collect the dataset and summarize it in one page.", seconds = 3 * 86_400, amount = "10" } = {}) => ({ product: "job", client, title: "Rehearsal job", brief, amount, deadline: nowS() + seconds, reviewer });
+const job = (client: Address, reviewer: Address, { brief = "Collect the dataset and summarize it in one page.", seconds = 3 * 86_400, amount = "10", title = "Rehearsal job" } = {}) => ({ product: "job", client, title, brief, amount, deadline: nowS() + seconds, reviewer });
 type Accepted = { task: { id: string; engagementId: string }; fund: { jobId: string; agreement: { amount: string; reviewers: string[]; worker: string; notAfter: number; maxReviewerFee: string; minWorkerBond: string; bondAfterFunding?: boolean; silenceReturnsBond?: boolean } } };
 const agreementOf = (accepted: Accepted) => ({ ...accepted.fund.agreement, amount: BigInt(accepted.fund.agreement.amount), maxReviewerFee: BigInt(accepted.fund.agreement.maxReviewerFee), minWorkerBond: BigInt(accepted.fund.agreement.minWorkerBond) });
 
 /** Quotes, signs and accepts a job, and funds its price after checking it, unless told not to. */
-async function openJob(client: PrivateKeyAccount, reviewer: Address, { fundIt = true, ...options }: { fundIt?: boolean; brief?: string; seconds?: number; amount?: string } = {}) {
+async function openJob(client: PrivateKeyAccount, reviewer: Address, { fundIt = true, ...options }: { fundIt?: boolean; brief?: string; seconds?: number; amount?: string; title?: string } = {}) {
   const quote = (await call("/v1/quotes", job(client.address, reviewer, options))) as Quoted;
   const accepted = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature: await sign(client, quote) })) as Accepted;
   if (fundIt) {

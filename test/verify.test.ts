@@ -799,6 +799,14 @@ test("verify ledger compares each hire's skills with the skill chain: checked, m
   assert.ok(altered.failures.includes("skills_terms"));
   assert.match(altered.checks.find((c) => c.name === "skills_terms")!.detail, new RegExp(`for 1 engagement \\(${waiting}\\) do not hash to the termsHash on chain`));
   termsDocs.set(zetaTerms[0], zetaTerms[1]);
+
+  // A seat whose terms keep the client's words private names its own skills only there: the chain carries each by its
+  // hash, which only the client can match.
+  const sealed = await w.hire(ids.tdx, clientA, 0n, serveTerms(terms({ format: "shipped-agents/terms/v2", private: hash(7), product: "seat", catalog: [], nonce: 7 })));
+  const n = skillLines.get(agentId)!.length;
+  append({ engagement: sealed, kind: "upload", name: hash(6), skillHash: hash(6), catalogVersion: null, version: null });
+  const own = (await run()).skills.find((s) => s.engagement === sealed.toString())!;
+  assert.deepEqual([own.kind, own.status, own.detail], ["upload", "unchecked", `Line ${n} records a seat's own skill by its hash. This hire's terms keep its own skills private, so only its client can match the line to the skills it signed for.`]);
 });
 
 test("verify ledger waits out the desk's limit on terms as Retry-After says, and past its bound says which hires it left", async () => {

@@ -4,6 +4,7 @@ import type { Address, Hex, PublicClient } from "viem";
 import { z } from "zod";
 import { proofOf, signedBy } from "./access.ts";
 import { DeskError } from "./errors.ts";
+import { termsOf } from "./quote.ts";
 import { TASK_STATES } from "./shapes.ts";
 import { hiresMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
@@ -58,7 +59,7 @@ export function mountHires(app: Hono, { store, db, reads, publicUrl, now = () =>
   db.exec("create table if not exists hire_reads (wallet text not null, nonce text not null, at integer not null, primary key (wallet, nonce))");
   const use = db.prepare("insert or ignore into hire_reads (wallet, nonce, at) values (?, ?, ?)");
   const prune = db.prepare("delete from hire_reads where at < ?");
-  const page = db.prepare(`select t.*, q.terms from tasks t join quotes q on q.id = t.quote_id
+  const page = db.prepare(`select t.*, q.terms, q.private from tasks t join quotes q on q.id = t.quote_id
     where lower(t.client) = lower(:wallet) and t.parent is null and (:at is null or t.created_at < :at or (t.created_at = :at and t.id > :id))
     order by t.created_at desc, t.id limit :limit`);
   const holdings = db.prepare("select * from seat_holdings where client = lower(?) order by opened_at desc, id");
@@ -80,13 +81,13 @@ export function mountHires(app: Hono, { store, db, reads, publicUrl, now = () =>
     if (!query.success) throw new DeskError(400, "bad_request", query.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; "));
     const wallet = await signer(c.req.raw.headers);
     const [at, id] = query.data.before ? [Number(query.data.before.split(".")[0]), query.data.before.slice(query.data.before.indexOf(".") + 1)] : [null, null];
-    const rows = page.all({ wallet, at, id, limit: PAGE + 1 }) as unknown as (TaskRow & { terms: string })[];
+    const rows = page.all({ wallet, at, id, limit: PAGE + 1 }) as unknown as (TaskRow & { terms: string; private: string | null })[];
     const shown = rows.slice(0, PAGE);
     const last = shown.at(-1);
     const seats = query.data.before ? [] : (holdings.all(wallet) as unknown as HoldingRow[]);
     const body: Hires = {
       wallet,
-      hires: shown.map((t) => ({ taskId: t.id, product: t.product, title: (JSON.parse(t.terms) as { title: string }).title, state: t.state, agentId: t.agent_id, quoteId: t.quote_id, createdAt: t.created_at, updatedAt: t.updated_at, links: links(publicUrl, `/v1/tasks/${t.id}`, `/tasks/${t.id}`) })),
+      hires: shown.map((t) => ({ taskId: t.id, product: t.product, title: termsOf(t).title, state: t.state, agentId: t.agent_id, quoteId: t.quote_id, createdAt: t.created_at, updatedAt: t.updated_at, links: links(publicUrl, `/v1/tasks/${t.id}`, `/tasks/${t.id}`) })),
       seats: seats.map((h) => ({
         agentId: h.agent_id,
         state: h.state,
