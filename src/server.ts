@@ -117,13 +117,14 @@ const submitter = (chains: Chains, desk: LocalAccount): Submit => {
 };
 
 /**
- * What /ready says about the blocked payees, the operators and the trusted proxies. Never who is blocked. Outside
+ * What /ready says about the blocked payees and wallets, the operators and the trusted proxies. Never who is blocked. Outside
  * development mode the desk sits behind the ingress, so without a trusted proxy every client shares its rate limits.
  */
-export function settingChecks(config: Pick<Config, "dev" | "blocked" | "operators" | "trustedProxies" | "clientIpHeader" | "proxyProtocol">): Readiness["checks"] {
+export function settingChecks(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "trustedProxies" | "clientIpHeader" | "proxyProtocol">): Readiness["checks"] {
   const named = config.proxyProtocol ? "the PROXY protocol header" : `the ${config.clientIpHeader} header`;
   return {
     blocked_payees: config.blocked === null ? { ok: config.dev, detail: "SA_BLOCKED_PAYEES is not set." } : { ok: true, detail: config.blocked.length ? "A blocked-payee list is set." : "SA_BLOCKED_PAYEES is set empty: no payee is blocked." },
+    blocked_wallets: config.blockedWallets === null ? { ok: config.dev, detail: "SA_BLOCKED_WALLETS is not set." } : { ok: true, detail: config.blockedWallets.length ? "A blocked-wallet list is set." : "SA_BLOCKED_WALLETS is set empty: no wallet is blocked." },
     operators: { ok: true, detail: config.operators.length ? "Operator wallets are set." : "No operator wallet is set: /v1/ops and /metrics are closed." },
     proxies: config.trustedProxies.length
       ? { ok: true, detail: `Client addresses come from ${named} of the trusted proxies.` }
@@ -137,6 +138,7 @@ export async function boot(config: Config, options: BootOptions) {
   if (options.scripted && !(options.driver && options.screen)) throw new Error("A scripted desk needs the script's driver and screen.");
   const work: Work = options.scripted ? "scripted" : "model";
   if (!config.dev && config.blocked === null) throw new Error("SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.");
+  if (!config.dev && config.blockedWallets === null) throw new Error("SA_BLOCKED_WALLETS is not set. Outside development mode it is required: the wallets the desk takes no work from, as client or reviewer, comma-separated, or empty to block none.");
   if (!config.dev && !config.operators.length) throw new Error("SA_OPERATORS is not set. Outside development mode it is required: the wallets, comma-separated, that sign operator requests such as refunds, backups and wallet rotations.");
   if (!config.dev && !config.publicUrl.startsWith("https://")) throw new Error("SA_PUBLIC_URL is not set. Outside development mode it is required: the desk's https address, such as https://desk.shippedagents.com.");
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });

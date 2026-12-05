@@ -4,7 +4,7 @@ import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas } from "./agents.ts";
 import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
-import { bondRule } from "./policy.ts";
+import { bondRule, dayOfBonds } from "./policy.ts";
 import { plural } from "./plural.ts";
 import type { Store } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -91,13 +91,13 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   await homeGas(desk, deskGas > DESK_MIN_GAS ? deskGas : DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
   for (const { wallet, kind } of pool.waiting()) await homeGas(wallet, MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const bond = bondRule(config).most;
-  // The bond rule bounds a day of bonds by the USDG day cap, or by one largest bond when that is more, so the floor
-  // holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a purchase, so on a large
-  // job one bond can take all of that: the floor then also keeps one task's purchases beside the bond, so the work
-  // does not wait for the treasury once the bond is in.
+  // The bond rule bounds a day of bonds by SA_BOND_DAY, or else by the USDG day cap or one largest bond, whichever is
+  // more, so the floor holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a
+  // purchase, so on a large job one bond can take all of that: the floor then also keeps one task's purchases beside
+  // the bond, so the work does not wait for the treasury once the bond is in.
   const cap = config.caps.find((c) => c.chainId === config.chainId && c.asset === USDG);
-  const perDay = cap?.perDay ?? 0n;
-  const bonds = bond > 0n && perDay / bond > 1n ? perDay / bond : 1n;
+  const day = dayOfBonds(bond, cap?.perDay ?? 0n, config.bondDay);
+  const bonds = bond > 0n && day / bond > 1n ? day / bond : 1n;
   const withWork = bond + (cap?.perJob ?? 0n);
   const bondFloor = bond * bonds >= withWork ? bond * bonds : withWork;
   for (const agent of pool.all()) {

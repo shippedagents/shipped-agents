@@ -157,8 +157,9 @@ supply is listed separately as not checked, never as passed.
 | `intel` | The hardware is genuine and up to date | The quote's signature chain reaches Intel's root, the QE identity holds, and the TCB status is accepted (below) |
 
 The secrets that may come from encrypted variables instead of the compose are `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`,
-`SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` and `SA_BLOCKED_PAYEES` (or its older name
-`BLOCKED_PAYEES`) for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`
+`SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` (or its older name
+`BLOCKED_PAYEES`) and `SA_BLOCKED_WALLETS` for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for
+`dstack-ingress`
 ([The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not) says what each could change).
 
 Two items are listed as not covered by the evidence, whatever you pin, and only when they apply:

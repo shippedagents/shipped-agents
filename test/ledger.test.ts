@@ -235,6 +235,18 @@ test("a day of bonds is bounded by the day cap, or one largest bond when that is
   smallBook.authorize(small, self, bond(1_000_000n, "task:10"));
 });
 
+test("SA_BOND_DAY sets a day of bonds apart from the purchase caps: two 150 USDG bonds a day while the agent buys no more than before", () => {
+  const bond = (amount: bigint, scope: string) => ({ ...pay(amount, scope), kind: "bond" as const, mark: null, purpose: "Worker bond on the job", to: DEEDS });
+  const set = policyOf(policy.rules.map((r) => ({ ...r })), [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 1_500_000_000n }, workerBondBps: 1_000, bondDay: 300_000_000n }) });
+  const book = ledger(fresh());
+  book.authorize(set, self, bond(150_000_000n, "task:a"));
+  book.authorize(set, self, bond(150_000_000n, "task:b"));
+  assert.throws(() => book.authorize(set, self, bond(1_000_000n, "task:c")), { code: "over_bond_day_cap", message: "The agent has taken on all the bonds it may lock in a day: 300 USDG of 300 USDG, and this job's bond is 1 USDG." });
+  book.authorize(set, self, pay(5_000_000n, "task:c"));
+  book.authorize(set, self, pay(3_000_000n, "task:c"));
+  assert.throws(() => book.authorize(set, self, pay(5_000_000n, "task:d")), { code: "over_day_cap" }, "the purchase day cap is still 10 USDG");
+});
+
 test("caps that could never pass stop the boot", () => {
   const base = { chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5n, perJob: 8n, perDay: 10n };
   assert.throws(() => policyOf([base, base]), /Two spending rules/);

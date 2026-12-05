@@ -289,7 +289,7 @@ What each wallet needs:
 | The desk | Gas, to open engagements, record evidence and submit the till's payments: some twenty-five of its sends (5,000,000 gas) at what gas costs now, and never less than 0.0001 ETH |
 | A new agent's wallet | Gas, before it can register itself; until then it waits under `waiting` in `ops agents` |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. The pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
-| The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (its USDG day cap, or one such bond when that is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
+| The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 | The pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
 
@@ -1317,7 +1317,8 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
 | `desk: agent cannot take a job` | warn | The pool agent holds too little ETH for the gas this job and its funded jobs still waiting for their bond can take of it (opening this one, reckoned from its brief, then the bond's approval and funding, the evidence, a concession), or too little USDG for their bonds. Accept answers 503 `agent_unavailable` and nothing is recorded. | `ops funding`, and send what it lists. |
-| `desk: the agent's bonds for the day are taken` | warn | The bonds the agent locked in the last day, with those promised to its accepted jobs not bonded yet, leave no room for this job's bond under the day total (`SA_CAPS`' USDG `perDay`, or the bond on the largest job when that is more). Accept answers 503 `agent_unavailable` with the time room opens and a `Retry-After`, and nothing is recorded. | Nothing, if the desk should bond no more in a day; otherwise raise the USDG `perDay` in `SA_CAPS`. |
+| `desk: refused a wallet` | warn | A wallet on `SA_BLOCKED_WALLETS` asked for a quote as the client or was named as a job's reviewer (`step` `quote`), or signed to accept a job (`accept`) or to pay for a run or a seat (`pay`). It was answered `403 wallet_refused` with "This desk does not take work from this wallet", and nothing was recorded or charged. The line names the wallet, its `role` and the `step`. | Nothing; the list is the operator's to keep. |
+| `desk: the agent's bonds for the day are taken` | warn | The bonds the agent locked in the last day, with those promised to its accepted jobs not bonded yet, leave no room for this job's bond under the day total (`SA_BOND_DAY`; unset, `SA_CAPS`' USDG `perDay` or the bond on the largest job, whichever is more). Accept answers 503 `agent_unavailable` with the time room opens and a `Retry-After`, and nothing is recorded. | Nothing, if the desk should bond no more in a day; otherwise raise `SA_BOND_DAY`, which leaves what the agent may buy as it is. |
 | `desk: the policy refuses a job's bond` | warn | The job's bond is over the bond on the largest job the desk quotes now: the quote was made while `SA_PRICE_JOB_MAX` or `SA_WORKER_BOND_BPS` was higher. Accept answers 503 `agent_unavailable` with no `Retry-After`, and nothing is recorded. | The client asks for a new quote. |
 | `desk: the bond is refused by the agent's policy` | error | A job quoted under terms that lock the bond as the job opens has a bond the policy's bond rule refuses; the task fails before the client funds anything. | Check `SA_PRICE_JOB_MAX` and `SA_WORKER_BOND_BPS`. |
 | `task <id>: agent <agentId> holds too little ETH to …` | warn | The agent lacks the gas for a job's next step: posting its bond and seeing the job through, giving the job up, or paying a client back. It sends nothing and books nothing, the task waits, and the `funding` alert keyed `funding:job-gas:<address>` stays until the ETH arrives. | Send the ETH the alert names. |
@@ -1364,6 +1365,8 @@ development mode only.
 | --- | --- | --- |
 | `The runtime configuration is not the measured one: …` | A setting differs from the measured compose (`<name> differs from the measured value`), is set outside it (`<name> is set but not in the measured compose`), a secret does not come from an encrypted variable (`<name> must come from an encrypted variable`), or `DSTACK_SIMULATOR_ENDPOINT` is set | Correct the release's settings, write the compose again and release it; pass secrets only as encrypted variables |
 | `SA_BLOCKED_PAYEES is not set. …` | The blocked-payee list is missing | Set it as an encrypted variable, empty to block none |
+| `SA_BLOCKED_WALLETS is not set. …` | The blocked-wallet list is missing | Set it as an encrypted variable, empty to block none |
+| `SA_BOND_DAY is … below the … bond on the largest job …` | A day of bonds could not hold one bond on the largest job the desk quotes | Raise `SA_BOND_DAY` to at least that bond, or leave it unset |
 | `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
 | `SA_PUBLIC_URL is not set. …`, `SA_PUBLIC_URL is the desk's https address, …` | The release has no public address, or one that is not https | Set `SA_PUBLIC_URL` to the desk's https address |
 | `SA_PUBLIC_URL is the desk's address alone, …` | The address carries a user name, a query or a fragment. Every signed message names the desk by this address, so it has one spelling | Set it to the origin, with a path only where a gateway serves the desk under one |
@@ -1391,8 +1394,10 @@ development mode only.
 | Before and after every release | `ops backup`, kept off the machine. |
 | `backup_stale` is raised | Read `backup: scheduled backup failed` in the log for why, fix it, and check the next one is kept. |
 
-The blocked-payee list, `SA_BLOCKED_PAYEES`, also needs a person: it changes only when a deployment's encrypted
-variables do. [Releasing the enclave](../release.md#secrets) describes it.
+The blocked-payee list, `SA_BLOCKED_PAYEES`, and the blocked-wallet list, `SA_BLOCKED_WALLETS`, also need a person:
+each changes only when a deployment's encrypted variables do. [Releasing the enclave](../release.md#secrets) describes
+both. Each refusal of a listed wallet is in the log as `desk: refused a wallet`, with the wallet, whether it was the
+client or the reviewer, and the step.
 
 ## Every operator command
 

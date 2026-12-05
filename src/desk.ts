@@ -168,6 +168,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (lapsed >= config.limits.silences) throw new DeskError(403, "not_taking_work", `This wallet has ${plural(lapsed, "job")} that count against it, and the desk takes no new work from a wallet with ${plural(config.limits.silences, "such job")}. ${LAPSE_RULE} The count does not lift with time. Nothing was charged.`);
   }
 
+  /**
+   * A wallet the desk takes no work from (SA_BLOCKED_WALLETS), as the client or a named reviewer, is refused before
+   * anything is recorded or charged. The refusal names neither the list nor a reason; the log keeps the decision.
+   */
+  function refuseWallet(wallet: string, role: "client" | "reviewer", step: "quote" | "accept" | "pay") {
+    if (!(config.blockedWallets ?? []).some((a) => a.toLowerCase() === wallet.toLowerCase())) return;
+    log.warn("desk: refused a wallet", { wallet: getAddress(wallet), role, step });
+    throw new DeskError(403, "wallet_refused", role === "client" ? "This desk does not take work from this wallet. Nothing was recorded or charged." : "This desk does not take work reviewed by this wallet. Nothing was recorded or charged.");
+  }
+
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
   function admitQuote(client: Address, caller: string) {
     admit(client);
@@ -206,6 +216,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     const request = parsed.data;
+    refuseWallet(request.client, "client", "quote");
+    if (request.product === "job" && request.reviewer !== "council") refuseWallet(request.reviewer, "reviewer", "quote");
     admitQuote(request.client, caller);
     store.quotes.expire();
     const pins: CatalogPin[] = [];
@@ -260,6 +272,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (row.status === "expired" || row.expires_at < now()) throw new DeskError(410, "quote_expired", "That quote has expired. Ask for a new one.");
     if (row.status !== "open") throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
     if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
+    refuseWallet(message.client, "client", route);
     admit(message.client);
     stillOffered(JSON.parse(row.terms) as Terms);
     return { row, message, prior: null };

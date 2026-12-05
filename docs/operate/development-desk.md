@@ -344,6 +344,7 @@ otherwise, with each check's result:
 | Check | Passes when |
 | --- | --- |
 | `blocked_payees` | `SA_BLOCKED_PAYEES` is set (to a list, or empty to block none). In development mode it passes unset |
+| `blocked_wallets` | `SA_BLOCKED_WALLETS` is set (to a list, or empty to block none). In development mode it passes unset |
 | `operators` | always; its detail says whether operator wallets are set, since without one `/v1/ops` and `/metrics` are closed |
 | `proxies` | `SA_TRUSTED_PROXIES` is set; its detail says whether client addresses come from the PROXY protocol header or a forwarded header. In development mode it passes unset |
 | `rpc` | the chain answers with its block number within 5 seconds; otherwise its detail says the desk could not read the chain through `SA_RPC_URL` |

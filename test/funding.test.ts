@@ -45,6 +45,14 @@ test("on a desk that quotes jobs up to 1,500 USDG, the floor is that job's 150 U
   assert.match(need!.why, /the worker bond on a job of 1500 USDG and one task's purchases at its 20 USDG cap/);
 });
 
+test("with SA_BOND_DAY at two largest bonds, the floor holds both", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_PRICE_JOB_MAX: "1500", SA_BOND_DAY: "300", SA_DATA_DIR: "/tmp/sa-funding" });
+  const { pool, chains } = world(0n);
+  const [need] = await fundingNeeds({ config, chains, pool, desk });
+  assert.equal(need!.amount, "300");
+  assert.match(need!.why, /worker bonds on 2 jobs of 1500 USDG, as many as it may bond in a day/);
+});
+
 test("the desk's gas floor follows what gas costs now, and never drops below 0.0001 ETH", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding" });
   const pool = { waiting: () => [], all: () => [] } as unknown as AgentPool;

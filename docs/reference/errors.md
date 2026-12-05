@@ -172,6 +172,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
 | `not_taking_work` | This wallet has … that count against it, and the desk takes no new work from a wallet with …. … The count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
+| `wallet_refused` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 
 ### 404 Not found
 

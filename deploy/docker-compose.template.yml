@@ -4,7 +4,8 @@
 # evidence names that hash, so anything written here is fixed by the attestation. Only the secrets stay ${...}: they
 # arrive as encrypted environment variables, which are not measured, and each may only take the value of the variable
 # with its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
-# from the environment. SA_BLOCKED_PAYEES has to be set, empty or not: compose stops when it is missing.
+# from the environment. SA_BLOCKED_PAYEES and SA_BLOCKED_WALLETS have to be set, empty or not: compose stops when either
+# is missing.
 #
 # Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
 # reads it only from the edge network the two share.
@@ -35,6 +36,7 @@ services:
       SA_EMAIL_WEBHOOK_SECRET: ${SA_EMAIL_WEBHOOK_SECRET}
       SA_ALERT_WEBHOOK_SECRET: ${SA_ALERT_WEBHOOK_SECRET}
       SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it to the payees agents may never pay, or empty to block none}
+      SA_BLOCKED_WALLETS: ${SA_BLOCKED_WALLETS?set it to the wallets the desk takes no work from, or empty to block none}
 {{CHAIN_RPCS}}
     healthcheck:
       test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

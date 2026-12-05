@@ -19,15 +19,16 @@ const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
 
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
-  // The recorded attestation predates the blocked payees, the per-chain RPC endpoints, the alert webhook's secret, the
-  // required prices and operators, the ingress without tappd.sock and the PROXY protocol path that carries each client's
-  // address to the desk. The first three arrive as encrypted variables and the rest is measured; comments aside, the next
-  // simulator recording measures all of them and nothing else changes.
+  // The recorded attestation predates the blocked payees and wallets, the per-chain RPC endpoints, the alert webhook's
+  // secret, the required prices and operators, the ingress without tappd.sock and the PROXY protocol path that carries
+  // each client's address to the desk. The first four arrive as encrypted variables and the rest is measured; comments
+  // aside, the next simulator recording measures all of them and nothing else changes.
   const added =
-    /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]*\}\n|^ {6}SA_ALERT_WEBHOOK_SECRET: \$\{SA_ALERT_WEBHOOK_SECRET\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
+    /^ {6}SA_BLOCKED_(?:PAYEES|WALLETS): \$\{SA_BLOCKED_(?:PAYEES|WALLETS)\?[^}]*\}\n|^ {6}SA_ALERT_WEBHOOK_SECRET: \$\{SA_ALERT_WEBHOOK_SECRET\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
   const comments = /^ *#.*\n/gm;
   const recorded = (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file;
   assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");
+  assert.match(rendered, /^ {6}SA_BLOCKED_WALLETS: \$\{SA_BLOCKED_WALLETS\?[^}]+\}$/m, "and when the blocked wallets are not");
   assert.match(rendered, /^ {6}SA_RPC_URL_8453: \$\{SA_RPC_URL_8453\}$/m, "Base, a chain agents pay on, gets its RPC endpoints encrypted too");
   assert.equal(rendered.replace(added, "").replace(comments, ""), recorded.replace("      - /var/run/tappd.sock:/var/run/tappd.sock\n", "").replace(comments, ""));
   assert.ok(!/\{\{/.test(rendered));
@@ -70,7 +71,7 @@ test("a release sets JSON settings, and the desk boots with exactly the values i
   assert.match(rendered, /^ {6}SA_MODEL: "claude opus"$/m);
   const environment = measuredEnvironment(rendered, SERVICE)!;
   for (const [name, value] of Object.entries(settings)) assert.equal(environment.get(name), value, name);
-  const secrets = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "http://127.0.0.1:8545", SA_EMAIL_API_KEY: "", SA_EMAIL_WEBHOOK_SECRET: "", SA_BLOCKED_PAYEES: "", SA_RPC_URL_8453: "" };
+  const secrets = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "http://127.0.0.1:8545", SA_EMAIL_API_KEY: "", SA_EMAIL_WEBHOOK_SECRET: "", SA_BLOCKED_PAYEES: "", SA_BLOCKED_WALLETS: "", SA_RPC_URL_8453: "" };
   const env = { ...release.settings, ...settings, SA_PROXY_PROTOCOL: "1", SA_TRUSTED_PROXIES: edge, ...secrets };
   assert.doesNotThrow(() => assertMeasured(JSON.stringify({ docker_compose_file: rendered, allowed_envs: Object.keys(secrets) }), env));
 
@@ -83,6 +84,7 @@ test("a release refuses names the desk does not read, a data directory off the v
   const with_ = (extra: Record<string, string>) => () => renderCompose(template, { ...release, settings: { ...release.settings, ...extra } });
   for (const name of ["SA_CAP", "SA_EFORT", "SA_NOT_A_SETTING", "SA_OPERATOR_KEY", "NODE_OPTIONS"]) assert.throws(with_({ [name]: "x" }), new RegExp(`${name} is not a setting the desk reads`));
   assert.throws(with_({ BLOCKED_PAYEES: "0x00000000000000000000000000000000000000ee" }), /BLOCKED_PAYEES is a secret/);
+  assert.throws(with_({ SA_BLOCKED_WALLETS: "0x00000000000000000000000000000000000000ee" }), /SA_BLOCKED_WALLETS is a secret/);
   for (const dir of ["/tmp/data", "./data", "/data/../tmp", "/database"]) assert.throws(with_({ SA_DATA_DIR: dir }), /SA_DATA_DIR must be on the volume mounted at \/data/, dir);
   assert.doesNotThrow(with_({ SA_DATA_DIR: "/data/desk" }));
   assert.throws(with_({ SA_BACKUP_EVERY: "86400", SA_BACKUP_DIR: "/tmp/backups" }), /SA_BACKUP_DIR must be on the volume mounted at \/data/, "scheduled backups off the volume would be gone after a restart");

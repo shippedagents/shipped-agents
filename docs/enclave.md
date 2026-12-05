@@ -73,9 +73,9 @@ certificate inside the CVM with a DNS-01 challenge, so the private key never lea
 - **Availability.** The host can stop or delete the CVM. Keys survive only as sealed copies (see backups in
   [Releasing the enclave](release.md)).
 - **Unmeasured inputs.** The encrypted secrets are not in the compose hash: `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`,
-  `SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` and `SA_BLOCKED_PAYEES` (or its older name
-  `BLOCKED_PAYEES`) for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`. Whoever deploys
-  can replace them. A different RPC can report false chain state to the desk, which acts on what it reports; it cannot
+  `SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` (or its older name
+  `BLOCKED_PAYEES`) and `SA_BLOCKED_WALLETS` for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for
+  `dstack-ingress`. Whoever deploys can replace them. A different RPC can report false chain state to the desk, which acts on what it reports; it cannot
   sign for the desk. A different model key changes who is billed; a different payee list changes which payments are
   refused; a different mail key or webhook secret changes which mail account an agent's mail goes through and who can
   deliver mail to it; a different Cloudflare token changes who can edit the desk's DNS records.
