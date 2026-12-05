@@ -167,8 +167,8 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.match(following.text(), /^The job holds the client's payment and waits for the agent's bond\.$/m);
   assert.doesNotMatch(following.text(), /waits for the client's payment/, "a funded job's wait does not ask for the payment again");
 
-  const { envelope } = await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
-  await h.postEvidence(taskId, envelope, "envelope");
+  await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
+  await h.postDelivered(taskId);
 
   const read = terminal(reviewerKey);
   assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.ok, read.text());
@@ -199,7 +199,7 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   h.store.tasks.update(taskId, { report: report.replace("The work, in full.", "Other work.") });
   const tampered = terminal(reviewerKey);
   assert.equal(await tampered.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.check, tampered.text());
-  assert.equal(tampered.text(), `The report failed verification (envelope, deliverable). Nothing was sent. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force.`);
+  assert.equal(tampered.text(), `The report failed verification (envelope, deliverable, delivery). Nothing was sent. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force.`);
   h.store.tasks.update(taskId, { report });
   assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
 

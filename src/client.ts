@@ -14,7 +14,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -146,6 +146,8 @@ export interface ReportResult {
   raw: string;
   envelope: Envelope | null;
   envelopeRaw: string;
+  /** Step one exactly as served, for a job delivered in two steps; null otherwise. */
+  deliveryRaw: string | null;
   task: TaskView;
 }
 
@@ -289,7 +291,9 @@ export function createClient(options: ClientOptions = {}) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(view.termsHash ?? "")) throw new CheckFailed("terms", "The quote carries no terms hash. Nothing was signed.");
     const f = await facts();
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
-    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed });
+    // A hire still to sign is held to the catalog as listed now; one already signed keeps the versions it signed for.
+    const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -660,6 +664,7 @@ export function createClient(options: ClientOptions = {}) {
     const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`)).text;
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
     const raw = (await api.send("GET", `/v1/tasks/${taskId}/report`, { headers: proof })).text;
+    const deliveryRaw = task.delivery ? (await api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: proof })).text : null;
     const parse = (text: string) => {
       try {
         return JSON.parse(text) as unknown;
@@ -667,7 +672,7 @@ export function createClient(options: ClientOptions = {}) {
         return null;
       }
     };
-    return { task, raw, envelopeRaw, report: parse(raw), envelope: parse(envelopeRaw) };
+    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw) };
   }
 
   /**
@@ -676,10 +681,10 @@ export function createClient(options: ClientOptions = {}) {
    * and `verdict.ok` false; it is never passed silently.
    */
   async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw } = await readRaw(taskId, headers);
+    const { task, raw, envelopeRaw, deliveryRaw } = await readRaw(taskId, headers);
     const f = await facts();
-    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash });
-    if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, task };
+    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw });
+    if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {
       ledger = chain();
@@ -688,11 +693,11 @@ export function createClient(options: ClientOptions = {}) {
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const [onChain, enclave] = await Promise.all([
-      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds }) : { checks: [], notChecked: [], warnings: [] },
+      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
       runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
     const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
-    return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, task };
+    return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
   }
 
   async function runtimeEvidence(agentId: string, f: Facts) {

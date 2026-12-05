@@ -173,6 +173,17 @@ All notable changes to this project are recorded here. The format follows
   own skills by hash alone; the seat's holder reads their names and versions on a read proof or a read session.
 - Staging a skill against a quote answers `409 not_in_terms` alike whether the name or the files differ, and echoes no
   hash.
+- A job quoted under v2 terms is delivered in two steps. At delivery the desk writes step one
+  (`shipped-agents/delivery/v1`, at `/v1/tasks/{id}/delivery` under the report's reading rule): the agent's one-line
+  result, the delivery time against the deadline, the count of each checklist section (requests, payments, stuck
+  points, endpoints) taken by the desk from the report with each section's keccak256, each payment with its
+  transaction, and the hashes binding the full report. Its hash is the job's evidence. The client's report check
+  `delivery` recomputes every section from the report and holds it to step one.
+- The client compares each catalog skill a quote names with the public catalog, version and skill hash, and refuses a
+  difference before signing.
+- A reviewer on a CLI from before these changes sees a private hire's fixed envelope line flagged by the report's
+  `envelope` check, and step one's hash flagged by its `evidence` check, so it refuses to accept: accepting such a job
+  needs the current CLI.
 
 ### Removed
 

@@ -52,17 +52,17 @@ async function delivered(request: Record<string, unknown>) {
 
 const read = async (taskId: string, signer?: PrivateKeyAccount, at?: number) => d.request(`/v1/tasks/${taskId}/report`, { headers: signer ? await signRead(signer, taskId, d.config.publicUrl, at) : {} });
 
-test("a parties job posts an envelope as its evidence: public, matching its hash, without the body", async () => {
+test("a parties job posts step one as its evidence, and serves its envelope to anyone: public, without the body", async () => {
   const client = await d.client();
   const reviewer = await d.client();
   const { task, terms, report } = await delivered(job(client.address, reviewer.address));
   assert.equal(terms.visibility, "parties");
   const evidence = d.desk.hooks.evidenceFor(task, report);
-  assert.equal(evidence.uri, `http://desk.test/v1/tasks/${task.id}/envelope`);
+  assert.equal(evidence.uri, `http://desk.test/v1/tasks/${task.id}/delivery`);
+  assert.equal(evidence.hash, keccak256(stringToBytes(d.store.tasks.get(task.id)!.delivery!)), "the hash on the job is step one's");
   const res = await d.request(`/v1/tasks/${task.id}/envelope`);
   assert.equal(res.status, 200);
   const envelope = await res.text();
-  assert.equal(keccak256(stringToBytes(envelope)), evidence.hash, "the hash on the job is the served envelope's");
   assert.ok(!envelope.includes("confidential body"));
   assert.equal(JSON.parse(envelope).summary, PRIVATE_SUMMARY, "a private hire's envelope carries the fixed line, never the agent's summary");
   assert.equal((JSON.parse(report) as { deliverable: { summary: string } }).deliverable.summary, "Five sellers, with sources.", "which its parties read in the report");

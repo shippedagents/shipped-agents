@@ -113,7 +113,7 @@ test("a private job's title and brief reach its client and reviewer alone: no pu
   // The agent's summary restates the task, as a model's does.
   const summary = "Mapped the Quokka91c2 vendors for the Okapi7f3a vendor map, each with a source.";
   const { envelope } = await h.deliver(taskId, { summary });
-  await h.postEvidence(taskId, envelope, "envelope");
+  await h.postDelivered(taskId);
   assert.equal((JSON.parse(envelope) as { summary: string }).summary, PRIVATE_SUMMARY, "the public envelope carries the fixed line");
   const verified = await createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 }).report(taskId, { allowUnattested: true });
   assert.equal(verified.report?.deliverable.summary, summary, "and the parties read the agent's own with the report");

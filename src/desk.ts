@@ -6,6 +6,7 @@ import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.t
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
+import { deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -16,7 +17,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
-import { buildQuote, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
@@ -976,7 +977,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** The worker's side of the contract in hooks.ts. None of these throw into the worker. */
   const hooks: Required<TaskHooks> = {
     evidenceFor(task, report) {
-      if (termsOf(task).visibility === "public") return { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(report)) };
+      const terms = termsOf(task);
+      if (twoStep(terms)) {
+        const delivery = canonical(deliveryOf(report, terms.deadline ?? null));
+        store.tasks.update(task.id, { delivery });
+        return { uri: `${config.publicUrl}/v1/tasks/${task.id}/delivery`, hash: keccak256(stringToBytes(delivery)) };
+      }
+      if (terms.visibility === "public") return { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(report)) };
       const envelope = envelopeOf(report, !privateHire(termsOf(task)));
       store.tasks.update(task.id, { envelope });
       return { uri: `${config.publicUrl}/v1/tasks/${task.id}/envelope`, hash: keccak256(stringToBytes(envelope)) };

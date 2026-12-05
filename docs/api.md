@@ -313,7 +313,7 @@ A task's state, links and payment.
 
 Answers:
 
-- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
+- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `delivery`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
 - `404` No task has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -362,6 +362,29 @@ Answers:
 - `401` Sign the read request.
 - `403` Only the client and the reviewer read this task's evidence.
 - `404` No evidence with that number.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
+### `GET /v1/tasks/{id}/delivery`
+
+Step one of a job delivered in two steps (shipped-agents/delivery/v1): the agent's one-line result, the delivery time against the deadline, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.
+
+Signed: **wallet**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | uuid | yes |
+| `X-Wallet` | header | string | no |
+| `X-Wallet-At` | header | string | no |
+
+Answers:
+
+- `200` Step one, exactly as hashed on the job's evidence.
+- `400` The read proof is malformed.
+- `401` Sign the read request.
+- `403` Only the client and the reviewer read step one of this delivery.
+- `404` Not delivered yet, or a report delivered whole with no step one.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.

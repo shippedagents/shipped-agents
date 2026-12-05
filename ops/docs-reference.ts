@@ -249,7 +249,7 @@ const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
   conflict: "Any route",
   internal: "Any route",
-  not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`",
+  not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`",
   not_empty: "`POST /v1/ops/restore` on a running desk",
   not_found: "Any route",
   no_inbox: "`POST /v1/inbound/email`",

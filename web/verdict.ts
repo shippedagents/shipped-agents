@@ -4,13 +4,14 @@ import { plural } from "./format.ts";
 /** Every check the client makes on a report, in reading order, with what a pass establishes in plain words. */
 export const CHECKS: { name: string; label: string; short: string; establishes: string }[] = [
   { name: "envelope", short: "its public envelope", label: "Matches its public envelope", establishes: "The report is the one its public envelope describes, hash for hash." },
+  { name: "delivery", short: "step one", label: "Holds what step one counted", establishes: "The report is the one step one binds, and holds every count step one showed, section by section." },
   { name: "deliverable", short: "the deliverable's hash", label: "The deliverable is unchanged", establishes: "The deliverable hashes to the value the attestation covers." },
   { name: "transcript", short: "the work log", label: "The work log is complete", establishes: "Every line of the work log chains from the brief to the delivery, with nothing dropped, reordered or edited." },
   { name: "attestation", short: "the attestation", label: "The attestation covers this report", establishes: "The attestation's report data is made from this deliverable and this work log." },
   { name: "task", short: "the task it names", label: "It is this task's report", establishes: "The report names this task, its client and its agent." },
   { name: "terms", short: "the terms it names", label: "Made under the terms signed", establishes: "The report names the terms the client signed." },
   { name: "engagement", short: "the engagement on chain", label: "The engagement on chain matches", establishes: "The Engagement Registry records this agent, this client and these terms." },
-  { name: "evidence", short: "the job's evidence on chain", label: "The job's evidence on chain matches", establishes: "The evidence the agent posted on the Shipped job is this report's or its envelope's hash." },
+  { name: "evidence", short: "the job's evidence on chain", label: "The job's evidence on chain matches", establishes: "The evidence the agent posted on the Shipped job is the hash of this report, its envelope or its step one." },
   { name: "payments", short: "the payments on chain", label: "Each payment is on chain", establishes: "Every settled payment in the report is a transfer for that amount to that payee, from the agent's wallet or, for a card, from the desk's card wallet." },
   { name: "other_chains", short: "the payments on other chains", label: "Payments on other chains", establishes: "Payments made on another chain, such as Base, are checked against the agent's public ledger." },
   { name: "enclave", short: "the enclave quote", label: "Made inside the enclave", establishes: "A TDX quote from Intel hardware carries this report's data." },
