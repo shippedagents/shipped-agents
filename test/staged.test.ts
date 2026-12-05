@@ -86,8 +86,11 @@ test("staging is refused for files the terms do not name, for a paid or lapsed q
     return [status, body.error];
   };
   const changed: Bundle = { files: notes.bundle.files.map((f) => (f.path === "SKILL.md" ? { ...f, content: b64(`${Buffer.from(f.content, "base64").toString()}\nOne more line.\n`) } : f)) };
-  assert.deepEqual(await refused(q.quoteId, changed), [409, "hash_mismatch"]);
-  assert.deepEqual(await refused(q.quoteId, folder(client, "crm-notes").bundle), [409, "not_in_terms"]);
+  // Changed files and a name the terms do not list are refused alike, with nothing of the terms in the answer.
+  const [other, unnamed] = [await stage(q.quoteId, changed), await stage(q.quoteId, folder(client, "crm-notes").bundle)];
+  assert.deepEqual([other.status, other.body.error], [409, "not_in_terms"]);
+  assert.deepEqual(unnamed, other, "the same answer whichever way the files differ");
+  assert.ok(!JSON.stringify(other.body).includes(notes.hash.slice(2, 18)), "the hash the terms name is not echoed");
   assert.deepEqual(await refused(randomUUID(), notes.bundle), [404, "unknown_quote"]);
   const run = await d.quote({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
   assert.deepEqual(await refused(run.quoteId, notes.bundle), [400, "wrong_product"]);
@@ -144,7 +147,14 @@ test("what was staged loads when the seat is recorded, is shown to its holder on
   const stranger = privateKeyToAccount(generatePrivateKey());
   assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`, { headers: await signSeatRead(stranger, agentId, d.config.publicUrl) })).status, 403, "only the holder reads it");
   assert.equal((await d.request(`/v1/seats/${agentId}/skills/status`)).status, 401);
-  assert.deepEqual(((await (await d.request(`/v1/seats/${agentId}/skills`)).json()) as { skills: { name: string }[] }).skills.filter((s) => s.name === "price-notes").length, 1, "the public record shows the loaded skill, as for any upload");
+  // The public list shows a seat's own skills by hash alone; the holder reads them named, and nobody else can.
+  const shown = ((await (await d.request(`/v1/seats/${agentId}/skills`)).json()) as { skills: { name: string; source: string; version: string; hash: string }[] }).skills.filter((s) => s.source === "upload");
+  assert.deepEqual(shown.map((s) => [s.name, s.version]).sort(), [[notes.hash, ""], [other.hash, ""]].sort(), "by hash, with no name or version");
+  const holding = await d.request(`/v1/seats/${agentId}/skills`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) });
+  assert.deepEqual(((await holding.json()) as { skills: { name: string; source: string }[] }).skills.filter((s) => s.source === "upload").map((s) => s.name).sort(), ["crm-notes", "price-notes"]);
+  assert.equal(holding.headers.get("cache-control"), "private, no-store");
+  assert.equal((await d.request(`/v1/seats/${agentId}/skills`, { headers: await signSeatRead(stranger, agentId, d.config.publicUrl) })).status, 403, "a proof from anyone else is refused");
+  assert.ok(!(await (await d.request(`/v1/agents/${agentId}/skills`)).text()).includes("price-notes"), "nor does the agent's public record name it");
 });
 
 test("what was staged stays sealed until the seat's opening commits, so a rollback loads it on the next try", async () => {

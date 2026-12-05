@@ -357,5 +357,5 @@ the terms covers it.
 
 | Route | What it does |
 | --- | --- |
-| `POST /v1/quotes/:id/skills` `{ bundle }` | Stages one skill against an unpaid seat quote that names it, checked as at any upload. Refused with `409 hash_mismatch` for files whose hash is not the one the terms name, `409 not_in_terms` for a skill they do not name, `409 quote_paid` once the quote is paid, `410 quote_expired` once it lapsed, and `422 skill_refused` with each problem when the check refuses it. |
+| `POST /v1/quotes/:id/skills` `{ bundle }` | Stages one skill against an unpaid seat quote that names it, checked as at any upload. Refused with `409 not_in_terms` for files the terms do not name by both name and hash, the same answer either way and naming neither, `409 quote_paid` once the quote is paid, `410 quote_expired` once it lapsed, and `422 skill_refused` with each problem when the check refuses it. |
 | `GET /v1/seats/:agentId/skills/status` | Each of the seat's skills (its own, those staged at hire and its catalog picks), `loaded`, `staged`, `loading`, `missing` or `refused` with the reason, to the wallet that holds the seat, on a read proof or a read session. |

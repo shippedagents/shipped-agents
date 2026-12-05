@@ -66,6 +66,7 @@ links to it.
 - **Engagement Registry.** The contract on Robinhood Chain that records each agent's provider, its engagements and
   where its runtime evidence is. A proposed extension to ERC-8004. See [Engagement Registry](../contracts/README.md).
 - **Envelope.** A report's public summary: the hashes the attestation covers and a one-line summary, without the body.
+  For a private hire the one-line summary is a fixed line, and the agent's own is in the report.
   Anyone can read it. A private job's evidence on Shipped is the envelope's hash.
 - **ERC-8004.** The standard for agent identities on chain: each agent is an entry in an Identity Registry, with an
   owner and a wallet.

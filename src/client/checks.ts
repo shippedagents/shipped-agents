@@ -4,6 +4,7 @@ import { canonical, COUNCIL_MIN_FEE, silenceSplit, usdgToUnits } from "@shippedc
 import { plural } from "../plural.ts";
 import type { quoteRequest } from "../quote.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
+import { privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
 
@@ -93,19 +94,17 @@ export interface Words {
   uploads: { name: string; hash: string }[];
 }
 
-/** The title v2 terms show for each product; the one the client wrote is in the private part. */
-const PUBLIC_TITLES = { job: "Shipped Agents job", run: "Commissioned run", seat: "Monthly seat" } as const;
-
 /**
- * The words of a quote's client. For v2 terms they come from the private part, which has to hash to the terms'
- * `private`; a quote without it, whose part does not match, or whose public terms carry the client's words, is
- * refused before anything is signed.
+ * The words of a quote's client. For v2 terms they come from the private part, which has to be in its format, hold
+ * only what its product takes and hash to the terms' `private`; a quote without one, or with one that fails any of
+ * these, is refused before anything is signed.
  */
 export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const terms = quote.terms;
   if (terms.format === "shipped-agents/terms/v1") return { title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, uploads: terms.uploads ?? [] };
-  if ("brief" in terms || "docsUrl" in terms || "uploads" in terms || terms.title !== PUBLIC_TITLES[terms.product]) fail("terms", "The quote's public terms carry words that v2 terms keep private, so signing them would publish what you wrote. Nothing was signed; ask for a new quote.");
   const part = quote.private ?? fail("terms", "The quote holds no private part, so the brief and title it was made for cannot be checked. Nothing was signed; ask for a new quote.");
+  const parsed = privateTermsSchema.safeParse(part);
+  if (!parsed.success || !privateFits(terms.product, parsed.data)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
   return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads };
 }
@@ -115,14 +114,20 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
  * engagement to sign, built here from those checked values. Throws CheckFailed naming the first thing that differs,
  * or QuoteExpired when the quote is too close to its end for the next step.
  */
-export function checkQuote(quote: QuoteView, { request, document, signer, facts, now }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number }): EngagementMessage {
+export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean }): EngagementMessage {
   const terms = quote.terms;
   const message = quote.typedData.message;
 
   if (keccak256(stringToBytes(document)) !== quote.termsHash) fail("terms", "The terms the desk serves do not hash to the quote's termsHash. Nothing was signed; ask for a new quote.");
   if (canonical(JSON.parse(document)) !== canonical(terms)) fail("terms", "The terms the desk serves differ from the terms in the quote. Nothing was signed; ask for a new quote.");
   if (quote.termsURI !== `${facts.publicUrl}/v1/terms/${quote.termsHash}`) fail("terms", `The quote's termsURI is not on the desk's own address (${facts.publicUrl}). Nothing was signed.`);
-  if (terms.format !== "shipped-agents/terms/v1" && terms.format !== "shipped-agents/terms/v2") fail("terms", `The terms are in a format this client does not know (${(terms as { format: string }).format}). Update the client.`);
+  if (terms.format === "shipped-agents/terms/v1") {
+    // Terms in the earlier format hold the title and the brief in the open. They are signed only by a hire that holds
+    // its signature from before the desk moved on, so that hire can finish; a quote to sign now has to be v2.
+    if (!signed) fail("terms", "The quote's terms are in the earlier format, which would publish your title and brief. Nothing was signed. Ask for a new quote; a desk that answers in the earlier format again is not running the current version.");
+  } else if (terms.format === "shipped-agents/terms/v2") {
+    if (!termsV2Schema.safeParse(terms).success) fail("terms", "The quote's terms hold a field or a value outside their format, where what you wrote could be published. Nothing was signed; ask for a new quote.");
+  } else fail("terms", `The terms are in a format this client does not know (${(terms as { format: string }).format}). Update the client.`);
   const words = wordsOf(quote);
 
   if (terms.product !== request.product) fail("product", `You asked for a ${request.product} and the quote is for a ${terms.product}. Nothing was signed.`);

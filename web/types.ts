@@ -9,7 +9,7 @@ export type Terms = QuoteView["terms"];
  * (v1 terms hold them; for v2 terms, the private part of a hire it saved or of a public hire), and the product's own
  * title with no brief where it does not.
  */
-export type Shown = Terms & { brief?: string; docsUrl?: string | null; uploads?: { name: string; hash: string }[] };
+export type Shown = (Terms extends infer T ? (T extends unknown ? Omit<T, "title"> : never) : never) & { title: string; brief?: string; docsUrl?: string | null; uploads?: { name: string; hash: string }[] };
 
 export function shown(terms: Terms, part: QuoteView["private"] | null | undefined): Shown {
   if (terms.format === "shipped-agents/terms/v1" || !part) return terms;

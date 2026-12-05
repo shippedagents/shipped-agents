@@ -217,11 +217,15 @@ test("the record shows every skill's hash and version with the time, and what lo
   const second = skills.install("7", entries("mine", { version: "1.1.0", body: "Changed." }));
   clock += 10;
   skills.select("7", "acme");
-  const record = skills.record("7");
+  const record = skills.record("7", { named: true });
   assert.deepEqual(record.history.slice(0, 3).map((r) => [r.action, r.source, r.name, r.version, r.at]), [["selected", "catalog", "acme", "1.0.0", clock], ["updated", "upload", "mine", "1.1.0", clock - 10], ["installed", "upload", "mine", "1.0.0", clock - 20]]);
   assert.equal(record.history[1]!.hash, second.hash);
   assert.equal(record.history[2]!.hash, first.hash);
   assert.deepEqual(record.current.filter((r) => r.source !== "built-in").map((r) => [r.source, r.name, r.hash, r.productVersion]), [["catalog", "acme", catalog.get("acme")!.skill.hash, 1], ["upload", "mine", second.hash, null]]);
+  // The public record names a seat's own skill by its hash alone: its name and version are the client's.
+  const shown = skills.record("7");
+  assert.deepEqual(shown.history.slice(0, 3).map((r) => [r.source, r.name, r.version]), [["catalog", "acme", "1.0.0"], ["upload", second.hash, ""], ["upload", first.hash, ""]]);
+  assert.deepEqual(shown.current.filter((r) => r.source === "upload").map((r) => [r.name, r.version, r.hash]), [[second.hash, "", second.hash]]);
 
   clock += 10;
   skills.remove("7", "mine");

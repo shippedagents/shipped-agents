@@ -909,7 +909,8 @@
                               }
                             },
                             "quoteId": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                             },
                             "product": {
                               "type": "string",
@@ -920,16 +921,20 @@
                               ]
                             },
                             "provider": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{40}$"
                             },
                             "agentId": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^\\d{1,78}$"
                             },
                             "agentWallet": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{40}$"
                             },
                             "client": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{40}$"
                             },
                             "price": {
                               "type": "object",
@@ -940,7 +945,8 @@
                                   "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                                 },
                                 "asset": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                                 },
                                 "symbol": {
                                   "type": "string",
@@ -969,7 +975,9 @@
                             "skills": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "string",
+                                "maxLength": 64,
+                                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                               }
                             },
                             "catalog": {
@@ -979,7 +987,9 @@
                                 "type": "object",
                                 "properties": {
                                   "id": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "maxLength": 64,
+                                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                   },
                                   "version": {
                                     "type": "integer",
@@ -987,10 +997,12 @@
                                     "maximum": 9007199254740991
                                   },
                                   "skillVersion": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                                   },
                                   "hash": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^0x[0-9a-fA-F]{64}$"
                                   }
                                 },
                                 "required": [
@@ -1032,7 +1044,16 @@
                                   "type": "object",
                                   "properties": {
                                     "reviewer": {
-                                      "type": "string"
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "council"
+                                        }
+                                      ]
                                     },
                                     "reviewerFee": {
                                       "type": "string",
@@ -1089,7 +1110,8 @@
                             "ownPayees": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^0x[0-9a-fA-F]{40}$"
                               }
                             },
                             "bill": {
@@ -1145,9 +1167,14 @@
                             },
                             "renews": {
                               "description": "For a renewal: the engagement of the seat month it continues.",
-                              "type": [
-                                "string",
-                                "null"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^\\d{1,78}$"
+                                },
+                                {
+                                  "type": "null"
+                                }
                               ]
                             },
                             "figure": {
@@ -1155,7 +1182,8 @@
                               "type": "object",
                               "properties": {
                                 "seed": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                                 },
                                 "version": {
                                   "type": "integer",
@@ -1214,14 +1242,21 @@
                             },
                             "private": {
                               "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{64}$",
                               "description": "keccak256 of the private part's canonical JSON: the title, brief, docs address and a seat's own skills the client wrote, which the terms commit to without holding them."
                             },
                             "title": {
                               "type": "string",
+                              "enum": [
+                                "Shipped Agents job",
+                                "Commissioned run",
+                                "Monthly seat"
+                              ],
                               "description": "The product's own title: Shipped Agents job, Commissioned run or Monthly seat."
                             },
                             "quoteId": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                             },
                             "product": {
                               "type": "string",
@@ -1232,16 +1267,20 @@
                               ]
                             },
                             "provider": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{40}$"
                             },
                             "agentId": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^\\d{1,78}$"
                             },
                             "agentWallet": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{40}$"
                             },
                             "client": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{40}$"
                             },
                             "price": {
                               "type": "object",
@@ -1252,7 +1291,8 @@
                                   "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                                 },
                                 "asset": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                                 },
                                 "symbol": {
                                   "type": "string",
@@ -1281,7 +1321,9 @@
                             "skills": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "string",
+                                "maxLength": 64,
+                                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                               }
                             },
                             "catalog": {
@@ -1291,7 +1333,9 @@
                                 "type": "object",
                                 "properties": {
                                   "id": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "maxLength": 64,
+                                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                   },
                                   "version": {
                                     "type": "integer",
@@ -1299,10 +1343,12 @@
                                     "maximum": 9007199254740991
                                   },
                                   "skillVersion": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                                   },
                                   "hash": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^0x[0-9a-fA-F]{64}$"
                                   }
                                 },
                                 "required": [
@@ -1344,7 +1390,16 @@
                                   "type": "object",
                                   "properties": {
                                     "reviewer": {
-                                      "type": "string"
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                                        },
+                                        {
+                                          "type": "string",
+                                          "const": "council"
+                                        }
+                                      ]
                                     },
                                     "reviewerFee": {
                                       "type": "string",
@@ -1401,7 +1456,8 @@
                             "ownPayees": {
                               "type": "array",
                               "items": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^0x[0-9a-fA-F]{40}$"
                               }
                             },
                             "bill": {
@@ -1457,9 +1513,14 @@
                             },
                             "renews": {
                               "description": "For a renewal: the engagement of the seat month it continues.",
-                              "type": [
-                                "string",
-                                "null"
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^\\d{1,78}$"
+                                },
+                                {
+                                  "type": "null"
+                                }
                               ]
                             },
                             "figure": {
@@ -1467,7 +1528,8 @@
                               "type": "object",
                               "properties": {
                                 "seed": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                                 },
                                 "version": {
                                   "type": "integer",
@@ -1529,30 +1591,45 @@
                             },
                             "salt": {
                               "type": "string",
+                              "pattern": "^0x[0-9a-f]{64}$",
                               "description": "32 random bytes, so nobody can find the words by hashing guesses."
                             },
                             "title": {
-                              "type": "string"
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 300
                             },
                             "brief": {
-                              "type": "string"
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1500
                             },
                             "docsUrl": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "uri"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "A run's docs address; null for a job or a seat."
                             },
                             "uploads": {
+                              "maxItems": 20,
                               "type": "array",
                               "items": {
                                 "type": "object",
                                 "properties": {
                                   "name": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "maxLength": 64,
+                                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                   },
                                   "hash": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^0x[0-9a-fA-F]{64}$"
                                   }
                                 },
                                 "required": [
@@ -1560,7 +1637,8 @@
                                   "hash"
                                 ],
                                 "additionalProperties": false
-                              }
+                              },
+                              "description": "A seat's own skills by name and hash; empty for a job or a run."
                             }
                           },
                           "required": [
@@ -2458,7 +2536,8 @@
                                   }
                                 },
                                 "quoteId": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                                 },
                                 "product": {
                                   "type": "string",
@@ -2469,16 +2548,20 @@
                                   ]
                                 },
                                 "provider": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
                                 },
                                 "agentId": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^\\d{1,78}$"
                                 },
                                 "agentWallet": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
                                 },
                                 "client": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
                                 },
                                 "price": {
                                   "type": "object",
@@ -2489,7 +2572,8 @@
                                       "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                                     },
                                     "asset": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                                     },
                                     "symbol": {
                                       "type": "string",
@@ -2518,7 +2602,9 @@
                                 "skills": {
                                   "type": "array",
                                   "items": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "maxLength": 64,
+                                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                   }
                                 },
                                 "catalog": {
@@ -2528,7 +2614,9 @@
                                     "type": "object",
                                     "properties": {
                                       "id": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "maxLength": 64,
+                                        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                       },
                                       "version": {
                                         "type": "integer",
@@ -2536,10 +2624,12 @@
                                         "maximum": 9007199254740991
                                       },
                                       "skillVersion": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                                       },
                                       "hash": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$"
                                       }
                                     },
                                     "required": [
@@ -2581,7 +2671,16 @@
                                       "type": "object",
                                       "properties": {
                                         "reviewer": {
-                                          "type": "string"
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^0x[0-9a-fA-F]{40}$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "council"
+                                            }
+                                          ]
                                         },
                                         "reviewerFee": {
                                           "type": "string",
@@ -2638,7 +2737,8 @@
                                 "ownPayees": {
                                   "type": "array",
                                   "items": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^0x[0-9a-fA-F]{40}$"
                                   }
                                 },
                                 "bill": {
@@ -2694,9 +2794,14 @@
                                 },
                                 "renews": {
                                   "description": "For a renewal: the engagement of the seat month it continues.",
-                                  "type": [
-                                    "string",
-                                    "null"
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^\\d{1,78}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
                                   ]
                                 },
                                 "figure": {
@@ -2704,7 +2809,8 @@
                                   "type": "object",
                                   "properties": {
                                     "seed": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                                     },
                                     "version": {
                                       "type": "integer",
@@ -2763,14 +2869,21 @@
                                 },
                                 "private": {
                                   "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{64}$",
                                   "description": "keccak256 of the private part's canonical JSON: the title, brief, docs address and a seat's own skills the client wrote, which the terms commit to without holding them."
                                 },
                                 "title": {
                                   "type": "string",
+                                  "enum": [
+                                    "Shipped Agents job",
+                                    "Commissioned run",
+                                    "Monthly seat"
+                                  ],
                                   "description": "The product's own title: Shipped Agents job, Commissioned run or Monthly seat."
                                 },
                                 "quoteId": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                                 },
                                 "product": {
                                   "type": "string",
@@ -2781,16 +2894,20 @@
                                   ]
                                 },
                                 "provider": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
                                 },
                                 "agentId": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^\\d{1,78}$"
                                 },
                                 "agentWallet": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
                                 },
                                 "client": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
                                 },
                                 "price": {
                                   "type": "object",
@@ -2801,7 +2918,8 @@
                                       "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                                     },
                                     "asset": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                                     },
                                     "symbol": {
                                       "type": "string",
@@ -2830,7 +2948,9 @@
                                 "skills": {
                                   "type": "array",
                                   "items": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "maxLength": 64,
+                                    "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                   }
                                 },
                                 "catalog": {
@@ -2840,7 +2960,9 @@
                                     "type": "object",
                                     "properties": {
                                       "id": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "maxLength": 64,
+                                        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                       },
                                       "version": {
                                         "type": "integer",
@@ -2848,10 +2970,12 @@
                                         "maximum": 9007199254740991
                                       },
                                       "skillVersion": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                                       },
                                       "hash": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$"
                                       }
                                     },
                                     "required": [
@@ -2893,7 +3017,16 @@
                                       "type": "object",
                                       "properties": {
                                         "reviewer": {
-                                          "type": "string"
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "pattern": "^0x[0-9a-fA-F]{40}$"
+                                            },
+                                            {
+                                              "type": "string",
+                                              "const": "council"
+                                            }
+                                          ]
                                         },
                                         "reviewerFee": {
                                           "type": "string",
@@ -2950,7 +3083,8 @@
                                 "ownPayees": {
                                   "type": "array",
                                   "items": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "pattern": "^0x[0-9a-fA-F]{40}$"
                                   }
                                 },
                                 "bill": {
@@ -3006,9 +3140,14 @@
                                 },
                                 "renews": {
                                   "description": "For a renewal: the engagement of the seat month it continues.",
-                                  "type": [
-                                    "string",
-                                    "null"
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^\\d{1,78}$"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
                                   ]
                                 },
                                 "figure": {
@@ -3016,7 +3155,8 @@
                                   "type": "object",
                                   "properties": {
                                     "seed": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                                     },
                                     "version": {
                                       "type": "integer",
@@ -3078,30 +3218,45 @@
                                 },
                                 "salt": {
                                   "type": "string",
+                                  "pattern": "^0x[0-9a-f]{64}$",
                                   "description": "32 random bytes, so nobody can find the words by hashing guesses."
                                 },
                                 "title": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "minLength": 3,
+                                  "maxLength": 300
                                 },
                                 "brief": {
-                                  "type": "string"
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 1500
                                 },
                                 "docsUrl": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "format": "uri"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "A run's docs address; null for a job or a seat."
                                 },
                                 "uploads": {
+                                  "maxItems": 20,
                                   "type": "array",
                                   "items": {
                                     "type": "object",
                                     "properties": {
                                       "name": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "maxLength": 64,
+                                        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                                       },
                                       "hash": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$"
                                       }
                                     },
                                     "required": [
@@ -3109,7 +3264,8 @@
                                       "hash"
                                     ],
                                     "additionalProperties": false
-                                  }
+                                  },
+                                  "description": "A seat's own skills by name and hash; empty for a job or a run."
                                 }
                               },
                               "required": [
@@ -3693,7 +3849,8 @@
                           }
                         },
                         "quoteId": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                         },
                         "product": {
                           "type": "string",
@@ -3704,16 +3861,20 @@
                           ]
                         },
                         "provider": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
                         },
                         "agentId": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^\\d{1,78}$"
                         },
                         "agentWallet": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
                         },
                         "client": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
                         },
                         "price": {
                           "type": "object",
@@ -3724,7 +3885,8 @@
                               "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                             },
                             "asset": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                             },
                             "symbol": {
                               "type": "string",
@@ -3753,7 +3915,9 @@
                         "skills": {
                           "type": "array",
                           "items": {
-                            "type": "string"
+                            "type": "string",
+                            "maxLength": 64,
+                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           }
                         },
                         "catalog": {
@@ -3763,7 +3927,9 @@
                             "type": "object",
                             "properties": {
                               "id": {
-                                "type": "string"
+                                "type": "string",
+                                "maxLength": 64,
+                                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                               },
                               "version": {
                                 "type": "integer",
@@ -3771,10 +3937,12 @@
                                 "maximum": 9007199254740991
                               },
                               "skillVersion": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                               },
                               "hash": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^0x[0-9a-fA-F]{64}$"
                               }
                             },
                             "required": [
@@ -3816,7 +3984,16 @@
                               "type": "object",
                               "properties": {
                                 "reviewer": {
-                                  "type": "string"
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{40}$"
+                                    },
+                                    {
+                                      "type": "string",
+                                      "const": "council"
+                                    }
+                                  ]
                                 },
                                 "reviewerFee": {
                                   "type": "string",
@@ -3873,7 +4050,8 @@
                         "ownPayees": {
                           "type": "array",
                           "items": {
-                            "type": "string"
+                            "type": "string",
+                            "pattern": "^0x[0-9a-fA-F]{40}$"
                           }
                         },
                         "bill": {
@@ -3929,9 +4107,14 @@
                         },
                         "renews": {
                           "description": "For a renewal: the engagement of the seat month it continues.",
-                          "type": [
-                            "string",
-                            "null"
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^\\d{1,78}$"
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         },
                         "figure": {
@@ -3939,7 +4122,8 @@
                           "type": "object",
                           "properties": {
                             "seed": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                             },
                             "version": {
                               "type": "integer",
@@ -3998,14 +4182,21 @@
                         },
                         "private": {
                           "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$",
                           "description": "keccak256 of the private part's canonical JSON: the title, brief, docs address and a seat's own skills the client wrote, which the terms commit to without holding them."
                         },
                         "title": {
                           "type": "string",
+                          "enum": [
+                            "Shipped Agents job",
+                            "Commissioned run",
+                            "Monthly seat"
+                          ],
                           "description": "The product's own title: Shipped Agents job, Commissioned run or Monthly seat."
                         },
                         "quoteId": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                         },
                         "product": {
                           "type": "string",
@@ -4016,16 +4207,20 @@
                           ]
                         },
                         "provider": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
                         },
                         "agentId": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^\\d{1,78}$"
                         },
                         "agentWallet": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
                         },
                         "client": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
                         },
                         "price": {
                           "type": "object",
@@ -4036,7 +4231,8 @@
                               "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                             },
                             "asset": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                             },
                             "symbol": {
                               "type": "string",
@@ -4065,7 +4261,9 @@
                         "skills": {
                           "type": "array",
                           "items": {
-                            "type": "string"
+                            "type": "string",
+                            "maxLength": 64,
+                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           }
                         },
                         "catalog": {
@@ -4075,7 +4273,9 @@
                             "type": "object",
                             "properties": {
                               "id": {
-                                "type": "string"
+                                "type": "string",
+                                "maxLength": 64,
+                                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                               },
                               "version": {
                                 "type": "integer",
@@ -4083,10 +4283,12 @@
                                 "maximum": 9007199254740991
                               },
                               "skillVersion": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                               },
                               "hash": {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^0x[0-9a-fA-F]{64}$"
                               }
                             },
                             "required": [
@@ -4128,7 +4330,16 @@
                               "type": "object",
                               "properties": {
                                 "reviewer": {
-                                  "type": "string"
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{40}$"
+                                    },
+                                    {
+                                      "type": "string",
+                                      "const": "council"
+                                    }
+                                  ]
                                 },
                                 "reviewerFee": {
                                   "type": "string",
@@ -4185,7 +4396,8 @@
                         "ownPayees": {
                           "type": "array",
                           "items": {
-                            "type": "string"
+                            "type": "string",
+                            "pattern": "^0x[0-9a-fA-F]{40}$"
                           }
                         },
                         "bill": {
@@ -4241,9 +4453,14 @@
                         },
                         "renews": {
                           "description": "For a renewal: the engagement of the seat month it continues.",
-                          "type": [
-                            "string",
-                            "null"
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^\\d{1,78}$"
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         },
                         "figure": {
@@ -4251,7 +4468,8 @@
                           "type": "object",
                           "properties": {
                             "seed": {
-                              "type": "string"
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                             },
                             "version": {
                               "type": "integer",
@@ -4400,30 +4618,45 @@
                     },
                     "salt": {
                       "type": "string",
+                      "pattern": "^0x[0-9a-f]{64}$",
                       "description": "32 random bytes, so nobody can find the words by hashing guesses."
                     },
                     "title": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 3,
+                      "maxLength": 300
                     },
                     "brief": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1500
                     },
                     "docsUrl": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "A run's docs address; null for a job or a seat."
                     },
                     "uploads": {
+                      "maxItems": 20,
                       "type": "array",
                       "items": {
                         "type": "object",
                         "properties": {
                           "name": {
-                            "type": "string"
+                            "type": "string",
+                            "maxLength": 64,
+                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           },
                           "hash": {
-                            "type": "string"
+                            "type": "string",
+                            "pattern": "^0x[0-9a-fA-F]{64}$"
                           }
                         },
                         "required": [
@@ -4431,7 +4664,8 @@
                           "hash"
                         ],
                         "additionalProperties": false
-                      }
+                      },
+                      "description": "A seat's own skills by name and hash; empty for a job or a run."
                     }
                   },
                   "required": [
@@ -12197,7 +12431,7 @@
             }
           },
           "409": {
-            "description": "The terms name no skill of that name (not_in_terms), the files hash to something other than the terms name (hash_mismatch), or the quote is paid (quote_paid).",
+            "description": "The terms name no skill of your own with this name and these files' hash (not_in_terms, the same answer either way), or the quote is paid (quote_paid).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19172,7 +19406,8 @@
                     }
                   },
                   "quoteId": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                   },
                   "product": {
                     "type": "string",
@@ -19183,16 +19418,20 @@
                     ]
                   },
                   "provider": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
                   },
                   "agentId": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^\\d{1,78}$"
                   },
                   "agentWallet": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
                   },
                   "client": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
                   },
                   "price": {
                     "type": "object",
@@ -19203,7 +19442,8 @@
                         "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                       },
                       "asset": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                       },
                       "symbol": {
                         "type": "string",
@@ -19232,7 +19472,9 @@
                   "skills": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "maxLength": 64,
+                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                     }
                   },
                   "catalog": {
@@ -19242,7 +19484,9 @@
                       "type": "object",
                       "properties": {
                         "id": {
-                          "type": "string"
+                          "type": "string",
+                          "maxLength": 64,
+                          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                         },
                         "version": {
                           "type": "integer",
@@ -19250,10 +19494,12 @@
                           "maximum": 9007199254740991
                         },
                         "skillVersion": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                         },
                         "hash": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$"
                         }
                       },
                       "required": [
@@ -19295,7 +19541,16 @@
                         "type": "object",
                         "properties": {
                           "reviewer": {
-                            "type": "string"
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^0x[0-9a-fA-F]{40}$"
+                              },
+                              {
+                                "type": "string",
+                                "const": "council"
+                              }
+                            ]
                           },
                           "reviewerFee": {
                             "type": "string",
@@ -19352,7 +19607,8 @@
                   "ownPayees": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "pattern": "^0x[0-9a-fA-F]{40}$"
                     }
                   },
                   "bill": {
@@ -19408,9 +19664,14 @@
                   },
                   "renews": {
                     "description": "For a renewal: the engagement of the seat month it continues.",
-                    "type": [
-                      "string",
-                      "null"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\d{1,78}$"
+                      },
+                      {
+                        "type": "null"
+                      }
                     ]
                   },
                   "figure": {
@@ -19418,7 +19679,8 @@
                     "type": "object",
                     "properties": {
                       "seed": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                       },
                       "version": {
                         "type": "integer",
@@ -19477,14 +19739,21 @@
                   },
                   "private": {
                     "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$",
                     "description": "keccak256 of the private part's canonical JSON: the title, brief, docs address and a seat's own skills the client wrote, which the terms commit to without holding them."
                   },
                   "title": {
                     "type": "string",
+                    "enum": [
+                      "Shipped Agents job",
+                      "Commissioned run",
+                      "Monthly seat"
+                    ],
                     "description": "The product's own title: Shipped Agents job, Commissioned run or Monthly seat."
                   },
                   "quoteId": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                   },
                   "product": {
                     "type": "string",
@@ -19495,16 +19764,20 @@
                     ]
                   },
                   "provider": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
                   },
                   "agentId": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^\\d{1,78}$"
                   },
                   "agentWallet": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
                   },
                   "client": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
                   },
                   "price": {
                     "type": "object",
@@ -19515,7 +19788,8 @@
                         "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                       },
                       "asset": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^eip155:\\d{1,12}:0x[0-9a-fA-F]{40}$"
                       },
                       "symbol": {
                         "type": "string",
@@ -19544,7 +19818,9 @@
                   "skills": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "maxLength": 64,
+                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                     }
                   },
                   "catalog": {
@@ -19554,7 +19830,9 @@
                       "type": "object",
                       "properties": {
                         "id": {
-                          "type": "string"
+                          "type": "string",
+                          "maxLength": 64,
+                          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                         },
                         "version": {
                           "type": "integer",
@@ -19562,10 +19840,12 @@
                           "maximum": 9007199254740991
                         },
                         "skillVersion": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[0-9][0-9A-Za-z.+-]{0,31}$"
                         },
                         "hash": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$"
                         }
                       },
                       "required": [
@@ -19607,7 +19887,16 @@
                         "type": "object",
                         "properties": {
                           "reviewer": {
-                            "type": "string"
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^0x[0-9a-fA-F]{40}$"
+                              },
+                              {
+                                "type": "string",
+                                "const": "council"
+                              }
+                            ]
                           },
                           "reviewerFee": {
                             "type": "string",
@@ -19664,7 +19953,8 @@
                   "ownPayees": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "pattern": "^0x[0-9a-fA-F]{40}$"
                     }
                   },
                   "bill": {
@@ -19720,9 +20010,14 @@
                   },
                   "renews": {
                     "description": "For a renewal: the engagement of the seat month it continues.",
-                    "type": [
-                      "string",
-                      "null"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\d{1,78}$"
+                      },
+                      {
+                        "type": "null"
+                      }
                     ]
                   },
                   "figure": {
@@ -19730,7 +20025,8 @@
                     "type": "object",
                     "properties": {
                       "seed": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
                       },
                       "version": {
                         "type": "integer",
@@ -19792,30 +20088,45 @@
                   },
                   "salt": {
                     "type": "string",
+                    "pattern": "^0x[0-9a-f]{64}$",
                     "description": "32 random bytes, so nobody can find the words by hashing guesses."
                   },
                   "title": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 300
                   },
                   "brief": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1500
                   },
                   "docsUrl": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "uri"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "A run's docs address; null for a job or a seat."
                   },
                   "uploads": {
+                    "maxItems": 20,
                     "type": "array",
                     "items": {
                       "type": "object",
                       "properties": {
                         "name": {
-                          "type": "string"
+                          "type": "string",
+                          "maxLength": 64,
+                          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                         },
                         "hash": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$"
                         }
                       },
                       "required": [
@@ -19823,7 +20134,8 @@
                         "hash"
                       ],
                       "additionalProperties": false
-                    }
+                    },
+                    "description": "A seat's own skills by name and hash; empty for a job or a run."
                   }
                 },
                 "required": [

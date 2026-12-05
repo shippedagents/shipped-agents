@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { Address, Hex } from "viem";
 import { z } from "zod";
 import { canonical, hashJson } from "@shippedcalls/sdk";
@@ -8,6 +8,7 @@ import type { Sealer } from "../seal.ts";
 import type { Vault } from "../secrets.ts";
 import type { TaskRow } from "../store.ts";
 import { TERMS_V2, type CatalogPin, type Terms } from "../quote.ts";
+import { SESSION_HEADER } from "../sessions.ts";
 import { EMPTY_SKILLS, skillLine, type SkillLoad } from "./chain.ts";
 import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
 import { BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
@@ -343,8 +344,13 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     },
 
     /** The agent's skills for its public record: what loads now, and every change with its time and hash. */
-    record(agentId: string): SkillRecord {
-      const view = (r: RecordRow): RecordEntry => ({ at: r.at, action: r.action, source: r.source, name: r.name, version: r.version, hash: r.hash, productVersion: r.product_version });
+    /**
+     * The agent's skill record. A seat's own skills carry names and versions its client chose, so the public record
+     * (`named` false) shows each by its hash alone; the seat's holder reads them named.
+     */
+    record(agentId: string, { named = false }: { named?: boolean } = {}): SkillRecord {
+      const own = (r: Pick<RecordRow, "source" | "name" | "version" | "hash">) => r.source === "upload" && !named;
+      const view = (r: RecordRow): RecordEntry => ({ at: r.at, action: r.action, source: r.source, name: own(r) ? (r.hash ?? "") : r.name, version: own(r) ? "" : r.version, hash: r.hash, productVersion: r.product_version });
       const history = all<RecordRow>("select * from skill_record where agent_id = ? order by id desc limit 500", agentId).map(view);
       const release = one<{ id: number }>("select max(id) as id from skill_record where agent_id = ? and action = 'released'", agentId)?.id ?? 0;
       // Built-ins outlast a release; a seat's uploads and picks from before it do not.
@@ -356,7 +362,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
       const loads = new Set(selections(agentId).filter((s) => catalog.skillAt(s.product, s.version)).map((s) => s.product));
       const current = latest
         .filter((r) => r.action !== "removed" && (r.source === "built-in" || r.id > release) && (r.source !== "catalog" || loads.has(r.name)))
-        .map(({ at, source, name, version, hash, product_version }) => ({ at, source, name, version, hash, productVersion: product_version }));
+        .map((r) => ({ at: r.at, source: r.source, name: own(r) ? r.hash : r.name, version: own(r) ? "" : r.version, hash: r.hash, productVersion: r.product_version }));
       return { current, history };
     },
   };
@@ -377,6 +383,8 @@ export interface SeatSkillRoutes {
   seatClient: (agentId: string) => Promise<Address>;
   verify?: Verify;
   now?: () => number;
+  /** Lets the seat's holder through on a read proof or a read session; throws for anyone else. */
+  reader?: (c: Context, agentId: string, options: { session: boolean }) => Promise<unknown>;
 }
 
 /**
@@ -384,9 +392,11 @@ export interface SeatSkillRoutes {
  * - `POST /v1/seats/:agentId/skills` `{ bundle, at, signature }` over `hashJson(bundle)`: install or replace an upload
  * - `POST /v1/seats/:agentId/skills/catalog` `{ product, at, signature }` over `hashJson({ action: "skill.select", product })`
  * - `POST /v1/seats/:agentId/skills/:name/remove` `{ at, signature }` over `hashJson({ action: "skill.remove", name })`
- * Public: `GET /v1/seats/:agentId/skills` (what the seat loads) and `GET /v1/agents/:agentId/skills` (the record).
+ * Public: `GET /v1/seats/:agentId/skills` (what the seat loads) and `GET /v1/agents/:agentId/skills` (the record), each
+ * with a seat's own skills by hash alone. The seat's holder, on a read proof or a read session, reads the first with
+ * their names and versions.
  */
-export function mountSeatSkills(app: Hono, { skills, db, desk, seatClient, verify, now }: SeatSkillRoutes) {
+export function mountSeatSkills(app: Hono, { skills, db, desk, seatClient, verify, now, reader }: SeatSkillRoutes) {
   const signed = signatures(db, { verify, now });
   const authorize = async (agentId: string, at: number, signature: string, contentHash: string) => {
     if (!/^\d+$/.test(agentId)) throw new HttpError(404, "no_seat", "No seat has that id.");
@@ -398,7 +408,12 @@ export function mountSeatSkills(app: Hono, { skills, db, desk, seatClient, verif
   };
 
   app.get("/v1/agents/:agentId/skills", (c) => c.json(skills.record(c.req.param("agentId"))));
-  app.get("/v1/seats/:agentId/skills", (c) => c.json({ skills: skills.record(c.req.param("agentId")).current }));
+  app.get("/v1/seats/:agentId/skills", async (c) => {
+    const agentId = c.req.param("agentId");
+    const holder = Boolean(reader && (c.req.header("x-wallet") || c.req.header(SESSION_HEADER)));
+    if (holder) await reader!(c, agentId, { session: true });
+    return c.json({ skills: skills.record(agentId, { named: holder }).current }, 200, holder ? { "cache-control": "private, no-store", vary: `x-wallet, x-wallet-at, x-wallet-signature, ${SESSION_HEADER}` } : {});
+  });
 
   app.post("/v1/seats/:agentId/skills", async (c) => {
     try {

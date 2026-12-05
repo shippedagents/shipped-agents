@@ -1,6 +1,6 @@
 import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
-import type { Deliverable, Envelope } from "../envelope.ts";
+import { PRIVATE_SUMMARY, type Deliverable, type Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
 import { readRegistry } from "../registry.ts";
 import type { TaskView } from "../shapes.ts";
@@ -111,7 +111,9 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
     head.hash !== envelope.transcriptHead && "the transcript head",
     d.ledgerHead !== envelope.ledgerHead && "the ledger head",
     canonical(report.attestation) !== canonical(envelope.attestation) && "the attestation",
-    ...(["taskId", "product", "agentId", "agentWallet", "client", "engagementId", "jobId", "termsHash", "summary", "deliveredAt"] as const).map((k) => d[k] !== envelope[k] && k),
+    ...(["taskId", "product", "agentId", "agentWallet", "client", "engagementId", "jobId", "termsHash", "deliveredAt"] as const).map((k) => d[k] !== envelope[k] && k),
+    // A private hire's envelope carries a fixed line for the summary; the agent's is in the deliverable alone.
+    d.summary !== envelope.summary && envelope.summary !== PRIVATE_SUMMARY && "summary",
   ].filter(Boolean);
   add("envelope", differs.length === 0, differs.length ? `The report differs from its public envelope in ${differs.join(", ")}.` : "The report is the one its public envelope describes, hash for hash.");
 

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { getAddress, keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
+import { PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { caip10, USDG } from "./chain.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
@@ -158,19 +159,26 @@ export interface PrivateTerms {
   uploads: { name: string; hash: string }[];
 }
 
-/** A v2 quote's public title: its product's, never the client's words. */
-export const PUBLIC_TITLE: Record<Product, string> = { job: "Shipped Agents job", run: "Commissioned run", seat: "Monthly seat" };
 
 /** The hash v2 terms carry of their private part. */
 export const privateHash = (part: PrivateTerms): Hash => keccak256(stringToBytes(canonical(part)));
 
-/** A quote row's terms as the desk works from them: the served document, with a v2 quote's private part put back. */
+/**
+ * A quote row's terms as the desk works from them: the served document, with a v2 quote's private part put back. A
+ * private part out of its format, or holding what its product does not take (a docs address the agent would treat as
+ * the client's own site, on a job or a seat), is refused.
+ */
 export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const served = JSON.parse(row.terms) as Terms;
   if (!row.private) return served;
-  const part = JSON.parse(row.private) as PrivateTerms;
+  const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
+  if (!parsed.success || !privateFits(served.product, parsed.data)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
+  const part = parsed.data as PrivateTerms;
   return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}) };
 }
+
+/** Whether a hire keeps its client's words to its parties: v2 terms that are not public. */
+export const privateHire = (terms: Pick<Terms, "format" | "visibility">) => terms.format === TERMS_V2 && terms.visibility === "parties";
 
 /** The served document of a quote row, which anyone may read. */
 export const publicTermsOf = (row: Pick<QuoteRow, "terms">) => JSON.parse(row.terms) as PublicTerms;
@@ -180,7 +188,7 @@ export const publicTermsOf = (row: Pick<QuoteRow, "terms">) => JSON.parse(row.te
  * its terms' address, never the client's words. The registry appends the amounts tag to the brief.
  */
 export function onChainJob(terms: { format: Terms["format"]; title: string; brief?: string }, engagementId: string | bigint, termsURI: string) {
-  if (terms.format === TERMS_V2) return { title: PUBLIC_TITLE.job, brief: `Shipped Agents engagement ${engagementId}. Terms: ${termsURI}` };
+  if (terms.format === TERMS_V2) return { title: PUBLIC_TITLES.job, brief: `Shipped Agents engagement ${engagementId}. Terms: ${termsURI}` };
   return { title: terms.title, brief: `${terms.brief}${jobSuffix(engagementId, termsURI)}` };
 }
 
@@ -317,7 +325,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     client: request.client,
     price: { amount: price.toString(), asset: caip10(USDG, config.chainId), symbol: "USDG", decimals: 6 },
     payment: request.product === "job" ? "shipped-job" : "x402",
-    title: PUBLIC_TITLE[request.product],
+    title: PUBLIC_TITLES[request.product],
     skills: request.product === "run" ? [] : request.skills,
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,

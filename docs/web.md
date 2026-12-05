@@ -215,8 +215,8 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The first load is the script and the stylesheet: 1,008,208 and 40,457 bytes, 247,286 and 7,686 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,049,600 bytes, 256,000 with brotli, and fails the build past it; the
+The first load is the script and the stylesheet: 1,013,166 and 40,457 bytes, 248,651 and 7,686 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,053,696 bytes, 257,024 with brotli, and fails the build past it; the
 figure loads later, so it may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps

@@ -242,7 +242,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   );
 }
 
-function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Terms | null; viewer: string; refresh: () => void }) {
+function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Shown | null; viewer: string; refresh: () => void }) {
   const { session, saved, connect, onChain } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -418,7 +418,7 @@ function Withdraw() {
 }
 
 /** The reviewer's ruling, with what each one does to the money stated before the wallet is asked. */
-export function Review({ task, terms, refresh }: { task: TaskView; terms: Terms; refresh: () => void }) {
+export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown; refresh: () => void }) {
   const { session, onChain, config } = useApp();
   const [reason, setReason] = useState("");
   const [decision, setDecision] = useState<"accept" | "reject" | null>(null);

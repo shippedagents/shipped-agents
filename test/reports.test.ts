@@ -8,7 +8,7 @@ import { decodeFunctionData, hashTypedData, keccak256, parseAbi, stringToBytes, 
 import { canonical } from "@shippedcalls/sdk";
 import { readMessage, signRead, signedBy, signedEngagement } from "../src/access.ts";
 import { openEnclave } from "../src/enclave.ts";
-import { checkReport } from "../src/envelope.ts";
+import { checkReport, PRIVATE_SUMMARY } from "../src/envelope.ts";
 import type { Terms } from "../src/quote.ts";
 import type { TaskRow } from "../src/store.ts";
 import { transcript } from "../src/transcript.ts";
@@ -64,7 +64,8 @@ test("a parties job posts an envelope as its evidence: public, matching its hash
   const envelope = await res.text();
   assert.equal(keccak256(stringToBytes(envelope)), evidence.hash, "the hash on the job is the served envelope's");
   assert.ok(!envelope.includes("confidential body"));
-  assert.equal(JSON.parse(envelope).summary, "Five sellers, with sources.");
+  assert.equal(JSON.parse(envelope).summary, PRIVATE_SUMMARY, "a private hire's envelope carries the fixed line, never the agent's summary");
+  assert.equal((JSON.parse(report) as { deliverable: { summary: string } }).deliverable.summary, "Five sellers, with sources.", "which its parties read in the report");
   assert.equal(JSON.parse(envelope).reportHash, keccak256(stringToBytes(report)));
   assert.deepEqual(checkReport(report, envelope), [], "the full report checks out against the envelope");
   assert.ok(checkReport(report.replace("confidential", "edited"), envelope).length > 0, "an edited report does not");

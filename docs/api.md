@@ -293,7 +293,7 @@ Answers:
 - `201` Staged. Fields: `name`, `hash`, `state`.
 - `400` Not a seat quote, or the bundle is not one the desk reads.
 - `404` No quote has that id.
-- `409` The terms name no skill of that name (not_in_terms), the files hash to something other than the terms name (hash_mismatch), or the quote is paid (quote_paid).
+- `409` The terms name no skill of your own with this name and these files' hash (not_in_terms, the same answer either way), or the quote is paid (quote_paid).
 - `410` The quote lapsed.
 - `413` The request is over 3 MB.
 - `422` The skill check refused the bundle; problems lists each one.

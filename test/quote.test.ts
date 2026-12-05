@@ -36,6 +36,10 @@ test("v2 terms hold a salted hash of what the client wrote, and a v1 row reads a
   assert.notEqual(buildQuote(job(), ctx).terms.private, q.terms.private, "the same words hash differently in each quote, so a guess cannot be checked against the hash");
   const merged = termsOf({ terms: q.document, private: canonical(q.private) });
   assert.deepEqual([merged.title, merged.brief, merged.docsUrl], ["One-page market scan", "Find the five largest x402 sellers on Base by buyers and list them with sources.", null]);
+  // A docs address is a run's alone: on a job the agent would treat its site as the client's own and pay it as such.
+  assert.throws(() => termsOf({ terms: q.document, private: canonical({ ...q.private, docsUrl: "https://shop.example.com" }) }), /private part does not fit a job/);
+  assert.throws(() => termsOf({ terms: q.document, private: canonical({ ...q.private, uploads: [{ name: "notes", hash: `0x${"ab".repeat(32)}` }] }) }), /private part does not fit a job/);
+  assert.throws(() => termsOf({ terms: q.document, private: canonical({ ...q.private, salt: "0x01" }) }), /private part does not fit a job/);
   const uri = `https://agents.example/v1/terms/${q.termsHash}`;
   assert.deepEqual(onChainJob(merged, 7n, uri), { title: "Shipped Agents job", brief: `Shipped Agents engagement 7. Terms: ${uri}` });
 

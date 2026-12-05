@@ -93,7 +93,7 @@ export function FolderPick({ id, onPicked, disabled }: { id: string; onPicked: (
 
 export function SkillsTab() {
   const { session, anon } = useApp();
-  const { agentId, seat } = useSeat();
+  const { agentId, seat, read } = useSeat();
   const [current, setCurrent] = useState<SkillEntry[] | null>(null);
   const [listed, setListed] = useState<Listing[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -104,7 +104,8 @@ export function SkillsTab() {
 
   const load = () => {
     setError(null);
-    anon.seat.skills.list(agentId).then((s) => setCurrent(s.skills as SkillEntry[]), setError);
+    // As the holder: the public list shows the seat's own skills by hash alone.
+    read((r) => r.seat.skills.list(agentId)).then((s) => setCurrent(s.skills as SkillEntry[]), setError);
     anon.catalog.list().then((c) => setListed(c.products as Listing[]), setError);
   };
   useEffect(load, [agentId]);
@@ -243,7 +244,7 @@ const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 export function SecretsTab() {
   const { session } = useApp();
-  const { agentId, seat } = useSeat();
+  const { agentId, seat, read } = useSeat();
   const [skills, setSkills] = useState<SkillEntry[] | null>(null);
   const [secrets, setSecrets] = useState<SecretInfo[] | null>(null);
   const [skill, setSkill] = useState("");
@@ -255,7 +256,7 @@ export function SecretsTab() {
   const { anon } = useApp();
 
   useEffect(() => {
-    anon.seat.skills.list(agentId).then((s) => {
+    read((r) => r.seat.skills.list(agentId)).then((s) => {
       const list = (s.skills as SkillEntry[]).filter((k) => k.source !== "built-in");
       setSkills(list);
       if (list[0] && !skill) setSkill(list[0].name);

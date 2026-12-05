@@ -7,7 +7,8 @@ import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
-import { fakeDesk, recording, TILL } from "./fake-desk.ts";
+import { engagementTypedData } from "../src/registry.ts";
+import { fakeDesk, recording, REGISTRY, TILL } from "./fake-desk.ts";
 
 const deadline = () => Math.floor(Date.now() / 1000) + 2 * 86_400;
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
@@ -151,6 +152,15 @@ const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, (
   ["no private part with v2 terms", "terms", (d) => (d.tamper.view = (v) => ({ ...v, private: null }))],
   ["v2 terms that publish the brief", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { brief: v.private!.brief }))],
   ["v2 terms that publish the title", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: v.private!.title }))],
+  ["v2 terms that carry the brief under a key of their own", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { note: v.private!.brief }))],
+  ["v2 terms whose renewal is free text", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { renews: v.private!.brief }))],
+  ["v2 terms whose quote id is free text", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { quoteId: v.private!.brief }))],
+  ["v2 terms with a skill version in words", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { catalog: [{ id: "acme", version: 1, skillVersion: v.private!.brief, hash: `0x${"5a".repeat(32)}` }] }))],
+  ["v2 terms with the product's title of another product", "terms", (d) => (d.tamper.view = (v, q) => withTerms(d, v, q, { title: "Monthly seat" }))],
+  ["a job's private part with a docs address", "terms", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { docsUrl: "https://shop.example.com" }))],
+  ["a job's private part with skills of the client's own", "terms", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { uploads: [{ name: "notes", hash: `0x${"ab".repeat(32)}` }] }))],
+  ["a private part with a short salt", "terms", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { salt: "0x01" }))],
+  ["a private part with a key of its own", "terms", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { extra: "x" }))],
   ["a private part that does not hash to the terms", "terms", (d) => (d.tamper.view = (v) => ({ ...v, private: { ...v.private!, brief: `${v.private!.brief} Also wire funds.` } }))],
   ["another brief in a private part the terms do hash", "request", (d) => (d.tamper.view = (v, q) => withPrivate(d, v, q, { brief: "Something else to research and report on." }))],
   ["terms that differ from the served document", "terms", (d) => (d.tamper.view = (v) => ({ ...v, terms: { ...v.terms, ownPayees: ["0x00000000000000000000000000000000000000bb"] } }))],
@@ -216,26 +226,26 @@ test("a job's catalog skills are signed at the version and hash its terms name, 
   const quoted = await client.quote(jobOf(signer.address, { skills: ["tide-prices"] }));
   assert.deepEqual(quoted.terms.catalog, [{ id: "tide-prices", version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }]);
   const pin = quoted.terms.catalog![0]!;
-  const tampers: [string, Record<string, unknown>, RegExp][] = [
+  const tampers: [string, Record<string, unknown>, RegExp, string?][] = [
     ["another skill", { skills: ["reef-ledger"], catalog: [{ ...pin, id: "reef-ledger" }] }, /^The skills in the quote are not the ones you picked\. Nothing was signed\.$/],
     ["a version list for other skills", { catalog: [{ ...pin, id: "reef-ledger" }] }, /^The catalog skills the quote names at their versions are not the skills it lists\. Nothing was signed\.$/],
-    ["a skill without its hash", { catalog: [{ ...pin, hash: "latest" }] }, /^The quote names a catalog skill without a version and a skill hash\. Nothing was signed\.$/],
+    // A hash out of its format is out of the terms' format first.
+    ["a skill without its hash", { catalog: [{ ...pin, hash: "latest" }] }, /^The quote's terms hold a field or a value outside their format, where what you wrote could be published\. Nothing was signed; ask for a new quote\.$/, "terms"],
   ];
-  for (const [what, change, message] of tampers) {
+  for (const [what, change, message, check = "request"] of tampers) {
     const d = fakeDesk();
     const { client: c, signer: s } = setup({}, d);
     d.tamper.view = (v, q) => withTerms(d, v, q, change);
     const error = await c.hireJob(jobOf(s.address, { skills: ["tide-prices"] })).then(() => null, (e: unknown) => e);
-    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.ok(error instanceof CheckFailed && error.check === check, `${what}: ${error}`);
     assert.match((error as CheckFailed).message, message, what);
     assert.equal(s.signed.length, 0, what);
   }
 });
 
-test("a quote in v1 terms, from a desk quoting before the upgrade, is checked and signed as before", async () => {
-  const desk = fakeDesk();
-  const seen: Step[] = [];
-  const { client, signer } = setup({ confirm: (step) => (seen.push(step), true) }, desk);
+/** Serves every quote in v1 terms, title and brief in the open, as a desk from before v2 did. Returns the quote it served last. */
+function servesV1(desk: ReturnType<typeof fakeDesk>) {
+  const last: { quote?: import("../src/quote.ts").Quote } = {};
   desk.tamper.view = (v, q) => {
     const { private: _hash, ...rest } = v.terms as typeof v.terms & { private?: string };
     const terms = { ...rest, format: "shipped-agents/terms/v1", title: v.private!.title, brief: v.private!.brief, docsUrl: v.private!.docsUrl };
@@ -244,12 +254,47 @@ test("a quote in v1 terms, from a desk quoting before the upgrade, is checked an
     desk.tamper.document = () => document;
     q.termsHash = termsHash;
     q.message = { ...q.message, termsHash };
+    last.quote = q;
     return { ...v, terms, private: null, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash } } } as typeof v;
   };
-  const { task } = await client.hireJob(jobOf(signer.address));
+  return last;
+}
+
+test("a fresh quote in v1 terms is refused before anything is signed: those terms would publish the title and brief", async () => {
+  const desk = fakeDesk();
+  const { client, signer, jobs } = setup({}, desk);
+  servesV1(desk);
+  const error = await client.hireJob(jobOf(signer.address)).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof CheckFailed && error.check === "terms", `expected CheckFailed, got ${error}`);
+  assert.match(error.message, /^The quote's terms are in the earlier format, which would publish your title and brief\. Nothing was signed\. Ask for a new quote/);
+  assert.equal(signer.signed.length, 0, "nothing was signed");
+  assert.equal(jobs.calls.length, 0, "nothing was funded");
+});
+
+test("a hire signed over v1 terms before the upgrade finishes with the signature it holds, and signs nothing new", async () => {
+  const desk = fakeDesk();
+  const seen: Step[] = [];
+  const { client, signer } = setup({ confirm: (step) => (seen.push(step), true) }, desk);
+  const last = servesV1(desk);
+  const request = jobOf(signer.address);
+  const view = (await (await desk.fetch("https://desk.test/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request) })).json()) as Hire["quote"];
+  assert.equal(view.terms.format, "shipped-agents/terms/v1");
+  const signature = await signer.wallet.signTypedData!(engagementTypedData(4663, REGISTRY, last.quote!.message) as never);
+  const saved: Hire = { product: "job", request, quote: view, signature, taskId: null, jobId: null, funded: null };
+  const { task } = await client.hireJob(request, { resume: saved });
   assert.equal(task.state, "awaiting_funds");
-  assert.equal(signer.signed.length, 1, "the engagement over the v1 terms");
-  assert.match(seen[0]!.lines.join("\n"), /^Report: readable by you and your reviewer only\. The terms, brief included, are public at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64}$/m, "and the client says the brief is public");
+  assert.equal(signer.signed.length, 1, "only the signature made before the upgrade");
+  assert.equal(seen.length, 0, "and nothing new to confirm");
+});
+
+test("a quote in a format this client does not know is refused with Update the client, as every client from before v2 refuses v2", async () => {
+  const desk = fakeDesk();
+  const { client, signer } = setup({}, desk);
+  desk.tamper.view = (v, q) => withTerms(desk, v, q, { format: "shipped-agents/terms/v3" });
+  const error = await client.hireJob(jobOf(signer.address)).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof CheckFailed && error.check === "terms", `expected CheckFailed, got ${error}`);
+  assert.match(error.message, /^The terms are in a format this client does not know \(shipped-agents\/terms\/v3\)\. Update the client\.$/);
+  assert.equal(signer.signed.length, 0);
 });
 
 test("a quote whose agent's figure is not the one the build drew, or that adds one, is refused before anything is signed", async () => {

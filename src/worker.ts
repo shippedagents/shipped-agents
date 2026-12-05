@@ -597,7 +597,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         book,
         products: products(),
         skills: set.active,
-        ownHosts: terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
+        // A run's docs are the client's own site; no other product names one.
+        ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
         notes: notebook(config.dataDir, seat ? `seat-${seat}` : `task-${task.id}`, enclave.sealer),
         jobs: agent.shipped.jobs,
         store,

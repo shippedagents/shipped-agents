@@ -16,7 +16,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
-import { buildQuote, messageFromJson, messageToJson, onChainJob, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
@@ -977,7 +977,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const hooks: Required<TaskHooks> = {
     evidenceFor(task, report) {
       if (termsOf(task).visibility === "public") return { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(report)) };
-      const envelope = envelopeOf(report);
+      const envelope = envelopeOf(report, !privateHire(termsOf(task)));
       store.tasks.update(task.id, { envelope });
       return { uri: `${config.publicUrl}/v1/tasks/${task.id}/envelope`, hash: keccak256(stringToBytes(envelope)) };
     },

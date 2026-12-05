@@ -285,11 +285,11 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
-  async function checked(request: QuoteInput, view: QuoteView, s: Signer) {
+  async function checked(request: QuoteInput, view: QuoteView, s: Signer, signed: boolean) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(view.termsHash ?? "")) throw new CheckFailed("terms", "The quote carries no terms hash. Nothing was signed.");
     const f = await facts();
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
-    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now() });
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -389,7 +389,7 @@ export function createClient(options: ClientOptions = {}) {
     const view = hire.quote;
     const price = priceOf(view);
     if (!hire.taskId) {
-      const { f, typedData } = await checked(request, view, s);
+      const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
       onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
       if (!hire.signature) {
         fits(price, price, `Job "${wordsOf(view).title}"`);
@@ -514,7 +514,7 @@ export function createClient(options: ClientOptions = {}) {
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
     if (hire.taskId) return { hire, task: await getTask(hire.taskId, signal) };
-    const { f, typedData } = await checked(request, view, s);
+    const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
     const till = tillOf(f);
     const price = priceOf(view);
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
@@ -936,7 +936,8 @@ export function createClient(options: ClientOptions = {}) {
       return api.post<{ deleted: boolean; parts: { name: string; clean: boolean }[] }>(`/v1/seats/${agentId}/data/delete`, proof);
     },
     skills: {
-      list: (agentId: string) => api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`),
+      /** What the seat loads now. With a wallet, as the seat's holder, with its own skills named; without, by hash. */
+      list: (agentId: string) => (options.wallet ? seatGet<{ skills: unknown[] }>(agentId, "/skills") : api.get<{ skills: unknown[] }>(`/v1/seats/${agent(agentId)}/skills`)),
       /** Each of the seat's skills, loaded or not and why: its own, those staged at hire, and its catalog picks. */
       status: (agentId: string) => seatGet<{ skills: SkillState[] }>(agentId, "/skills/status"),
       async install(agentId: string, bundle: { files: { path: string; content: string }[] }) {

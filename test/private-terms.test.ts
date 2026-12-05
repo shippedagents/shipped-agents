@@ -1,12 +1,19 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
-import { keccak256, stringToBytes, type Hex, type PrivateKeyAccount } from "viem";
+import { keccak256, stringToBytes, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { canonical, jobTerms, readJobTag, type OpenJobInput } from "@shippedcalls/sdk";
+import { bytesText, leaks as leaksOf, routePaths } from "../ops/marker-scan.ts";
 import { A2A_PATH, mountA2a } from "../src/a2a.ts";
 import { signRead } from "../src/access.ts";
+import { createClient } from "../src/client.ts";
+import { PRIVATE_SUMMARY } from "../src/envelope.ts";
 import { remoteHiring } from "../src/hiring.ts";
+import { mountMcp } from "../src/mcp.ts";
+import { jobSuffix, messageFromJson, messageToJson, termsOf } from "../src/quote.ts";
+import { engagementTypedData } from "../src/registry.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
@@ -23,9 +30,7 @@ const BRIEF = "Map the Quokka91c2 vendors selling over x402 on Base, each with i
 const DOCS = "https://wombat55d1.example.com/start";
 const MARKS = ["okapi7f3a", "quokka91c2", "wombat55d1"];
 
-const leaks = (text: string) => MARKS.filter((m) => text.toLowerCase().includes(m));
-const clean = (what: string, text: string) => assert.deepEqual(leaks(text), [], `${what} carries what the client wrote`);
-const bytes = (hex: Hex) => Buffer.from(hex.slice(2), "hex").toString("latin1");
+const clean = (what: string, text: string) => assert.deepEqual(leaksOf(text, MARKS), [], `${what} carries what the client wrote`);
 
 /** Reads a desk route with no proof, or with `signer`'s read proof for `taskId`; returns the status and the body. */
 async function read(path: string, proof?: { signer: PrivateKeyAccount; taskId: string }) {
@@ -34,22 +39,37 @@ async function read(path: string, proof?: { signer: PrivateKeyAccount; taskId: s
   return { status: response.status, text: await response.text() };
 }
 
-/** The A2A endpoint over this desk, as the deployed desk mounts it. */
-function a2a() {
+/** The A2A endpoint and the MCP server over this desk, as the deployed desk mounts them. */
+function surfaces() {
   const app = new Hono();
   app.all("/v1/*", (c) => h.fetcher()(c.req.raw));
-  mountA2a(app, { hiring: remoteHiring(h.config.publicUrl, h.fetcher()), publicUrl: h.config.publicUrl });
-  return async (method: string, params: unknown) => {
+  const hiring = remoteHiring(h.config.publicUrl, h.fetcher());
+  mountA2a(app, { hiring, publicUrl: h.config.publicUrl });
+  mountMcp(app, { hiring, verify: async () => ({ ok: true }), publicUrl: h.config.publicUrl });
+  const rpc = async (method: string, params: unknown) => {
     const response = await app.request(A2A_PATH, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
     return { text: await response.text() };
   };
+  /** What the desk's MCP tools that read a task answer for it, as text. */
+  const mcp = async (taskId: string) => {
+    const client = new Client({ name: "test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.config.publicUrl}/mcp`), { fetch: async (url, init) => app.request(String(url), init) }));
+    try {
+      const said = [];
+      for (const name of ["task_status", "read_report"]) said.push(JSON.stringify(await client.callTool({ name, arguments: { taskId } })));
+      return said.join("\n");
+    } finally {
+      await client.close();
+    }
+  };
+  return { rpc, mcp };
 }
 
 test("a private job's title and brief reach its client and reviewer alone: no public response, log line or transaction carries them", async () => {
   const buyer = await h.client(10_000_000n);
   const reviewer = await h.client();
   const stranger = privateKeyToAccount(generatePrivateKey());
-  const rpc = a2a();
+  const { rpc, mcp } = surfaces();
   const deadline = Math.floor(Date.now() / 1000) + 2 * 3600;
   const request = { product: "job", client: buyer.address, title: TITLE, brief: BRIEF, amount: "10", deadline, reviewer: reviewer.address };
 
@@ -66,6 +86,8 @@ test("a private job's title and brief reach its client and reviewer alone: no pu
 
   const before = await read(`/v1/quotes/${quoteId}`);
   assert.equal(before.status, 200);
+  const lookup = await h.request(`/v1/quotes/${quoteId}`);
+  assert.deepEqual([lookup.headers.get("cache-control"), lookup.headers.get("vary")], ["private, no-store", "x-wallet, x-wallet-at, x-wallet-signature"], "no cache keeps a lookup that can carry the private part");
   assert.equal((JSON.parse(before.text) as { quote: { private: unknown } }).quote.private, null, "a quote read by its id holds no private part");
   clean("a quote read by its id", before.text);
   const unasked = await read(`/v1/terms/${quote.termsHash}/private`);
@@ -88,13 +110,20 @@ test("a private job's title and brief reach its client and reviewer alone: no pu
   clean("the job the agent opens", `${onChain.title}\n${onChain.milestone}`);
 
   h.fundJob();
-  const { envelope } = await h.deliver(taskId);
+  // The agent's summary restates the task, as a model's does.
+  const summary = "Mapped the Quokka91c2 vendors for the Okapi7f3a vendor map, each with a source.";
+  const { envelope } = await h.deliver(taskId, { summary });
   await h.postEvidence(taskId, envelope, "envelope");
+  assert.equal((JSON.parse(envelope) as { summary: string }).summary, PRIVATE_SUMMARY, "the public envelope carries the fixed line");
+  const verified = await createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 }).report(taskId, { allowUnattested: true });
+  assert.equal(verified.report?.deliverable.summary, summary, "and the parties read the agent's own with the report");
+  assert.ok(verified.verdict.checks.find((c) => c.name === "envelope")?.ok, "which is the one its envelope describes");
 
-  // Everything anyone can read without a proof.
-  for (const path of [`/v1/quotes/${quoteId}`, `/v1/terms/${quote.termsHash}`, `/v1/tasks/${taskId}`, `/v1/tasks/${taskId}/envelope`, `/v1/tasks/${taskId}/report`, `/v1/tasks/${taskId}/evidence/1`, `/v1/terms/${quote.termsHash}/private`, "/v1/config", "/llms.txt", "/skill.md", "/.well-known/agent-card.json", `/agents/${h.agentId}/registration.json`]) {
-    clean(path, (await read(path)).text);
-  }
+  // Every GET route the desk registers, filled in with this hire's ids, as anyone without a proof reads it.
+  const paths = routePaths(h.app.routes, { tasks: [taskId], quotes: [quoteId], terms: [quote.termsHash], agents: [h.agentId] });
+  assert.ok(paths.length > 40, `${paths.length} routes`);
+  for (const { path } of paths) clean(path, (await read(path)).text);
+  clean("the desk's MCP tools that read the task", await mcp(taskId));
   for (const id of [quoteId, taskId]) {
     const { text } = await rpc("GetTask", { id });
     assert.ok((JSON.parse(text) as { result?: { task?: unknown } }).result?.task, text);
@@ -115,15 +144,43 @@ test("a private job's title and brief reach its client and reviewer alone: no pu
   }
 
   clean("the desk's log lines", h.lines.join("\n"));
+  // A refusal at the staging route says nothing of the terms either.
+  clean("a staging refusal", await (await h.post(`/v1/quotes/${quoteId}/skills`, { bundle: { files: [] } })).text());
   // Every transaction on this chain and every event it emitted: the engagement, the evidence, and the rest.
   const latest = await h.w.reads.getBlockNumber();
   const sent: string[] = [];
   for (let n = 0n; n <= latest; n++) {
     const block = await h.w.reads.getBlock({ blockNumber: n, includeTransactions: true });
-    for (const tx of block.transactions) (clean(`transaction ${tx.hash}`, bytes(tx.input)), sent.push(tx.hash));
+    for (const tx of block.transactions) (clean(`transaction ${tx.hash}`, bytesText(tx.input)), sent.push(tx.hash));
   }
   assert.ok(sent.length >= 2, "the engagement and the evidence, at least");
-  for (const log of await h.w.reads.getLogs({ fromBlock: 0n, toBlock: latest })) clean(`an event in ${log.transactionHash}`, bytes(log.data));
+  for (const log of await h.w.reads.getLogs({ fromBlock: 0n, toBlock: latest })) clean(`an event in ${log.transactionHash}`, bytesText(log.data));
+});
+
+test("an open v1 quote, made before the upgrade, is accepted on the upgraded desk and opens its job with the title and brief its terms carry", async () => {
+  const buyer = await h.client(10_000_000n);
+  const reviewer = await h.client();
+  const brief = "A one-page report on median gas for the past week, with sources.";
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Gas report", brief, amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: reviewer.address });
+  // The row as the desk before the upgrade wrote it: the client's words in the terms, and nothing private.
+  const row = h.store.quotes.get(q.quoteId)!;
+  const { private: _hash, ...words } = termsOf(row);
+  const document = canonical({ ...words, format: "shipped-agents/terms/v1" });
+  const termsHash = keccak256(stringToBytes(document));
+  const message = { ...messageFromJson(row.message), termsHash };
+  h.store.db.prepare("update quotes set terms = ?, terms_hash = ?, message = ?, private = null where id = ?").run(document, termsHash, messageToJson(message), q.quoteId);
+
+  const accepted = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await buyer.signTypedData(engagementTypedData(31337, h.w.registry, message)) });
+  assert.ok(accepted.status < 300, await accepted.clone().text());
+  const taskId = ((await accepted.json()) as { task: { id: string } }).task.id;
+  await until(() => h.store.tasks.get(taskId)!.state === "awaiting_funds", "the job to open");
+  const opened = h.opened.at(-1) as OpenJobInput;
+  assert.equal(opened.title, "Gas report");
+  assert.equal(opened.brief, `${brief}${jobSuffix(h.store.tasks.get(taskId)!.engagement_id!, `${h.config.publicUrl}/v1/terms/${termsHash}`)}`);
+  assert.equal((await read(`/v1/terms/${termsHash}`)).text, document, "its terms are served byte for byte");
+  const none = await read(`/v1/terms/${termsHash}/private`);
+  assert.equal(none.status, 404);
+  assert.match(none.text, /These terms keep nothing private/);
 });
 
 test("a public hire serves what the client wrote to anyone at its hash, and a private run keeps its docs address to its client", async () => {

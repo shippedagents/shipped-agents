@@ -161,9 +161,18 @@ All notable changes to this project are recorded here. The format follows
   verify and are still served.
 - Every hire is for its parties by default, a run included; public is the client's choice. The web app, the CLI and the
   MCP server say what each choice shows to whom.
-- The client library refuses a v2 quote whose private part is missing, does not hash to `private`, or holds another
-  title, brief or docs address than asked, and one whose public terms carry the client's words, before anything is
-  signed.
+- The client library refuses a v2 quote whose private part is missing, out of its format, holding what its product
+  does not take, not hashing to `private`, or holding another title, brief or docs address than asked, and one whose
+  public terms hold a key or a value outside the strict v2 schema, before anything is signed. It signs v1 terms only to
+  finish a hire that already holds its signature; a fresh v1 quote is refused, since those terms publish the title and
+  brief. The desk refuses a private part that does not fit its product, and only a run's docs are the client's own
+  site.
+- A private hire's public envelope carries a fixed line in place of the agent's summary, which its parties read in the
+  report. `GET /v1/quotes/{id}` is `private, no-store` for v2 quotes.
+- The public skill record (`/v1/seats/{agentId}/skills`, `/v1/agents/{agentId}/skills`, the agent page) shows a seat's
+  own skills by hash alone; the seat's holder reads their names and versions on a read proof or a read session.
+- Staging a skill against a quote answers `409 not_in_terms` alike whether the name or the files differ, and echoes no
+  hash.
 
 ### Removed
 

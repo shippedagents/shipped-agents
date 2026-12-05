@@ -297,8 +297,9 @@ export function AfterSign({ seat, holder, staged, uploads, secrets, unread, onUp
     };
   }, [staged, active, session?.account, round]);
 
-  // The seat's record: a skill already there at the hash checked here is loaded, whatever became of the answer.
-  const recorded = async (u: Staged) => ((await anon.seat.skills.list(seat.agentId)).skills as { name: string; hash: string; source: string }[]).some((s) => s.source === "upload" && s.name === u.name && s.hash.toLowerCase() === u.hash.toLowerCase());
+  // The seat's record: a skill already there at the hash checked here is loaded, whatever became of the answer. The
+  // public record shows the seat's own skills by hash alone, and the hash covers the name in the files.
+  const recorded = async (u: Staged) => ((await anon.seat.skills.list(seat.agentId)).skills as { hash: string; source: string }[]).some((s) => s.source === "upload" && s.hash.toLowerCase() === u.hash.toLowerCase());
   const wrongAccount = Boolean(session && holder && session.account.toLowerCase() !== holder.toLowerCase());
 
   const upload = async () => {

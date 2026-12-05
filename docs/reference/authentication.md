@@ -91,9 +91,10 @@ Every quote carries this typed data ready to sign, with integers as decimal stri
 Read the terms before you sign: fetch `termsURI`, check that its bytes hash to `termsHash`, check that the quote's
 `private` part (the title, the brief, a run's docs address and a seat's own skills, with a random salt) hashes to the
 terms' `private`, and check the domain's `verifyingContract` against the registry the desk publishes. The terms carry
-only that hash of what you wrote (format `shipped-agents/terms/v2`); terms in the earlier format,
-`shipped-agents/terms/v1`, carry the title and the brief themselves and have no private part. The client library makes
-these checks and more ([Client library](library.md#hirejobrequest-options)). With viem alone:
+only that hash of what you wrote (format `shipped-agents/terms/v2`), and no field outside that format; terms in the
+earlier format, `shipped-agents/terms/v1`, carry the title and the brief themselves and have no private part. The client
+library makes these checks and more, and signs v1 terms only to finish a hire it signed before
+([Client library](library.md#hirejobrequest-options)). With viem alone:
 
 ```ts
 import { formatUnits, hashTypedData, keccak256, stringToBytes } from "viem";

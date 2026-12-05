@@ -18,7 +18,7 @@ import { envelopeOf } from "./envelope.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
-import { messageFromJson, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
@@ -77,6 +77,9 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
+/** Headers for an answer that holds what only a hire's parties read. */
+const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
+
 const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
@@ -355,7 +358,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const quote = quoteView({ terms: publicTermsOf(row), private: await privateFor(c, row), termsHash: row.terms_hash as `0x${string}`, termsURI: `${config.publicUrl}/v1/terms/${row.terms_hash}`, typedData: engagementTypedData(config.chainId, desk.registry, message) }, config);
     const task = store.tasks.forQuote(row.id);
     const status = row.status === "open" && row.expires_at < now() ? "expired" : row.status;
-    return c.json({ quote, status, task: task ? taskView(task, sources) : null });
+    // A v2 quote can carry what its client wrote, so no cache keeps it for the next caller.
+    return c.json({ quote, status, task: task ? taskView(task, sources) : null }, 200, row.private ? PRIVATE_HEADERS : {});
   });
 
   app.get("/v1/terms/:hash", (c) => {
@@ -375,7 +379,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const task = store.tasks.forQuote(row.id);
     if (!part && task) throw new DeskError(401, "signature_required", `Only the client and the reviewer can read what these terms keep private. Send a read proof for task ${task.id}, as for its report.`);
     if (!part) throw new DeskError(403, "not_a_party", "Only the client and the reviewer can read what these terms keep private. The wallet that asked for the quote has it in the quote's answer.");
-    return c.json(part, 200, { "cache-control": publicTermsOf(row).visibility === "public" ? "public, max-age=31536000, immutable" : "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
+    return c.json(part, 200, publicTermsOf(row).visibility === "public" ? { "cache-control": "public, max-age=31536000, immutable" } : PRIVATE_HEADERS);
   });
 
   app.post("/v1/quotes/:id/accept", async (c) => {
@@ -441,7 +445,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
     let envelope = task.envelope;
     if (!envelope) {
-      envelope = envelopeOf(task.report);
+      envelope = envelopeOf(task.report, !privateHire(desk.termsOf(task)));
       store.tasks.update(task.id, { envelope });
     }
     return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
@@ -455,7 +459,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.route("/v1/seats", seats.routes());
   const verify = verifier(reads);
-  mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify });
+  mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify, reader: seats.reader });
   mountStaged(app, { staged, reader: seats.reader });
   mountSecrets(app, { vault, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify });
   // The one-click link in every message's List-Unsubscribe header (RFC 8058): the recipient is never mailed again.

@@ -90,7 +90,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
  * The catalog skills the terms name, each at the version the agent loads and with that version's skill hash. Terms from
  * before versions were named list the skills by name.
  */
-function skillsField(terms: Hire["quote"]["terms"]): LabelField {
+function skillsField(terms: Pick<Shown, "catalog" | "skills" | "product">): LabelField {
   if (!terms.skills.length) return { k: "Skills", v: terms.product === "job" && terms.catalog ? "None: the job loads the built-in skills only" : "None" };
   if (!terms.catalog?.length) return { k: "Skills", v: terms.skills.join(", ") };
   return {
