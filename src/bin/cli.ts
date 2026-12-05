@@ -6,7 +6,7 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 import { getAddress, isAddress, type Address } from "viem";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
-import { formatUsdg, type QuoteInput } from "../client/checks.ts";
+import { formatUsdg, usdgText, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 
@@ -104,7 +104,7 @@ function confirmer(io: Io, yes: boolean) {
   return async (step: Step) => {
     io.err(`\n${step.title}`);
     for (const line of step.lines) io.err(`  - ${line}`);
-    if (step.pays > 0n) io.err(`  Total: ${formatUsdg(step.pays)} USDG.`);
+    if (step.pays > 0n) io.err(`  Total: ${usdgText(step.pays)} USDG.`);
     if (yes) return true;
     if (!io.interactive) throw new Declined("There is no terminal to confirm in, so nothing was signed. Pass --yes to go ahead without a prompt.");
     const answer = (await io.ask(step.pays > 0n ? "Sign and pay? [y/N] " : "Sign? [y/N] ")).toLowerCase();
@@ -234,7 +234,7 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Job", task.jobId],
     ["Report", task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
     ["Envelope", task.envelope],
-    ["Payment", task.payment ? `${formatUsdg(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
+    ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
     ["Updated", time(task.updatedAt)],
   ], ""));
   const next = nextFor(task, shown);
@@ -290,7 +290,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         return a;
       }),
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
-      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? council, or a wallet of yours other than this one: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
+      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? The address of a second wallet of yours, or council for Shipped's council: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
       ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
     } as QuoteInput;
   } else if (product === "run") {
@@ -335,7 +335,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.wait) task = await client.waitFor(task.id, { ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}), onProgress: (p) => p.step === "state" && io.err(p.detail) });
   if (values.json) json(io, { hire: result.hire, task });
   else {
-    io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${formatUsdg(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
+    io.out(`\n${result.hire.quote.terms.title}: agent ${task.agentId}, ${usdgText(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
     if (result.hire.funded && funding) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
     printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
   }
@@ -345,7 +345,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
 async function quoted(client: ShippedAgents, request: QuoteInput, onProgress: (p: Progress) => void): Promise<Hire> {
   const quote = await client.quote(request);
   const hire: Hire = { product: request.product, request, quote, signature: null, taskId: null, jobId: null, funded: null };
-  onProgress({ step: "quoted", detail: `Quote ${quote.quoteId}: agent ${quote.terms.agentId}, ${formatUsdg(BigInt(quote.terms.price.amount))} USDG, open until ${time(quote.terms.validUntil)}.`, hire });
+  onProgress({ step: "quoted", detail: `Quote ${quote.quoteId}: agent ${quote.terms.agentId}, ${usdgText(BigInt(quote.terms.price.amount))} USDG, open until ${time(quote.terms.validUntil)}.`, hire });
   return hire;
 }
 
@@ -663,7 +663,7 @@ async function withdraw(argv: string[], ctx: Context): Promise<number> {
   const me = await client.address();
   if (values.json) json(io, result);
   else if (!result.tx) io.out(`Shipped's registry holds no USDG for ${me}. Nothing was sent.`);
-  else io.out(`Withdrew ${formatUsdg(result.amount)} USDG to ${me}: ${result.tx}`);
+  else io.out(`Withdrew ${usdgText(result.amount)} USDG to ${me}: ${result.tx}`);
   return EXIT.ok;
 }
 
@@ -719,7 +719,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
   --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
-  --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
+  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
+                        comes out of the price). Never this wallet: a rejection refunds it.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
@@ -730,7 +731,7 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
 Example:
   ${EXAMPLE_KEY}
-  ${CLI} hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount <USDG> --deadline 3d --reviewer council`,
+  ${CLI} hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount <USDG> --deadline 3d --reviewer <your second wallet>`,
     run: (argv, ctx) => hire("job", argv, ctx),
   },
   "hire run": {

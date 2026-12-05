@@ -25,7 +25,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
@@ -45,6 +45,7 @@ const OUT = join(import.meta.dirname, "out");
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const CHECK = process.argv.includes("--check");
 const step = (message: string) => console.log(`- ${message}`);
+const bigMax = (a: bigint, b: bigint) => (a > b ? a : b);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 if (process.env.SA_DEV !== undefined && process.env.SA_DEV !== "1") {
@@ -169,7 +170,10 @@ async function ownFork() {
   assert.ok(ready, "the desk's agents did not come up: see the log lines above");
 
   const reviewer = generatePrivateKey();
-  await fund(privateKeyToAccount(client).address, "0.05", "100");
+  // Enough for two jobs at the desk's top price, a run and a seat, so a desk started with real prices takes a hire too.
+  const prices = config.prices;
+  const clientUsdg = formatUnits(bigMax(100_000_000n, 2n * prices.jobMax + prices.run + prices.seat), 6);
+  await fund(privateKeyToAccount(client).address, "0.05", clientUsdg);
   await fund(privateKeyToAccount(reviewer).address, "0.05", "0");
   mkdirSync(OUT, { recursive: true });
   const envFile = join(OUT, "scripted-desk.env");
@@ -182,7 +186,7 @@ Scripted development desk: a script plays the model, so the work in every report
   fork      ${LOCAL}  (Robinhood Chain mainnet, forked at block ${deployed.blockNumber})
   registry  ${registry}
   agents    pool agent ${ready.pool}${ready.seat ? `, seat agent ${ready.seat}` : ""}
-  client    ${vars.CLIENT}  100 USDG and gas on the fork${desk.web ? `; in the web app, "Development wallet (fork only)"` : ""}
+  client    ${vars.CLIENT}  ${clientUsdg} USDG and gas on the fork${desk.web ? `; in the web app, "Development wallet (fork only)"` : ""}
   reviewer  ${vars.REVIEWER}  gas on the fork
   shop      ${shop}  the stand-in shop every canned task pays
   data      ${dataDir}  (dev-seal.key here is what a restore of this desk needs; Ctrl-C removes the folder)
@@ -191,12 +195,13 @@ Ctrl-C stops the desk and the fork.
 `);
 
   if (!CHECK) return;
-  const code = await tour({ vars, pool: ready.pool, dataDir });
+  const code = await tour({ vars, pool: ready.pool, dataDir, prices });
   desk.shutdown("tour finished").finally(() => process.exit(code));
 }
 
 /** The tour a reader takes with the CLI, each command's exit code checked. Prints what each command printed. */
-async function tour({ vars, pool, dataDir }: { vars: Record<string, string>; pool: string; dataDir: string }) {
+async function tour({ vars, pool, dataDir, prices }: { vars: Record<string, string>; pool: string; dataDir: string; prices: { jobMin: bigint; jobMax: bigint; run: bigint; seat: bigint } }) {
+  const usdg = (units: bigint) => formatUnits(units, 6);
   // Asynchronous: the desk answers from this same process.
   // The hires it saves exist only on this fork, so they stay in the desk's data folder, out of the reader's own.
   const home = { SHIPPED_AGENTS_HOME: join(dataDir, "cli") };
@@ -217,7 +222,8 @@ async function tour({ vars, pool, dataDir }: { vars: Record<string, string>; poo
     return value;
   };
   try {
-    const job = await cli(["hire", "job", "--title", "Five x402 sellers", "--brief", "List the five largest x402 sellers on Base with what each one sells and a source for each.", "--amount", "5", "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--yes"]);
+    // The first job at the desk's top price: with SA_PRICE_JOB_MAX=1500, a four-figure job and its 150 USDG bond.
+    const job = await cli(["hire", "job", "--title", "Five x402 sellers", "--brief", "List the five largest x402 sellers on Base with what each one sells and a source for each.", "--amount", usdg(prices.jobMax), "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--yes"]);
     expect(job, [0], "hire job");
     const jobTask = row(job.out, "Task", "hire job");
     expect(await cli(["status", jobTask, "--wait", "--timeout", "300"]), [0], "status --wait");
@@ -237,16 +243,16 @@ async function tour({ vars, pool, dataDir }: { vars: Record<string, string>; poo
     } finally {
       rmSync(join(folder, ".."), { recursive: true, force: true });
     }
-    const skilled = await cli(["hire", "job", "--title", "Sources for x402 sellers", "--brief", "List the sources that name the five largest x402 sellers on Base, with a note on each.", "--amount", "5", "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--skill", "tour-notes", "--yes"]);
+    const skilled = await cli(["hire", "job", "--title", "Sources for x402 sellers", "--brief", "List the sources that name the five largest x402 sellers on Base, with a note on each.", "--amount", usdg(prices.jobMin), "--deadline", "2d", "--reviewer", vars.REVIEWER!, "--skill", "tour-notes", "--yes"]);
     expect(skilled, [0], "hire job --skill");
     expect(await cli(["status", row(skilled.out, "Task", "hire job --skill"), "--wait", "--timeout", "300"]), [0], "status --wait on the job with a skill");
     // The stand-in shop is the reader's own product here, so the run's canned payment to it is Commissioned.
-    const run = await cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--payee", vars.SHOP!, "--max", "5", "--yes", "--wait"]);
+    const run = await cli(["hire", "run", "--docs", "https://docs.example.com/start", "--brief", "Sign up from the public docs, make a first paid call and note where a new customer gets stuck.", "--payee", vars.SHOP!, "--max", usdg(prices.run), "--yes", "--wait"]);
     expect(run, [0], "hire run");
     const runReport = await cli(["report", row(run.out, "Task", "hire run"), "--allow-unattested"]);
     expect(runReport, [0], "report on the run");
     assert.match(runReport.out, new RegExp(`units to ${vars.SHOP}  commissioned`, "i"), "the run's payment to the shop is Commissioned");
-    const seat = await cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", "5", "--yes", "--wait"]);
+    const seat = await cli(["hire", "seat", "--brief", "Keep notes on new x402 sellers on Base and what each one charges.", "--max", usdg(prices.seat), "--yes", "--wait"]);
     expect(seat, [0], "hire seat");
     const seatId = row(seat.out, "Agent", "hire seat");
     expect(await cli(["seat", "message", seatId, "Note the three newest x402 sellers on Base.", "--yes"]), [0], "seat message");

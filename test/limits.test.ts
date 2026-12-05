@@ -17,7 +17,7 @@ import { OPENING_HOLD } from "../src/desk.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
 import { mountMcp } from "../src/mcp.ts";
-import { policyOf } from "../src/policy.ts";
+import { bondRule, policyOf } from "../src/policy.ts";
 import { LAPSE_RULE, type Outcome } from "../src/store.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
@@ -285,20 +285,36 @@ test("the gas an agent holds for opening a job is reckoned from the job's own br
   }
 });
 
-test("a job whose bond the agent's spending caps would refuse is turned down at accept, before the client funds anything", async () => {
+test("a job's bond is held to the desk's bond rule at accept, never to the agent's purchase caps", async () => {
   const book = d.books(BigInt(poolId));
-  const policy = policyOf(d.config.caps);
+  const policy = policyOf(d.config.caps, [], { bond: bondRule(d.config) });
   const agent = agentWallet();
+  const shop = "0x000000000000000000000000000000000000dEaD";
+  // A whole day of purchases at the caps, which a bond used to share.
   const spent = [];
-  for (let i = 0; i < 10; i++) spent.push(book.authorize(policy, agent, { kind: "bond", agentId: poolId, scope: `task:cap-${i}`, client: null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: d.config.chainId, asset: USDG, amount: 5_000_000n, to: DEEDS }).seq);
+  for (let i = 0; i < 10; i++) spent.push(book.authorize(policy, agent, { kind: "payment", agentId: poolId, scope: `task:cap-${i}`, client: null, mark: "earned", product: null, skill: null, purpose: "A day of purchases", chainId: d.config.chainId, asset: USDG, amount: 5_000_000n, to: shop }).seq);
   try {
-    const client = await d.client(20_000_000n);
-    const q = await d.quote(job(client.address, (await d.client()).address), "198.51.100.161");
-    const refused = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, "198.51.100.161");
+    const client = await d.client(40_000_000n);
+    const reviewer = (await d.client()).address;
+    const q = await d.quote(job(client.address, reviewer), "198.51.100.161");
+    const taken = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) }, {}, "198.51.100.161");
+    assert.ok(taken.status < 300, await taken.clone().text());
+    const task = d.store.tasks.forQuote(q.quoteId)!;
+    await until(() => d.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
+    d.store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+
+    // A quote made while the desk quoted larger jobs or bonds than it does now.
+    const over = await d.quote(job(client.address, reviewer), "198.51.100.165");
+    const terms = JSON.parse(d.store.quotes.get(over.quoteId)!.terms) as { review: Record<string, unknown> };
+    terms.review.workerBond = "2000000";
+    d.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify(terms), over.quoteId);
+    const refused = await d.post(`/v1/quotes/${over.quoteId}/accept`, { signature: await d.sign(client, over) }, {}, "198.51.100.165");
     assert.equal(refused.status, 503);
-    assert.equal(((await refused.json()) as { detail: string }).detail, "The agent's spending limits do not cover this job's bond right now, so it cannot take the job. Nothing was recorded. Ask again later, or for a lower price.");
+    assert.equal(refused.headers.get("retry-after"), null, "asking again changes nothing");
+    assert.equal(((await refused.json()) as { detail: string }).detail, "The agent cannot post this job's 2 USDG bond under the desk's settings now: A bond of 2 USDG is over the 1 USDG bond on the largest job this desk quotes. Nothing was recorded. Ask for a new quote.");
+    assert.equal(d.store.tasks.forQuote(over.quoteId), undefined, "nothing was recorded");
   } finally {
-    for (const seq of spent) book.fail(seq, "A stand-in for a day of bonds.");
+    for (const seq of spent) book.fail(seq, "A stand-in for a day of purchases.");
   }
 });
 

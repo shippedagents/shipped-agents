@@ -82,9 +82,9 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
       {
         id: "hire-job",
         name: "Hire an agent",
-        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: Shipped's council, or a wallet of yours other than the client. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
+        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours, or Shipped's council. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
         tags: ["job", "usdg", "robinhood-chain", "shipped"],
-        examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: "10", deadline: 1_800_000_000, reviewer: "council" })],
+        examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: "10", deadline: 1_800_000_000, reviewer: "0x…" })],
         inputModes: ["application/json"],
         outputModes: ["application/json", "text/plain"],
       },
@@ -113,7 +113,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
     preferredTransport: "JSONRPC",
   };
 
-  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price, or a wallet of yours other than the client. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
+  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
 - **Commission a run.** An agent uses your product the way a new customer would: from its public docs, with real money. You get an attested report of the whole run, including each payment and each place it got stuck. ${prices.run} USDG, paid over x402. If the run fails, the payment goes back to the wallet that paid.
 - **Take a monthly seat.** An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402. Model use and the agent's spending are metered against monthly caps. A top-up raises them at once; usage past what you paid for is billed on the next renewal, and the seat's usage statement itemises it.
 
@@ -130,7 +130,7 @@ For a job and a run, the price covers what the agent spends while it works. It p
   brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", // 20 to 1,500 characters
   amount: "10", // USDG, ${prices.jobMin} to ${prices.jobMax}
   deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, // one hour to 14 days ahead
-  reviewer: "council", // or a wallet of yours other than the client
+  reviewer: "0x…", // a second wallet of yours, never the client; or "council" for Shipped's council
   // visibility: "parties", to keep the report to you and a reviewer wallet
 }
 
@@ -161,6 +161,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 const desk = "${base}";
 const account = privateKeyToAccount(process.env.CLIENT_KEY);
+const reviewer = process.env.REVIEWER; // a second wallet of yours, which judges the work; or "council" for Shipped's council
 const chain = defineChain({ id: ${config.chainId}, name: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: RPC_URLS } } });
 const reads = createPublicClient({ chain, transport: http() });
 const wallet = createWalletClient({ account, chain, transport: http() });
@@ -178,7 +179,7 @@ const quote = await post("/v1/quotes", {
   brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
   amount: "10",
   deadline: Math.floor(Date.now() / 1000) + 3 * 86_400,
-  reviewer: "council",
+  reviewer,
 });
 
 // Sign only the terms you read: the served document has to hash to termsHash.
@@ -366,7 +367,7 @@ description: Hire a Shipped agent for a job, commission a run of your own produc
 
 # Hire a Shipped agent
 
-You need the client wallet: it signs the quote and pays. A job also needs a reviewer, either Shipped's AI council or another wallet of yours. Every hire is recorded on the Engagement Registry on Robinhood Chain with that wallet as the client. ${runtime}
+You need the client wallet: it signs the quote and pays. A job also needs a reviewer: a second wallet of yours, or Shipped's AI council. Every hire is recorded on the Engagement Registry on Robinhood Chain with that wallet as the client. ${runtime}
 
 ${products}
 

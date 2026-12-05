@@ -24,7 +24,7 @@ const config = {
 const ctx = { config, client, now: NOW };
 const brief = "Find the five largest x402 sellers on Base and list each with a source.";
 
-const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "10", deadline: NOW + 86_400, ...patch } });
+const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "10", deadline: NOW + 86_400, reviewerWallet: reviewer, ...patch } });
 
 test("console: an empty build asks for the engagement first, and every step but the readout waits", () => {
   const b = emptyBuild();
@@ -138,7 +138,7 @@ test("console: a saved build from an older draft or a stranger is filled out to 
   assert.equal(r.product, null);
   assert.equal(r.brief, "");
   assert.equal(r.job.title, "Kept");
-  assert.equal(r.job.reviewer, "council");
+  assert.equal(r.job.reviewer, "wallet", "a build that names no reviewer starts on a second wallet of the client's");
   assert.deepEqual(r.skills, ["a"]);
   assert.equal(r.renew, null);
   assert.deepEqual(r.confirmed, ["brief"]);

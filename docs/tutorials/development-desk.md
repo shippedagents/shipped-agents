@@ -450,6 +450,11 @@ this fork. `SHIPPED_AGENTS_KEY` and `CLIENT` are the client wallet's key and add
 the reviewer wallet's, `SHOP` the stand-in shop's address, `SA_OPERATOR_KEY` the desk's operator key, and `AGENT` the
 pool agent's id. Every key is new for this run and holds money only on the fork.
 
+The desk takes the development prices unless you set others: start it with `SA_PRICE_JOB_MAX`, `SA_PRICE_RUN` or
+`SA_PRICE_SEAT` (in USDG) to rehearse a hire at another price. The client wallet then holds enough for two jobs at the
+top job price, a run and a seat, and never less than 100 USDG, and the treasury funds the pool agent's bond on the
+largest job with the rest of what the funding list asks for.
+
 The desk says it is scripted wherever it shows: in `/v1/config`, in `/ready`, in the web app's top strip ("Scripted
 development desk: the work is canned and reports are not attested") and at the top of every record page ("A script
 plays the model here, so the work in every report is canned. Payments and the record are real on this desk's chain.").
@@ -477,9 +482,9 @@ The scripted desk's own pages carry one more wallet, **Development wallet (fork 
 `CLIENT`, with its 100 USDG on the fork. With it the web app takes a hire to the end here, as a client's own wallet would
 on a deployed desk:
 
-1. Open http://127.0.0.1:8642/hire and fill in the build sheet. Under **Terms**, a job Shipped's council reviews needs a
-   price of at least 2.272728 USDG on this desk, and the step says so below that. For a lower price, choose **A second
-   wallet of yours** and paste `REVIEWER`.
+1. Open http://127.0.0.1:8642/hire and fill in the build sheet. Under **Terms**, the reviewer starts as **A second
+   wallet of yours**: paste `REVIEWER`, the scripted desk's reviewer wallet, under **Reviewer wallet**. Shipped's
+   council is the other choice, for a price of at least 2.272728 USDG on this desk.
 2. In **Review and sign**, choose **Connect a wallet and get a quote**, then **Development wallet (fork only)**.
 3. Choose **Review what you sign**, then **Sign with your wallet**. The wallet does not ask: it signs the engagement and
    sends the job's funding to the fork.

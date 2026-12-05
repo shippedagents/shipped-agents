@@ -16,7 +16,7 @@ import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { loopDriver, type Driver, type MessagesApi, type Run } from "../src/model.ts";
 import { guard } from "../src/net.ts";
-import { policyOf } from "../src/policy.ts";
+import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
 import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
 import { vault as openVault } from "../src/secrets.ts";
@@ -149,18 +149,18 @@ function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agen
   return agent;
 }
 
-function taskIn(w: World, agentId: string, { product = "run", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy }: { product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number } = {}): string {
+function taskIn(w: World, agentId: string, { product = "run", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n }: { product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint } = {}): string {
   const id = randomUUID();
   const quoteId = randomUUID();
   const review = bond === null ? null : { reviewer: seller, reviewerFee: "0", window: 3_600, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: 909, ...(fundBy === undefined ? {} : { fundBy }) };
-  const terms = { format: "shipped-agents/terms/v1", quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: "10000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ownPayees: [], issuedAt: 0, validUntil: 0 };
-  w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "10000000", expires_at: 0 });
+  const terms = { format: "shipped-agents/terms/v1", quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: price.toString(), expires_at: 0 });
   w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"] } = {}) {
-  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }) });
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string> } = {}) {
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
     config,
@@ -168,7 +168,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     store: w.store,
     pool: { get: (id) => w.agents.get(id.toString()) ?? null, all: () => [...w.agents.values()] },
     books: w.books,
-    policy: policyOf(config.caps),
+    policy: policyOf(config.caps, [], { bond: bondRule(config) }),
     enclave: extra.enclave ?? w.enclave,
     driver,
     skills: extra.skills ?? (() => ({ prompt: "", active: [] })),
@@ -455,6 +455,40 @@ test("once the client's price is in, the agent posts its bond through its ledger
   assert.deepEqual([bond!.status, bond!.tx, bond!.amount, bond!.scope], ["settled", `0x${"22".repeat(32)}`, "1000000", `task:${id}`]);
 });
 
+test("a 1,500 USDG job's 150 USDG bond is posted under the default caps, and the agent's purchases on that job keep their whole cap", async () => {
+  const w = await world();
+  usdgHeld = 170_000_000n;
+  const now = Math.floor(Date.now() / 1000);
+  const posted: string[] = [];
+  const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "1500000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "150000000", tx: { hash: `0x${"23".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "24", deadline: now + 86_400, bond: 150_000_000n, price: 1_500_000_000n });
+  const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_PRICE_JOB_MAX: "1500" } });
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(posted, ["24"]);
+  const book = w.books(agent.id);
+  assert.deepEqual(book.payments((e) => e.kind === "bond").map((b) => [b.status, b.amount]), [["settled", "150000000"]]);
+  const caps = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir }).caps.find((c) => c.chainId === 4663)!;
+  assert.deepEqual([caps.perPayment, caps.perJob, caps.perDay], [5_000_000n, 20_000_000n, 50_000_000n], "the defaults a 10 USDG job has");
+  const room = book.headroom(caps, { scope: `task:${id}`, agentId: "1" });
+  assert.deepEqual([room.job, room.day], [20_000_000n, 50_000_000n], "the bond takes nothing from what the agent may spend on the job or that day");
+});
+
+test("a bond over the bond on the largest job the desk quotes is refused before anything is signed: nothing is booked and the job is given up", async () => {
+  const w = await world();
+  usdgHeld = 500_000_000n;
+  const now = Math.floor(Date.now() / 1000);
+  const conceded: string[] = [];
+  const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "1500000000", deadline: now + 86_400 }), postBond: async () => assert.fail("nothing is signed for a bond the policy refuses"), concede: async (jobId: string) => void conceded.push(jobId) });
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "25", deadline: now + 86_400, bond: 150_000_000n, price: 1_500_000_000n });
+  const { worker, logs } = workerIn(w, { run: async () => assert.fail("no run starts") }, { env: { SA_PRICE_JOB_MAX: "1000" } });
+  await worker.tick();
+  assert.deepEqual(conceded, ["25"]);
+  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.outcome], ["refunded", "conceded"]);
+  assert.deepEqual(w.books(agent.id).payments(), [], "nothing booked");
+  assert.ok(logs.some((l) => /the bond was not posted: A bond of 150 USDG is over the 100 USDG bond on the largest job this desk quotes/.test(l)), logs.join("\n"));
+});
+
 test("an agent that cannot post its bond gives the job up, and the client's whole payment is credited back", async () => {
   const w = await world();
   const now = Math.floor(Date.now() / 1000);
@@ -499,7 +533,7 @@ test("an earlier bond post that did not land is failed in the ledger and posted 
   const agent = agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posts++, { id, amount: "1000000", tx: { hash: `0x${"33".repeat(32)}` } }) });
   const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "41", deadline: now + 86_400, bond: 1_000_000n });
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
-  const earlier = w.books(agent.id).authorize(policyOf(config.caps), agent.account.address, { kind: "bond", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount: 1_000_000n, to: DEEDS });
+  const earlier = w.books(agent.id).authorize(policyOf(config.caps, [], { bond: bondRule(config) }), agent.account.address, { kind: "bond", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount: 1_000_000n, to: DEEDS });
   w.store.tasks.update(id, { intent_block: 1, bond_seq: earlier.seq });
   const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
   await worker.tick();
@@ -515,7 +549,7 @@ test("an earlier bond post that landed is booked from the chain and never sent a
   const agent = agentIn(w, "1", { get: async () => ({ state: "in_progress", escrow: "11000000", deadline: now + 86_400 }), postBond: async () => (posts++, { tx: { hash: `0x${"44".repeat(32)}` } }) });
   const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "51", deadline: now + 86_400, bond: 1_000_000n });
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
-  const earlier = w.books(agent.id).authorize(policyOf(config.caps), agent.account.address, { kind: "bond", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount: 1_000_000n, to: DEEDS });
+  const earlier = w.books(agent.id).authorize(policyOf(config.caps, [], { bond: bondRule(config) }), agent.account.address, { kind: "bond", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount: 1_000_000n, to: DEEDS });
   w.store.tasks.update(id, { intent_block: 1, bond_seq: earlier.seq });
   bonds.set("51", { from: agent.account.address, tx: `0x${"55".repeat(32)}` });
   const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) });
@@ -575,7 +609,7 @@ test("a client already paid back is never paid again, and the job is recorded as
   const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "62", deadline: now - 90_000, bond: 1_000_000n });
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
   const book = w.books(agent.id);
-  const earlier = book.authorize(policyOf(config.caps), agent.account.address, { kind: "refund", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Paid back to the client: its job settled before the agent posted its bond", chainId: 4663, asset: USDG, amount: 909_000n, to: client });
+  const earlier = book.authorize(policyOf(config.caps, [], { bond: bondRule(config) }), agent.account.address, { kind: "refund", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Paid back to the client: its job settled before the agent posted its bond", chainId: 4663, asset: USDG, amount: 909_000n, to: client });
   book.sent(earlier.seq, { tx: `0x${"66".repeat(32)}`, nonce: 0 });
   book.settle(earlier.seq, `0x${"66".repeat(32)}`);
   const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
@@ -591,7 +625,7 @@ test("a client already paid back is never paid again, and the job is recorded as
 function bondIn(w: World, agent: Agent, taskId: string, amount = 1_000_000n) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
   const book = w.books(agent.id);
-  const entry = book.authorize(policyOf(config.caps), agent.account.address, { kind: "bond", agentId: agent.row.agent_id, scope: `task:${taskId}`, client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount, to: DEEDS });
+  const entry = book.authorize(policyOf(config.caps, [], { bond: bondRule(config) }), agent.account.address, { kind: "bond", agentId: agent.row.agent_id, scope: `task:${taskId}`, client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount, to: DEEDS });
   book.settle(entry.seq, `0x${"77".repeat(32)}`);
   return entry.seq;
 }
@@ -852,7 +886,7 @@ test("a job ruled one that cannot be judged before the bond is paid back like a 
   assert.deepEqual(first.jobAlerts().map((a) => a.key), [`made_good:${id}`]);
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
   const book = w.books(agent.id);
-  const paid = book.authorize(policyOf(config.caps), agent.account.address, { kind: "refund", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Paid back to the client", chainId: 4663, asset: USDG, amount: 909_000n, to: client });
+  const paid = book.authorize(policyOf(config.caps, [], { bond: bondRule(config) }), agent.account.address, { kind: "refund", agentId: "1", scope: `task:${id}`, client, mark: null, product: null, skill: null, purpose: "Paid back to the client", chainId: 4663, asset: USDG, amount: 909_000n, to: client });
   book.sent(paid.seq, { tx: `0x${"84".repeat(32)}`, nonce: 0 });
   book.settle(paid.seq, `0x${"84".repeat(32)}`);
   await workerIn(w, { run: async () => assert.fail("no run starts") }, { gas: { settled: (s) => void settled.push(s) } }).worker.tick();

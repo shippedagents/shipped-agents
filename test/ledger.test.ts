@@ -6,8 +6,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Address, Hash } from "viem";
+import { DEEDS } from "../src/chain.ts";
 import { books, DAY, ledger, LedgerError } from "../src/ledger.ts";
-import { policyOf } from "../src/policy.ts";
+import { bondRule, policyOf } from "../src/policy.ts";
 
 const USDG: Address = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
 const self: Address = "0x00000000000000000000000000000000000000a1";
@@ -184,6 +185,23 @@ test("amounts that are not whole numbers, and marks on non-payments, are refused
   assert.throws(() => book.authorize(policy, self, { ...pay(1n), kind: "sweep", mark: "earned" }), /carries no mark/);
   assert.throws(() => book.authorize(policy, self, { ...pay(0n), kind: "float", mark: null }), /more than zero/);
   assert.throws(() => book.authorize(policy, self, { ...pay(1n), amount: 1.5 as never }), { code: "bad_amount" });
+});
+
+test("a job's bond is held to the bond rule, not the purchase caps: 150 USDG on a desk that quotes jobs up to 1,500 USDG", () => {
+  const desk = policyOf(policy.rules.map((r) => ({ ...r })), [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 1_500_000_000n }, workerBondBps: 1_000 }) });
+  const bond = (amount: bigint, to: Address = DEEDS) => ({ ...pay(amount, "task:big"), kind: "bond" as const, mark: null, purpose: "Worker bond on the job", to });
+  const book = ledger(fresh());
+  book.settle(book.authorize(desk, self, bond(150_000_000n)).seq, tx(1));
+  assert.deepEqual(book.headroom(rule, { scope: "task:big", agentId: "7" }), { perPayment: 5_000_000n, job: 8_000_000n, day: 10_000_000n, dayFreesAt: null }, "the bond counts against no cap");
+  book.authorize(desk, self, pay(5_000_000n, "task:big"));
+  assert.throws(() => book.authorize(desk, self, pay(5_000_000n, "task:big")), { code: "over_job_cap" }, "the job's purchases keep the cap a 10 USDG job has");
+
+  const before = book.entries().length;
+  assert.throws(() => book.authorize(desk, self, bond(150_000_001n)), { code: "over_bond_cap", message: "A bond of 150.000001 USDG is over the 150 USDG bond on the largest job this desk quotes." });
+  assert.throws(() => book.authorize(desk, self, bond(1_000_000n, shop)), { code: "bad_payee", message: "A bond goes only to Shipped's job registry." });
+  assert.throws(() => book.authorize(desk, self, { ...bond(1_000_000n), chainId: 8453 }), { code: "asset_not_allowed" });
+  assert.throws(() => book.authorize(policy, self, bond(1_000_000n)), { code: "no_bonds" }, "a policy without a bond rule posts no bond");
+  assert.equal(book.entries().length, before, "nothing refused is recorded, so nothing is signed");
 });
 
 test("caps that could never pass stop the boot", () => {

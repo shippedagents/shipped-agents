@@ -27,7 +27,7 @@ import { limiter } from "../src/limits.ts";
 import { logger } from "../src/log.ts";
 import { metrics } from "../src/metrics.ts";
 import { notebook } from "../src/notes.ts";
-import { policyOf } from "../src/policy.ts";
+import { bondRule, policyOf } from "../src/policy.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { openRuns, openUsage } from "../src/runs.ts";
 import { createSeats } from "../src/seats.ts";
@@ -150,7 +150,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
   const books = openBooks(join(dataDir, "ledgers"));
-  const policy = policyOf(config.caps, config.blocked ?? []);
+  const policy = policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config) });
   const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(w.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId, blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
   const seatSkills = openSeatSkills({ db: store.db, dataDir, catalog, vault, sealer: enclave.sealer, policy });

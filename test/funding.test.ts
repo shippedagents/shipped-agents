@@ -18,23 +18,31 @@ function world(usdg: bigint) {
 
 const desk = privateKeyToAccount(generatePrivateKey()).address;
 
-test("the pool agent's floor covers a bond on the largest job for every job its daily cap lets it open", async () => {
+test("the pool agent's floor covers a bond on the largest job for every job a day of its cap pays for", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding" });
   assert.equal(config.prices.jobMax, 10_000_000n);
   assert.equal(config.caps.find((c) => c.asset === USDG)!.perDay, 50_000_000n);
   const { pool, chains, agent } = world(3_000_000n);
   const [need] = await fundingNeeds({ config, chains, pool, desk });
   assert.deepEqual({ address: need!.address, amount: need!.amount, token: need!.token }, { address: agent, amount: "47", token: "USDG" }, "50 bonds of 1 USDG, less the 3 it holds");
-  assert.match(need!.why, /worker bonds on 50 jobs of 10 USDG, as many as its daily cap lets it open/);
+  assert.match(need!.why, /worker bonds on 50 jobs of 10 USDG, as many as a day of its USDG cap pays for/);
 });
 
-test("a daily cap below one bond still asks for the one bond the next job needs", async () => {
+test("a daily cap below one bond still asks for the one bond the next job needs, and a task's purchases beside it", async () => {
   const caps = JSON.stringify([{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "500000", perJob: "500000", perDay: "500000" }]);
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding", SA_CAPS: caps });
   const { pool, chains } = world(0n);
   const [need] = await fundingNeeds({ config, chains, pool, desk });
-  assert.equal(need!.amount, "1");
-  assert.match(need!.why, /bonds on 1 job of 10 USDG/);
+  assert.equal(need!.amount, "1.5");
+  assert.match(need!.why, /the worker bond on a job of 10 USDG and one task's purchases at its 0.5 USDG cap/);
+});
+
+test("on a desk that quotes jobs up to 1,500 USDG, the floor is that job's 150 USDG bond and a task's purchases, with the default caps", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_PRICE_JOB_MAX: "1500", SA_DATA_DIR: "/tmp/sa-funding" });
+  const { pool, chains, agent } = world(0n);
+  const [need] = await fundingNeeds({ config, chains, pool, desk });
+  assert.deepEqual({ address: need!.address, amount: need!.amount, token: need!.token }, { address: agent, amount: "170", token: "USDG" });
+  assert.match(need!.why, /the worker bond on a job of 1500 USDG and one task's purchases at its 20 USDG cap/);
 });
 
 test("the desk's gas floor follows what gas costs now, and never drops below 0.0001 ETH", async () => {

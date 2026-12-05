@@ -25,7 +25,10 @@ export async function openStep(page: Page, key: "engagement" | "brief" | "skills
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
 }
 
-export async function fillJob(page: Page, { title = "Market scan of x402 sellers", brief = "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.", amount = "10", reviewer }: { title?: string; brief?: string; amount?: string; reviewer?: Address } = {}) {
+/** A second wallet of the client's, as a job names its reviewer unless a test says otherwise. */
+export const SECOND_WALLET = privateKeyToAccount(generatePrivateKey()).address;
+
+export async function fillJob(page: Page, { title = "Market scan of x402 sellers", brief = "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.", amount = "10", reviewer = SECOND_WALLET }: { title?: string; brief?: string; amount?: string; reviewer?: Address | "council" } = {}) {
   await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
   await openStep(page, "brief");
@@ -34,10 +37,9 @@ export async function fillJob(page: Page, { title = "Market scan of x402 sellers
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill(amount);
   await page.getByRole("button", { name: "In 3 days" }).click();
-  if (reviewer) {
-    await page.getByText("A second wallet of yours", { exact: true }).click();
-    await page.getByLabel("Reviewer wallet").fill(reviewer);
-  }
+  if (reviewer === "council") return page.getByText("Shipped's council", { exact: true }).click();
+  await page.getByText("A second wallet of yours", { exact: true }).click();
+  await page.getByLabel("Reviewer wallet").fill(reviewer);
 }
 
 export async function fillRun(page: Page, { docs = "https://docs.example.com/quickstart", brief = "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." } = {}) {

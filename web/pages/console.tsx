@@ -5,7 +5,7 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -508,9 +508,10 @@ function skillsSummary(b: Build) {
 
 function termsSummary(b: Build, now: number) {
   if (b.product === "job") {
-    const price = b.job.amount.trim() ? `${b.job.amount.trim()} USDG` : "No price yet";
+    const typed = unitsOf(b.job.amount);
+    const price = typed !== null ? usdg(typed) : b.job.amount.trim() ? `${b.job.amount.trim()} USDG` : "No price yet";
     const due = b.job.deadline ? `due ${relative(b.job.deadline, now)}` : "no deadline yet";
-    const reviewer = b.job.reviewer === "council" ? "Shipped's council reviews" : "your wallet reviews";
+    const reviewer = b.job.reviewer === "council" ? "Shipped's council reviews" : "a second wallet of yours reviews";
     return `${price} · ${due} · ${reviewer}`;
   }
   if (b.product === "run") {
@@ -964,20 +965,20 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
         <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it.</p>
         <div class="choices" data-cols="2">
           <label class="choice">
-            <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
-            <strong>Shipped's council</strong>
-            <span class="muted">The council reads the report and rules on it. Its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is public, because the council reads it without signing in.</span>
-          </label>
-          <label class="choice">
             <input type="radio" name="c-reviewer" checked={job.reviewer === "wallet"} onChange={() => set({ reviewer: "wallet" })} />
             <strong>A second wallet of yours</strong>
-            <span class="muted">That wallet reads the report and accepts or rejects it. No fee.</span>
+            <span class="muted">You judge the work: that wallet reads the report and accepts or rejects it. No fee. The ruling is a transaction, so the wallet needs a little ETH on Robinhood Chain.</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
+            <strong>Shipped's council</strong>
+            <span class="muted">Shipped runs the council. It reads the report and rules on it, and its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is public, because the council reads it without signing in.</span>
           </label>
         </div>
       </fieldset>
       {job.reviewer === "wallet" && (
         <>
-          <Field id="c-reviewerWallet" label="Reviewer wallet" hint="Use a different wallet from the one that pays: a rejection refunds the paying wallet. Shipped's registry refuses the paying wallet as reviewer, and so does this form." error={err("reviewerWallet")}>
+          <Field id="c-reviewerWallet" label="Reviewer wallet" hint="An address of yours other than the one that pays. A rejection refunds the paying wallet, so Shipped's registry does not let it judge its own job, and neither does this form. Only one wallet? Add a second account in your wallet app, paste its address here and send it a little ETH on Robinhood Chain for the ruling, or choose Shipped's council." error={err("reviewerWallet")}>
             <input type="text" class="mono" {...described("c-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={job.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
           </Field>
           <fieldset>

@@ -6,7 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { notebookRoot } from "../src/notes.ts";
 import { seatMessage } from "../src/signing.ts";
-import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, seatTab, skillFolder, taskId } from "./web-flows.ts";
+import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, SECOND_WALLET, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { FIGURE_VERSION } from "../src/figure/version.ts";
 import { until } from "./desk-world.ts";
 import { launch, MISSING, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
@@ -56,10 +56,26 @@ async function figureDrawn(page: import("playwright-core").Page, within: string)
   await until(async () => (await canvas.count()) > 0 && (await canvas.first().evaluate((c) => (c as unknown as { width: number }).width > 300 && (c as unknown as { height: number }).height > 150)), "the figure drawn", 30_000);
 }
 
+it("a new job's Terms step starts on a second wallet of the client's, says what it is for and what to do with one, and offers Shipped's council", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire#product=job`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "terms");
+  const choices = page.locator("#step-terms-body .choice").filter({ has: page.locator('input[name="c-reviewer"]') });
+  assert.deepEqual((await choices.locator("strong").allInnerTexts()).map((t) => t.trim()), ["A second wallet of yours", "Shipped's council"], "the buyer's own wallet comes first");
+  assert.equal(await choices.nth(0).locator("input").isChecked(), true);
+  assert.equal(await choices.nth(1).locator("input").isChecked(), false);
+  await page.getByText(/^An address of yours other than the one that pays\. A rejection refunds the paying wallet, so Shipped's registry does not let it judge its own job/).waitFor();
+  await page.getByText(/Only one wallet\? Add a second account in your wallet app, paste its address here and send it a little ETH on Robinhood Chain for the ruling, or choose Shipped's council\./).waitFor();
+  await page.getByLabel("Reviewer wallet").waitFor();
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("the Terms step says the lowest price Shipped's council reviews on this desk before any quote, and so does a link's preview", async () => {
   const line = "Shipped's council reviews jobs of 2.272728 USDG or more on this desk. Raise the price, or choose a second wallet of yours to review it.";
   const { page, problems, context } = await world.open();
-  await fillJob(page, { amount: "1" });
+  await fillJob(page, { amount: "1", reviewer: "council" });
   const terms = page.locator("li.build-step", { has: page.locator("#step-terms") });
   const said = page.locator("#c-amount-error").getByText(line);
   await said.waitFor();
@@ -734,6 +750,7 @@ it("the build sheet: steps in any order, answers kept across engagements, proble
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("10");
   await page.getByRole("button", { name: "In 3 days" }).click();
+  await page.getByLabel("Reviewer wallet").fill(SECOND_WALLET);
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("Market scan of x402 sellers");
   await page.getByLabel("Brief", { exact: true }).fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
@@ -1074,6 +1091,7 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("10");
   await page.getByRole("button", { name: "In 3 days" }).click();
+  await page.getByLabel("Reviewer wallet").fill(SECOND_WALLET);
   await openStep(page, "review");
   const quotes = () => Number((world.store.db.prepare("select count(*) as n from quotes where client = ?").get(client.account.address) as { n: number }).n);
   await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();

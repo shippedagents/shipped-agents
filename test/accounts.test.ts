@@ -11,7 +11,7 @@ import { DEEDS, meterSends, queued, USDG, type Chains } from "../src/chain.ts";
 import { spending } from "../src/gas.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { opsMain } from "../src/operator.ts";
-import { policyOf } from "../src/policy.ts";
+import { bondRule, policyOf } from "../src/policy.ts";
 import { createWorker, type Worker } from "../src/worker.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
@@ -194,7 +194,7 @@ before(async () => {
           { tool: "deliver", input: { summary: "Signed up and made the first paid call.", body: "# Steps\n\nEvery step, with what it cost.", stuck: [] } },
         ]
       : [{ tool: "deliver", input: { summary: "The scan is done, with sources.", body: "# Scan\n\nThe five sellers, with sources.", stuck: [] } }];
-  worker = createWorker({ config: d.config, chains: withDeeds(), store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [agentOf(poolId), agentOf(seatId)] }, books: d.books, policy: policyOf(d.config.caps), enclave: d.enclave, driver: meteredDriver(script), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatAllowance: () => 0n, gas });
+  worker = createWorker({ config: d.config, chains: withDeeds(), store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [agentOf(poolId), agentOf(seatId)] }, books: d.books, policy: policyOf(d.config.caps, [], { bond: bondRule(d.config) }), enclave: d.enclave, driver: meteredDriver(script), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatAllowance: () => 0n, gas });
 
   // Two jobs, one reviewed by a wallet and one by Shipped's council, whose fee the registry pays out of the job.
   float = await usdgOf(agentA.address);

@@ -1,4 +1,5 @@
 import { getAddress, isAddress, zeroAddress, type Address } from "viem";
+import { DEEDS, USDG } from "@shippedcalls/sdk";
 import { assetOf, chainRegistry, specOf, type Registry } from "./chains.ts";
 
 /** Native ETH is written as the zero address. */
@@ -36,7 +37,24 @@ export interface Policy {
   dollars?: { caps: DollarCaps; assets: readonly string[] } | null;
   /** Set for a seat's run only: what the seat may still pay this month. */
   allowance?: Allowance | null;
+  /** What a job's bond may be. Without it, no bond is posted. */
+  bond?: BondRule | null;
 }
+
+/**
+ * A job's bond is a share of its price locked in the job, not a purchase, so the purchase caps neither hold it nor
+ * count it. It goes only to Shipped's registry, in one asset, and is at most the bond on the largest job the desk
+ * quotes.
+ */
+export interface BondRule {
+  chainId: number;
+  asset: Address;
+  to: Address;
+  most: bigint;
+}
+
+/** The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price, as a quote does. */
+export const bondRule = ({ chainId, prices, workerBondBps }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: (prices.jobMax * BigInt(workerBondBps)) / 10_000n });
 
 /**
  * A seat's spending allowance as one run starts: `left` dollars at 18 decimals, before the handling fee, for every
@@ -127,7 +145,7 @@ function ordered(caps: { a: bigint; b: bigint; c: bigint }, what: string) {
  * ETH rule on a chain where agents hold no gas, or a dollar total with nothing to apply to, is a configuration mistake
  * and stops the boot.
  */
-export function policyOf(rules: AssetRule[], blocked: Address[] = [], options: { total?: DollarCaps | null; dollars?: readonly string[]; registry?: Registry } = {}): Policy {
+export function policyOf(rules: AssetRule[], blocked: Address[] = [], options: { total?: DollarCaps | null; dollars?: readonly string[]; registry?: Registry; bond?: BondRule | null } = {}): Policy {
   const registry = options.registry ?? chainRegistry();
   const settings = options.total === undefined || options.dollars === undefined ? capSettings() : null;
   const seen = new Set<string>();
@@ -164,10 +182,14 @@ export function policyOf(rules: AssetRule[], blocked: Address[] = [], options: {
   const caps = configured ?? (dollarRules.length ? { perPayment: max((r) => r.perPayment), perJob: max((r) => r.perJob), perDay: max((r) => r.perDay) } : null);
   if (caps) ordered({ a: caps.perPayment, b: caps.perJob, c: caps.perDay }, "the dollar total");
 
+  const bond = options.bond ? Object.freeze({ ...options.bond, asset: getAddress(options.bond.asset), to: getAddress(options.bond.to) }) : null;
+  if (bond && bond.most < 0n) throw new Error("The largest bond cannot be below zero.");
+
   return Object.freeze({
     rules: Object.freeze(rules.map((rule) => Object.freeze({ ...rule, asset: getAddress(rule.asset) }))),
     blocked: Object.freeze(blocked.map((address) => getAddress(address))),
     dollars: caps ? Object.freeze({ caps: Object.freeze({ ...caps }), assets: Object.freeze(dollarRules.map((r) => assetKey(r.chainId, r.asset))) }) : null,
+    bond,
   });
 }
 
@@ -212,6 +234,19 @@ export function check(policy: Policy, spend: Spend, spent: Spent, self: Address,
   if (dollars.job + value > caps.perJob) throw new PolicyError("over_total_job_cap", `This job has ${left(caps.perJob, dollars.job)} left of its ${usd(caps.perJob)} cap across every stablecoin and chain.`);
   if (dollars.day + value > caps.perDay) throw new PolicyError("over_total_day_cap", `Today has ${left(caps.perDay, dollars.day)} left of the ${usd(caps.perDay)} daily cap across every stablecoin and chain.`);
   return rule;
+}
+
+/** Throws a PolicyError naming why a job's bond may not be posted: its rule, never the purchase caps, decides. */
+export function checkBond(policy: Policy, spend: Spend, self: Address) {
+  const rule = policy.bond;
+  if (!rule) throw new PolicyError("no_bonds", "This desk's policy names no bond, so the agent posts none.");
+  if (spend.chainId !== rule.chainId || getAddress(spend.asset) !== rule.asset) throw new PolicyError("asset_not_allowed", `A bond is posted in ${rule.asset} on chain ${rule.chainId} only.`);
+  if (typeof spend.amount !== "bigint") throw new PolicyError("bad_amount", "An amount is a whole number of the asset's smallest unit.");
+  checkPayee(policy, spend, self);
+  if (getAddress(spend.to) !== rule.to) throw new PolicyError("bad_payee", "A bond goes only to Shipped's job registry.");
+  if (spend.amount <= 0n) throw new PolicyError("bad_amount", "A bond has to be more than zero.");
+  const unit = ruleFor(policy, rule.chainId, rule.asset) ?? { decimals: 6, symbol: "USDG" };
+  if (spend.amount > rule.most) throw new PolicyError("over_bond_cap", `A bond of ${format(spend.amount, unit)} is over the ${format(rule.most, unit)} bond on the largest job this desk quotes.`);
 }
 
 /** The card limits' side of a card purchase. `value` and `spent` are dollars at 18 decimals. */

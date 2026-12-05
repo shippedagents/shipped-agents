@@ -32,7 +32,8 @@ choose **Continue** on it or ask for the quote, each under the field it is about
 - **Skills**: up to 20 catalog skills for a job or a seat, with search, filters and a sheet per product that shows what
   it reaches, spends, pays and needs. A seat also takes skills of your own: drop or choose a folder, and the page checks
   it as the desk will, line by line. A job takes catalog skills only, and none that needs a secret.
-- **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
+- **Terms**: a job's price, deadline, reviewer and who reads the report, with a second wallet of yours as the reviewer
+  to start with and Shipped's council as the other choice; a run's payment addresses and who reads the
   report; a seat's month. Under a job's deadline the step gives the fund-by time: the agent takes the job only if your
   payment lands by then.
 - **Wallet**: what the agent may spend from its own wallet, per payment, per task and per day; for a seat, the month's

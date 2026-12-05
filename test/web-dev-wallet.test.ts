@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createPublicClient, encodeFunctionData, erc20Abi, http, numberToHex, parseEther, verifyMessage, verifyTypedData, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
-import { DESK, fillJob, openStep, reviewAndSign, taskId } from "./web-flows.ts";
+import { DESK, fillJob, openStep, reviewAndSign, SECOND_WALLET, taskId } from "./web-flows.ts";
 import { launch, MISSING, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -19,8 +19,10 @@ const jobs: JobCall[] = [];
 
 before(async () => {
   if (!browser) return;
-  world = await webWorld({ browser, jobs, devWallet: key });
-  await world.mint(account.address, 50_000_000n);
+  // The scripted desk's prices as a team would set them: jobs up to 1,500 USDG, whose bond the agent holds.
+  world = await webWorld({ browser, jobs, devWallet: key, env: { SA_PRICE_JOB_MAX: "1500" } });
+  await world.mint(account.address, 1_600_000_000n);
+  await world.mint(world.agent.address, 150_000_000n);
   await fetch(world.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "anvil_setBalance", params: [account.address, numberToHex(parseEther("1"))] }) });
 });
 after(async () => {
@@ -44,6 +46,30 @@ it("the development wallet takes a job from the form to funded, and the page nam
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   await page.getByRole("button", { name: /Manage the connected wallet/ }).click();
   await page.getByText(`through ${NAME}`).waitFor();
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("the development wallet hires a 1,500 USDG job its client's second wallet reviews, and the page reads every amount with its thousands", async () => {
+  const { page, problems, context } = await world.open();
+  await fillJob(page, { amount: "1500" });
+  await page.locator("#step-terms-body").getByText("A second wallet of yours").waitFor();
+  await page.getByText("1,500 USDG", { exact: true }).first().waitFor();
+  await openStep(page, "review");
+  await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+  await page.getByRole("button", { name: NAME }).click();
+  await page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
+  const review = page.locator("#step-review-body");
+  await review.getByText("Fund the job with 1,500 USDG").waitFor();
+  await review.getByText(/150 USDG bond/).first().waitFor();
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
+  const task = world.store.tasks.get(id)!;
+  const terms = JSON.parse(world.store.quotes.get(task.quote_id)!.terms) as { price: { amount: string }; review: { reviewer: string; workerBond: string; reviewerFee: string } };
+  assert.deepEqual([terms.price.amount, terms.review.reviewer, terms.review.workerBond, terms.review.reviewerFee], ["1500000000", SECOND_WALLET, "150000000", "0"]);
+  assert.equal((jobs.filter((j) => j.op === "fund").at(-1)!.args[1] as { amount: string }).amount, "1500000000", "funded with the job's own price");
+  await page.getByText("1,500 USDG").first().waitFor();
   assert.deepEqual(problems, []);
   await context.close();
 });

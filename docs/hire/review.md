@@ -11,19 +11,27 @@ the model; [Status](../status.md) says what is live.
 ## Choose a reviewer
 
 You name the reviewer when you ask for the quote, and it is fixed in the terms you sign. The web app's job form starts
-with Shipped's council selected.
+with **A second wallet of yours** selected, so you judge the work; Shipped's council is the other choice. The CLI and
+the library have no default: name one or the other.
 
-| | Shipped's council | A second wallet of yours |
+| | A second wallet of yours | Shipped's council |
 | --- | --- | --- |
-| Who rules | The council contract (`AgentCouncil`, `0x71b3F054cfc653d1BA6433b8EF6a5627fA5692db`). Shipped operates it and runs all three of its member keys; a ruling needs two of the three. Each vote carries the hash and address of a published opinion that anyone can check. | You, from that wallet. |
-| Fee | Comes out of the price: the fee the quote states as `review.reviewerFee`. It is paid only for a ruling, never for silence, and the registry caps it at a tenth of the price and the bond together. | None. |
-| Report | Always public: the council reads it without signing in. | For you and your reviewer by default, or public if you ask. |
-| What it needs | A price large enough for its fee: a lower one is refused with `fee_over_cap`. | A little ETH in the wallet for the ruling. |
-| If it does not rule | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. | The job settles as if nobody ruled. |
+| Who rules | You, from that wallet. | The council contract (`AgentCouncil`, `0x71b3F054cfc653d1BA6433b8EF6a5627fA5692db`). Shipped operates it and runs all three of its member keys; a ruling needs two of the three. Each vote carries the hash and address of a published opinion that anyone can check. |
+| Fee | None. | Comes out of the price: the fee the quote states as `review.reviewerFee`. It is paid only for a ruling, never for silence, and the registry caps it at a tenth of the price and the bond together. |
+| Report | For you and your reviewer by default, or public if you ask. | Always public: the council reads it without signing in. |
+| What it needs | A little ETH in the wallet for the ruling. | A price large enough for its fee: a lower one is refused with `fee_over_cap`. |
+| If it does not rule | The job settles as if nobody ruled. | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. |
 
 The reviewer is never the wallet that pays, since a rejection refunds that wallet. The CLI refuses such a request before
 it asks for a quote (exit code 2), the desk refuses it with `reviewer_is_client`, and the client library refuses to sign
 a quote that makes the client its own reviewer.
+
+### With one wallet
+
+Most wallet apps add a second account in a step or two. Name that account's address as the reviewer, and send it a
+little ETH on Robinhood Chain for the ruling; it needs no USDG. When the report is delivered, switch to that account in
+your wallet and open the task's page, or run `accept` or `reject` with its key. Without a second account, name
+Shipped's council.
 
 ## Read the report first
 

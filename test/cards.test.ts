@@ -118,7 +118,7 @@ test("llms.txt and skill.md give the real steps", () => {
       "## Verify a report",
       "`Read seat {agentId}`, `Desk https://desk.shippedagents.com`",
       "/v1/config` names as `till`",
-      "a wallet of yours other than the client",
+      "a second wallet of yours, or Shipped's AI council",
       "A seat's fee for the month moves to the desk in steps as the month passes",
       "if a seat ends early, the unused part of its fee does",
     ])
